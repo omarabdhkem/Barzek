@@ -4,7 +4,17 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "C-ABI callback bridge starter for translated Android library calls"
+description = "Android NativeBridgeItf ABI entry points for translated ARM64 libraries"
 
 [lib]
 crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+thiserror.workspace = true
+translation-core = { path = "../translation-core" }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[build-dependencies]
+cc.workspace = true
