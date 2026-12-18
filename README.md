@@ -1,141 +1,139 @@
-# android-oem-bridge
+<div align="center">
 
-[![Rust](https://img.shields.io/badge/Rust-2024%20edition-orange?logo=rust)](https://www.rust-lang.org/)
-[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
+# 🌉 android-oem-bridge
 
-An early-stage Rust toolkit for analyzing Android OEM ROMs and APKs, inspecting
-OTA packages, and preparing starter compatibility artifacts for x86_64 Android
-environments that need ARM64 OEM components. It complements (but does not
-replace) Android's package manager, linker, Binder/AIDL/HIDL runtime, or an
-ARM64 translation runtime such as Digitalis/Berberis.
+**Run Dumped ARM64 OEM Android Skins (HyperOS, One UI, OxygenOS) Natively on x86_64 Systems**
 
-## Workspace crates
+[![Rust 2024](https://img.shields.io/badge/Rust-2024%20edition-orange?style=for-the-badge&logo=rust)](https://www.rust-lang.org/)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue?style=for-the-badge)](LICENSE)
+[![CI Build Status](https://img.shields.io/github/actions/workflow/status/omarabdhkem/android-oem-bridge/rust-ci.yml?branch=main&style=for-the-badge&label=CI%20build)](https://github.com/omarabdhkem/android-oem-bridge/actions/workflows/rust-ci.yml)
+[![Target: ARM64 to x86_64](https://img.shields.io/badge/Target-ARM64%20%E2%86%92%20x86_64-6c5ce7?style=for-the-badge)](#architecture)
+[![PRs Welcome](https://img.shields.io/badge/PRs-welcome-2ea44f?style=for-the-badge)](CONTRIBUTING.md)
 
-| Crate | Purpose |
-| --- | --- |
-| `rom-analyzer` | Scans extracted ROM trees, APKs, ELF files, and supported ext4/EROFS images. Produces a machine-readable `bridge-plan.json` and a Markdown report with architecture, dependencies, OEM HALs, and compatibility classifications. |
-| `rom-fetcher` | Inspects OTA ZIP contents and partition sizes, then generates a shell script for selectively extracting UI-related partitions. |
-| `test-fixtures` | Provides `gen-mock-rom` and reusable synthetic HyperOS, OxygenOS, and One UI ROM fixtures for tests and smoke runs. |
-| `oem-runner` | Prepares a starter Waydroid overlay bundle: OverlayFS mount/unmount scripts, synthesized host properties, and Android init service declarations. |
-| `logcat-doctor` | Groups common OEM-porting failures from a logcat file and writes evidence and suggested next steps to `fix-suggestions.json`. |
-| `proxy-bridge` | Exposes a small Rust/C ABI callback library. It is not a JNI implementation or an Android NativeBridge/Digitalis runtime. |
-| `hal-mocks` | Provides a process-local Rust registry with simple fingerprint, charging, and sensor stubs; it does not register Binder services. |
+[Architecture](#architecture) · [Workspace Crates](#workspace-crates) · [Quick Start](#quick-start) · [Roadmap](#roadmap) · [العربية](#arabic)
+
+</div>
+
+> **Project status:** an early-stage ROM analysis and integration toolkit. It
+> generates reports and starter overlay files; it does not build a complete
+> Android image, implement Binder HAL services, or provide an ARM64 translator.
 
 ## Architecture
 
-```text
- OEM OTA ZIP
-     |
-     v
- rom-fetcher --inspect / --extract-script
-     |
-     v
- Extracted ROM tree + APKs + supported filesystem images
-     |                                      logcat text
-     v                                           |
- rom-analyzer --> bridge-plan.json              v
-     |                                  logcat-doctor
-     |                                           |
-     +--> oem-runner --> starter overlay bundle  +--> fix-suggestions.json
-                              |
-                              v
-                  reviewed/custom Android image
-                              |
-                 x86_64 Android + compatible
-                  external ARM64 translation
+Solid arrows show the workspace's data flow and the downstream runtime target.
+Dashed arrows mark manual integration or external components; those steps are
+not implemented by this repository.
+
+```mermaid
+graph LR
+    A["📦 OEM OTA / ROM dump"] --> B["rom-fetcher<br/>inspect OTA · generate extraction script"]
+    B --> C["Extracted ROM tree"]
+    C --> D["rom-analyzer<br/>scan APKs · ELF · HALs · images"]
+    D --> E["bridge-plan.json<br/>+ Markdown report"]
+    E --> F["oem-runner<br/>prepare starter OverlayFS bundle"]
+    F --> G["OverlayFS scripts<br/>properties · init declarations"]
+
+    G -. "manual integration; not provided" .-> P["proxy-bridge (C-ABI prototype)<br/>+ hal-mocks (process-local stubs)"]
+    P -. "not wired into Android" .-> X["External Digitalis / Berberis<br/>ARM64 native bridge / JIT"]
+    X -. "requires compatible image build" .-> H["Custom x86_64 Android image"]
+    H --> I["Waydroid"]
+    I --> J["Mesa GPU stack"]
+
+    classDef input fill:#eaf2ff,stroke:#367bf5,color:#14213d,stroke-width:2px;
+    classDef tool fill:#e8fff3,stroke:#22a06b,color:#12372a,stroke-width:2px;
+    classDef artifact fill:#fff5df,stroke:#e6a700,color:#3d2c00,stroke-width:2px;
+    classDef external fill:#f4eaff,stroke:#8b5cf6,color:#271244,stroke-width:2px;
+    classDef target fill:#e6f7ff,stroke:#1597bb,color:#073642,stroke-width:2px;
+    class A input;
+    class B,D,F tool;
+    class C,E,G artifact;
+    class P,X,H external;
+    class I,J target;
 ```
 
-`proxy-bridge` and `hal-mocks` are starter components used to explore possible
-compatibility boundaries; they are not yet wired into a complete Android
-runtime or device image.
+## Workspace Crates
 
-## Quick start
+| Crate | Command | What it does |
+| --- | --- | --- |
+| 📥 `rom-fetcher` | `cargo run -p rom-fetcher -- inspect <OTA.zip>`<br/>`cargo run -p rom-fetcher -- extract-script <OTA.zip> --out-dir <DIR>` | Inspects OTA contents and partition sizes; generates a script to selectively extract UI partitions. Review the script before running it. |
+| 🔬 `rom-analyzer` | `cargo run -p rom-analyzer -- --output-dir <DIR> <ROM_PATH>...` | Scans ROM trees, APKs, ELF files, HAL descriptors, and supported ext4/EROFS images; writes `bridge-plan.json` and `BRIDGE_REPORT.md`. |
+| 🧩 `proxy-bridge` | `cargo build -p proxy-bridge` | Small Rust/C-ABI callback library. It is not JNI, `NativeBridgeItf`, or the Digitalis translator. |
+| 🛠️ `hal-mocks` | `cargo test -p hal-mocks` | Process-local fingerprint, charging, and sensor stubs; it does not register Android Binder services. |
+| 📱 `oem-runner` | `cargo run -p oem-runner -- prepare --rom-dir <DIR> --waydroid-dir <DIR> --out-dir <DIR> [--analysis <FILE>] [--dry-run]` | Generates starter OverlayFS scripts, synthesized properties, and Android init declarations for review and manual image integration. |
+| 🩺 `logcat-doctor` | `cargo run -p logcat-doctor -- analyze <LOG_FILE>` | Groups supported OEM-porting failures and writes `fix-suggestions.json` in the current directory. |
+| 🧪 `test-fixtures` | `cargo run -p test-fixtures --bin gen-mock-rom -- --oem hyperos --out-dir <DIR>` | Creates synthetic HyperOS, One UI, or OxygenOS ROM trees for tests and smoke runs. |
 
-Requirements: Rust 1.85 or newer. The end-to-end fixture script also requires
-Bash and Python 3.
+## Quick Start
 
-```sh
+Requires Rust 1.85 or newer and an existing Waydroid rootfs. The final step is a
+dry run; replace the rootfs path if your installation uses a different location.
+
+```bash
+# 1. Build the workspace
 cargo build --workspace
-cargo test --workspace
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-```
 
-Generate and analyze a synthetic ROM:
-
-```sh
+# 2. Generate a synthetic HyperOS ROM dump
 cargo run -p test-fixtures --bin gen-mock-rom -- \
   --oem hyperos --out-dir /tmp/mock-rom
+
+# 3. Analyze it and write the bridge plan and report
 cargo run -p rom-analyzer -- \
   --output-dir /tmp/bridge-plan /tmp/mock-rom
-```
 
-Prepare a starter bundle from an extracted ROM dump and a Waydroid rootfs:
-
-```sh
+# 4. Preview the starter overlay bundle (does not write bundle files)
 cargo run -p oem-runner -- prepare \
-  --rom-dir /path/to/rom-dump \
-  --waydroid-dir /path/to/waydroid-rootfs \
+  --rom-dir /tmp/mock-rom \
+  --waydroid-dir /var/lib/waydroid/rootfs \
   --out-dir /tmp/oem-bundle \
   --analysis /tmp/bridge-plan/bridge-plan.json \
   --dry-run
 ```
 
-Remove `--dry-run` to write the bundle files. Review generated scripts and
-properties before using them; this command does not build or install a
-flashable image.
+For a real OTA, inspect it and generate a selective extraction script with
+`rom-fetcher` first. Review and run that generated script yourself, then scan
+the extracted tree. Remove `--dry-run` only after reviewing the generated
+bundle; it is not an installable or flashable image.
 
-Inspect an OTA and diagnose a logcat file:
+<details>
+<summary>Advanced: Waydroid integration notes</summary>
 
-```sh
-cargo run -p rom-fetcher -- inspect /path/to/ota.zip
-cargo run -p rom-fetcher -- extract-script /path/to/ota.zip \
-  --out-dir /tmp/ui-rom
-cargo run -p logcat-doctor -- analyze /path/to/logcat.txt
-```
+`oem-runner` outputs starter files only. Its init declarations refer to
+`/system/bin/oem-hal-mock`, which this workspace does not build, and the
+`hal-mocks` crate is not a Binder service. Likewise, `proxy-bridge` is a small
+C-ABI library, not `NativeBridgeItf` or Digitalis.
 
-The extraction command generates a script; review it and install any required
-OTA extraction tools before running it. `logcat-doctor` writes
-`fix-suggestions.json` in the current directory.
+ARM64 app support requires a compatible external Digitalis/Berberis build and
+its dependencies to be integrated into a matching x86_64 Android image. Review
+all generated files, build and validate the custom image, and follow the
+[Waydroid integration guide](docs/WAYDROID_INTEGRATION.md) and
+[OEM porting cheatsheet](docs/OEM_PORTING_CHEATSHEET.md). Do not copy
+unverified files into a running container or treat the starter bundle as a
+complete image.
 
-Run the analyzer fixture smoke test:
-
-```sh
-./scripts/e2e_smoke_test.sh
-```
-
-## Current boundaries
-
-- `rom-analyzer` classifies and reports artifacts; it does not create missing
-  libraries or implement OEM interfaces.
-- `oem-runner` only generates starter files for selected UI-related overlay
-  paths. Its init declarations refer to `/system/bin/oem-hal-mock`, but this
-  workspace does not yet build that Android service executable.
-- `hal-mocks` is not an Android Binder service and cannot by itself satisfy
-  `ServiceManager`, AIDL, or HIDL clients.
-- `proxy-bridge` exports a small C ABI, not JNI methods or Android's
-  `NativeBridgeItf`. Integrating Digitalis/Berberis requires a compatible
-  external Android system image and its own build/configuration steps.
-- No command in this workspace produces or flashes a complete Waydroid image.
-  Follow [the Waydroid integration guide](docs/WAYDROID_INTEGRATION.md) and
-  [the OEM porting cheatsheet](docs/OEM_PORTING_CHEATSHEET.md) for boundaries
-  and validation guidance.
+</details>
 
 ## Roadmap
 
-- **v0.1.0-alpha** — Initial analyzer, OTA inspection, synthetic fixtures,
-  logcat triage, and starter overlay/FFI/HAL components.
-- **Next** — Validate generated artifacts against real ROMs, make extraction
-  and image workflows more robust, and add integration tests for supported
-  Android environments.
-- **Later** — Implement Android-facing service/translator adapters and publish
-  repeatable device and image compatibility results.
+- **v0.1.0-alpha** — ROM analysis, OTA inspection, synthetic fixtures, logcat
+  triage, and starter overlay/FFI/HAL components.
+- **Next** — Validate generated artifacts against real ROMs; improve extraction
+  and image workflows; add tests for supported Android environments.
+- **Later** — Develop Android-facing service and translator adapters, then
+  publish repeatable device and image compatibility results.
 
-## ملخص بالعربية
+<a id="arabic"></a>
 
-المشروع يجمع أدوات لفحص صور وملفات Android وملفات OTA، وإنشاء ROM تجريبي،
-وتحليل سجلات الأعطال، وتجهيز ملفات overlay أولية. ما زال نموذجًا أوليًا؛
-لا ينشئ صورة Waydroid كاملة، ولا يشغّل خدمات Binder أو محرك ترجمة ARM64 بنفسه.
+## نظرة عامة بالعربية
+
+يوفّر المشروع أدوات لفحص حزم OTA وملفات ROM وتطبيقات APK ومكتبات ELF، وإنشاء
+تقرير توافق وخطة تحليل، وتجهيز ملفات OverlayFS أولية، وتحليل سجلات Android.
+يمكن استخدام ملفات ROM تجريبية لاختبار سير العمل.
+
+المشروع في مرحلة أولية: لا ينشئ صورة Waydroid كاملة، ولا يوفّر خدمات Binder
+أو مترجم ARM64 مثل Digitalis. يتطلب تشغيل تطبيقات ARM64 دمجًا يدويًا لمكوّنات
+خارجية متوافقة داخل صورة Android مناسبة. راجع
+[دليل تكامل Waydroid](docs/WAYDROID_INTEGRATION.md) قبل استخدام الملفات
+المولّدة.
 
 ## Contributing
 
