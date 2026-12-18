@@ -1,11 +1,18 @@
-//! C-ABI callback bridge for translated Android library calls.
+//! Android `NativeBridgeItf` ABI entry points and a minimal ARM64 guest
+//! loader, backed by the translation backends in `translation-core`.
 //!
-//! This crate exposes a small C-ABI surface (`oem_bridge_*` symbols) that
-//! forwards host callbacks. It is a prototype: it does not implement an
-//! Android `NativeBridgeItf`, and building the crate produces the cdylib
-//! artifact `libproxy_bridge.so` (the crate is named `proxy-bridge`).
+//! The official `NativeBridgeItf` symbol is defined in C
+//! (`src/itf/native_bridge_itf.c`, compiled by `build.rs`) and forwards every
+//! callback into [`native_bridge`]. The legacy `oem_bridge_*` callback
+//! prototype remains available for the existing host-callback tests.
+//!
+//! Building the crate produces the cdylib artifact `libproxy_bridge.so`.
 
 use std::ffi::{c_char, c_int};
+
+pub mod abi;
+pub mod elf;
+pub mod native_bridge;
 
 static BACKEND: &[u8] = b"berberis/digitalis\0";
 
