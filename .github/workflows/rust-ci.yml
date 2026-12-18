@@ -18,8 +18,14 @@ jobs:
           toolchain: stable
           components: rustfmt, clippy
       - name: Check formatting
-        run: cargo fmt --check
+        run: cargo fmt --all -- --check
+      - name: Build debug workspace
+        run: cargo build --workspace
+      - name: Build release workspace
+        run: cargo build --workspace --release
       - name: Run Clippy
-        run: cargo clippy -- -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Run tests
-        run: cargo test
+        run: cargo test --workspace
+      - name: Run synthetic ROM smoke test
+        run: ./scripts/e2e_smoke_test.sh

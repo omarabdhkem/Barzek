@@ -69,7 +69,7 @@ pub enum BundleError {
 #[derive(Debug, serde::Deserialize)]
 struct AnalysisEntry {
     path: String,
-    architecture: String,
+    architecture: Option<String>,
     #[serde(default)]
     dependencies: Vec<String>,
     #[serde(default)]
@@ -94,10 +94,12 @@ fn parse_analysis(path: &Path, contents: &str) -> Result<Vec<AnalysisEntry>, Bun
         })?;
     let entries = value
         .get("analyses")
+        .or_else(|| value.get("files"))
         .and_then(|analyses| analyses.as_array())
         .ok_or_else(|| BundleError::AnalysisJson {
             path: path.to_path_buf(),
-            detail: "expected a JSON array or an object with an `analyses` array".to_owned(),
+            detail: "expected a JSON array or an object with an `analyses` or `files` array"
+                .to_owned(),
         })?;
     serde_json::from_value(serde_json::Value::Array(entries.clone())).map_err(|source| {
         BundleError::AnalysisJson {
@@ -114,7 +116,7 @@ fn analysis_descriptors(path: &Path) -> Result<Vec<String>, BundleError> {
     for entry in &entries {
         tracing::debug!(
             path = %entry.path,
-            architecture = %entry.architecture,
+            architecture = ?entry.architecture,
             dependencies = entry.dependencies.len(),
             missing = entry.missing_oem_hals.len(),
             "rom-analyzer analysis entry"
@@ -289,7 +291,7 @@ mod tests {
         let analysis = TempDir::new().unwrap();
         fs::write(
             analysis.path().join("analysis.json"),
-            r#"{"analyses":[{"path":"lib/x.so","architecture":"AArch64","dependencies":["vendor.xiaomi.hardware.camera.so"],"missing_oem_hals":["vendor.xiaomi.hardware.camera.so"]}]}"#,
+            r#"{"schema_version":1,"files":[{"path":"lib/x.so","kind":"elf","classification":"PROXY_REQUIRED","reason":"missing OEM HAL","architecture":"aarch64","dependencies":["vendor.xiaomi.hardware.camera.so"],"missing_oem_hals":["vendor.xiaomi.hardware.camera.so"]}]}"#,
         )
         .unwrap();
 
