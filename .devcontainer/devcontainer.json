@@ -15,5 +15,5 @@
       "ndkVersion": "26.1.10909125"
     }
   },
-  "postCreateCommand": "rustup target add aarch64-linux-android x86_64-linux-android && sudo apt-get update && sudo apt-get install -y clang llvm adb erofs-utils"
+  "postCreateCommand": "grep -qxF 'export PATH=\"$HOME/.local/bin:$PATH\"' \"$HOME/.bashrc\" || printf '\\nexport PATH=\"$HOME/.local/bin:$PATH\"\\n' >> \"$HOME/.bashrc\"; export PATH=\"$HOME/.local/bin:$PATH\"; curl -fsSL https://opencode.ai/v2/install | bash && rustup target add aarch64-linux-android x86_64-linux-android && sudo apt-get update && sudo apt-get install -y clang llvm adb erofs-utils"
 }
