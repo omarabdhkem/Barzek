@@ -21,3 +21,7 @@ criterion.workspace = true
 [[bench]]
 name = "translation_bench"
 harness = false
+
+[[bench]]
+name = "baseline_arm64_decode"
+harness = false
