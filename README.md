@@ -29,7 +29,7 @@ The workspace members are:
 
 | Crate | Kind | Current implementation |
 | --- | --- | --- |
-| `crates/translation-core` | Rust library | Persistent code cache keyed by ELF digest, memory-mapped cache snapshots, and x86_64 copy/CRC-32C primitives. |
+| `crates/translation-core` | Rust library | Persistent code cache keyed by ELF digest, anonymous memory-mapped snapshots of validated payloads, and x86_64 copy/CRC-32C primitives. |
 | `crates/proxy-bridge` | `cdylib` + `rlib` | C-ABI callback prototype exporting `oem_bridge_*` symbols. Building the crate emits the cdylib artifact `libproxy_bridge.so`. |
 
 There are no other workspace members, no binary crates, and no alias
@@ -44,7 +44,9 @@ artifacts. There is no NativeBridge unit.
 - A persistent code cache keyed by `ElfDigest` (SHA-256 of the ELF input),
   with backend identity bound into each cache file so cached output is not
   reused across incompatible backend builds.
-- Memory-mapped snapshots of cached translated code.
+- Cache lookups read and validate the cache file, then copy its payload into
+  an anonymous memory mapping. The cache file itself is not memory-mapped, so
+  lookups are not lazy file-backed loads.
 - x86_64 copy and CRC-32C primitives, with portable fallbacks plus
   runtime-detected AVX2/SSE4.2 paths where available on x86 targets.
 
