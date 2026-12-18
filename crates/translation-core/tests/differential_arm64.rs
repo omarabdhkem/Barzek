@@ -131,6 +131,7 @@ struct TestVector {
 
 // Oracle table.
 const ORACLE: &[TestVector] = &[
+    // ADD X0, X0, X1
     TestVector {
         word: 0x8b01_0000,
         offset: 0,
@@ -140,6 +141,7 @@ const ORACLE: &[TestVector] = &[
             rm: 1,
         }),
     },
+    // SUB X3, X0, X2
     TestVector {
         word: 0xcb02_0003,
         offset: 0,
@@ -149,11 +151,13 @@ const ORACLE: &[TestVector] = &[
             rm: 2,
         }),
     },
+    // MOV X0, X1 (ORR X0, XZR, X1 alias)
     TestVector {
         word: 0xaa01_03e0,
         offset: 8,
         expected: Ok(Arm64Instruction::MovRegister { rd: 0, rm: 1 }),
     },
+    // MOVZ X0, #42
     TestVector {
         word: 0xd280_0540,
         offset: 12,
@@ -162,11 +166,40 @@ const ORACLE: &[TestVector] = &[
             immediate: 42,
         }),
     },
+    // RET X30
     TestVector {
         word: 0xd65f_03c0,
         offset: 16,
         expected: Ok(Arm64Instruction::Return),
     },
+    // AND X0, X0, X1 (data-processing logical) - outside supported subset
+    TestVector {
+        word: 0x8a01_0000,
+        offset: 0,
+        expected: Err(TranslationError::UnsupportedInstruction {
+            word: 0x8a01_0000,
+            offset: 0,
+        }),
+    },
+    // ORR X0, X1, X2 (non-alias form, rn != XZR) - outside supported subset
+    TestVector {
+        word: 0xaa02_0020,
+        offset: 0,
+        expected: Err(TranslationError::UnsupportedInstruction {
+            word: 0xaa02_0020,
+            offset: 0,
+        }),
+    },
+    // EOR X0, X0, X1 (data-processing logical) - outside supported subset
+    TestVector {
+        word: 0xca01_0000,
+        offset: 0,
+        expected: Err(TranslationError::UnsupportedInstruction {
+            word: 0xca01_0000,
+            offset: 0,
+        }),
+    },
+    // RET X1 (indirect branch) - unsupported
     TestVector {
         word: 0xd65f_0020,
         offset: 0,
@@ -175,6 +208,7 @@ const ORACLE: &[TestVector] = &[
             offset: 0,
         }),
     },
+    // MUL (unsupported)
     TestVector {
         word: 0x9b01_7c00,
         offset: 0,
@@ -183,6 +217,7 @@ const ORACLE: &[TestVector] = &[
             offset: 0,
         }),
     },
+    // ADD with shifted operand (unsupported)
     TestVector {
         word: 0x8b01_0400,
         offset: 0,
@@ -191,6 +226,7 @@ const ORACLE: &[TestVector] = &[
             offset: 0,
         }),
     },
+    // RET with Rn != 30 (indirect branch)
     TestVector {
         word: 0xd65f_0010,
         offset: 0,
@@ -199,6 +235,7 @@ const ORACLE: &[TestVector] = &[
             offset: 0,
         }),
     },
+    // Malformed / zero word
     TestVector {
         word: 0x0000_0000,
         offset: 0,
@@ -207,6 +244,7 @@ const ORACLE: &[TestVector] = &[
             offset: 0,
         }),
     },
+    // Register outside supported range (X8)
     TestVector {
         word: 0x8b01_0008,
         offset: 0,
@@ -271,4 +309,99 @@ fn rejects_instructions_with_unsupported_registers() {
         bad_sub,
         Err(TranslationError::UnsupportedRegister { register: 8, .. })
     ));
+}
+
+/// Minimal register-file model used as a differential oracle for state transitions.
+/// Covers X0-X30, SP, and PC. Only the subset instructions mutate state; unsupported
+/// instructions return an error without mutating state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CpuState {
+    x: [u64; 31],
+    sp: u64,
+    pc: u64,
+}
+
+impl CpuState {
+    fn new(pc: u64) -> Self {
+        Self {
+            x: [0; 31],
+            sp: 0,
+            pc,
+        }
+    }
+
+    fn step(&mut self, word: u32) -> Result<(), TranslationError> {
+        let instr = decode(word, self.pc as usize)?;
+        match instr {
+            Arm64Instruction::Add { rd, rn, rm } => {
+                self.x[rd as usize] = self.x[rn as usize].wrapping_add(self.x[rm as usize]);
+                self.pc += 4;
+            }
+            Arm64Instruction::Sub { rd, rn, rm } => {
+                self.x[rd as usize] = self.x[rn as usize].wrapping_sub(self.x[rm as usize]);
+                self.pc += 4;
+            }
+            Arm64Instruction::MovRegister { rd, rm } => {
+                self.x[rd as usize] = self.x[rm as usize];
+                self.pc += 4;
+            }
+            Arm64Instruction::MovImmediate { rd, immediate } => {
+                self.x[rd as usize] = immediate;
+                self.pc += 4;
+            }
+            Arm64Instruction::Return => {
+                // RET does not modify general-purpose registers in this model; PC is left as-is.
+            }
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn differential_state_transitions_match_oracle() {
+    // Program: MOVZ X0,#5; MOVZ X1,#3; ADD X2,X0,X1; SUB X3,X2,X1; RET
+    let mut state = CpuState::new(0);
+
+    state.step(0xd28000a0).expect("MOVZ X0,#5"); // MOVZ X0, #5
+    assert_eq!(state.x[0], 5);
+    assert_eq!(state.pc, 4);
+
+    state.step(0xd2800061).expect("MOVZ X1,#3"); // MOVZ X1, #3
+    assert_eq!(state.x[1], 3);
+    assert_eq!(state.pc, 8);
+
+    state.step(0x8b010002).expect("ADD X2,X0,X1"); // ADD X2, X0, X1
+    assert_eq!(state.x[2], 8);
+    assert_eq!(state.pc, 12);
+
+    state.step(0xcb010043).expect("SUB X3,X2,X1"); // SUB X3, X2, X1
+    assert_eq!(state.x[3], 5);
+    assert_eq!(state.pc, 16);
+
+    state.step(0xd65f03c0).expect("RET"); // RET
+    // PC unchanged by RET in this minimal model
+    assert_eq!(state.pc, 16);
+    assert_eq!(state.sp, 0);
+
+    // Ensure untouched registers remain zero.
+    for (reg, value) in state.x.iter().enumerate().skip(4) {
+        assert_eq!(*value, 0, "X{reg} should remain untouched");
+    }
+    assert_eq!(state.sp, 0);
+}
+
+#[test]
+fn unsupported_instruction_does_not_mutate_state() {
+    let mut state = CpuState::new(0);
+    state.x[0] = 42;
+    let before = state.clone();
+    let err = state.step(0x0000_0000).unwrap_err();
+    assert!(matches!(
+        err,
+        TranslationError::UnsupportedInstruction {
+            word: 0x0000_0000,
+            offset: 0
+        }
+    ));
+    assert_eq!(state, before, "state must not change on decode error");
 }
