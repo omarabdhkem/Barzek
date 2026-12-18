@@ -1,4 +1,0 @@
-[submodule "external/digitalis"]
-	path = external/digitalis
-	url = https://github.com/DigitalisX64/digitalis.git
-	branch = android16

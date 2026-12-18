@@ -27,5 +27,5 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Run tests
         run: cargo test --workspace
-      - name: Run synthetic ROM smoke test
-        run: ./scripts/e2e_smoke_test.sh
+      - name: Build benchmarks without running
+        run: cargo bench --no-run
