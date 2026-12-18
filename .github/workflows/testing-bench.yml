@@ -34,6 +34,10 @@ jobs:
 
       - name: Run tests
         run: cargo test --workspace
+        env:
+          # The cross-compiled AArch64 fixture is mandatory in CI: a missing
+          # clang/rust-lld must fail instead of silently skipping the test.
+          OEM_REQUIRE_CROSS_TOOLCHAIN: "1"
 
       - name: Run benchmarks
         run: cargo bench --workspace
@@ -45,11 +49,48 @@ jobs:
             echo "branch: ${GITHUB_REF_NAME}"
             echo "timestamp_utc: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
             echo "runner: ${RUNNER_NAME}"
+            echo "os: $(uname -a)"
             echo "rustc: $(rustc --version)"
             echo "cargo: $(cargo --version)"
-            echo "cpu:"
-            lscpu
+            echo "clang: $(clang --version | head -n 1 || echo unavailable)"
+            echo "cpus: $(nproc)"
           } > metadata.txt
+
+      - name: Collect hardware fingerprint
+        run: |
+          set +e
+          {
+            echo "== lscpu =="
+            lscpu
+            echo
+            echo "== CPU topology (lscpu -e) =="
+            lscpu -e
+            echo
+            echo "== CPU caches (lscpu -C) =="
+            lscpu -C
+            echo
+            echo "== CPU caches (/sys) =="
+            for index in 0 1 2 3 4; do
+              cache="/sys/devices/system/cpu/cpu0/cache/index${index}"
+              [ -d "$cache" ] || continue
+              echo "index${index}: level=$(cat "$cache/level") type=$(cat "$cache/type") size=$(cat "$cache/size") line=$(cat "$cache/coherency_line_size") shared_cpu_list=$(cat "$cache/shared_cpu_list")"
+            done
+            echo
+            echo "== Virtualization =="
+            echo "detect-virt: $(systemd-detect-virt 2>/dev/null || echo unknown)"
+            echo "hypervisor cpuinfo flag: $(grep -m1 -c ' hypervisor' /proc/cpuinfo)"
+            [ -r /sys/hypervisor/type ] && echo "hypervisor-type: $(cat /sys/hypervisor/type)"
+            echo
+            echo "== CPU flags =="
+            echo "avx2: $(grep -qw avx2 /proc/cpuinfo && echo present || echo absent)"
+            echo "sse4_2: $(grep -qw sse4_2 /proc/cpuinfo && echo present || echo absent)"
+            echo "flags: $(grep -m1 '^flags' /proc/cpuinfo | cut -d: -f2- | xargs)"
+            echo
+            echo "== Memory / disk =="
+            free -h
+            df -h .
+          } > hardware.txt
+          cat hardware.txt
 
       - name: Upload Criterion reports
         uses: actions/upload-artifact@v4
@@ -58,4 +99,5 @@ jobs:
           if-no-files-found: error
           path: |
             metadata.txt
+            hardware.txt
             target/criterion
