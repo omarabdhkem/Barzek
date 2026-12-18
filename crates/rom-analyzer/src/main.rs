@@ -20,6 +20,10 @@ struct Args {
     /// Directory where discovered OEM HAL .so files (vendor.xiaomi/oplus/samsung) are copied.
     #[arg(long, value_name = "DIR")]
     extract_oem_hals: Option<PathBuf>,
+
+    /// Print the report as JSON instead of the human-readable format.
+    #[arg(long)]
+    json: bool,
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -32,22 +36,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
 
     let plan = &report.bridge_plan;
-    println!(
-        "Analyzed {} artifacts: DIRECT_PORT={}, TRANSLATE_ARM64={}, PROXY_REQUIRED={}, MOCK_HAL_NEEDED={}",
-        plan.summary.total_files,
-        plan.summary.direct_port,
-        plan.summary.translate_arm64,
-        plan.summary.proxy_required,
-        plan.summary.mock_hal_needed
-    );
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(plan)?);
+    } else {
+        println!(
+            "Analyzed {} artifacts: DIRECT_PORT={}, TRANSLATE_ARM64={}, PROXY_REQUIRED={}, MOCK_HAL_NEEDED={}",
+            plan.summary.total_files,
+            plan.summary.direct_port,
+            plan.summary.translate_arm64,
+            plan.summary.proxy_required,
+            plan.summary.mock_hal_needed
+        );
 
-    for analysis in &report.analyses {
-        println!("{} [{}]", analysis.path, analysis.architecture);
-        for dependency in &analysis.dependencies {
-            println!("  needs: {dependency}");
-        }
-        for missing in &analysis.missing_oem_hals {
-            println!("  missing OEM HAL: {missing}");
+        for analysis in &report.analyses {
+            println!("{} [{}]", analysis.path, analysis.architecture);
+            for dependency in &analysis.dependencies {
+                println!("  needs: {dependency}");
+            }
+            for missing in &analysis.missing_oem_hals {
+                println!("  missing OEM HAL: {missing}");
+            }
         }
     }
 
@@ -60,9 +68,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let report_paths = write_reports(plan, &args.output_dir)?;
-    println!();
-    println!("Wrote {}", report_paths.json.display());
-    println!("Wrote {}", report_paths.markdown.display());
+    if !args.json {
+        println!();
+        println!("Wrote {}", report_paths.json.display());
+        println!("Wrote {}", report_paths.markdown.display());
+    }
 
     Ok(())
 }

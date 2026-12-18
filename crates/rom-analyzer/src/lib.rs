@@ -4,6 +4,7 @@ pub mod hal_scanner;
 pub mod image_scanner;
 pub mod report;
 
+use serde::Serialize;
 use std::{
     collections::HashSet,
     error::Error,
@@ -25,7 +26,7 @@ use elf_scanner::is_oem_hal;
 type BoxError = Box<dyn Error>;
 
 /// Backwards-compatible per-ELF analysis record.
-#[derive(Debug, PartialEq, Eq, Clone)]
+#[derive(Debug, PartialEq, Eq, Clone, Serialize)]
 pub struct Analysis {
     pub path: String,
     pub architecture: String,
