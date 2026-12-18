@@ -1,7 +1,16 @@
+//! C-ABI callback bridge for translated Android library calls.
+//!
+//! This crate exposes a small C-ABI surface (`oem_bridge_*` symbols) that
+//! forwards host callbacks. It is a prototype: it does not implement an
+//! Android `NativeBridgeItf`, and building the crate produces the cdylib
+//! artifact `libproxy_bridge.so` (the crate is named `proxy-bridge`).
+
 use std::ffi::{c_char, c_int};
 
 static BACKEND: &[u8] = b"berberis/digitalis\0";
 
+/// A host-provided callback with C ABI: it receives a `u64` argument and
+/// returns an `i64`.
 pub type HostCall = unsafe extern "C" fn(u64) -> i64;
 
 #[unsafe(no_mangle)]
@@ -11,13 +20,22 @@ pub extern "C" fn oem_bridge_abi_version() -> u32 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn oem_bridge_backend_name() -> *const c_char {
+    // `BACKEND` is a valid static byte string with a NUL terminator, so
+    // the returned pointer is a valid NUL-terminated `c_char` sequence
+    // for the lifetime of the static.
     BACKEND.as_ptr().cast()
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn oem_bridge_call_i64(callback: Option<HostCall>, argument: u64) -> i64 {
     match callback {
-        Some(callback) => unsafe { callback(argument) },
+        Some(callback) => {
+            // SAFETY: `callback` is a valid `HostCall` (an `unsafe extern
+            // "C" fn`) supplied by the caller, and `argument` is a valid
+            // `u64`. Calling an `extern "C"` function never unwinds into
+            // Rust, so the call is well-formed for any valid callback.
+            unsafe { callback(argument) }
+        }
         None => -1,
     }
 }
@@ -31,6 +49,8 @@ pub extern "C" fn oem_bridge_status() -> c_int {
 mod tests {
     use super::{HostCall, oem_bridge_abi_version, oem_bridge_call_i64};
 
+    // This is an `unsafe extern "C"` function (a C ABI callback), so it is
+    // valid to use as a `HostCall`.
     unsafe extern "C" fn double(value: u64) -> i64 {
         (value * 2) as i64
     }

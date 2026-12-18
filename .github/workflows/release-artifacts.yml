@@ -29,10 +29,4 @@ jobs:
         with:
           name: ${{ github.ref_name }}-x86_64-unknown-linux-gnu
           if-no-files-found: error
-          path: |
-            target/x86_64-unknown-linux-gnu/release/rom-analyzer
-            target/x86_64-unknown-linux-gnu/release/rom-fetcher
-            target/x86_64-unknown-linux-gnu/release/gen-mock-rom
-            target/x86_64-unknown-linux-gnu/release/logcat-doctor
-            target/x86_64-unknown-linux-gnu/release/oem-runner
-            target/x86_64-unknown-linux-gnu/release/libproxy_bridge.so
+          path: target/x86_64-unknown-linux-gnu/release/libproxy_bridge.so

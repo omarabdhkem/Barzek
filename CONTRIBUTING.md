@@ -7,22 +7,31 @@ credentials.
 
 ## Development setup
 
-Use the provided devcontainer or install Rust stable and the Android targets:
+Use the provided devcontainer or install Rust stable (1.85 or newer).
 
 ```sh
-rustup target add aarch64-linux-android x86_64-linux-android
-cargo build --workspace
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+cargo bench --no-run
 ```
+
+Android target builds are optional and require the Android NDK; they are not
+part of the default validation commands.
 
 ## Before submitting
 
-- Format Rust code with `cargo fmt --all`.
-- Run `cargo test --workspace` and describe any platform-specific limitations.
+- Format Rust code with `cargo fmt --all -- --check`.
+- Run `cargo clippy --workspace --all-targets -- -D warnings`,
+  `cargo test --workspace`, and `cargo bench --no-run`.
+- Describe any platform-specific limitations.
 - Keep public interfaces and documentation aligned with the implementation.
-- Use the relevant issue template for compatibility reports or missing HAL requests.
 
 ## Scope
 
-The project provides initial analysis and integration interfaces. Please avoid
-including OEM binaries or asserting compatibility without reproducible evidence.
+The workspace is limited to `crates/translation-core` and
+`crates/proxy-bridge`. Do not add crates or features for unimplemented
+engine or NativeBridge work; those belong to the v0.3.0-beta roadmap.
+
+Upstream projects (Berberis, Digitalis) are external references only; this
+workspace does not build or integrate them.
