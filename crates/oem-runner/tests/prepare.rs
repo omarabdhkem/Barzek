@@ -61,7 +61,7 @@ fn prepare_generates_the_complete_bundle() {
     assert!(prop.contains("ro.product.model=Pixel"));
     assert!(prop.contains("ro.product.cpu.abi=x86_64"));
     assert!(prop.contains("ro.product.cpu.abilist64=x86_64,arm64-v8a"));
-    assert!(prop.contains("ro.dalvik.vm.native.bridge=libdigitalis.so"));
+    assert!(prop.contains("ro.dalvik.vm.native.bridge=libberberis_arm64.so"));
 
     let rc = fs::read_to_string(&bundle.init_rc).unwrap();
     assert!(rc.contains("service vendor_oem_hardware_fingerprint"));

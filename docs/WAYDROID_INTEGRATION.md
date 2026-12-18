@@ -93,6 +93,16 @@ The host `proxy-bridge` crate in this workspace is a small C-ABI callback
 library; it is not the Digitalis translator or an implementation of Android's
 `NativeBridgeItf`.
 
+The workspace pins the Digitalis Android 16 integration repository at
+`external/digitalis`. That repository is an entry point to its AOSP manifest
+and build instructions, not a standalone translator library that Cargo can
+link. The `translation-core` crate provides an ELF-digest-keyed code cache and
+x86_64 copy/CRC-32C primitives; it does not yet expose the Android
+`NativeBridgeCallbacks` table or replace the Digitalis/Berberis translator.
+Use Digitalis's generated prebuilts and makefile to configure the actual
+Android image, and set the native-bridge property to the library name in that
+bundle rather than assuming a name.
+
 ## 4. Prepare and review an overlay bundle
 
 For an extracted ROM dump and a Waydroid rootfs, `oem-runner` can generate
@@ -173,10 +183,10 @@ linker and HAL symptom triage, see
 
    عند طلب روابط OTA، استخدم `https://ota.waydro.id/system` للنظام و
    `https://ota.waydro.id/vendor` لقسم Vendor.
-3. لا تنسخ `libdigitalis.so` إلى Linux المضيف أو إلى حاوية Waydroid قيد التشغيل.
+3. لا تنسخ مكتبة Digitalis إلى Linux المضيف أو إلى حاوية Waydroid قيد التشغيل.
    يجب دمج Digitalis المتوافق مع إصدار Android داخل صورة نظام x86_64 مخصّصة.
-   اسم الملف الموثق في Digitalis حاليًا هو
-   `libberberis_arm64.so`؛ تحقّق من ملفات الحزمة الفعلية وملف manifest.
+   تحقّق من ملفات الحزمة الفعلية وملف manifest لتحديد اسم المكتبة التي يجب أن
+   تشير إليها خاصية native bridge.
 4. ضع `system.img` و`vendor.img` المتوافقين في
    `/etc/waydroid-extra/images/` ثم أعد التهيئة:
 

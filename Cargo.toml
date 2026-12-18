@@ -7,6 +7,7 @@ members = [
     "crates/oem-runner",
     "crates/test-fixtures",
     "crates/rom-fetcher",
+    "crates/translation-core",
 ]
 resolver = "2"
 
@@ -26,4 +27,7 @@ anyhow = "1"
 thiserror = "2"
 tracing = "0.1"
 tempfile = "3"
+sha2 = "0.10.9"
+memmap2 = "0.9.9"
+criterion = "0.7.0"
 hal-mocks = { path = "crates/hal-mocks" }

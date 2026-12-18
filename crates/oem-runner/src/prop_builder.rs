@@ -17,7 +17,7 @@ use thiserror::Error;
 pub const REQUIRED_HOST_PROPS: &[(&str, &str)] = &[
     ("ro.product.cpu.abi", "x86_64"),
     ("ro.product.cpu.abilist64", "x86_64,arm64-v8a"),
-    ("ro.dalvik.vm.native.bridge", "libdigitalis.so"),
+    ("ro.dalvik.vm.native.bridge", "libberberis_arm64.so"),
 ];
 
 /// Errors produced while parsing or rendering a build.prop.
@@ -169,7 +169,7 @@ mod tests {
         assert!(rendered.contains("ro.miui.version.name=HyperOS"));
         assert!(rendered.contains("ro.product.cpu.abi=x86_64"));
         assert!(rendered.contains("ro.product.cpu.abilist64=x86_64,arm64-v8a"));
-        assert!(rendered.contains("ro.dalvik.vm.native.bridge=libdigitalis.so"));
+        assert!(rendered.contains("ro.dalvik.vm.native.bridge=libberberis_arm64.so"));
         assert!(!rendered.contains("ro.product.cpu.abi=arm64"));
         assert!(!rendered.contains("ro.dalvik.vm.native.bridge=libwrong.so"));
     }

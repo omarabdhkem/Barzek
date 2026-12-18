@@ -19,6 +19,7 @@ ARM64 translation runtime such as Digitalis/Berberis.
 | `oem-runner` | Prepares a starter Waydroid overlay bundle: OverlayFS mount/unmount scripts, synthesized host properties, and Android init service declarations. |
 | `logcat-doctor` | Groups common OEM-porting failures from a logcat file and writes evidence and suggested next steps to `fix-suggestions.json`. |
 | `proxy-bridge` | Exposes a small Rust/C ABI callback library. It is not a JNI implementation or an Android NativeBridge/Digitalis runtime. |
+| `translation-core` | Provides an ELF-SHA-256 keyed disk cache with memory-mapped snapshots and x86_64 copy/CRC-32C fast paths. It does not yet execute translated code or implement Android's NativeBridge ABI. |
 | `hal-mocks` | Provides a process-local Rust registry with simple fingerprint, charging, and sensor stubs; it does not register Binder services. |
 
 ## Architecture
@@ -48,6 +49,15 @@ ARM64 translation runtime such as Digitalis/Berberis.
 `proxy-bridge` and `hal-mocks` are starter components used to explore possible
 compatibility boundaries; they are not yet wired into a complete Android
 runtime or device image.
+
+The `external/digitalis` submodule pins Digitalis's Android 16 integration
+repository. Digitalis is built as part of a compatible AOSP product using its
+own `repo` manifest and build process; this Cargo workspace does not compile
+Digitalis or provide its NativeBridge callbacks. `translation-core` currently
+contains reusable cache and x86_64 primitives, not an ARM64 instruction
+translator. Its Criterion benchmarks measure those primitives and cache
+lookups, not end-to-end translation speed. Run them with
+`cargo bench -p translation-core --bench translation_bench`.
 
 ## Quick start
 
@@ -116,6 +126,11 @@ Run the analyzer fixture smoke test:
 - `proxy-bridge` exports a small C ABI, not JNI methods or Android's
   `NativeBridgeItf`. Integrating Digitalis/Berberis requires a compatible
   external Android system image and its own build/configuration steps.
+- `translation-core` does not yet implement the `NativeBridgeCallbacks` v1-v6
+  table, C++ API trampolines, JIT/AOT code generation, or Android image
+  integration. The code cache stores validated backend output supplied by a
+  future translation backend; the SIMD helpers are not a replacement for
+  Digitalis's ARM64 instruction lowering.
 - No command in this workspace produces or flashes a complete Waydroid image.
   Follow [the Waydroid integration guide](docs/WAYDROID_INTEGRATION.md) and
   [the OEM porting cheatsheet](docs/OEM_PORTING_CHEATSHEET.md) for boundaries
