@@ -669,6 +669,7 @@ dependencies = [
  "libc",
  "libloading",
  "memmap2",
+ "proxy-bridge",
  "sha2",
  "tempfile",
  "thiserror",
