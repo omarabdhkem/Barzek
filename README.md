@@ -17,6 +17,7 @@ components alongside translation projects such as Digitalis and Berberis.
 | `proxy-bridge` | `cdylib`/Rust library exposing a small C ABI for version, backend identification, and callback forwarding. |
 | `hal-mocks` | A small service registry with fingerprint, fast-charge, and custom-sensor stub implementations. |
 | `test-fixtures` | `gen-mock-rom` CLI and library that generate synthetic ARM64 HyperOS, OxygenOS, and One UI ROM layouts for analyzer and end-to-end smoke tests. |
+| `rom-fetcher` | CLI that inspects OEM OTA `.zip` packages and generates selective shell scripts for extracting only UI partitions (`system`, `system_ext`, `product`). |
 
 The analyzer works on extracted ROM directories, individual ELF files, and APK
 files. It is an initial compatibility aid, not a replacement for Android's
@@ -46,6 +47,8 @@ cargo build --workspace
 cargo test --workspace
 cargo run -p rom-analyzer -- /path/to/extracted/rom /path/to/app.apk
 cargo run -p test-fixtures --bin gen-mock-rom -- --oem hyperos --out-dir /tmp/mock-rom
+cargo run -p rom-fetcher -- inspect /path/to/ota.zip
+cargo run -p rom-fetcher -- extract-script /path/to/ota.zip --out-dir /tmp/ui-rom
 ./scripts/e2e_smoke_test.sh
 ```
 

@@ -4,6 +4,7 @@ members = [
     "crates/proxy-bridge",
     "crates/hal-mocks",
     "crates/test-fixtures",
+    "crates/rom-fetcher",
 ]
 resolver = "2"
 
