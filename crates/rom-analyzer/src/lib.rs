@@ -1,3 +1,4 @@
+use serde::Serialize;
 use std::{
     collections::HashSet,
     error::Error,
@@ -9,7 +10,7 @@ use std::{
 use goblin::{Object, elf::header};
 use zip::ZipArchive;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct Analysis {
     pub path: String,
     pub architecture: String,

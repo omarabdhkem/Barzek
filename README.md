@@ -16,6 +16,7 @@ components alongside translation projects such as Digitalis and Berberis.
 | `rom-analyzer` | CLI that scans extracted files and APK native libraries, identifies ELF architectures and dependencies, and reports unresolved Xiaomi, OPPO, and Samsung OEM HAL libraries. |
 | `proxy-bridge` | `cdylib`/Rust library exposing a small C ABI for version, backend identification, and callback forwarding. |
 | `hal-mocks` | A small service registry with fingerprint, fast-charge, and custom-sensor stub implementations. |
+| `logcat-doctor` | CLI that diagnoses common OEM-porting crashes in Android logcat output and writes `fix-suggestions.json`. |
 
 The analyzer works on extracted ROM directories, individual ELF files, and APK
 files. It is an initial compatibility aid, not a replacement for Android's
@@ -44,12 +45,18 @@ package manager, linker, or AIDL/HIDL runtime.
 cargo build --workspace
 cargo test --workspace
 cargo run -p rom-analyzer -- /path/to/extracted/rom /path/to/app.apk
+cargo run -p logcat-doctor -- analyze /path/to/logcat.txt
 ```
 
 The analyzer reports ELF `DT_NEEDED` dependencies and flags OEM-named libraries
 that are not present in the scanned inputs. For Android cross-compilation, see
 `make cross-compile`; this requires the Android NDK (provided by the
 [development container](.devcontainer/devcontainer.json)).
+
+`logcat-doctor` scans a raw `adb logcat` text file for missing native libraries
+or C-ABI symbols, unavailable OEM hardware services, `SIGILL` instruction
+offsets, and missing OEM framework APIs. It prints a terminal summary and
+creates `fix-suggestions.json` in the current directory.
 
 ## Roadmap
 

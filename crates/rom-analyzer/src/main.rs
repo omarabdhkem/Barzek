@@ -8,16 +8,24 @@ use rom_analyzer::scan_paths;
 struct Args {
     #[arg(required = true, value_name = "PATH")]
     paths: Vec<PathBuf>,
+    /// Print the report as JSON instead of the human-readable format.
+    #[arg(long)]
+    json: bool,
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
     let analyses = scan_paths(&args.paths)?;
 
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&analyses)?);
+        return Ok(());
+    }
+
     if analyses.is_empty() {
         println!("No ELF binaries or APK native libraries found.");
     }
-    for analysis in analyses {
+    for analysis in &analyses {
         println!("{} [{}]", analysis.path, analysis.architecture);
         for dependency in &analysis.dependencies {
             println!("  needs: {dependency}");

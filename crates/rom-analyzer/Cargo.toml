@@ -10,6 +10,8 @@ description = "Inspect extracted Android ROM files and APK native libraries"
 clap.workspace = true
 goblin.workspace = true
 zip.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 
 [[bin]]
 name = "rom-analyzer"
