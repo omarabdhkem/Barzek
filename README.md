@@ -71,6 +71,16 @@ graph LR
 Status describes the current implementation in this repository, not the
 readiness of an end-to-end OEM Android port.
 
+The `external/digitalis` submodule pins Digitalis's Android 16 integration
+repository. Digitalis is built as part of a compatible AOSP product using its
+own `repo` manifest and build process; this Cargo workspace does not compile
+Digitalis or provide its NativeBridge callbacks. `translation-core` provides
+an ELF-SHA-256 keyed persistent cache for backend output, memory-mapped
+snapshots, and x86_64 copy/CRC-32C primitives; it is not an ARM64 instruction
+translator. Its Criterion benchmarks measure those primitives and cache
+lookups, not end-to-end translation speed. Run them with
+`cargo bench -p translation-core --bench translation_bench`.
+
 | Component | Status | Current implementation |
 | --- | --- | --- |
 | `rom-fetcher` | 🟢 Working / Alpha-ready | Inspects supported OTA ZIP layouts and generates selective extraction scripts. It does not itself extract every OTA format. |
@@ -79,18 +89,22 @@ readiness of an end-to-end OEM Android port.
 | `test-fixtures` | 🟢 Working / Alpha-ready | Generates synthetic HyperOS, One UI, and OxygenOS-style ROM trees for tests; these are fixtures, not OEM ROM dumps. |
 | `oem-runner` | 🟢 Working / Alpha-ready (generator only) | Generates starter OverlayFS scripts, properties, and init declarations. It does not build, install, or boot an Android image. |
 | `proxy-bridge` | 🟡 Experimental prototype | Exposes a small C-ABI callback surface and a backend-name string. It does not implement Android `NativeBridgeItf`, Digitalis/Berberis integration, translation, JIT, or AOT. |
+| `translation-core` | 🟡 Experimental prototype | Provides an ELF-SHA-256 keyed persistent cache for backend output and x86_64 copy/CRC-32C primitives. It does not implement instruction translation, JIT/AOT code generation, or Android's NativeBridge ABI. |
 | `hal-mocks` | 🟡 Experimental prototype | Provides a process-local Rust registry and basic mock responses. It is not a Binder daemon and does not register services with Android `ServiceManager`. |
 
 ### Current Scope and Limitations
 
 - This repository is a toolkit, not a standalone full-system emulator; it does
   not boot Android or OEM skins on its own.
-- The workspace does not contain an ARM64-to-x86_64 translator. It does not
-  implement or provide persistent AOT/JIT code caching, AVX2/SIMD
-  vectorization, or graphics trampolines.
-- Berberis and Digitalis are not vendored, forked, or wired into the workspace.
-  Using either requires separate, Android-version-compatible integration into
-  a custom x86_64 Android image.
+- The workspace does not contain an ARM64-to-x86_64 translator or implement
+  AOT/JIT code generation, SIMD translation/vectorization, or graphics
+  trampolines. `translation-core` provides a generic persistent cache and
+  low-level x86_64 copy/CRC-32C primitives, not an integrated translation
+  runtime.
+- Berberis and Digitalis are external projects, not built or linked into this
+  Cargo workspace. The `external/digitalis` submodule pins Digitalis's
+  Android 16 integration repository; using its runtime still requires a
+  compatible Android image build.
 - `hal-mocks` is not a Binder service. Real OEM clients may need correctly
   implemented and registered AIDL/HIDL services; the workspace does not provide
   those.
@@ -111,6 +125,7 @@ readiness of an end-to-end OEM Android port.
 | 🧪 `test-fixtures` | `cargo run -p test-fixtures --bin gen-mock-rom -- --oem hyperos --out-dir <DIR>` | Generate a synthetic ROM tree. The `--oem` option also accepts `oneui` and `oxygenos`. |
 | 📱 `oem-runner` | `cargo run -p oem-runner -- prepare --rom-dir <DIR> --waydroid-dir <DIR> --out-dir <DIR> [--analysis <FILE>] [--dry-run]` | Generate a starter overlay bundle. Review all output before manual use. |
 | 🧩 `proxy-bridge` | `cargo build -p proxy-bridge` | Build the C-ABI callback prototype; this does not produce a NativeBridge engine. |
+| 🧮 `translation-core` | `cargo bench -p translation-core --bench translation_bench` | Benchmark cache lookups and x86_64 copy/CRC-32C primitives; this does not measure end-to-end translation. |
 | 🛠️ `hal-mocks` | `cargo test -p hal-mocks` | Exercise process-local mock stubs; this does not build a Binder daemon. |
 
 ## Quick Start
@@ -186,8 +201,8 @@ performance extensions to Berberis or Digitalis.
   and image workflows; add tests for supported Android environments.
 - **Later / exploratory** — Investigate Android-facing service and
   native-bridge integration, then publish repeatable compatibility results.
-  Persistent translation caches, SIMD optimization, and graphics trampolines
-  are not current workspace features.
+  Integrated translation caching, SIMD translation optimization, and graphics
+  trampolines are not current workspace features.
 
 <a id="arabic"></a>
 
