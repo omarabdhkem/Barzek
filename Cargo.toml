@@ -5,6 +5,8 @@ members = [
     "crates/hal-mocks",
     "crates/logcat-doctor",
     "crates/oem-runner",
+    "crates/test-fixtures",
+    "crates/rom-fetcher",
 ]
 resolver = "2"
 
