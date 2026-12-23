@@ -1,0 +1,256 @@
+# Testing and benchmarking
+
+This document describes the verification and measurement environment of the
+workspace: what is covered today, how to reproduce it locally, and which
+categories remain out of reach until the bridge runs on a real Android
+runtime.
+
+## CI layout
+
+- `.github/workflows/rust-ci.yml` runs on pull requests to `main` and is the
+  strict merge gate: `cargo fmt --all -- --check`,
+  `cargo clippy --workspace --all-targets -- -D warnings`,
+  `cargo test --workspace`, and `cargo bench --no-run`.
+- `.github/workflows/testing-bench.yml` runs on pushes to the permanent
+  `testing` branch and on manual `workflow_dispatch`. It repeats formatting,
+  Clippy, and test checks (with `OEM_REQUIRE_CROSS_TOOLCHAIN=1`), then runs
+  `cargo bench --workspace` and archives the Criterion output plus the CPU
+  fingerprint as a GitHub Actions artifact. It never commits results back to
+  Git.
+
+`main` is not modified directly. The `testing` branch is created from `main`
+and is the only place where benchmark runs are archived.
+
+## Local verification
+
+Run from the workspace root:
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo bench --no-run
+```
+
+If a command cannot run, report the exact blocker and the closest validation performed (per `AGENTS.md`).
+
+### Useful commands
+
+```sh
+# Build
+make build
+
+# Format check
+make fmt
+
+# Lint (warnings denied)
+make lint
+
+# Tests
+make test
+
+# Bench compile-check
+make bench
+
+# Docs build
+make doc
+
+# Packaging input/layout check
+make package-check
+```
+
+To run every benchmark once (a fast smoke test of all workloads):
+
+```sh
+cargo bench --workspace -- --quick
+```
+
+To produce full Criterion reports locally:
+
+```sh
+cargo bench --workspace
+```
+
+The HTML report is written to `target/criterion/report/index.html`; the raw
+per-benchmark JSON (for example `estimates.json` and `benchmark.json`) is
+written under `target/criterion/<group>/<benchmark>/`.
+
+## What is tested today
+
+### `translation-core`
+
+Unit tests in `crates/translation-core/src/`:
+
+- `code_cache`: blobs are stored and looked up by `ElfDigest` (SHA-256 of the
+  ELF bytes), backend identity is part of cache selection, corrupted cache
+  files are rejected as `CacheError::Corrupt`, and empty payloads are
+  rejected.
+- `simd_bridge`: full copy including vectorized part and tail, short
+  destination detection, the standard CRC-32C check value, and equality of
+  the portable and runtime-dispatched (SSE4.2 when available) CRC paths.
+- `arm64` / `x86_64` / `backend`: the reference decoder and emitter translate
+  the documented subset (`ADD`, `SUB`, `MOV`, `MOVZ`, `RET`), reject
+  everything else, and the emitted code is executed in tests.
+- `exec_mem`: the W^X transition is observed through `/proc/self/maps`
+  (`rw-p` before sealing, `r-xp` after), sealed code executes, and empty
+  allocations are rejected.
+- Criterion benchmarks (compile-check via `cargo bench --no-run`):
+  `translation_bench`.
+
+Integration tests:
+
+- `tests/differential_arm64.rs` compares a reference oracle (instruction
+  semantics and CPU-state transitions) against the local decoder.
+- `tests/elf_safety_stress.rs` builds well-formed and malformed AArch64 ELF
+  fixtures, exercises every cache corruption check, and stress-tests the
+  cache from eight concurrent threads.
+
+### `proxy-bridge`
+
+- Unit tests cover the `NativeBridgeItf` C layout/version contract, the
+  Rust mirror of the AOSP struct, thread-local `getError`, idempotent
+  `initialize`, rejection of invalid handles, and the exported C ABI callback
+  prototype (`oem_bridge_*`).
+- `tests/e2e_native_bridge.rs` loads a synthetic ARM64 `.so`, translates its
+  `add` function on demand, executes the resulting trampoline, and checks the
+  error paths.
+- `tests/cross_compiled_aarch64.rs` compiles real C source with
+  `clang --target=aarch64-linux-gnu` into an actual AArch64 ELF shared object,
+  verifies its ELF identity and exported symbols, then loads, translates, and
+  executes `add`, `sub`, `second`, and `identity` through the exported
+  `NativeBridgeItf`. It also asserts that `mul` fails cleanly, that
+  trampolines are cached, and that the guest image is mapped read/write and
+  never executable.
+- `tests/art_lifecycle_stress.rs` simulates the ART `libnativebridge`
+  lifecycle (`initialize` -> `loadLibrary` -> `getTrampoline` -> `getError`
+  -> `unloadLibrary`) across 16 concurrent threads. It checks unique
+  handles, stable trampolines per `(handle, symbol)`, thread-local error
+  isolation, `r-x` (never writable) trampoline mappings, `rw-` (never
+  executable) guest images, and correct execution under contention.
+
+### Cross-compiled fixtures
+
+The harness in `crates/proxy-bridge/tests/common/mod.rs` looks for `clang`
+and the Rust toolchain's multi-target `rust-lld` (exposed to clang as
+`ld.lld`). When either is unavailable, the cross-compiled tests print a skip
+message instead of failing. Set `OEM_REQUIRE_CROSS_TOOLCHAIN=1` to turn a skip
+into a failure; CI sets it so the real-fixture path cannot silently
+disappear.
+
+The fixture is never executed natively: it is a real AArch64 ELF treated as
+data by the loader, while only translated x86_64 code runs on the host. No
+AArch64 emulator or sysroot is required.
+
+### ThreadSanitizer
+
+The stress tests are plain `cargo test` on stable. For a sanitizer-backed run
+on a nightly toolchain:
+
+```sh
+RUSTFLAGS="-Zsanitizer=thread" \
+  cargo +nightly test -Zbuild-std --target x86_64-unknown-linux-gnu \
+  -p proxy-bridge --test art_lifecycle_stress
+```
+
+ThreadSanitizer is a nightly-only Rust feature, so it is not part of the
+required CI gate.
+
+## What is benchmarked today
+
+All benchmark inputs and outputs pass through `std::hint::black_box`, so the
+optimizer cannot constant-fold a workload or delete the measured code.
+
+| Benchmark | What it measures |
+| --- | --- |
+| `translation-kernel-throughput/copy-1mib` | Throughput of `copy_bytes` on a 1 MiB buffer. |
+| `translation-kernel-throughput/crc32c-1mib` | Throughput of CRC-32C on a 1 MiB buffer. |
+| `mapped-cache-lookup/64-kib-code` | Latency of `CodeCache::lookup` for a 64 KiB payload, including file validation and the copy into an anonymous mapping. |
+| `branching-decode-loop/decode-4k-mixed-instructions` | Branch-heavy decode of 4096 mixed instructions (supported arithmetic plus branches, calls, and returns), where accept/reject drives an unpredictable host branch. |
+| `multi-function-call-chain/translate-4-functions` | Translation of four functions through the reference backend. |
+| `multi-function-call-chain/execute-4-function-chain` | Latency of a dependent four-function execution chain where each result feeds the next call. |
+| `cold-start-native-bridge/loadLibrary-getTrampoline-unload` | Full cold-start roundtrip: load a fresh bridge handle for an AArch64 `.so`, translate `add` into a new trampoline, and unload. |
+| `instruction-decode-{small,medium,large}/decode-{64,256,1024}-instructions` | Standalone decoder throughput over 64, 256, and 1024 instruction streams. |
+
+## Hardware fingerprint metadata
+
+Every `testing-bench` artifact contains two metadata files next to
+`target/criterion`:
+
+- `metadata.txt`: commit SHA, branch, UTC timestamp, runner name, OS/kernel,
+  Rust/Cargo versions, clang version, and CPU count.
+- `hardware.txt`: the full `lscpu` output, CPU topology (`lscpu -e`), cache
+  sizes and line sizes (`lscpu -C` plus `/sys/devices/system/cpu/cpu0/cache`),
+  virtualization status (`systemd-detect-virt`, the `hypervisor` CPU flag,
+  and `/sys/hypervisor/type` when present), the complete CPU flag list, and
+  explicit `avx2` / `sse4_2` presence, plus memory and disk figures.
+
+Use `hardware.txt` to classify a run before comparing numbers:
+
+- **Different CPU model, cache size, or microarchitecture**: not comparable.
+- **`hypervisor` flag or a non-`none` detect-virt value**: a cloud or VM
+  run; expect noisy neighbours and frequency scaling. Compare it only with
+  other runs on the same instance type.
+- **Bare metal**: a run with no hypervisor flag and `detect-virt: none`.
+  Cloud-vs-bare-metal comparisons are indicative at best; use the same
+  Rust/Cargo versions, the same commit family, and repeated runs.
+- **Feature flags**: `avx2`/`sse4_2` decide which SIMD path the copy and
+  CRC-32C kernels take, so a missing flag explains large kernel deltas.
+
+## Downloading and comparing Criterion artifacts
+
+Each `testing-bench` run uploads an artifact named:
+
+```text
+criterion-report-<branch>-<commit-sha>
+```
+
+for example `criterion-report-testing-1a2b3c4d...`.
+
+With the GitHub CLI:
+
+```sh
+# List recent runs of the benchmark workflow on testing.
+gh run list --workflow testing-bench.yml --branch testing
+
+# Download the artifact of a specific run.
+gh run download <run-id> --name criterion-report-testing-<sha> --dir artifacts/<sha>
+```
+
+The same artifact can be downloaded from the run page in the GitHub Actions
+web interface.
+
+To compare two runs:
+
+1. Download both artifacts into separate directories (for example
+   `artifacts/<sha-a>` and `artifacts/<sha-b>`).
+2. Check `hardware.txt` and `metadata.txt` first: results from different
+   CPUs, runner types, virtualization states, or Rust versions are not
+   directly comparable.
+3. Open each `target/criterion/report/index.html` and compare the
+   per-benchmark estimates (mean, median, standard deviation).
+4. Or compare the raw JSON, for example
+   `target/criterion/translation-kernel-throughput/copy-1mib/new/estimates.json`.
+
+Criterion's automatic "change" detection only compares against the previous
+run in the same local `target` directory. Cross-artifact comparison is a
+manual step; there is no automated comparison dashboard, and results are
+never written back to Git. Artifacts are subject to the repository's GitHub
+Actions artifact retention setting.
+
+## Current testing boundaries
+
+- **Instruction coverage** is limited to the reference backend's documented
+  subset. A full ARM64 translator is not part of this workspace; the external
+  backend adapter is only exercised for its missing-library error path in CI.
+- **Native execution of the fixture** is not tested: the AArch64 `.so` is
+  loaded as data and translated to x86_64. There is no AArch64 emulator in the
+  harness.
+- **Real ART integration** is not tested. The lifecycle is simulated at the
+  `NativeBridgeItf` ABI level, without an Android runtime, device, or
+  emulator.
+- **Data-race detection** is stress-based by default. ThreadSanitizer is
+  available on nightly (see above) but is not part of the stable CI gate.
+- **Sanitizers and fuzzing** (ASan/UBSan, Miri, cargo-fuzz) are not wired into
+  CI yet.
+- **Cross-compiled fixtures** depend on `clang` plus `rust-lld`; local runs
+  without them skip that test file with a message.

@@ -23,9 +23,8 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard, OnceLock};
 
-use translation_core::backend::BACKEND_ENV_VAR;
 use translation_core::{
-    DynamicBackend, ExecutableCode, ReferenceBackend, TranslationBackend, TranslationRequest,
+    ExecutableCode, ExecutionPlan, HybridBackend, TranslationBackend, TranslationRequest,
 };
 
 use crate::abi::{
@@ -48,6 +47,7 @@ struct BridgeState {
     trampolines: HashMap<(usize, String), usize>,
     // Sealed code is kept for the process lifetime; see the module docs.
     executable: Vec<ExecutableCode>,
+    execution_plans: Vec<std::sync::Arc<ExecutionPlan>>,
 }
 
 impl BridgeState {
@@ -56,6 +56,7 @@ impl BridgeState {
             libraries: HashMap::new(),
             trampolines: HashMap::new(),
             executable: Vec::new(),
+            execution_plans: Vec::new(),
         }
     }
 }
@@ -66,7 +67,7 @@ fn state() -> MutexGuard<'static, BridgeState> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn set_last_error(message: impl AsRef<str>) {
+pub(crate) fn set_last_error(message: impl AsRef<str>) {
     let bytes: Vec<u8> = message.as_ref().bytes().filter(|&byte| byte != 0).collect();
     let message = if bytes.is_empty() {
         CString::new("unknown error").expect("literal without NUL")
@@ -106,14 +107,7 @@ fn backend() -> Result<&'static dyn TranslationBackend, translation_core::Transl
 }
 
 fn select_backend() -> Result<Box<dyn TranslationBackend>, translation_core::TranslationError> {
-    if std::env::var_os(BACKEND_ENV_VAR).is_some() {
-        // An explicitly configured backend must not silently fall back.
-        return Ok(Box::new(DynamicBackend::discover()?));
-    }
-    Ok(match DynamicBackend::discover() {
-        Ok(dynamic) => Box::new(dynamic),
-        Err(_) => Box::new(ReferenceBackend::new()),
-    })
+    Ok(Box::new(HybridBackend::discover()?))
 }
 
 /// # Safety
@@ -239,16 +233,32 @@ pub unsafe extern "C" fn oem_nb_get_trampoline(
             return std::ptr::null_mut();
         }
     };
-    let executable = match ExecutableCode::from_code(block.code()) {
-        Ok(executable) => executable,
-        Err(error) => {
-            set_last_error(format!("getTrampoline: executable memory: {error}"));
-            return std::ptr::null_mut();
+    let (executable, execution_plan) = if let Some(plan) = block.execution_plan().cloned() {
+        match crate::abi_bridge::create_trampoline(plan) {
+            Ok((executable, plan)) => (executable, Some(plan)),
+            Err(error) => {
+                set_last_error(format!("getTrampoline: executable memory: {error}"));
+                return std::ptr::null_mut();
+            }
         }
+    } else if let Some(code) = block.code() {
+        match ExecutableCode::from_code(code) {
+            Ok(executable) => (executable, None),
+            Err(error) => {
+                set_last_error(format!("getTrampoline: executable memory: {error}"));
+                return std::ptr::null_mut();
+            }
+        }
+    } else {
+        set_last_error("getTrampoline: backend returned no executable representation");
+        return std::ptr::null_mut();
     };
 
     let trampoline = executable.as_ptr() as usize;
     state.executable.push(executable);
+    if let Some(plan) = execution_plan {
+        state.execution_plans.push(plan);
+    }
     state.trampolines.insert((id, name.to_owned()), trampoline);
     trampoline as *mut c_void
 }
@@ -264,6 +274,9 @@ pub unsafe extern "C" fn oem_nb_is_supported(libpath: *const c_char) -> bool {
     crate::elf::is_supported(Path::new(OsStr::from_bytes(libpath.to_bytes())))
 }
 
+/// Return runtime environment values requested by the Android runtime.
+///
+/// This PoC does not expose app environment values and returns `NULL`.
 #[unsafe(no_mangle)]
 pub extern "C" fn oem_nb_get_app_env(
     _instruction_set: *const c_char,
@@ -273,17 +286,26 @@ pub extern "C" fn oem_nb_get_app_env(
     std::ptr::null()
 }
 
+/// Report whether this bridge is compatible with the given NativeBridge version.
+///
+/// The PoC supports versions `1..=SUPPORTED_NATIVE_BRIDGE_VERSION`.
 #[unsafe(no_mangle)]
 pub extern "C" fn oem_nb_is_compatible_with(bridge_version: u32) -> bool {
     (1..=SUPPORTED_NATIVE_BRIDGE_VERSION).contains(&bridge_version)
 }
 
+/// Return a bridge signal handler for `signal`, if any.
+///
+/// The PoC defers signal handling to the runtime and returns `None`.
 #[unsafe(no_mangle)]
 pub extern "C" fn oem_nb_get_signal_handler(_signal: c_int) -> Option<NativeBridgeSignalHandlerFn> {
     // The runtime manages signal handling; the bridge asks for no handlers.
     None
 }
 
+/// Unload a library handle previously returned by `oem_nb_load_library`.
+///
+/// Returns `0` on success and `-1` on invalid input/state.
 #[unsafe(no_mangle)]
 pub extern "C" fn oem_nb_unload_library(handle: *mut c_void) -> c_int {
     if handle.is_null() {
@@ -300,17 +322,27 @@ pub extern "C" fn oem_nb_unload_library(handle: *mut c_void) -> c_int {
     0
 }
 
+/// Return the last error message for the current thread.
+///
+/// The returned pointer is NUL-terminated and remains valid until the next
+/// error is recorded on the same thread.
 #[unsafe(no_mangle)]
 pub extern "C" fn oem_nb_get_error() -> *const c_char {
     LAST_ERROR.with(|slot| slot.borrow().as_ptr())
 }
 
+/// Report whether a library path is supported for namespace-aware loading.
+///
+/// Namespace-aware path loading is not supported by this PoC.
 #[unsafe(no_mangle)]
 pub extern "C" fn oem_nb_is_path_supported(_library_path: *const c_char) -> bool {
     set_last_error("isPathSupported: namespace-aware path loading is not supported");
     false
 }
 
+/// Initialize an anonymous linker namespace.
+///
+/// Namespace support is not implemented by this PoC.
 #[unsafe(no_mangle)]
 pub extern "C" fn oem_nb_init_anonymous_namespace(
     _name: *const c_char,
@@ -320,6 +352,9 @@ pub extern "C" fn oem_nb_init_anonymous_namespace(
     false
 }
 
+/// Create a linker namespace.
+///
+/// Namespace support is not implemented by this PoC.
 #[unsafe(no_mangle)]
 pub extern "C" fn oem_nb_create_namespace(
     _name: *const c_char,
@@ -333,6 +368,9 @@ pub extern "C" fn oem_nb_create_namespace(
     std::ptr::null_mut()
 }
 
+/// Link two linker namespaces.
+///
+/// Namespace support is not implemented by this PoC.
 #[unsafe(no_mangle)]
 pub extern "C" fn oem_nb_link_namespaces(
     _from: *mut NativeBridgeNamespace,
@@ -343,6 +381,10 @@ pub extern "C" fn oem_nb_link_namespaces(
     false
 }
 
+/// Load a library with an optional linker namespace.
+///
+/// When `namespace` is null, this behaves like `oem_nb_load_library`.
+///
 /// # Safety
 ///
 /// `libpath` must be null or a valid NUL-terminated C string.
