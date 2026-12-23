@@ -23,8 +23,7 @@ an ARM64 shared object can be loaded through the official
 x86_64 host, and that the resulting trampoline executes with the expected
 result.
 
-`v0.4.0-alpha` is the project milestone name; crate versions in
-`Cargo.toml` are tracked separately.
+v0.4.0-alpha is the release tag; crate versions are 0.4.0.
 
 ## Overview
 
