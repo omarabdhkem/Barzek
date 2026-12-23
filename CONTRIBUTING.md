@@ -41,6 +41,8 @@ CI runs the same gate on every pull request, plus a debug and a release build.
 If a command cannot run in your environment, say which one and what you ran
 instead in the pull request description. Do not mark a box you did not run.
 
+Note: CI pins clippy to the stable toolchain it runs, so a newer local toolchain may report lints the gate does not.
+
 ## What belongs here
 
 The workspace is limited to `crates/translation-core` and
