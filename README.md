@@ -183,6 +183,14 @@ and a Unix-like host (Linux or Android; `mmap`/`mprotect` are used). The
 repository also ships a devcontainer with the Rust, Java, and Android NDK
 toolchains.
 
+### Why the minimum is 1.90
+
+Below Rust 1.90 the compiler emits its own anonymous version script when it
+links a cdylib. ld refuses to combine that with the named version script in
+crates/proxy-bridge/src/itf/exports.map, so libproxy_bridge.so does not link
+at all (ld.bfd: anonymous version tag cannot be combined with other version
+tags). 1.90 is the first release where the two coexist, so it is the lowest toolchain this repository actually builds on.
+
 ```sh
 # Build the NativeBridge cdylib.
 cargo build --release
