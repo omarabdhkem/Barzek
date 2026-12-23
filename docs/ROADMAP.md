@@ -54,6 +54,12 @@ image. Add a CI job that runs the differential suite on every pull request.
 `UnsupportedInstruction` for everything, and fails loudly if a backend is
 missing.
 
+**Status:** implemented:
+`crates/translation-core/tests/differential.rs` compares the backends over the
+fixtures and the `differential` CI job runs it on every pull request. The
+translator explicitly returns `UnsupportedInstruction` for fixtures outside
+its current straight-line subset; `sum-six` is lowered and compared.
+
 ### M3: Translator v1: straight-line code, no flags
 
 Lower A64 to a small internal IR. Register allocation v1: all 31 guest
