@@ -5,27 +5,43 @@ use crate::error::TranslationError;
 /// A64 conditional branch conditions supported by the reference executor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Condition {
+    /// Equal (`==`).
     Eq,
+    /// Not equal (`!=`).
     Ne,
+    /// Carry set, or unsigned higher or same (`>=`).
     Cs,
+    /// Carry clear, or unsigned lower (`<`).
     Cc,
+    /// Signed less than (`<`).
     Lt,
+    /// Signed less than or equal (`<=`).
     Le,
+    /// Signed greater than (`>`).
     Gt,
+    /// Signed greater than or equal (`>=`).
     Ge,
 }
 
+/// Shift kinds accepted as shifted-register operands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shift {
+    /// Logical shift left.
     Lsl,
+    /// Logical shift right.
     Lsr,
+    /// Arithmetic shift right.
     Asr,
 }
 
+/// Addressing mode for indexed load/store instructions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AddressMode {
+    /// Signed offset without base register writeback.
     Offset,
+    /// Apply the offset before the access and write the address back.
     PreIndex,
+    /// Access memory first, then write the updated address back.
     PostIndex,
 }
 
@@ -50,28 +66,48 @@ pub enum Arm64Instruction {
         /// Second source register (`Xm`).
         rm: u8,
     },
+    /// `ADD Xd, Xn, Xm, shift #amount` (64-bit, shifted register).
     AddShifted {
+        /// Destination register (`Xd`).
         rd: u8,
+        /// First source register (`Xn`).
         rn: u8,
+        /// Second source register (`Xm`).
         rm: u8,
+        /// Shift applied to `Xm`.
         shift: Shift,
+        /// Shift amount in bits.
         amount: u8,
     },
+    /// `SUB Xd, Xn, Xm, shift #amount` (64-bit, shifted register).
     SubShifted {
+        /// Destination register (`Xd`).
         rd: u8,
+        /// First source register (`Xn`).
         rn: u8,
+        /// Second source register (`Xm`).
         rm: u8,
+        /// Shift applied to `Xm`.
         shift: Shift,
+        /// Shift amount in bits.
         amount: u8,
     },
+    /// `ADD Xd, Xn, #immediate` (64-bit immediate, no flags).
     AddImmediate {
+        /// Destination register (`Xd`).
         rd: u8,
+        /// Source register (`Xn`).
         rn: u8,
+        /// Unsigned immediate (optionally shifted left by 12).
         immediate: u64,
     },
+    /// `SUB Xd, Xn, #immediate` (64-bit immediate, no flags).
     SubImmediate {
+        /// Destination register (`Xd`).
         rd: u8,
+        /// Source register (`Xn`).
         rn: u8,
+        /// Unsigned immediate (optionally shifted left by 12).
         immediate: u64,
     },
     /// `MOV Xd, Xm` alias (`ORR Xd, XZR, Xm`).
@@ -88,98 +124,174 @@ pub enum Arm64Instruction {
         /// Zero-extended 16-bit immediate value.
         immediate: u64,
     },
+    /// `AND Xd, Xn, Xm, shift #amount` (64-bit, shifted register).
     And {
+        /// Destination register (`Xd`).
         rd: u8,
+        /// First source register (`Xn`).
         rn: u8,
+        /// Second source register (`Xm`).
         rm: u8,
+        /// Shift applied to `Xm`.
         shift: Shift,
+        /// Shift amount in bits.
         amount: u8,
     },
+    /// `ORR Xd, Xn, Xm, shift #amount` (64-bit, shifted register).
     Orr {
+        /// Destination register (`Xd`).
         rd: u8,
+        /// First source register (`Xn`).
         rn: u8,
+        /// Second source register (`Xm`).
         rm: u8,
+        /// Shift applied to `Xm`.
         shift: Shift,
+        /// Shift amount in bits.
         amount: u8,
     },
+    /// `EOR Xd, Xn, Xm, shift #amount` (64-bit, shifted register).
     Eor {
+        /// Destination register (`Xd`).
         rd: u8,
+        /// First source register (`Xn`).
         rn: u8,
+        /// Second source register (`Xm`).
         rm: u8,
+        /// Shift applied to `Xm`.
         shift: Shift,
+        /// Shift amount in bits.
         amount: u8,
     },
+    /// `LSL Xd, Xn, #amount` immediate logical shift left.
     Lsl {
+        /// Destination register (`Xd`).
         rd: u8,
+        /// Source register (`Xn`).
         rn: u8,
+        /// Shift amount in bits.
         amount: u8,
     },
+    /// `LSL Xd, Xn, Xm` variable logical shift left.
     LslVariable {
+        /// Destination register (`Xd`).
         rd: u8,
+        /// Source register (`Xn`).
         rn: u8,
+        /// Shift amount register (`Xm`).
         rm: u8,
     },
+    /// `LSR Xd, Xn, #amount` immediate logical shift right.
     Lsr {
+        /// Destination register (`Xd`).
         rd: u8,
+        /// Source register (`Xn`).
         rn: u8,
+        /// Shift amount in bits.
         amount: u8,
     },
+    /// `LSR Xd, Xn, Xm` variable logical shift right.
     LsrVariable {
+        /// Destination register (`Xd`).
         rd: u8,
+        /// Source register (`Xn`).
         rn: u8,
+        /// Shift amount register (`Xm`).
         rm: u8,
     },
+    /// `ASR Xd, Xn, #amount` immediate arithmetic shift right.
     Asr {
+        /// Destination register (`Xd`).
         rd: u8,
+        /// Source register (`Xn`).
         rn: u8,
+        /// Shift amount in bits.
         amount: u8,
     },
+    /// `CMP Xn, Xm` (encoded as `SUBS XZR, Xn, Xm`).
     CompareRegister {
+        /// First source register (`Xn`).
         rn: u8,
+        /// Second source register (`Xm`).
         rm: u8,
     },
+    /// `CMP Xn, #immediate` (encoded as `SUBS XZR, Xn, #imm`).
     CompareImmediate {
+        /// Source register (`Xn`).
         rn: u8,
+        /// Unsigned immediate (optionally shifted left by 12).
         immediate: u64,
     },
+    /// `B` unconditional branch by a signed byte displacement.
     Branch {
+        /// Signed displacement in bytes relative to the current instruction.
         displacement: i64,
     },
+    /// `B.cond` conditional branch by a signed byte displacement.
     BranchCondition {
+        /// Condition under which the branch is taken.
         condition: Condition,
+        /// Signed displacement in bytes relative to the current instruction.
         displacement: i64,
     },
+    /// `CBZ`/`CBNZ` compare-and-branch on a register.
     CompareBranch {
+        /// Register tested (`Xt`).
         rt: u8,
+        /// `true` for `CBNZ`, `false` for `CBZ`.
         nonzero: bool,
+        /// Signed displacement in bytes relative to the current instruction.
         displacement: i64,
     },
+    /// `BL` branch with link by a signed byte displacement.
     BranchLink {
+        /// Signed displacement in bytes relative to the current instruction.
         displacement: i64,
     },
+    /// `LDR Xt, [Xn, #offset]` unsigned-offset load.
     Load {
+        /// Destination register (`Xt`).
         rt: u8,
+        /// Base address register (`Xn`).
         rn: u8,
+        /// Signed byte offset from the base register.
         offset: i64,
     },
+    /// `STR Xt, [Xn, #offset]` unsigned-offset store.
     Store {
+        /// Source register (`Xt`).
         rt: u8,
+        /// Base address register (`Xn`).
         rn: u8,
+        /// Signed byte offset from the base register.
         offset: i64,
     },
+    /// Unscaled or indexed single-register load/store.
     LoadStoreIndexed {
+        /// Data register (`Xt`).
         rt: u8,
+        /// Base address register (`Xn`).
         rn: u8,
+        /// Signed byte offset from the base register.
         offset: i64,
+        /// `true` for a load, `false` for a store.
         load: bool,
+        /// Addressing mode (offset, pre-index, or post-index).
         mode: AddressMode,
     },
+    /// `LDP`/`STP` pair load/store with offset or indexing.
     LoadStorePair {
+        /// First data register (`Rt`).
         rt: u8,
+        /// Second data register (`Rt2`).
         rt2: u8,
+        /// Base address register (`Xn`).
         rn: u8,
+        /// Signed byte offset from the base register.
         offset: i64,
+        /// `true` for a load, `false` for a store.
         load: bool,
+        /// Addressing mode (offset, pre-index, or post-index).
         mode: AddressMode,
     },
     /// `RET X30`.

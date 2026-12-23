@@ -95,7 +95,7 @@ fn branching_decode_loop(criterion: &mut Criterion) {
                         | Arm64Instruction::MovImmediate { .. }
                         | Arm64Instruction::Return,
                     ) => supported = supported.wrapping_add(1),
-                    Err(_) => rejected = rejected.wrapping_add(1),
+                    Ok(_) | Err(_) => rejected = rejected.wrapping_add(1),
                 }
             }
             black_box((supported, rejected))
@@ -116,7 +116,12 @@ fn translate_to_executable(words: &[u32]) -> ExecutableCode {
             guest_address: 0,
         })
         .expect("benchmark functions are inside the reference subset");
-    ExecutableCode::from_code(block.code()).expect("host accepts read/execute mappings")
+    ExecutableCode::from_code(
+        block
+            .code()
+            .expect("benchmark functions are translated natively"),
+    )
+    .expect("host accepts read/execute mappings")
 }
 
 /// Dependent multi-function chain: each translated function consumes the

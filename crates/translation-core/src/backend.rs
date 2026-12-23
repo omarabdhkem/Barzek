@@ -48,6 +48,7 @@ impl TranslatedBlock {
         }
     }
 
+    /// Wrap an executable reference plan as an interpreted block.
     pub fn interpreted(execution_plan: Arc<ExecutionPlan>) -> Self {
         Self {
             representation: TranslatedRepresentation::Interpreted(execution_plan),
@@ -70,6 +71,7 @@ impl TranslatedBlock {
         }
     }
 
+    /// Borrow the executable reference plan, if this block is interpreted.
     pub fn execution_plan(&self) -> Option<&Arc<ExecutionPlan>> {
         match &self.representation {
             TranslatedRepresentation::X86_64(_) => None,
