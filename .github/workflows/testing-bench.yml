@@ -1,9 +1,19 @@
 name: Testing benchmarks
 
+# Why main and not a branch: a benchmark only means something against the code
+# that ships, and its numbers are compared run to run on the same hardware. The
+# old `testing` branch is gone, so this runs on pushes to main that change what
+# the benchmark measures, and on demand. It is deliberately not a required
+# check: timings on a shared runner must never block a merge.
 on:
   push:
     branches:
-      - testing
+      - main
+    paths:
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/testing-bench.yml"
   workflow_dispatch:
 
 permissions:
@@ -92,10 +102,20 @@ jobs:
           } > hardware.txt
           cat hardware.txt
 
+      - name: Derive a stable CPU key for the artifact name
+        run: |
+          set -euo pipefail
+          model="$(sed -n 's/^Model name:[[:space:]]*//p' hardware.txt | head -n 1)"
+          [ -n "$model" ] || model="unknown-cpu"
+          key="$(printf '%s' "$model" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9\n' '-' | sed 's/--*/-/g; s/^-//; s/-$//')"
+          [ -n "$key" ] || key="unknown-cpu"
+          echo "CPU_KEY=${key}" >> "$GITHUB_ENV"
+          echo "CPU fingerprint: ${model} -> ${key}"
+
       - name: Upload Criterion reports
         uses: actions/upload-artifact@v4
         with:
-          name: criterion-report-${{ github.ref_name }}-${{ github.sha }}
+          name: criterion-report-${{ env.CPU_KEY }}
           if-no-files-found: error
           path: |
             metadata.txt
