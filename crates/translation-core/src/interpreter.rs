@@ -8,9 +8,12 @@ pub const MAX_EXECUTION_STEPS: usize = 1_000_000;
 
 /// Decoded ARM64 instructions with statically validated in-function branches.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ExecutionPlan {
+pub struct ReferenceInterpreter {
     instructions: Vec<I>,
 }
+
+/// Backwards-compatible alias for [`ReferenceInterpreter`].
+pub type ExecutionPlan = ReferenceInterpreter;
 
 #[derive(Debug, Clone, Copy, Default)]
 struct Nzcv {
@@ -20,7 +23,7 @@ struct Nzcv {
     v: bool,
 }
 
-impl ExecutionPlan {
+impl ReferenceInterpreter {
     /// Decode one function and reject branches that leave its instruction body.
     pub fn compile(code: &[u8]) -> Result<Self, TranslationError> {
         if code.is_empty() {
@@ -462,9 +465,9 @@ fn add_signed(base: u64, offset: i64) -> Result<u64, TranslationError> {
 mod tests {
     use super::*;
 
-    fn plan(words: &[u32]) -> ExecutionPlan {
+    fn plan(words: &[u32]) -> ReferenceInterpreter {
         let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
-        ExecutionPlan::compile(&bytes).unwrap()
+        ReferenceInterpreter::compile(&bytes).unwrap()
     }
 
     #[test]
@@ -720,7 +723,7 @@ mod tests {
             Err(TranslationError::StepBudgetExceeded { max_steps: 10 })
         );
         assert!(matches!(
-            ExecutionPlan::compile(
+            ReferenceInterpreter::compile(
                 &[0x17ff_fffe, 0xd65f_03c0]
                     .into_iter()
                     .flat_map(u32::to_le_bytes)

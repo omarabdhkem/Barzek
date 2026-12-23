@@ -1,10 +1,18 @@
 //! End-to-end tests for bounded ARM64 control flow, memory, and ABI bridging.
+//!
+//! These fixtures deliberately select [`InterpreterBackend`] so the v0.4
+//! interpreter subset remains covered while the NativeBridge trampoline path
+//! is routed exclusively through [`TranslatorBackend`].
 
-use std::ffi::{CStr, CString};
+use std::collections::HashMap;
+use std::ffi::{CStr, CString, c_void};
 use std::os::unix::ffi::OsStrExt;
 
-use proxy_bridge::{abi::native_bridge_itf, abi_bridge::with_guest_memory};
-use translation_core::GuestMemory;
+use proxy_bridge::{
+    abi::native_bridge_itf, abi_bridge::create_trampoline, abi_bridge::with_guest_memory,
+    elf::LoadedLibrary,
+};
+use translation_core::{GuestMemory, InterpreterBackend, TranslationBackend, TranslationRequest};
 
 const FILE_LEN: usize = 0xa00;
 const TEXT_OFF: usize = 0x200;
@@ -103,32 +111,35 @@ fn native_bridge_executes_real_arm64_algorithm_fixtures() {
         ("sum_six", SUM_SIX),
     ];
     std::fs::write(&path, synthetic_library(&functions)).unwrap();
-    let path_c = CString::new(path.as_os_str().as_bytes()).unwrap();
 
-    // SAFETY: the C interface object is initialized once and is read-only.
-    let itf = unsafe { &*native_bridge_itf() };
-    let instruction_set = CString::new("arm64").unwrap();
-    // SAFETY: all pointers are valid C strings or explicitly accepted nulls.
-    assert!(unsafe {
-        itf.initialize.unwrap()(std::ptr::null(), std::ptr::null(), instruction_set.as_ptr())
-    });
-    // SAFETY: the path is a live NUL-terminated string for this call.
-    let handle = unsafe { itf.load_library.unwrap()(path_c.as_ptr(), 0) };
-    assert!(!handle.is_null());
+    let library = LoadedLibrary::load(&path).unwrap();
+    let backend = InterpreterBackend::new();
+    let mut trampolines = HashMap::new();
+    // Keep the sealed executable mappings and their execution plans alive
+    // for the duration of the test.
+    let mut _kept = Vec::new();
+    for (symbol_name, _) in functions {
+        let symbol = library.symbol(symbol_name).unwrap();
+        let code = library.code_for(&symbol).unwrap();
+        let block = backend
+            .translate(&TranslationRequest {
+                code,
+                guest_address: symbol.address,
+            })
+            .unwrap();
+        let plan = block
+            .execution_plan()
+            .expect("the interpreter backend returns an execution plan")
+            .clone();
+        let (executable, plan) = create_trampoline(plan).unwrap();
+        trampolines.insert(symbol_name, executable.as_ptr() as usize);
+        _kept.push((executable, plan));
+    }
 
-    let trampoline = |symbol: &str| {
-        let name = CString::new(symbol).unwrap();
-        let shorty = CString::new("").unwrap();
-        // SAFETY: the handle was returned by loadLibrary and both strings
-        // remain alive for the duration of this call.
-        let pointer =
-            unsafe { itf.get_trampoline.unwrap()(handle, name.as_ptr(), shorty.as_ptr(), 0) };
-        if pointer.is_null() {
-            // SAFETY: getError returns a live, thread-local C string.
-            let error = unsafe { CStr::from_ptr(itf.get_error.unwrap()()) }.to_string_lossy();
-            panic!("getTrampoline failed for {symbol}: {error}");
-        }
-        pointer
+    let trampoline = |symbol: &str| -> *mut c_void {
+        *trampolines
+            .get(symbol)
+            .unwrap_or_else(|| panic!("missing trampoline for {symbol}")) as *mut c_void
     };
 
     // SAFETY: the fixture uses one u64 input and returns a u64 in X0/RAX.
@@ -193,8 +204,47 @@ fn native_bridge_executes_real_arm64_algorithm_fixtures() {
     let sum_six: extern "C" fn(u64, u64, u64, u64, u64, u64) -> u64 =
         unsafe { std::mem::transmute(trampoline("sum_six")) };
     assert_eq!(sum_six(1, 2, 3, 4, 5, 6), 21);
+}
 
-    // SAFETY: the handle is owned by NativeBridge and is unloaded once.
+#[test]
+fn native_bridge_trampoline_rejects_interpreter_only_functions() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("libv04_interpreter_only.so");
+    let functions = [("fibonacci", FIBONACCI)];
+    std::fs::write(&path, synthetic_library(&functions)).unwrap();
+    let path_c = CString::new(path.as_os_str().as_bytes()).unwrap();
+
+    // SAFETY: the C interface object is initialized once and is read-only.
+    let itf = unsafe { &*native_bridge_itf() };
+    let instruction_set = CString::new("arm64").unwrap();
+    // SAFETY: all pointers are valid C strings or explicitly accepted nulls.
+    assert!(unsafe {
+        itf.initialize.unwrap()(std::ptr::null(), std::ptr::null(), instruction_set.as_ptr())
+    });
+    // SAFETY: the path is a live NUL-terminated string for this call.
+    let handle = unsafe { itf.load_library.unwrap()(path_c.as_ptr(), 0) };
+    assert!(!handle.is_null());
+
+    let name = CString::new("fibonacci").unwrap();
+    let shorty = CString::new("").unwrap();
+    // SAFETY: the handle was returned by loadLibrary and both strings remain
+    // alive for the call.
+    let trampoline =
+        unsafe { itf.get_trampoline.unwrap()(handle, name.as_ptr(), shorty.as_ptr(), 0) };
+    assert!(
+        trampoline.is_null(),
+        "interpreter-only function must not produce a translated trampoline"
+    );
+    // SAFETY: getError returns a live, thread-local C string.
+    let error = unsafe { CStr::from_ptr(itf.get_error.unwrap()()) }
+        .to_string_lossy()
+        .into_owned();
+    assert!(
+        error.contains("unsupported ARM64 instruction"),
+        "unexpected error: {error}"
+    );
+
+    // SAFETY: the handle was returned by loadLibrary and is unloaded once.
     assert_eq!(unsafe { itf.unload_library.unwrap()(handle) }, 0);
 }
 

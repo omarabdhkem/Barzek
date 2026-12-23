@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard, OnceLock};
 
 use translation_core::{
-    ExecutableCode, ExecutionPlan, HybridBackend, TranslationBackend, TranslationRequest,
+    ExecutableCode, ReferenceInterpreter, TranslationBackend, TranslationRequest, TranslatorBackend,
 };
 
 use crate::abi::{
@@ -47,7 +47,7 @@ struct BridgeState {
     trampolines: HashMap<(usize, String), usize>,
     // Sealed code is kept for the process lifetime; see the module docs.
     executable: Vec<ExecutableCode>,
-    execution_plans: Vec<std::sync::Arc<ExecutionPlan>>,
+    execution_plans: Vec<std::sync::Arc<ReferenceInterpreter>>,
 }
 
 impl BridgeState {
@@ -107,7 +107,7 @@ fn backend() -> Result<&'static dyn TranslationBackend, translation_core::Transl
 }
 
 fn select_backend() -> Result<Box<dyn TranslationBackend>, translation_core::TranslationError> {
-    Ok(Box::new(HybridBackend::discover()?))
+    Ok(Box::new(TranslatorBackend::new()))
 }
 
 /// # Safety

@@ -1,5 +1,5 @@
-//! Translation cache, x86_64 primitives, ARM64 reference translation, and
-//! W^X executable memory and bounded ARM64 execution for NativeBridge.
+//! Translation cache, x86_64 primitives, ARM64 reference interpretation and
+//! lowering, W^X executable memory, and bounded guest execution.
 
 #![warn(missing_docs)]
 
@@ -8,16 +8,16 @@ pub mod backend;
 pub mod code_cache;
 pub mod error;
 pub mod exec_mem;
-pub mod executor;
+pub mod interpreter;
 pub mod memory;
 pub mod simd_bridge;
 mod x86_64;
 
 pub use backend::{
-    DynamicBackend, HybridBackend, ReferenceBackend, TranslatedBlock, TranslationBackend,
-    TranslationRequest,
+    DynamicBackend, HybridBackend, InterpreterBackend, ReferenceBackend, TranslatedBlock,
+    TranslationBackend, TranslationRequest, TranslatorBackend,
 };
 pub use error::TranslationError;
 pub use exec_mem::{ExecutableCode, WritableCode};
-pub use executor::{ExecutionPlan, MAX_EXECUTION_STEPS};
+pub use interpreter::{ExecutionPlan, MAX_EXECUTION_STEPS, ReferenceInterpreter};
 pub use memory::GuestMemory;
