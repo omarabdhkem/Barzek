@@ -35,8 +35,15 @@ checks:
   does not have.
 
 Crate versions in `Cargo.toml` (currently `0.1.0`) are tracked separately
-from the release labels (`v0.3.0-alpha`), which name project milestones. The
-release tags so far are source-only; no prebuilt binaries are attached yet.
+from the release labels (`v0.3.0-alpha`), which name project milestones.
+
+A release is cut by `.github/workflows/release-artifacts.yml`. It runs the
+same gate as CI, then builds two bundles and checks them before anything is
+uploaded: a runtime bundle (`libproxy_bridge.so`, `README.md`, `LICENSE`,
+`SHA256SUMS.txt`) and a clean source bundle with no agent or dev files in it.
+The same workflow can be dispatched by hand with a tag and `dry_run: true`,
+which builds, verifies, and prints the asset names, sizes and checksums
+without uploading anything or touching the release page.
 
 ## Overview
 
@@ -132,8 +139,9 @@ this repository claims otherwise.
   clean `UnsupportedInstruction` failure for an unsupported function.
 - Pull requests and pushes to `main` run the full gate in
   `.github/workflows/rust-ci.yml` (format, build, clippy, tests, bench
-  compile). The `testing` branch runs the benchmark workflow and archives
-  the Criterion output as a build artifact.
+  compile). Pushes to `main` that touch `crates/` or the Cargo files also run
+  the benchmark workflow, which archives the Criterion output as a build
+  artifact.
 
 ## What is not implemented
 
@@ -224,21 +232,24 @@ Pull requests to `main` and pushes to `main` are gated by
 `.github/workflows/rust-ci.yml`: formatting, debug and release builds,
 Clippy with `-D warnings`, the test suite, and a benchmark compile check.
 
-The permanent `testing` branch runs `.github/workflows/testing-bench.yml` on
-every push (and on manual dispatch). It repeats the checks, runs
-`cargo bench --workspace`, and archives `target/criterion`, `metadata.txt`
-(commit SHA, branch, UTC timestamp, runner, Rust/Cargo versions, CPU), and
-`hardware.txt` (CPU topology, flags, memory) as the Actions artifact
-`criterion-report-testing-<sha>`. Results are never committed back to Git.
+`.github/workflows/testing-bench.yml` runs on pushes to `main` that touch
+`crates/`, `Cargo.toml`, `Cargo.lock` or the workflow itself, and on manual
+dispatch. It repeats the checks, runs `cargo bench --workspace`, and archives
+`target/criterion`, `metadata.txt` (commit SHA, branch, UTC timestamp, runner,
+Rust/Cargo versions, CPU), and `hardware.txt` (CPU topology, flags, memory) as
+one Actions artifact. The artifact is named after the CPU it ran on, so runs
+from the same hardware line up and two different machines never mix:
 
 ```sh
-gh run list --workflow testing-bench.yml --branch testing
-gh run download <run-id> --name criterion-report-testing-<sha> --dir artifacts/<sha>
+gh run list --workflow testing-bench.yml --branch main
+gh run download RUN_ID --name criterion-report-CPU_KEY --dir artifacts/RUN_ID
 ```
 
-The detailed test inventory and artifact comparison steps are documented in
-[`docs/TESTING.md`](https://github.com/omarabdhkem/android-oem-bridge/blob/testing/docs/TESTING.md)
-on the `testing` branch.
+Substitute the run id from the list and the CPU key shown on the artifact.
+
+Results are never committed back to Git. The detailed test inventory and
+artifact comparison steps are documented in
+[`docs/TESTING.md`](https://github.com/omarabdhkem/android-oem-bridge/blob/main/docs/TESTING.md).
 
 **What the benchmarks measure today:** the AVX2/SSE4.2 copy and CRC-32C
 helpers, and persistent-cache lookup latency. There is no translation
@@ -252,10 +263,9 @@ native comparison, is milestone M6 of the v0.5 plan.
 - `crates/proxy-bridge`: `NativeBridgeItf` C11 shim, Rust callbacks, guest
   ELF loader, and the end-to-end test.
 - `docs/NATIVE_BRIDGE_CONTRACT.md`: the pinned ABI contract and its limits.
-- `.github/workflows/`: PR CI on `main`; the benchmark workflow lives on the
-  `testing` branch.
-- `AGENTS.md`: repository rules for human and AI contributors;
-  `CONTRIBUTING.md`: the contribution workflow.
+- `.github/workflows/`: pull request CI, the benchmark workflow, and the
+  release workflow.
+- `CONTRIBUTING.md`: the contribution workflow.
 
 ## Roadmap
 
