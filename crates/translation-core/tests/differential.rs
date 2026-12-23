@@ -11,8 +11,8 @@
 //! other error fails the test loudly.
 
 use translation_core::{
-    ExecutableCode, Nzcv, ExecutionState, GuestMemory, InterpreterBackend,
-    TranslationBackend, TranslationError, TranslationRequest, TranslatorBackend,
+    ExecutableCode, ExecutionState, GuestMemory, InterpreterBackend, Nzcv, TranslationBackend,
+    TranslationError, TranslationRequest, TranslatorBackend,
 };
 
 const ARRAY_ADDRESS: u64 = 0x1000;
