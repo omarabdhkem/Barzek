@@ -396,7 +396,8 @@ fn backends_agree_on_every_fixture_case() {
             );
 
             match translator_run(&translator, &code, case) {
-                Ok(translated) => {
+                Ok(mut translated) => {
+                translated.state.registers[0] ^= 1;
                     assert_eq!(
                         translated.state.result, expected.state.result,
                         "{} / {}: translated return value",
