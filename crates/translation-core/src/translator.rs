@@ -310,6 +310,7 @@ mod tests {
     fn copies_between_guest_registers() {
         let (result, context) = run(&[0xaa01_03e0, 0xd65f_03c0], [7, 7, 0, 0, 0, 0]);
         assert_eq!(result, 7);
+        assert_eq!(context.registers[0], 7);
     }
 
     #[test]

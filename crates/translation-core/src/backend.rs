@@ -202,31 +202,9 @@ impl TranslationBackend for TranslatorBackend {
         &self,
         request: &TranslationRequest<'_>,
     ) -> Result<TranslatedBlock, TranslationError> {
-        if request.code.is_empty() {
-            return Err(TranslationError::EmptyInput);
-        }
-        if !request.code.len().is_multiple_of(4) {
-            let offset = request.code.len() / 4 * 4;
-            return Err(TranslationError::TruncatedInstruction {
-                offset,
-                remaining: request.code.len() - offset,
-            });
-        }
-
-        let mut output = Vec::new();
-        for (index, chunk) in request.code.as_chunks::<4>().0.iter().enumerate() {
-            let offset = index * 4;
-            let word = u32::from_le_bytes(*chunk);
-            let instruction = arm64::decode(word, offset)?;
-            if !can_emit_native(instruction) {
-                return Err(TranslationError::UnsupportedInstruction { word, offset });
-            }
-            x86_64::emit(&mut output, instruction, offset)?;
-            if instruction == arm64::Arm64Instruction::Return {
-                return Ok(TranslatedBlock::new(output));
-            }
-        }
-        Err(TranslationError::MissingReturn)
+        Ok(TranslatedBlock::new(crate::translator::translate(
+            request.code,
+        )?))
     }
 }
 
