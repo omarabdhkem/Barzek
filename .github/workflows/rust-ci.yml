@@ -36,6 +36,19 @@ jobs:
       - name: Build benchmarks without running
         run: cargo bench --no-run --locked
 
+  differential:
+    name: Differential interpreter vs translator
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+      - name: Run differential suite
+        run: cargo test -p translation-core --test differential --locked
+
   msrv:
     name: Minimum supported Rust version
     runs-on: ubuntu-latest
