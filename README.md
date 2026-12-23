@@ -5,7 +5,7 @@
 **A proof-of-concept Android `NativeBridge` in Rust and C. It loads an AArch64 ELF library through the official `NativeBridgeItf` entry points and runs a documented subset of ARM64 integer and control-flow instructions on x86_64.**
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue?style=for-the-badge)](LICENSE)
-[![Rust 1.85+](https://img.shields.io/badge/Rust-1.85%2B%20%C2%B7%20edition%202024-orange?style=for-the-badge&logo=rust)](https://www.rust-lang.org/)
+[![Rust 1.90+](https://img.shields.io/badge/Rust-1.90%2B%20%C2%B7%20edition%202024-orange?style=for-the-badge&logo=rust)](https://www.rust-lang.org/)
 [![Status: alpha proof of concept](https://img.shields.io/badge/status-alpha%20proof%20of%20concept-yellow?style=for-the-badge)](#project-status)
 
 [Overview](#overview) · [Implemented](#what-is-implemented) · [Not implemented](#what-is-not-implemented) · [Architecture](#architecture) · [Quick start](#quick-start) · [Testing](#testing-and-benchmarks) · [Roadmap](#roadmap) · [Credits](#credits--upstream) · [بالعربية](#نظرة-عامة-بالعربية)
@@ -178,7 +178,7 @@ than an integrated upstream build.
 
 ## Quick start
 
-Prerequisites: Rust 1.85+ (edition 2024), a C compiler for the C11 ABI shim,
+Prerequisites: Rust 1.90+ (edition 2024), a C compiler for the C11 ABI shim,
 and a Unix-like host (Linux or Android; `mmap`/`mprotect` are used). The
 repository also ships a devcontainer with the Rust, Java, and Android NDK
 toolchains.

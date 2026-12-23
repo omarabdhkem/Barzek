@@ -43,7 +43,7 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
       - name: Set up the MSRV toolchain
-        uses: dtolnay/rust-toolchain@1.85.0
+        uses: dtolnay/rust-toolchain@1.90.0
       # Library and binary targets only: dev-dependencies are not built here.
       - name: Build with the declared minimum toolchain
         run: cargo build --workspace --locked
