@@ -1,16 +1,18 @@
 //! Differential ARM64 reference oracle and property-driven tests.
 //!
-//! This module defines a *reference oracle* — an authoritative mapping of ARM64
-//! 32-bit machine words to their correct decoded results — and then verifies
-//! that a local `decode()` implementation matches it across a comprehensive
-//! table of supported and unsupported instructions.
+//! The oracle is an independent table: it maps A64 32-bit machine words to the
+//! result the decoder is supposed to produce. The tests compare `decode()`
+//! against that table, which is the only way to catch a decoder and a test that
+//! drifted together. A test written from the decoder's own output cannot catch
+//! that, because it agrees with the bug.
 //!
-//! The oracle covers the minimal A64 subset: `ADD`, `SUB`, `MOVZ`, `AND`, `ORR`, `EOR`, and `RET`.
-//! For every supported instruction the oracle specifies the exact `Arm64Instruction`
-//! variant and register fields; for every unsupported word the oracle specifies
-//! that the decoder returns `TranslationError::UnsupportedInstruction` — without panicking.
+//! The table covers the supported subset: `ADD`, `SUB`, `MOVZ`, `AND`, `ORR`,
+//! `EOR`, `RET`. A supported word names its `Arm64Instruction` variant and
+//! register fields. An unsupported word names the error the decoder must
+//! return, so a panic fails the test instead of passing as an error.
 
-// Constant: only X0-X7 are supported as register operands
+// X0-X7 only. The decoder rejects wider register operands, so the oracle stops
+// here rather than asserting behaviour nothing implements.
 const SUPPORTED_REGISTER_COUNT: u8 = 8;
 
 // A decoded instruction from the supported subset.

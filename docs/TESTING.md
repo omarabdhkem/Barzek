@@ -13,15 +13,15 @@ runtime.
   `cargo test --workspace`, and `cargo bench --no-run`. It also runs the
   `differential` job (`cargo test -p translation-core --test differential
   --locked`) on every pull request.
-- `.github/workflows/testing-bench.yml` runs on pushes to the permanent
-  `testing` branch and on manual `workflow_dispatch`. It repeats formatting,
-  Clippy, and test checks (with `OEM_REQUIRE_CROSS_TOOLCHAIN=1`), then runs
-  `cargo bench --workspace` and archives the Criterion output plus the CPU
-  fingerprint as a GitHub Actions artifact. It never commits results back to
-  Git.
+- `.github/workflows/testing-bench.yml` runs on pushes to `main` that change
+  `crates/`, `Cargo.toml`, `Cargo.lock` or the workflow itself, and on manual
+  `workflow_dispatch`. It repeats formatting, Clippy, and test checks (with
+  `OEM_REQUIRE_CROSS_TOOLCHAIN=1`), then runs `cargo bench --workspace` and
+  archives the Criterion output plus the CPU fingerprint as a GitHub Actions
+  artifact. It never commits results back to Git.
 
-`main` is not modified directly. The `testing` branch is created from `main`
-and is the only place where benchmark runs are archived.
+Work lands on `main` through pull requests, and benchmark runs are archived
+from `main` the same way every other CI run is.
 
 ## Local verification
 
@@ -205,23 +205,28 @@ Use `hardware.txt` to classify a run before comparing numbers:
 
 ## Downloading and comparing Criterion artifacts
 
-Each `testing-bench` run uploads an artifact named:
+Each `testing-bench` run uploads one artifact, named after the CPU it ran on:
 
 ```text
-criterion-report-<branch>-<commit-sha>
+criterion-report-CPU_KEY
 ```
 
-for example `criterion-report-testing-1a2b3c4d...`.
+For example a run on an AMD EPYC 7763 uploads
+`criterion-report-amd-epyc-7763-64-core-processor`. Two runs on the same
+hardware share the name, so they can be compared; a run on another CPU gets a
+different one, so the two can never be confused.
 
 With the GitHub CLI:
 
 ```sh
-# List recent runs of the benchmark workflow on testing.
-gh run list --workflow testing-bench.yml --branch testing
+# List recent runs of the benchmark workflow on main.
+gh run list --workflow testing-bench.yml --branch main
 
 # Download the artifact of a specific run.
-gh run download <run-id> --name criterion-report-testing-<sha> --dir artifacts/<sha>
+gh run download RUN_ID --name criterion-report-CPU_KEY --dir artifacts/RUN_ID
 ```
+
+Substitute the run id from the list and the CPU key shown on the artifact.
 
 The same artifact can be downloaded from the run page in the GitHub Actions
 web interface.
