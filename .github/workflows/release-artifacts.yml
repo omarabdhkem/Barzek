@@ -220,6 +220,14 @@ jobs:
             exit 0
           fi
           gh release view "$TAG" --json assets --jq '.assets[].name' | sort > /tmp/asset.actual
+          # A tag's first real release always starts from a release page that
+          # exists and carries no assets, so an empty list means there is
+          # nothing to compare, not a mismatch. A dry run cannot catch this:
+          # it exits 0 on a mismatch by design.
+          if [ ! -s /tmp/asset.actual ]; then
+            echo "Release exists but carries no assets yet. Nothing to compare."
+            exit 0
+          fi
           if diff -u /tmp/asset.expected /tmp/asset.actual; then
             echo "Release asset names match what this workflow produces."
             exit 0
