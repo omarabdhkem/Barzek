@@ -95,22 +95,22 @@ unsafe fn crc32c_sse42(seed: u32, bytes: &[u8]) -> u32 {
 
     let mut crc = seed;
     #[cfg(target_arch = "x86_64")]
-    let mut chunks = bytes.chunks_exact(8);
+    let (chunks, rem) = bytes.as_chunks::<8>();
     #[cfg(target_arch = "x86")]
-    let mut chunks = bytes.chunks_exact(4);
+    let (chunks, rem) = bytes.as_chunks::<4>();
 
     #[cfg(target_arch = "x86_64")]
-    for chunk in &mut chunks {
-        let word = u64::from_le_bytes(chunk.try_into().expect("eight-byte CRC chunk"));
+    for chunk in chunks {
+        let word = u64::from_le_bytes(*chunk);
         crc = _mm_crc32_u64(u64::from(crc), word) as u32;
     }
     #[cfg(target_arch = "x86")]
-    for chunk in &mut chunks {
-        let word = u32::from_le_bytes(chunk.try_into().expect("four-byte CRC chunk"));
+    for chunk in chunks {
+        let word = u32::from_le_bytes(*chunk);
         crc = _mm_crc32_u32(crc, word);
     }
 
-    for &byte in chunks.remainder() {
+    for &byte in rem {
         crc = _mm_crc32_u8(crc, byte);
     }
     crc

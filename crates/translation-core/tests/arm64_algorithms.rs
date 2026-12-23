@@ -321,10 +321,10 @@ fn fixtures_are_well_formed_streams() {
         );
         let bytes = fixtures::instruction_bytes(fixture.code);
         assert_eq!(bytes.len(), fixture.code.len() * 4);
-        for (word, chunk) in fixture.code.iter().zip(bytes.chunks_exact(4)) {
+        for (word, chunk) in fixture.code.iter().zip(bytes.as_chunks::<4>().0) {
             assert_eq!(
                 *word,
-                u32::from_le_bytes(chunk.try_into().unwrap()),
+                u32::from_le_bytes(*chunk),
                 "{} is not little-endian",
                 fixture.name
             );

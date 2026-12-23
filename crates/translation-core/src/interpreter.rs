@@ -29,7 +29,7 @@ impl ReferenceInterpreter {
         if code.is_empty() {
             return Err(TranslationError::EmptyInput);
         }
-        if code.len() % 4 != 0 {
+        if !code.len().is_multiple_of(4) {
             let offset = code.len() / 4 * 4;
             return Err(TranslationError::TruncatedInstruction {
                 offset,
@@ -38,14 +38,11 @@ impl ReferenceInterpreter {
         }
 
         let instructions = code
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .enumerate()
-            .map(|(index, chunk)| {
-                decode(
-                    u32::from_le_bytes(chunk.try_into().expect("instruction width is four")),
-                    index * 4,
-                )
-            })
+            .map(|(index, chunk)| decode(u32::from_le_bytes(*chunk), index * 4))
             .collect::<Result<Vec<_>, _>>()?;
         if !instructions.contains(&I::Return) {
             return Err(TranslationError::MissingReturn);
