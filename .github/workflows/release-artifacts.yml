@@ -8,12 +8,13 @@ on:
 permissions:
   contents: write
 
+env:
+  TARGET: x86_64-unknown-linux-gnu
+
 jobs:
   package:
-    name: Build and package x86_64 Linux release
+    name: Validate, build, and package x86_64 Linux release
     runs-on: ubuntu-latest
-    env:
-      TARGET: x86_64-unknown-linux-gnu
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -22,9 +23,21 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-unknown-linux-gnu
+          components: rustfmt, clippy
+
+      # A tag must never publish code that has not passed the same gate as a
+      # pull request.
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Run tests
+        run: cargo test --workspace --locked
 
       - name: Build workspace
-        run: cargo build --workspace --release --target x86_64-unknown-linux-gnu
+        run: cargo build --workspace --release --locked --target "$TARGET"
 
       - name: Resolve tag name
         run: echo "TAG=${GITHUB_REF_NAME}" >> "$GITHUB_ENV"
@@ -58,13 +71,13 @@ jobs:
           cp -R crates "$STAGE/crates"
           cp Cargo.toml Cargo.lock Makefile "$STAGE/"
           cp -R docs "$STAGE/docs"
-          cp README.md LICENSE "$STAGE/"
-          # Ensure no internal agent/dev folders leak into the bundle.
-          rm -rf "$STAGE/.github" "$STAGE/.opencode" "$STAGE/.devcontainer"
+          cp README.md LICENSE CONTRIBUTING.md CODE_OF_CONDUCT.md SECURITY.md "$STAGE/"
+          # Belt and braces: these are never copied above, but a future edit
+          # must not be able to leak internal agent/dev folders into the bundle.
+          rm -rf "$STAGE/.github" "$STAGE/.opencode" "$STAGE/.devcontainer" "$STAGE/target"
           rm -f "$STAGE/AGENTS.md" "$STAGE/CLAUDE.md" "$STAGE/.gitattributes" "$STAGE/.gitignore"
           (
             cd "$STAGE"
-            # Checksums for source bundle contents (excluding the checksum file itself).
             find . -type f ! -name SHA256SUMS.txt | sort | xargs sha256sum > SHA256SUMS.txt
           )
           mkdir -p dist/out
@@ -81,23 +94,23 @@ jobs:
           echo "== src tar =="
           tar -tzf "dist/out/android-oem-bridge-${TAG}-src-clean.tar.gz" | sort
 
-          # Runtime bundle must contain only the 4 allowed files.
+          # The runtime bundle contains exactly these four files.
           RT=$(tar -tzf "dist/out/android-oem-bridge-${TAG}-x86_64-linux.tar.gz" | sed 's#^[^/]*/##' | grep -v '/$' | sort)
           printf '%s\n' "$RT" > /tmp/runtime.txt
           printf '%s\n' "LICENSE" "README.md" "SHA256SUMS.txt" "libproxy_bridge.so" | sort > /tmp/runtime.expected
           diff -u /tmp/runtime.expected /tmp/runtime.txt
 
-          # Source bundle must not contain internal agent/dev files.
+          # The source bundle must not contain internal agent/dev files.
           SRC=$(tar -tzf "dist/out/android-oem-bridge-${TAG}-src-clean.tar.gz" | sed 's#^[^/]*/##')
           echo "$SRC" | grep -v '/$' | sort > /tmp/src.txt
-          for forbidden in ".github/" ".opencode/" ".devcontainer/" "AGENTS.md" "CLAUDE.md" ".gitattributes" ".gitignore"; do
-            if echo "$SRC" | grep -q "$forbidden"; then
+          for forbidden in ".github/" ".opencode/" ".devcontainer/" "target/" "AGENTS.md" "CLAUDE.md" ".gitattributes" ".gitignore"; do
+            if grep -qF "$forbidden" /tmp/src.txt; then
               echo "Forbidden path found in source bundle: $forbidden" >&2
               exit 1
             fi
           done
-          for required in "crates/" "Cargo.toml" "Cargo.lock" "Makefile" "docs/" "README.md" "LICENSE" "SHA256SUMS.txt"; do
-            if ! echo "$SRC" | grep -q "$required"; then
+          for required in "crates/" "Cargo.toml" "Cargo.lock" "Makefile" "docs/" "README.md" "LICENSE" "CONTRIBUTING.md" "CODE_OF_CONDUCT.md" "SECURITY.md" "SHA256SUMS.txt"; do
+            if ! grep -qF "$required" /tmp/src.txt; then
               echo "Required path missing from source bundle: $required" >&2
               exit 1
             fi

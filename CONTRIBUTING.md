@@ -1,13 +1,34 @@
-# Contributing
+# Contributing to android-oem-bridge
 
-Thanks for helping improve `android-oem-bridge`. Please keep changes focused
-and include the device, Android version, and relevant logs when reporting
-compatibility behavior. Do not commit proprietary firmware, personal data, or
-credentials.
+Thanks for helping. This project is an alpha proof of concept: it translates
+a deliberately small ARM64 subset, and the most valuable contributions are
+usually tests, honest documentation, and explicit errors, not more surface
+area.
+
+Please read [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) first. Report security
+issues through [`SECURITY.md`](SECURITY.md), never in a public issue.
 
 ## Development setup
 
-Use the provided devcontainer or install Rust stable (1.85 or newer).
+Requirements:
+
+- Rust 1.85 or newer (edition 2024).
+- A C compiler (`cc`) for the C11 ABI shim in `crates/proxy-bridge`.
+- A Unix-like host (Linux or Android); `mmap`/`mprotect` are used.
+
+Use the devcontainer (`.devcontainer/devcontainer.json`) if you want the Rust,
+Java, and Android NDK toolchains in one image. Android cross-builds are
+optional: `make cross-compile` skips them when the NDK is missing.
+
+```sh
+cargo build --workspace
+cargo test --workspace
+```
+
+## The validation gate
+
+Every change must pass all four commands from the workspace root before it is
+reviewed:
 
 ```sh
 cargo fmt --all -- --check
@@ -16,22 +37,66 @@ cargo test --workspace
 cargo bench --no-run
 ```
 
-Android target builds are optional and require the Android NDK; they are not
-part of the default validation commands.
+CI runs the same gate on every pull request, plus a debug and a release build.
+If a command cannot run in your environment, say which one and what you ran
+instead in the pull request description. Do not mark a box you did not run.
 
-## Before submitting
+Note: CI pins clippy to the stable toolchain it runs, so a newer local toolchain may report lints the gate does not.
 
-- Format Rust code with `cargo fmt --all -- --check`.
-- Run `cargo clippy --workspace --all-targets -- -D warnings`,
-  `cargo test --workspace`, and `cargo bench --no-run`.
-- Describe any platform-specific limitations.
-- Keep public interfaces and documentation aligned with the implementation.
-
-## Scope
+## What belongs here
 
 The workspace is limited to `crates/translation-core` and
-`crates/proxy-bridge`. Do not add crates or features for unimplemented
-engine or NativeBridge work; those belong to the v0.3.0-beta roadmap.
+`crates/proxy-bridge`. The roadmap is
+[issue #18, the v0.5 plan](https://github.com/omarabdhkem/android-oem-bridge/issues/18);
+work that belongs to a later milestone should be discussed in an issue before
+it becomes a pull request.
 
-Upstream projects (Berberis, Digitalis) are external references only; this
-workspace does not build or integrate them.
+Out of scope until a milestone says otherwise: NEON/SVE, atomics, signals,
+TLS, relocations, dependency resolution, JNI, ART integration, namespace
+isolation, and any claim of production sandboxing.
+
+Upstream projects (Berberis, Digitalis) are external references only. Do not
+vendor, build, or link their code into this workspace.
+
+## Rules for engine changes
+
+These come from the v0.5 plan and apply to every change that touches
+translation or execution:
+
+1. **Interpreter first.** No instruction enters the translator without a
+   differential test against the interpreter. If the interpreter does not
+   implement it, implement it there first.
+2. **Explicit failure.** An unsupported instruction is a `TranslationError`.
+   Never a silent fallback, never a partial translation.
+3. **Keep the invariants.** W^X executable memory, bounded execution steps,
+   and guest memory that is virtual and never a host pointer.
+4. **Contract notes.** If a change alters the ABI contract or its limits, add
+   a line to `docs/NATIVE_BRIDGE_CONTRACT.md` in the same pull request.
+
+## Pull requests
+
+- Branch from `main` (`feat/<slug>`, `fix/<slug>`, `docs/<slug>`,
+  `chore/<slug>`). Never commit directly to `main`.
+- Keep a pull request to one concern. Separate refactors from behavior
+  changes.
+- Use Conventional Commit subjects (`feat:`, `fix:`, `docs:`, `test:`,
+  `chore:`, `perf:`); release notes are generated from them.
+- Add or update tests for any behavior change. New public items need Rustdoc.
+- Fill in the pull request template, including the validation gate.
+- If an AI agent wrote part of the change, say so and name the commands that
+  were actually run. `AGENTS.md` holds the rules those agents must follow.
+
+## Reporting bugs and requesting features
+
+Use the issue templates. For anything compatibility-related, include the host
+OS and architecture, the Rust version (`rustc --version`), the commit or
+release you tested, the exact command, and the full error text from
+`getError`. Do not attach proprietary firmware, personal data, or
+credentials.
+
+## Review
+
+One maintainer reviews and merges. Expect a response within a week; a polite
+ping on the pull request after that is fine. Reviews focus on correctness,
+explicit failure paths, tests, and whether the documentation still matches
+the code.

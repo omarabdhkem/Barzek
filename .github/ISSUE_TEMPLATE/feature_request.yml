@@ -1,0 +1,61 @@
+name: Feature request
+description: Propose a change in behaviour, scope, or tooling.
+title: "[feature] "
+labels: ["type: feature", "status: needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The roadmap is [issue #18, the v0.5 plan](https://github.com/omarabdhkem/android-oem-bridge/issues/18).
+        A proposal that fits a milestone is much easier to accept than one that
+        adds scope the plan deliberately excludes.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What can you not do today, and who is affected? Concrete use cases beat general wishes.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed change
+      description: What should happen instead? If it touches translation or execution, say how it would be tested against the interpreter.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: milestone
+    attributes:
+      label: Which part of the plan does this belong to?
+      options:
+        - M1 - separate interpreter and translator
+        - M2 - differential harness
+        - M3 - translator v1 (straight-line code)
+        - M4 - flags and control flow
+        - M5 - persistent cache in the trampoline path
+        - M6 - measurement and documentation
+        - Outside the v0.5 plan (explain below)
+        - Not sure
+    validations:
+      required: true
+
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope and alternatives
+      description: What did you consider and reject? Does this add a crate, a dependency, or a claim the project cannot yet support?
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I read the "What is not implemented" section of the README.
+          required: true
+        - label: I searched the existing issues and pull requests first.
+          required: true

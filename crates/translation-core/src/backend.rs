@@ -118,7 +118,7 @@ impl TranslationBackend for ReferenceBackend {
         if request.code.is_empty() {
             return Err(TranslationError::EmptyInput);
         }
-        if request.code.len() % 4 != 0 {
+        if !request.code.len().is_multiple_of(4) {
             let offset = request.code.len() / 4 * 4;
             return Err(TranslationError::TruncatedInstruction {
                 offset,
@@ -128,9 +128,9 @@ impl TranslationBackend for ReferenceBackend {
 
         let mut output = Vec::new();
         let mut native_subset = true;
-        for (index, chunk) in request.code.chunks_exact(4).enumerate() {
+        for (index, chunk) in request.code.as_chunks::<4>().0.iter().enumerate() {
             let offset = index * 4;
-            let word = u32::from_le_bytes(chunk.try_into().expect("four-byte instruction"));
+            let word = u32::from_le_bytes(*chunk);
             let instruction = arm64::decode(word, offset)?;
             if !can_emit_native(instruction) {
                 native_subset = false;
@@ -205,7 +205,7 @@ impl TranslationBackend for TranslatorBackend {
         if request.code.is_empty() {
             return Err(TranslationError::EmptyInput);
         }
-        if request.code.len() % 4 != 0 {
+        if !request.code.len().is_multiple_of(4) {
             let offset = request.code.len() / 4 * 4;
             return Err(TranslationError::TruncatedInstruction {
                 offset,
@@ -214,9 +214,9 @@ impl TranslationBackend for TranslatorBackend {
         }
 
         let mut output = Vec::new();
-        for (index, chunk) in request.code.chunks_exact(4).enumerate() {
+        for (index, chunk) in request.code.as_chunks::<4>().0.iter().enumerate() {
             let offset = index * 4;
-            let word = u32::from_le_bytes(chunk.try_into().expect("four-byte instruction"));
+            let word = u32::from_le_bytes(*chunk);
             let instruction = arm64::decode(word, offset)?;
             if !can_emit_native(instruction) {
                 return Err(TranslationError::UnsupportedInstruction { word, offset });

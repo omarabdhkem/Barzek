@@ -4,6 +4,12 @@ on:
   pull_request:
     branches:
       - main
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
 
 jobs:
   validate:
@@ -20,12 +26,24 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Build debug workspace
-        run: cargo build --workspace
+        run: cargo build --workspace --locked
       - name: Build release workspace
-        run: cargo build --workspace --release
+        run: cargo build --workspace --release --locked
       - name: Run Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Run tests
-        run: cargo test --workspace
+        run: cargo test --workspace --locked
       - name: Build benchmarks without running
-        run: cargo bench --no-run
+        run: cargo bench --no-run --locked
+
+  msrv:
+    name: Minimum supported Rust version
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up the MSRV toolchain
+        uses: dtolnay/rust-toolchain@1.90.0
+      # Library and binary targets only: dev-dependencies are not built here.
+      - name: Build with the declared minimum toolchain
+        run: cargo build --workspace --locked
