@@ -32,6 +32,33 @@ cargo test --workspace
 cargo bench --no-run
 ```
 
+If a command cannot run, report the exact blocker and the closest validation performed (per `AGENTS.md`).
+
+### Useful commands
+
+```sh
+# Build
+make build
+
+# Format check
+make fmt
+
+# Lint (warnings denied)
+make lint
+
+# Tests
+make test
+
+# Bench compile-check
+make bench
+
+# Docs build
+make doc
+
+# Packaging input/layout check
+make package-check
+```
+
 To run every benchmark once (a fast smoke test of all workloads):
 
 ```sh
@@ -67,6 +94,8 @@ Unit tests in `crates/translation-core/src/`:
 - `exec_mem`: the W^X transition is observed through `/proc/self/maps`
   (`rw-p` before sealing, `r-xp` after), sealed code executes, and empty
   allocations are rejected.
+- Criterion benchmarks (compile-check via `cargo bench --no-run`):
+  `translation_bench`.
 
 Integration tests:
 
@@ -80,7 +109,8 @@ Integration tests:
 
 - Unit tests cover the `NativeBridgeItf` C layout/version contract, the
   Rust mirror of the AOSP struct, thread-local `getError`, idempotent
-  `initialize`, and rejection of invalid handles.
+  `initialize`, rejection of invalid handles, and the exported C ABI callback
+  prototype (`oem_bridge_*`).
 - `tests/e2e_native_bridge.rs` loads a synthetic ARM64 `.so`, translates its
   `add` function on demand, executes the resulting trampoline, and checks the
   error paths.
