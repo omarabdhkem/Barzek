@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use crate::arm64;
 use crate::error::TranslationError;
-use crate::executor::ExecutionPlan;
+use crate::interpreter::ReferenceInterpreter;
 use crate::x86_64;
 
 /// The input of a translation request.
@@ -37,7 +37,7 @@ pub struct TranslatedBlock {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum TranslatedRepresentation {
     X86_64(Vec<u8>),
-    Interpreted(Arc<ExecutionPlan>),
+    Interpreted(Arc<ReferenceInterpreter>),
 }
 
 impl TranslatedBlock {
@@ -49,7 +49,7 @@ impl TranslatedBlock {
     }
 
     /// Wrap an executable reference plan as an interpreted block.
-    pub fn interpreted(execution_plan: Arc<ExecutionPlan>) -> Self {
+    pub fn interpreted(execution_plan: Arc<ReferenceInterpreter>) -> Self {
         Self {
             representation: TranslatedRepresentation::Interpreted(execution_plan),
         }
@@ -72,7 +72,7 @@ impl TranslatedBlock {
     }
 
     /// Borrow the executable reference plan, if this block is interpreted.
-    pub fn execution_plan(&self) -> Option<&Arc<ExecutionPlan>> {
+    pub fn execution_plan(&self) -> Option<&Arc<ReferenceInterpreter>> {
         match &self.representation {
             TranslatedRepresentation::X86_64(_) => None,
             TranslatedRepresentation::Interpreted(plan) => Some(plan),
@@ -146,8 +146,87 @@ impl TranslationBackend for ReferenceBackend {
             return Err(TranslationError::MissingReturn);
         }
         Ok(TranslatedBlock::interpreted(Arc::new(
-            ExecutionPlan::compile(request.code)?,
+            ReferenceInterpreter::compile(request.code)?,
         )))
+    }
+}
+
+/// Backend that executes every supported instruction through the bounded
+/// reference interpreter.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct InterpreterBackend;
+
+impl InterpreterBackend {
+    /// Create an interpreter backend.
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+impl TranslationBackend for InterpreterBackend {
+    fn name(&self) -> &str {
+        "reference-interpreter"
+    }
+
+    fn translate(
+        &self,
+        request: &TranslationRequest<'_>,
+    ) -> Result<TranslatedBlock, TranslationError> {
+        Ok(TranslatedBlock::interpreted(Arc::new(
+            ReferenceInterpreter::compile(request.code)?,
+        )))
+    }
+}
+
+/// Backend that lowers straight-line ARM64 instructions directly to x86_64.
+///
+/// Instructions outside the directly lowerable subset are rejected with
+/// [`TranslationError::UnsupportedInstruction`]; this backend never falls back
+/// to the interpreter.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct TranslatorBackend;
+
+impl TranslatorBackend {
+    /// Create a translator backend.
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+impl TranslationBackend for TranslatorBackend {
+    fn name(&self) -> &str {
+        "reference-translator"
+    }
+
+    fn translate(
+        &self,
+        request: &TranslationRequest<'_>,
+    ) -> Result<TranslatedBlock, TranslationError> {
+        if request.code.is_empty() {
+            return Err(TranslationError::EmptyInput);
+        }
+        if request.code.len() % 4 != 0 {
+            let offset = request.code.len() / 4 * 4;
+            return Err(TranslationError::TruncatedInstruction {
+                offset,
+                remaining: request.code.len() - offset,
+            });
+        }
+
+        let mut output = Vec::new();
+        for (index, chunk) in request.code.chunks_exact(4).enumerate() {
+            let offset = index * 4;
+            let word = u32::from_le_bytes(chunk.try_into().expect("four-byte instruction"));
+            let instruction = arm64::decode(word, offset)?;
+            if !can_emit_native(instruction) {
+                return Err(TranslationError::UnsupportedInstruction { word, offset });
+            }
+            x86_64::emit(&mut output, instruction, offset)?;
+            if instruction == arm64::Arm64Instruction::Return {
+                return Ok(TranslatedBlock::new(output));
+            }
+        }
+        Err(TranslationError::MissingReturn)
     }
 }
 
@@ -456,6 +535,75 @@ mod tests {
             })
             .unwrap_err();
         assert_eq!(error, TranslationError::MissingReturn);
+    }
+
+    #[test]
+    fn interpreter_backend_wraps_reference_interpreter() {
+        let backend = InterpreterBackend::new();
+        let block = backend
+            .translate(&TranslationRequest {
+                // add x0, x0, x1; ret
+                code: &[0x00, 0x00, 0x01, 0x8b, 0xc0, 0x03, 0x5f, 0xd6],
+                guest_address: 0,
+            })
+            .unwrap();
+        assert!(block.code().is_none());
+        let plan = block.execution_plan().unwrap();
+        assert_eq!(
+            plan.execute(
+                [20, 22, 0, 0, 0, 0],
+                &mut crate::GuestMemory::new().unwrap(),
+                100
+            ),
+            Ok(42)
+        );
+        assert_eq!(backend.name(), "reference-interpreter");
+    }
+
+    #[test]
+    fn translator_backend_lowers_straight_line_code_without_interpreter_fallback() {
+        let backend = TranslatorBackend::new();
+        let block = backend
+            .translate(&TranslationRequest {
+                // add x0, x0, x1; ret
+                code: &[0x00, 0x00, 0x01, 0x8b, 0xc0, 0x03, 0x5f, 0xd6],
+                guest_address: 0,
+            })
+            .unwrap();
+        assert!(block.code().is_some());
+        assert!(block.execution_plan().is_none());
+        assert_eq!(backend.name(), "reference-translator");
+
+        // branch-to-self; ret: valid for the interpreter, unsupported by the
+        // straight-line translator and therefore rejected explicitly.
+        let error = backend
+            .translate(&TranslationRequest {
+                code: &[0x00, 0x00, 0x00, 0x14, 0xc0, 0x03, 0x5f, 0xd6],
+                guest_address: 0,
+            })
+            .unwrap_err();
+        assert_eq!(
+            error,
+            TranslationError::UnsupportedInstruction {
+                word: 0x1400_0000,
+                offset: 0,
+            }
+        );
+
+        // ldr x0, [x1]; ret: also interpreter-only.
+        let error = backend
+            .translate(&TranslationRequest {
+                code: &[0x20, 0x00, 0x40, 0xf9, 0xc0, 0x03, 0x5f, 0xd6],
+                guest_address: 0,
+            })
+            .unwrap_err();
+        assert_eq!(
+            error,
+            TranslationError::UnsupportedInstruction {
+                word: 0xf940_0020,
+                offset: 0,
+            }
+        );
     }
 
     #[test]

@@ -12,6 +12,10 @@ official `NativeBridgeItf` entry points, that supported functions can be
 executed by the x86_64 reference path, and that the resulting trampoline
 returns the expected result.
 
+**v0.5 M1 contract note:** `getTrampoline` now selects `TranslatorBackend`
+exclusively and returns `UnsupportedInstruction` rather than falling back to
+the bounded `ReferenceInterpreter`.
+
 ## 1. ABI versions
 
 AOSP defines `NativeBridgeCallbacks` additively: each interface version
@@ -87,22 +91,21 @@ the C object only holds the interface table.
     non-UTF-8 value, or a `NULL` instruction set fails with `false` and sets
     `getError`.
   - Idempotent: repeated calls return `true`. Concurrent calls are safe.
-  - Selects a hybrid backend once. The built-in reference subset is tried
-    first; unsupported instructions are delegated to a discovered external
-    adapter. An explicitly configured external backend
-    (`OEM_TRANSLATION_BACKEND`) must load successfully, otherwise
-    initialization fails.
+  - Selects `TranslatorBackend` once. The interpreter remains available to
+    callers explicitly through `InterpreterBackend`, but the NativeBridge
+    trampoline path never falls back to it.
   - `runtime_callbacks` and `private_dir` may be `NULL` and are ignored.
 - **`loadLibrary(libpath, flag)`** parses the guest ELF and returns an opaque
   handle, or `NULL` with `getError` set. `flag` (RTLD options) is ignored:
   the guest image is loaded by this bridge, not by the host dynamic linker.
 - **`getTrampoline(handle, name, shorty, len)`** resolves `name` in the
-  loaded image, compiles a direct x86_64 block for the original linear subset
-  or an x86_64 ABI entry stub for an interpreted execution plan, seals the
-  result in W^X memory, and returns its entry address. Results are cached per `(handle, name)`;
-  repeated calls return the same pointer. `shorty`/`len` are accepted for ABI
-  compatibility and ignored by the reference backend. Failure returns
-  `NULL` and sets `getError`.
+  loaded image, compiles it with `TranslatorBackend` into a direct x86_64
+  block, seals the result in W^X memory, and returns its entry address.
+  Functions containing instructions the translator cannot lower fail with
+  `UnsupportedInstruction`; there is no interpreter fallback on this path.
+  Results are cached per `(handle, name)`; repeated calls return the same
+  pointer. `shorty`/`len` are accepted for ABI compatibility and ignored.
+  Failure returns `NULL` and sets `getError`.
 - **`isSupported(libpath)`** returns `true` only when the file's ELF header
   is little-endian ELF64, `ET_DYN`, `EM_AARCH64`. It reads the header only.
 - **`isCompatibleWith(version)`** returns `true` for `1..=3`, `false`
@@ -211,12 +214,21 @@ Backends must be thread-safe. Errors are explicit:
 `InvalidMemoryRegion`, `OverlappingMemoryRegion`, `BackendUnavailable`,
 `BackendRejected`, and `BackendFailure`.
 
-### Built-in reference backend
+### Built-in reference backends
 
-`ReferenceBackend` (`"reference-arm64-subset"`) preserves the direct x86_64
-path for the original straight-line subset and interprets the expanded
-instruction forms with a one-million-step ceiling. The supported register
-set is `X0..X7`, `X29`, `X30`, and SP for the explicitly described stack forms.
+- `InterpreterBackend` (`"reference-interpreter"`) wraps
+  `ReferenceInterpreter` (`compile` / `execute`) and supports the full
+  instruction table below through the bounded interpreter.
+- `TranslatorBackend` (`"reference-translator"`) lowers the straight-line
+  `ADD`, `SUB`, `MOV`, `MOVZ`, and `RET` forms over `X0..X5` directly to
+  x86_64 and rejects every other instruction with `UnsupportedInstruction`.
+  It never falls back to the interpreter.
+- `ReferenceBackend` (`"reference-arm64-subset"`) remains the compatibility
+  backend that tries the direct x86_64 path and then interprets the expanded
+  instruction forms with a one-million-step ceiling.
+
+The full reference interpreter register set is `X0..X7`, `X29`, `X30`, and SP
+for the explicitly described stack forms.
 
 | Instruction family | Supported forms |
 | --- | --- |
@@ -309,10 +321,13 @@ The end-to-end test `crates/proxy-bridge/tests/e2e_native_bridge.rs`:
 
 `crates/proxy-bridge/tests/e2e_v04_algorithms.rs` constructs ELF64
 `ET_DYN`/`EM_AARCH64` fixtures containing actual A64 instruction words,
-loads them through `NativeBridgeItf`, and checks iterative Fibonacci, array
-sum, bitwise mixing, stack saves/restores, nested `BL`/`RET`, immediate
-`LDR`/`STR`, and six-argument calls against Rust results. The array fixture
-uses the Rust-only memory-scope helper to map guest virtual data.
+loads them through `LoadedLibrary`, routes them explicitly through
+`InterpreterBackend`, and checks iterative Fibonacci, array sum, bitwise
+mixing, stack saves/restores, nested `BL`/`RET`, immediate `LDR`/`STR`, and
+six-argument calls against Rust results. The array fixture uses the Rust-only
+memory-scope helper to map guest virtual data. A second test confirms that
+`NativeBridgeItf.getTrampoline` rejects an interpreter-only function with
+`UnsupportedInstruction` instead of running it interpreted.
 
 ## 10. Explicit non-goals
 

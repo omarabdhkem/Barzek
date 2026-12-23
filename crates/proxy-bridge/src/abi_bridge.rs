@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::io;
 use std::sync::Arc;
 
-use translation_core::{ExecutableCode, ExecutionPlan, GuestMemory, MAX_EXECUTION_STEPS};
+use translation_core::{ExecutableCode, GuestMemory, MAX_EXECUTION_STEPS, ReferenceInterpreter};
 
 use crate::native_bridge::set_last_error;
 
@@ -66,8 +66,8 @@ impl Drop for MemoryScope {
 /// The returned plan Arc must be retained for at least as long as the
 /// executable code. The bridge keeps both for process lifetime.
 pub fn create_trampoline(
-    plan: Arc<ExecutionPlan>,
-) -> io::Result<(ExecutableCode, Arc<ExecutionPlan>)> {
+    plan: Arc<ReferenceInterpreter>,
+) -> io::Result<(ExecutableCode, Arc<ReferenceInterpreter>)> {
     #[cfg(target_arch = "x86_64")]
     {
         let mut code = Vec::with_capacity(96);
@@ -130,7 +130,10 @@ fn emit_lea_rsp(code: &mut Vec<u8>, destination: u8) {
 }
 
 #[cfg(target_arch = "x86_64")]
-unsafe extern "C" fn dispatch(plan: *const ExecutionPlan, arguments: *const [u64; 6]) -> u64 {
+unsafe extern "C" fn dispatch(
+    plan: *const ReferenceInterpreter,
+    arguments: *const [u64; 6],
+) -> u64 {
     if plan.is_null() || arguments.is_null() {
         set_last_error("execution trampoline received a null internal argument");
         return 0;
@@ -180,7 +183,7 @@ mod tests {
     fn generated_entry_preserves_six_sysv_arguments() {
         let code = [0x8b05_0000u32, 0xd65f_03c0]; // add x0, x0, x5; ret
         let bytes: Vec<u8> = code.iter().flat_map(|word| word.to_le_bytes()).collect();
-        let plan = Arc::new(ExecutionPlan::compile(&bytes).unwrap());
+        let plan = Arc::new(ReferenceInterpreter::compile(&bytes).unwrap());
         let (executable, _plan) = create_trampoline(plan).unwrap();
         let function: extern "C" fn(u64, u64, u64, u64, u64, u64) -> u64 = unsafe {
             // SAFETY: the generated stub accepts six u64 System V arguments,
@@ -195,7 +198,7 @@ mod tests {
     fn generated_entry_uses_only_registered_guest_memory() {
         let code = [0xf940_0020u32, 0xd65f_03c0]; // ldr x0, [x1]; ret
         let bytes: Vec<u8> = code.iter().flat_map(|word| word.to_le_bytes()).collect();
-        let plan = Arc::new(ExecutionPlan::compile(&bytes).unwrap());
+        let plan = Arc::new(ReferenceInterpreter::compile(&bytes).unwrap());
         let (executable, _plan) = create_trampoline(plan).unwrap();
         let function: extern "C" fn(u64, u64, u64, u64, u64, u64) -> u64 = unsafe {
             // SAFETY: the generated stub and compiled plan use this exact
