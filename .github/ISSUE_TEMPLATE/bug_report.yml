@@ -1,0 +1,91 @@
+name: Bug report
+description: Something behaves differently from what the README, the contract, or the tests say it should.
+title: "[bug] "
+labels: ["type: bug", "status: needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report.
+
+        Before filing, please check two things:
+
+        1. An unsupported instruction or ELF feature returning an explicit error is **expected behaviour**, not a bug. See the "What is not implemented" section of the README and `docs/NATIVE_BRIDGE_CONTRACT.md`.
+        2. This is a proof of concept with no sandbox. Please do not attach proprietary firmware, personal data, or credentials.
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: The actual behaviour, including the exact error text returned by `getError` if there is one.
+      placeholder: |
+        Command run:
+        Expected:
+        Got:
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: The smallest sequence that shows the problem. A failing test or a link to a branch is ideal.
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+
+  - type: input
+    id: commit
+    attributes:
+      label: Commit or release
+      description: The commit SHA or release tag you tested.
+      placeholder: e.g. e50e29f or v0.3.0-alpha
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Host OS and architecture, Rust version (`rustc --version`), C compiler, and the Android/ART version if one is involved.
+      placeholder: e.g. Ubuntu 24.04 x86_64, rustc 1.85.0, clang 18, no ART
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - NativeBridgeItf ABI or callbacks (proxy-bridge)
+        - Guest ELF loader
+        - Decoder / reference translator (translation-core)
+        - W^X memory or trampoline execution
+        - Code cache
+        - Build, CI, or release packaging
+        - Documentation
+        - Not sure
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or output
+      description: Paste relevant output. It will be rendered as code, so no backticks are needed.
+      render: shell
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I searched the existing issues and pull requests first.
+          required: true
+        - label: This is not a request for a capability the README lists as not implemented.
+          required: true

@@ -1,142 +1,163 @@
 <div align="center">
 
-# 🌉 android-oem-bridge
+# android-oem-bridge
 
-**An open-source ARM64-to-x86_64 NativeBridge binary translation engine foundation written in Rust & C.**
+**A proof-of-concept Android `NativeBridge` in Rust and C. It loads an AArch64 ELF library through the official `NativeBridgeItf` entry points and runs a documented subset of ARM64 integer and control-flow instructions on x86_64.**
 
-[![Rust 2024](https://img.shields.io/badge/Rust-2024%20edition-orange?style=for-the-badge&logo=rust)](https://www.rust-lang.org/)
-[![C11 ABI shim](https://img.shields.io/badge/C-11%20ABI%20shim-blue?style=for-the-badge&logo=c)](crates/proxy-bridge/src/itf/native_bridge_itf.c)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue?style=for-the-badge)](LICENSE)
-[![Milestone: v0.4.0-alpha](https://img.shields.io/badge/milestone-v0.4.0--alpha-yellow?style=for-the-badge)](#release-status-v040-alpha)
-[![ARM64 -> x86_64](https://img.shields.io/badge/ARM64-%E2%86%92%20x86__64-informational?style=for-the-badge)](#architecture)
+[![Rust 1.85+](https://img.shields.io/badge/Rust-1.85%2B%20%C2%B7%20edition%202024-orange?style=for-the-badge&logo=rust)](https://www.rust-lang.org/)
+[![Status: alpha proof of concept](https://img.shields.io/badge/status-alpha%20proof%20of%20concept-yellow?style=for-the-badge)](#project-status)
 
-[Overview](#overview) · [Implemented](#what-is-implemented-in-v040-alpha) · [Boundaries](#current-boundaries-not-implemented) · [Architecture](#architecture) · [Quick start](#quick-start) · [Testing](#testing-and-benchmarks) · [Credits](#credits--upstream) · [بالعربية](#نظرة-عامة-بالعربية)
+[Overview](#overview) · [Implemented](#what-is-implemented) · [Not implemented](#what-is-not-implemented) · [Architecture](#architecture) · [Quick start](#quick-start) · [Testing](#testing-and-benchmarks) · [Roadmap](#roadmap) · [Credits](#credits--upstream) · [بالعربية](#نظرة-عامة-بالعربية)
 
 </div>
 
-## Milestone status: `v0.4.0-alpha`
+## Project status
 
-`android-oem-bridge` is a **core translation engine foundation**, not a
-full-system emulator and not a complete ARMv8/v9 JIT. This release proves that
-an ARM64 shared object can be loaded through the official
-`NativeBridgeItf` entry points, that a function can be translated on the
-x86_64 host, and that the resulting trampoline executes with the expected
-result.
+`android-oem-bridge` is an **alpha proof of concept**. It is not an emulator,
+not a complete ARMv8/v9 JIT, and not a drop-in `NativeBridge` for a shipping
+Android build. It exists to answer one narrow question with code: can an
+AArch64 shared object be loaded through the official `NativeBridgeItf`
+entry points, translated on the x86_64 host, and executed with the correct
+result? Today the answer is yes for a documented subset of A64 integer and
+control-flow instructions, executed by a bounded reference interpreter.
 
-v0.4.0-alpha is the release tag; crate versions are 0.4.0.
+A few rules this README follows, because they are the first thing a reviewer
+checks:
+
+- Every capability listed under [What is implemented](#what-is-implemented)
+  is covered by a test in this repository.
+- No speed, memory, or compatibility number appears here until it has been
+  measured on this code and committed next to the claim (see milestone M6 of
+  [the v0.5 plan](https://github.com/omarabdhkem/android-oem-bridge/issues/18)).
+- Unsupported input fails with an explicit error. There is no silent
+  fallback, no partial translation, and no claim of coverage that the decoder
+  does not have.
+
+Crate versions in `Cargo.toml` (currently `0.1.0`) are tracked separately
+from the release labels (`v0.3.0-alpha`), which name project milestones. The
+release tags so far are source-only; no prebuilt binaries are attached yet.
 
 ## Overview
 
-**What the name means.** `android-oem-bridge` is a compound of three ideas:
+`android-oem-bridge` is named for the layer it implements:
 
-- **Android OEM** — the ARM64 native libraries shipped by Android device
-  manufacturers (the *guest* code).
-- **Bridge** — the glue that lets those libraries run on an `x86_64` host.
-- **android-oem-bridge** — an implementation of that bridge at the exact
-  layer Android reserves for it: the `NativeBridge` interface that ART uses
-  to load and call native libraries built for another CPU architecture.
+- **Android OEM**: the ARM64 native libraries shipped by device vendors
+  (the *guest* code).
+- **Bridge**: the glue that lets those libraries run on an `x86_64` host.
+- **NativeBridge**: the interface ART already reserves for exactly this:
+  loading and calling native libraries built for another CPU architecture.
 
-The goal is to bridge Android OEM ARM64 native libraries to `x86_64` host
-systems through Android's standard `NativeBridge` interface. The project is
-independent: it is not a fork of Berberis or Digitalis, and it does not build,
-link, or integrate their code.
+The project is independent. It is not a fork of Berberis or Digitalis, and it
+does not build, link, or vendor their code; they are design references and a
+documented integration seam (see [External backend](#external-backend-seam)).
 
-## What is implemented in `v0.4.0-alpha`
+## What is implemented
 
-### `crates/proxy-bridge` — `NativeBridgeItf` ABI adapter
+### `crates/proxy-bridge`: `NativeBridgeItf` ABI adapter
 
-- A C11 object (`src/itf/native_bridge_itf.c`, compiled by `build.rs`)
-  exports the official `NativeBridgeItf` symbol; a linker version script
+- A C11 object (`src/itf/native_bridge_itf.c`, compiled by `build.rs`) exports
+  the official `NativeBridgeItf` symbol, and a linker version script
   re-exports it from the cdylib artifact `libproxy_bridge.so`.
 - The advertised contract is NativeBridge **version 3**
-  (`isCompatibleWith` accepts `1..=3`) with a struct layout that tracks the
-  version 6 declaration. Features of versions 4–8 are present as `NULL`
-  fields or documented stubs and are **not advertised**.
-- Callbacks forward from C into the Rust FFI implementation:
-  `initialize`, `loadLibrary`, `getTrampoline`, `isSupported`,
-  `isCompatibleWith`, and `getError` (plus `unloadLibrary`, `getAppEnv`,
-  `getSignalHandler`, and documented namespace stubs). Both halves are linked
-  into `libproxy_bridge.so`.
-- A deliberately small guest loader for little-endian ELF64 `ET_DYN`
-  `EM_AARCH64` images: `PT_LOAD` segments and dynamic symbols via
-  `PT_DYNAMIC` (or section headers). The guest image is treated as data and
-  is never executable.
+  (`isCompatibleWith` accepts `1..=3`), with a struct layout that tracks the
+  version 6 declaration. Versions 4–8 fields are present as `NULL` fields or
+  documented stubs and are **not advertised**.
+- Callbacks forward from C into Rust: `initialize`, `loadLibrary`,
+  `getTrampoline`, `isSupported`, `isCompatibleWith`, `getError`,
+  `unloadLibrary`, `getAppEnv`, `getSignalHandler`, plus the documented
+  namespace stubs.
+- A small guest loader for little-endian ELF64 `ET_DYN` `EM_AARCH64` images:
+  `PT_LOAD` segments and dynamic symbols through `PT_DYNAMIC` (or section
+  headers). The guest image is treated as data and is never executable.
 - Handles, trampolines, and error strings with documented ownership and
   thread-safety rules; `getError` is thread-local.
+- `getTrampoline` caches translated code in memory per `(handle, symbol)` for
+  the lifetime of the loaded library.
 
 The exact ABI table, lifecycle, ownership, and non-goals are specified in
 [`docs/NATIVE_BRIDGE_CONTRACT.md`](docs/NATIVE_BRIDGE_CONTRACT.md).
 
-### `crates/translation-core` — backends, W^X memory, cache, primitives
+### `crates/translation-core`: backends, W^X memory, cache, helpers
 
-- A pluggable `TranslationBackend` trait (`name`, `translate`) consumed by
-  the NativeBridge callbacks.
-- A reference ARM64 executor for `ADD`, `SUB`, `MOV`, `MOVZ`, `CMP`,
-  `B`, `B.cond` (`EQ`, `NE`, `LT`, `LE`, `GT`, `GE`), `CBZ`, `CBNZ`,
-  `BL`, `RET`, 64-bit `LDR`/`STR`, `STP`/`LDP`, `AND`, `ORR`, `EOR`,
-  and immediate/variable `LSL` and `LSR` plus immediate `ASR`.
-- Per-call NZCV flags, internal subroutine links, and a one-million-step
-  hard execution ceiling prevent non-terminating code from running forever.
-- Bounds-checked guest virtual memory made of non-overlapping regions and a
-  private stack. Loads and stores use Rust slice bounds checks; guest integer
-  addresses are never dereferenced as host pointers.
-- A System V AMD64 trampoline marshals up to six host integer arguments into
-  guest `X0..X5`, initializes `X6..X30` and the stack explicitly, and returns
-  guest `X0` in `RAX`. `X29`/`X30` are supported for stack-frame saves and
-  link-register handling.
-- `HybridBackend` runs the built-in reference subset first and delegates
-  rejected instructions through the adapter when a compatible library is
-  present. It probes `libberberis_arm64.so`, `libdigitalis_arm64.so`, and
-  `libdigitalis.so` (or an explicit `OEM_TRANSLATION_BACKEND` path).
-  **No upstream Berberis or Digitalis library is bundled or integrated**;
-  their actual projects do not currently export this adapter.
+- A pluggable `TranslationBackend` trait (`name`, `translate`).
+- `ReferenceInterpreter`, a deterministic correctness oracle for the
+  implemented subset: `ADD`/`SUB` (register, shifted register, immediate),
+  `AND`/`ORR`/`EOR`, `LSL`/`LSR`/`ASR` (immediate and register), `MOV`
+  (register), `MOVZ #imm16`, `CMP` (register and immediate), `B`, `B.cond`
+  (`EQ`, `NE`, `CS`, `CC`, `LT`, `LE`, `GT`, `GE`), `CBZ`/`CBNZ`, `BL`,
+  `LDR`/`STR` (offset, pre-index, post-index), `LDP`/`STP`, and `RET X30`,
+  over registers `X0..X7`, `X29`, `X30`, and `SP`. It tracks `NZCV`, runs on
+  a virtual `GuestMemory` image (guest pointers are never host pointers),
+  rejects branches that leave the function body, and enforces a step budget
+  capped at `MAX_EXECUTION_STEPS` (1,000,000). Everything else returns
+  `UnsupportedInstruction` or `UnsupportedRegister`.
+- `InterpreterBackend` and `TranslatorBackend`, both implementing
+  `TranslationBackend`. `TranslatorBackend` is the target of milestone M3 and
+  lowers nothing yet: it returns `UnsupportedInstruction` for every function,
+  with no fallback to the interpreter.
+- `DynamicBackend`, which delegates through `libloading` to an external
+  backend when one is present. It probes `libberberis_arm64.so`,
+  `libdigitalis_arm64.so`, and `libdigitalis.so` (or an explicit
+  `OEM_TRANSLATION_BACKEND` path) and requires the documented adapter symbol
+  `oem_translate_function_v1`. **No upstream Berberis or Digitalis library is
+  bundled or integrated.**
 - W^X executable code memory: anonymous `mmap` as read/write, then
   `mprotect` to read/execute. The type system prevents a mapping from being
   writable and executable at the same time.
-- A persistent code cache keyed by SHA-256 ELF digest, with the backend
+- A persistent code cache keyed by a SHA-256 ELF digest, with the backend
   identity bound into each entry and payload checksums validated on lookup.
-- x86_64 copy and CRC-32C primitives with runtime-dispatched AVX2/SSE4.2
-  fast paths and portable fallbacks.
+  **It is not yet wired into the trampoline path** (milestone M5).
+- x86_64 copy and CRC-32C helpers with runtime-dispatched AVX2 and SSE4.2
+  fast paths and portable fallbacks. These accelerate memory copies and
+  checksums for the cache; they do not translate instructions faster.
+
+### External backend seam
+
+`DynamicBackend` is the documented seam for a real upstream backend. The
+adapter ABI (`oem_translate_function_v1`) is defined in
+`crates/translation-core/src/backend.rs`. The real Berberis and Digitalis
+projects do not export it today; wiring one up is future work, and nothing in
+this repository claims otherwise.
 
 ### Verification evidence
 
-- `cargo test --workspace` includes decoder/executor budget and memory tests,
-  plus end-to-end synthetic ELF64/AArch64 payloads for iterative Fibonacci,
-  array summation, bitwise hash mixing, stack-frame saves, nested `BL`/`RET`,
-  bounded `LDR`/`STR`, and six-argument ABI calls through `NativeBridgeItf`.
-- Criterion benchmarks and archived GitHub Actions reports live on the
-  `testing` branch (see [Testing and benchmarks](#testing-and-benchmarks)).
+- `cargo test --workspace` covers the decoder, the interpreter's algorithm
+  tests, a decoder differential test against an independent oracle table, W^X
+  transitions, cache integrity, the primitives, and an end-to-end test that
+  builds a synthetic
+  AArch64 shared object in memory, loads it through the exported
+  `NativeBridgeItf`, translates `add(x0, x1)`, executes the x86_64
+  trampoline, and asserts exact results (including `20 + 22 == 42`), plus
+  clean `UnsupportedInstruction` failure for an unsupported function.
+- Pull requests and pushes to `main` run the full gate in
+  `.github/workflows/rust-ci.yml` (format, build, clippy, tests, bench
+  compile). The `testing` branch runs the benchmark workflow and archives
+  the Criterion output as a build artifact.
 
-## Current boundaries (not implemented)
+## What is not implemented
 
 These are explicit non-goals of this release, not hidden gaps:
 
-- **Not a full-system emulator and not a complete ARMv8/v9 JIT.** The listed
-  integer/control-flow subset is interpreted; it does not cover all A64,
-  SIMD/NEON/SVE, system instructions, exceptions, or relocations.
-- **Limited register and addressing forms.** The reference decoder supports
-  `X0..X7`, `X29`, `X30`, and SP only for the documented forms. It is not a
-  general-purpose ARM64 runtime.
-- **No memory-model validation.** There are no litmus tests for ARM64/x86_64
-  memory ordering; the translated subset has no atomics or shared memory
-  semantics to exercise yet.
-- **No full OEM skin booting.** There is no ART integration, no JNI
-  interaction, no signal handling, and no device/emulator harness that boots
-  an Android application through this bridge end to end.
+- **Not a full-system emulator and not a complete ARMv8/v9 JIT.** Only the
+  instruction forms listed above are implemented, and today they are
+  interpreted, not compiled: no floating point, no NEON/SVE, no atomics, no
+  system instructions, no exception handling, and no 32-bit (W-register)
+  forms. `TranslatorBackend` lowers nothing yet (milestone M3).
+- **No ART integration.** Nothing here boots an app, loads a real OEM
+  library end to end, or calls into the JVM.
 - **No namespace isolation, relocations, dependency resolution, TLS,
   constructors, or JNI support.** The loader rejects these explicitly where
   relevant.
-- **No production security boundary.** The virtual-memory interpreter is
-  bounds checked, but the project is not a complete sandbox between guest
-  and host; external backend code is trusted native code.
-- **No external backend integration.** Berberis/Digitalis are referenced
-  upstreams only; the adapter ABI is not exported by the real projects today.
-- **No persistent cache in the trampoline path yet.** The SHA-256 code cache
-  exists in `translation-core`, while `getTrampoline` currently caches
-  translated code in memory per `(handle, symbol)`.
-- **No performance claims.** Benchmarks cover the x86_64 primitives, cache
-  lookups, and a baseline ARM64 decode path; there is no translation-throughput
-  claim for this release.
+- **No persistent cache in the trampoline path yet.** The SHA-256 cache
+  exists in `translation-core`; `getTrampoline` still caches in memory.
+- **No memory-model validation.** No litmus tests for ARM64/x86_64 ordering;
+  the translated subset has no atomics or shared memory semantics yet.
+- **No production security boundary.** This is a correctness-first proof of
+  concept, not a sandbox between guest and host.
+- **No external backend integration.** The adapter ABI is a seam; the real
+  Berberis and Digitalis projects do not export it.
+- **No performance claims.** See [Project status](#project-status).
 
 ## Architecture
 
@@ -146,7 +167,7 @@ graph LR
     ITF --> FFI["Rust FFI + W^X Exec Memory<br/>libproxy_bridge.so"]
     FFI --> TB["TranslationBackend<br/>trait"]
     TB --> DIG["External adapter<br/>Digitalis / Berberis<br/>(not bundled)"]
-    TB --> REF["Reference executor<br/>integer · control flow<br/>memory · stack · bitwise"]
+    TB --> REF["ReferenceInterpreter<br/>bounded A64 integer subset"]
     FFI -.-> CACHE["SHA-256<br/>persistent code cache"]
 ```
 
@@ -158,7 +179,9 @@ than an integrated upstream build.
 ## Quick start
 
 Prerequisites: Rust 1.85+ (edition 2024), a C compiler for the C11 ABI shim,
-and a Unix-like host (Linux or Android; `mmap`/`mprotect` are used).
+and a Unix-like host (Linux or Android; `mmap`/`mprotect` are used). The
+repository also ships a devcontainer with the Rust, Java, and Android NDK
+toolchains.
 
 ```sh
 # Build the NativeBridge cdylib.
@@ -171,7 +194,7 @@ cargo test --workspace
 # Compile the Criterion benchmarks without running them.
 cargo bench --no-run
 
-# Run the benchmarks locally (HTML + JSON under target/criterion).
+# Run the benchmarks locally (reports under target/criterion).
 cargo bench --workspace
 ```
 
@@ -184,45 +207,76 @@ cargo test --workspace
 cargo bench --no-run
 ```
 
+Android cross-builds are optional and need the NDK; `make cross-compile`
+skips them when the NDK is not installed.
+
 ## Testing and benchmarks
 
-Pull requests to `main` are gated by `.github/workflows/rust-ci.yml` with the
-commands above. The permanent `testing` branch runs
-`.github/workflows/testing-bench.yml` on every push (and on manual dispatch):
-it repeats the checks, runs `cargo bench --workspace`, and archives
-`target/criterion` together with a `metadata.txt` (commit SHA, branch, UTC
-timestamp, runner, Rust/Cargo versions, CPU info) as the GitHub Actions
-artifact `criterion-report-testing-<sha>`. Results are never committed back
-to Git.
+Pull requests to `main` and pushes to `main` are gated by
+`.github/workflows/rust-ci.yml`: formatting, debug and release builds,
+Clippy with `-D warnings`, the test suite, and a benchmark compile check.
 
-Download and compare reports with the GitHub CLI:
+The permanent `testing` branch runs `.github/workflows/testing-bench.yml` on
+every push (and on manual dispatch). It repeats the checks, runs
+`cargo bench --workspace`, and archives `target/criterion`, `metadata.txt`
+(commit SHA, branch, UTC timestamp, runner, Rust/Cargo versions, CPU), and
+`hardware.txt` (CPU topology, flags, memory) as the Actions artifact
+`criterion-report-testing-<sha>`. Results are never committed back to Git.
 
 ```sh
 gh run list --workflow testing-bench.yml --branch testing
 gh run download <run-id> --name criterion-report-testing-<sha> --dir artifacts/<sha>
 ```
 
-The detailed test inventory, artifact comparison steps, and current testing
-boundaries are documented in
+The detailed test inventory and artifact comparison steps are documented in
 [`docs/TESTING.md`](https://github.com/omarabdhkem/android-oem-bridge/blob/testing/docs/TESTING.md)
 on the `testing` branch.
 
+**What the benchmarks measure today:** the AVX2/SSE4.2 copy and CRC-32C
+helpers, and persistent-cache lookup latency. There is no translation
+throughput benchmark yet; adding one, with an interpreter-vs-translator-vs-
+native comparison, is milestone M6 of the v0.5 plan.
+
 ## Repository layout
 
-- `crates/translation-core` — backends, ARM64 subset decoder, x86_64
-  lowering, W^X memory, SHA-256 cache, and primitives.
-- `crates/proxy-bridge` — `NativeBridgeItf` C11 shim, Rust callbacks, guest
-  ELF loader, and end-to-end test.
-- `docs/NATIVE_BRIDGE_CONTRACT.md` — the pinned ABI contract and its limits.
-- `.github/workflows/` — strict PR CI and the `testing` benchmark workflow.
-- `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md` — governance and contribution
-  rules.
+- `crates/translation-core`: backends, AArch64 subset decoder, x86_64
+  lowering, W^X memory, SHA-256 cache, and copy/CRC helpers.
+- `crates/proxy-bridge`: `NativeBridgeItf` C11 shim, Rust callbacks, guest
+  ELF loader, and the end-to-end test.
+- `docs/NATIVE_BRIDGE_CONTRACT.md`: the pinned ABI contract and its limits.
+- `.github/workflows/`: PR CI on `main`; the benchmark workflow lives on the
+  `testing` branch.
+- `AGENTS.md`: repository rules for human and AI contributors;
+  `CONTRIBUTING.md`: the contribution workflow.
+
+## Roadmap
+
+The active plan is [issue #18, "v0.5 plan: from interpreter to
+translator"](https://github.com/omarabdhkem/android-oem-bridge/issues/18):
+
+| Milestone | Scope |
+| --- | --- |
+| M1 | Separate the interpreter from the translator behind explicit backends |
+| M2 | Differential harness: translator output must match the interpreter |
+| M3 | Translator v1: straight-line code, no flags |
+| M4 | NZCV flags and control flow |
+| M5 | Wire the persistent cache into the trampoline path |
+| M6 | Measure honestly, then publish the numbers in this README |
+
+Nothing in that plan makes a full Android app boot. NEON/SVE, atomics,
+signals, TLS, relocations, ART, and JNI stay out of scope.
+
+## Contributing
+
+Read [`CONTRIBUTING.md`](CONTRIBUTING.md) before opening a pull request, and
+[`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) for community expectations.
+Security reports go through [`SECURITY.md`](SECURITY.md), not public issues.
 
 ## Credits & upstream
 
-- **[Google AOSP Berberis](https://android.googlesource.com/platform/frameworks/libs/binary_translation/+/refs/heads/main/)**
-  — AOSP's binary-translation framework and the upstream design reference.
-- **[DigitalisX64](https://github.com/DigitalisX64/digitalis)** — an
+- **[Google AOSP Berberis](https://android.googlesource.com/platform/frameworks/libs/binary_translation/+/refs/heads/main/)**:
+  AOSP's binary-translation framework and the upstream design reference.
+- **[DigitalisX64/digitalis](https://github.com/DigitalisX64/digitalis)**: an
   ARM64-to-x86_64 Android translation project built on Berberis.
 - The `NativeBridgeItf` layout follows the public ART header
   `libnativebridge/include/nativebridge/native_bridge.h`.
@@ -234,51 +288,37 @@ under [Apache-2.0](LICENSE).
 
 ## نظرة عامة بالعربية
 
-**معنى الاسم:** `android-oem-bridge` يعني «جسر Android OEM»: يربط المكتبات
-الأصلية (native) المبنية بمعمارية ARM64 والمقدَّمة من شركات تصنيع أجهزة
-Android (OEM) بأنظمة المضيف `x86_64` عبر واجهة `NativeBridge` القياسية التي
-يستخدمها ART لتحميل المكتبات الأصلية واستدعائها.
+`android-oem-bridge` نموذج أولي (proof of concept) لواجهة Android
+`NativeBridge`: يحمّل مكتبة أصلية مبنية لمعمارية ARM64 (ملف ELF64 من نوع
+`ET_DYN` بمعمارية `EM_AARCH64`) عبر الواجهة الرسمية `NativeBridgeItf`، ثم
+يترجم مجموعة صغيرة من تعليمات ARM64 إلى `x86_64` وينفّذها على المضيف.
 
-**الغرض:** توفير أساس محرك ترجمة ثنائية (binary translation) مفتوح المصدر
-يحوّل تعليمات ARM64 إلى `x86_64`، ويقدّم الواجهة الرسمية `NativeBridgeItf`
-حتى يتمكن وقت تشغيل Android من تحميل المكتبة الأصلية واستدعاء دوالها.
+**ما يعمل فعلاً في هذه النسخة:**
 
-**ما تقدّمه النسخة `v0.4.0-alpha`:**
+- واجهة `NativeBridgeItf` مكتوبة بشيم C11 بعقد معلن للإصدار 3، مع تخطيط
+  بنية متوافق مع تعريف الإصدار 6، وتوجيه الاستدعاءات إلى تنفيذ Rust داخل
+  `libproxy_bridge.so`.
+- محمّل صغير لصور ELF64 (`ET_DYN` / `EM_AARCH64`) يعالج مقاطع `PT_LOAD`
+  والرموز الديناميكية، مع معاملة الصورة الأصلية كبيانات غير قابلة للتنفيذ.
+- مفسّر مرجعي حتمي ومحدود الخطوات لمجموعة موثّقة من تعليمات A64 الصحيحة
+  والتحكم (`ADD`/`SUB`، `AND`/`ORR`/`EOR`، الإزاحات، `MOV`/`MOVZ`، `CMP`،
+  الفروع `B`/`B.cond`/`CBZ`/`CBNZ`/`BL`، `LDR`/`STR`/`LDP`/`STP`، و`RET X30`)
+  باستخدام السجلات `X0..X7` و`X29` و`X30` و`SP`، وأي تعليمة أخرى تُرفض بخطأ
+  صريح.
+- ذاكرة تنفيذية بتقييد `W^X`: تخصيص قابل للكتابة ثم تحويله للتنفيذ فقط.
+- كاش دائم بمسارات SHA-256 لبصمة ELF (غير موصول بعد بمسار الـtrampoline).
+- اختبار شامل: بناء كائن ARM64 اصطناعي، تحميله عبر `NativeBridgeItf`، ترجمة
+  الدالة `add`، تنفيذ القفزة الناتجة، والتحقق من النتائج.
 
-- واجهة `NativeBridgeItf` مبنية بشيم C11 بعقد معلن للإصدار 3، مع تخطيط بنية
-  متوافق مع تعريف الإصدار 6، وتوجيه الاستدعاءات (`initialize`,
-  `loadLibrary`, `getTrampoline`, `isSupported`, `isCompatibleWith`,
-  `getError`) إلى تنفيذ Rust داخل `libproxy_bridge.so`.
-- محمّل صغير لصور ELF64 من نوع `ET_DYN` بمعمارية `EM_AARCH64` يعالج مقاطع
-  `PT_LOAD` والرموز الديناميكية، مع معاملة الصورة الأصلية كبيانات غير قابلة
-  للتنفيذ.
-- تنفيذ مرجعي آمن لمجموعة ARM64 تشمل الفروع الشرطية والحلقات و`CMP` و`NZCV`
-  و`BL`، وعمليات الذاكرة/المكدس `LDR` و`STR` و`STP` و`LDP`، وعمليات البت
-  والإزاحات؛ مع حد صارم قدره مليون خطوة وذاكرة ضيف افتراضية محدودة.
-- جسر ABI يمرّر حتى ستة معاملات System V AMD64 إلى `X0..X5` ويعيد `X0`
-  عبر `RAX`. اختبار الطرف إلى الطرف يشغّل ELF64/AArch64 لخوارزميات Fibonacci
-  وجمع مصفوفة وخلط بتّي، ويحفظ إطار المكدس ويختبر استدعاء `BL`.
-- `HybridBackend` يجرب المجموعة المرجعية أولًا ويفوّض التعليمات غير المدعومة
-  إلى محوّل خارجي عند توفره. لا تُضمَّن مكتبات Berberis/Digitalis ولا تُبنى
-  ضمن المستودع.
-- ذاكرة تنفيذية بتقييد `W^X`: تخصيص `mmap` قابل للكتابة ثم `mprotect` للتنفيذ.
-- كاش دائم بمسارات SHA-256 لبصمة ELF، وبدائل أولية للنسخ وCRC-32C مع تسريع
-  AVX2/SSE4.2 يتم اختياره وقت التشغيل.
-- اختبار شامل من الطرفين: بناء كائن ARM64 اصطناعي، تحميله عبر
-  `NativeBridgeItf`، ترجمة الدالة `add`، تنفيذ القفزة الناتجة، والتحقق من
-  النتائج الدقيقة.
-
-**الحدود الحالية:** هذه ليست محاكيًا كاملًا للنظام ولا مترجمًا JIT كاملًا
-لمعمارية ARMv8/v9. التغطية جزئية والمجموعة الجديدة تُنفَّذ بمفسّر مرجعي؛ لا
-توجد تغطية كاملة للتعليمات، ولا اختبارات litmus
-لنموذج الذاكرة، ولا إقلاع كامل لواجهة OEM عبر ART، ولا تكامل فعلي مع
-Berberis/Digitalis، ولا عزل مساحات أسماء أو دعم relocations أو JNI، ولا حدود
-أمنية إنتاجية. تغطية التعليمات الحالية جزئية وتقتصر على المجموعة الموثّقة.
+**ما لا تعمله النسخة الحالية:** ليست محاكيًا كاملًا ولا مترجمًا JIT كاملًا
+لمعمارية ARMv8/v9، ولا يوجد تكامل مع ART، ولا دعم لـNEON/SVE أو
+relocations أو TLS أو JNI، ولا عزل مساحات أسماء، ولا أرقام أداء منشورة.
+التغطية الحالية خمس تعليمات فقط، وكل ما هو خارجها يُرفض بوضوح.
 
 ---
 
 <div align="center">
 
-**[Apache-2.0](LICENSE)** · Built with Rust and a C11 ABI shim.
+**[Apache-2.0](LICENSE)** · Rust and a C11 ABI shim.
 
 </div>
