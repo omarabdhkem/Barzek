@@ -8,6 +8,7 @@ description = "Translation backends, a minimal ARM64 reference translator, and W
 
 [lib]
 name = "translation_core"
+bench = false
 
 [dependencies]
 libc.workspace = true
@@ -19,7 +20,15 @@ tempfile.workspace = true
 
 [dev-dependencies]
 criterion.workspace = true
+# Benchmarks exercise the NativeBridge cold-start path through the bridge's
+# public API. Cargo permits this dev-dependency cycle because benchmarks are a
+# separate target.
+proxy-bridge = { path = "../proxy-bridge" }
 
 [[bench]]
 name = "translation_bench"
+harness = false
+
+[[bench]]
+name = "baseline_arm64_decode"
 harness = false

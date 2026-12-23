@@ -8,6 +8,7 @@ description = "Android NativeBridgeItf ABI entry points for translated ARM64 lib
 
 [lib]
 crate-type = ["cdylib", "rlib"]
+bench = false
 
 [dependencies]
 thiserror.workspace = true
