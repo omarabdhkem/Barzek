@@ -11,6 +11,7 @@ pub mod exec_mem;
 pub mod interpreter;
 pub mod memory;
 pub mod simd_bridge;
+mod translator;
 mod x86_64;
 
 pub use backend::{
