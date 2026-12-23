@@ -114,8 +114,12 @@ const ARGUMENT_REGISTERS: [u8; 6] = [7, 6, 2, 1, 8, 9];
 
 /// Byte sink for the x86_64 the translator emits.
 ///
-/// Only caller-saved registers are used, so the block keeps nothing in a host
-/// register that a helper call could destroy.
+/// Register convention, fixed here and used by every path: rsp is the frame
+/// base; rdi, rsi, rdx, rcx, r8 and r9 carry guest X0..=X5 from the moment a
+/// block is entered, so they are guest state until the entry spill writes them
+/// to the frame; that leaves rax and r11 as the only scratch. A helper call
+/// passes the guest context pointer in rax and reads its arguments from the
+/// frame.
 struct Encoder {
     code: Vec<u8>,
 }

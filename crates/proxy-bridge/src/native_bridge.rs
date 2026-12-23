@@ -242,7 +242,7 @@ pub unsafe extern "C" fn oem_nb_get_trampoline(
             }
         }
     } else if let Some(code) = block.code() {
-        match ExecutableCode::from_code(code) {
+        match crate::abi_bridge::create_translated_trampoline(code) {
             Ok(executable) => (executable, None),
             Err(error) => {
                 set_last_error(format!("getTrampoline: executable memory: {error}"));

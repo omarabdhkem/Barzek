@@ -1,4 +1,4 @@
-//! System V AMD64 entry stubs for safely interpreted ARM64 execution plans.
+//! System V AMD64 entry stubs for interpreted ARM64 plans and translated blocks.
 
 use std::cell::RefCell;
 use std::io;
@@ -7,6 +7,9 @@ use std::sync::Arc;
 use translation_core::{ExecutableCode, GuestMemory, MAX_EXECUTION_STEPS, ReferenceInterpreter};
 
 use crate::native_bridge::set_last_error;
+
+/// Guest general-purpose registers in a [`translation_core::GuestContext`].
+const GUEST_REGISTERS: usize = 31;
 
 thread_local! {
     static ACTIVE_MEMORY: RefCell<Option<GuestMemory>> = const { RefCell::new(None) };
@@ -98,6 +101,112 @@ pub fn create_trampoline(
             "the NativeBridge trampoline currently requires x86_64",
         ))
     }
+}
+
+/// Size of the `GuestContext` the translated-block stub builds on its stack.
+///
+/// Mirrors `translation_core::GuestContext`: 31 registers, the guest stack
+/// pointer, the flags, the fault slot and the memory pointer.
+const GUEST_CONTEXT_SIZE: usize = GUEST_REGISTERS * 8 + 32;
+
+/// Create a W^X trampoline for one translated x86_64 block.
+///
+/// A translated block takes the guest `X0..=X5` in the System V argument
+/// registers and a `*mut GuestContext` as its seventh argument, because it
+/// keeps the guest register file in its own frame and writes it back through
+/// that pointer. A NativeBridge caller only supplies the guest arguments, so
+/// this stub builds a context on its own stack, passes its address as the
+/// seventh argument and calls the block, which is appended to the same
+/// executable mapping.
+#[cfg(target_arch = "x86_64")]
+pub fn create_translated_trampoline(block: &[u8]) -> io::Result<ExecutableCode> {
+    if block.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "translated block is empty",
+        ));
+    }
+
+    let mut code = Vec::with_capacity(block.len() + 512);
+    // [rsp] carries the seventh argument; the context sits directly above it,
+    // and the frame size leaves rsp 16-byte aligned before the call.
+    let frame = GUEST_CONTEXT_SIZE + 16;
+    emit_sub_rsp32(&mut code, frame);
+    for (register, index) in [(7u8, 0usize), (6, 1), (2, 2), (1, 3), (8, 4), (9, 5)] {
+        emit_store_rsp32(&mut code, register, (8 + index * 8) as i32);
+    }
+    code.extend_from_slice(&[0x31, 0xc0]); // xor eax, eax
+    for index in 6..GUEST_REGISTERS {
+        emit_store_rsp32(&mut code, 0, (8 + index * 8) as i32);
+    }
+    for offset in [
+        GUEST_REGISTERS * 8,
+        GUEST_REGISTERS * 8 + 8,
+        GUEST_REGISTERS * 8 + 16,
+        GUEST_REGISTERS * 8 + 24,
+    ] {
+        emit_store_rsp32(&mut code, 0, (8 + offset) as i32);
+    }
+    // The context goes in rax, never rdi: every argument register already carries
+    // guest state here, so rdi is guest X0 and writing it would destroy it.
+    emit_lea_rsp32(&mut code, 0, 8); // lea rax, [rsp + 8]
+    emit_store_rsp32(&mut code, 0, 0); // mov [rsp], rax
+    let call_offset = code.len();
+    code.extend_from_slice(&[0xe8, 0, 0, 0, 0]); // call rel32, patched below
+    emit_add_rsp32(&mut code, frame);
+    code.push(0xc3); // ret
+
+    let block_offset = code.len();
+    code.extend_from_slice(block);
+    let displacement = (block_offset as i64) - ((call_offset + 5) as i64);
+    let displacement = i32::try_from(displacement).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "translated block does not fit in one call displacement",
+        )
+    })?;
+    code[call_offset + 1..call_offset + 5].copy_from_slice(&displacement.to_le_bytes());
+
+    ExecutableCode::from_code(&code)
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+pub fn create_translated_trampoline(block: &[u8]) -> io::Result<ExecutableCode> {
+    let _ = block;
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "the NativeBridge trampoline currently requires x86_64",
+    ))
+}
+
+#[cfg(target_arch = "x86_64")]
+fn emit_sub_rsp32(code: &mut Vec<u8>, amount: usize) {
+    code.extend_from_slice(&[0x48, 0x81, 0xec]);
+    code.extend_from_slice(&(amount as u32).to_le_bytes());
+}
+
+#[cfg(target_arch = "x86_64")]
+fn emit_add_rsp32(code: &mut Vec<u8>, amount: usize) {
+    code.extend_from_slice(&[0x48, 0x81, 0xc4]);
+    code.extend_from_slice(&(amount as u32).to_le_bytes());
+}
+
+#[cfg(target_arch = "x86_64")]
+fn emit_store_rsp32(code: &mut Vec<u8>, source: u8, displacement: i32) {
+    code.push(if source >= 8 { 0x4c } else { 0x48 });
+    code.push(0x89);
+    code.push(0x84 | ((source & 7) << 3)); // mod=10, r/m=100 (SIB)
+    code.push(0x24);
+    code.extend_from_slice(&displacement.to_le_bytes());
+}
+
+#[cfg(target_arch = "x86_64")]
+fn emit_lea_rsp32(code: &mut Vec<u8>, destination: u8, displacement: i32) {
+    code.push(if destination >= 8 { 0x4c } else { 0x48 });
+    code.push(0x8d);
+    code.push(0x84 | ((destination & 7) << 3));
+    code.push(0x24);
+    code.extend_from_slice(&displacement.to_le_bytes());
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -212,5 +321,27 @@ mod tests {
         let (result, _memory) =
             with_guest_memory(memory, || function(0, 0x1000, 0, 0, 0, 0)).unwrap();
         assert_eq!(result, 42);
+    }
+
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn translated_trampoline_supplies_the_guest_context() {
+        use translation_core::{TranslationBackend, TranslationRequest, TranslatorBackend};
+
+        // add x0, x0, x1; ret
+        let block = TranslatorBackend::new()
+            .translate(&TranslationRequest {
+                code: &[0x00, 0x00, 0x01, 0x8b, 0xc0, 0x03, 0x5f, 0xd6],
+                guest_address: 0,
+            })
+            .expect("translate add");
+        let code = block.code().expect("the translator emits native code");
+        let executable = create_translated_trampoline(code).expect("seal the trampoline");
+        // SAFETY: the stub takes the guest arguments in the System V argument
+        // registers and returns guest X0 in rax.
+        let add: extern "C" fn(u64, u64) -> u64 =
+            unsafe { std::mem::transmute(executable.as_ptr()) };
+        assert_eq!(add(20, 22), 42);
+        assert_eq!(add(u64::MAX, 1), 0, "wrapping 64-bit addition");
     }
 }
