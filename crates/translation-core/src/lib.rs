@@ -19,5 +19,7 @@ pub use backend::{
 };
 pub use error::TranslationError;
 pub use exec_mem::{ExecutableCode, WritableCode};
-pub use interpreter::{ExecutionPlan, MAX_EXECUTION_STEPS, ReferenceInterpreter};
+pub use interpreter::{
+    Nzcv, ExecutionPlan, ExecutionState, MAX_EXECUTION_STEPS, ReferenceInterpreter,
+};
 pub use memory::GuestMemory;
