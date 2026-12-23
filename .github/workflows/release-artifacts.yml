@@ -21,6 +21,12 @@ permissions:
 
 env:
   TARGET: x86_64-unknown-linux-gnu
+  # Single source of truth for bundle contents. Packaging and verification both
+  # read these lists, so the two cannot drift apart again.
+  RUNTIME_FILES: "LICENSE README.md SHA256SUMS.txt libproxy_bridge.so"
+  CORE_SRC_DIRS: "crates docs"
+  CORE_SRC_FILES: "Cargo.toml Cargo.lock Makefile README.md LICENSE"
+  OPTIONAL_SRC_FILES: "CONTRIBUTING.md CODE_OF_CONDUCT.md SECURITY.md"
 
 jobs:
   package:
@@ -78,7 +84,19 @@ jobs:
           cp LICENSE "$STAGE/"
           (
             cd "$STAGE"
-            sha256sum libproxy_bridge.so README.md LICENSE > SHA256SUMS.txt
+            # SHA256SUMS.txt is generated here; every other RUNTIME_FILES entry
+            # must already be in the stage. If a file the verify step expects is
+            # missing, fail here rather than after packaging.
+            sums=""
+            for f in $RUNTIME_FILES; do
+              [ "$f" = "SHA256SUMS.txt" ] && continue
+              if [ ! -f "$f" ]; then
+                echo "Runtime bundle is missing a file it is verified against: $f" >&2
+                exit 1
+              fi
+              sums="$sums $f"
+            done
+            sha256sum $sums > SHA256SUMS.txt
           )
           mkdir -p dist/out
           tar -C dist/runtime -czf "dist/out/android-oem-bridge-${TAG}-x86_64-linux.tar.gz" "android-oem-bridge-${TAG}-x86_64-linux"
@@ -93,10 +111,31 @@ jobs:
           set -euo pipefail
           STAGE="dist/src/android-oem-bridge-${TAG}-src-clean"
           mkdir -p "$STAGE"
-          cp -R crates "$STAGE/crates"
-          cp Cargo.toml Cargo.lock Makefile "$STAGE/"
-          cp -R docs "$STAGE/docs"
-          cp README.md LICENSE CONTRIBUTING.md CODE_OF_CONDUCT.md SECURITY.md "$STAGE/"
+          # Core contents: required. If one of these is missing from the tree
+          # being packaged, the run stops here and says which one.
+          for d in $CORE_SRC_DIRS; do
+            if [ ! -d "$d" ]; then
+              echo "Required directory is not in this tree: $d" >&2
+              exit 1
+            fi
+            cp -R "$d" "$STAGE/$d"
+          done
+          for f in $CORE_SRC_FILES; do
+            if [ ! -f "$f" ]; then
+              echo "Required file is not in this tree: $f" >&2
+              exit 1
+            fi
+            cp "$f" "$STAGE/"
+          done
+          # Community docs are packaged when the tree has them. A bundle built
+          # from an older tag is allowed to lack them, but it says so.
+          for f in $OPTIONAL_SRC_FILES; do
+            if [ -f "$f" ]; then
+              cp "$f" "$STAGE/"
+            else
+              echo "note: $f is not in this tree, so this bundle ships without it."
+            fi
+          done
           # Belt and braces: these are never copied above, but a future edit
           # must not be able to leak internal agent/dev folders into the bundle.
           rm -rf "$STAGE/.github" "$STAGE/.opencode" "$STAGE/.devcontainer" "$STAGE/target"
@@ -125,7 +164,7 @@ jobs:
           # directory can never collapse into an empty line.
           RT=$(tar -tzf "dist/out/android-oem-bridge-${TAG}-x86_64-linux.tar.gz" | grep -v '/$' | sed 's#^[^/]*/##' | sort)
           printf '%s\n' "$RT" > /tmp/runtime.txt
-          printf '%s\n' "LICENSE" "README.md" "SHA256SUMS.txt" "libproxy_bridge.so" | sort > /tmp/runtime.expected
+          printf '%s\n' $RUNTIME_FILES | sort > /tmp/runtime.expected
           if ! diff -u /tmp/runtime.expected /tmp/runtime.txt; then
             echo "Runtime bundle does not match the four allowed files." >&2
             comm -13 /tmp/runtime.expected /tmp/runtime.txt | sed 's/^/unexpected: /' >&2
@@ -142,10 +181,28 @@ jobs:
               exit 1
             fi
           done
-          for required in "crates/" "Cargo.toml" "Cargo.lock" "Makefile" "docs/" "README.md" "LICENSE" "CONTRIBUTING.md" "CODE_OF_CONDUCT.md" "SECURITY.md" "SHA256SUMS.txt"; do
+          for d in $CORE_SRC_DIRS; do
+            if ! grep -qF "$d/" /tmp/src.txt; then
+              echo "Required directory missing from source bundle: $d/" >&2
+              exit 1
+            fi
+          done
+          for required in $CORE_SRC_FILES "SHA256SUMS.txt"; do
             if ! grep -qF "$required" /tmp/src.txt; then
               echo "Required path missing from source bundle: $required" >&2
               exit 1
+            fi
+          done
+          # A community doc is required exactly when the tree has it, so this
+          # check follows the same list the packaging step uses.
+          for optional in $OPTIONAL_SRC_FILES; do
+            if [ -f "$optional" ]; then
+              if ! grep -qF "$optional" /tmp/src.txt; then
+                echo "Source bundle is missing $optional, which this tree has." >&2
+                exit 1
+              fi
+            else
+              echo "note: $optional is not in this tree, so this bundle ships without it."
             fi
           done
 
