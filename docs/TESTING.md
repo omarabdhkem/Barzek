@@ -10,7 +10,9 @@ runtime.
 - `.github/workflows/rust-ci.yml` runs on pull requests to `main` and is the
   strict merge gate: `cargo fmt --all -- --check`,
   `cargo clippy --workspace --all-targets -- -D warnings`,
-  `cargo test --workspace`, and `cargo bench --no-run`.
+  `cargo test --workspace`, and `cargo bench --no-run`. It also runs the
+  `differential` job (`cargo test -p translation-core --test differential
+  --locked`) on every pull request.
 - `.github/workflows/testing-bench.yml` runs on pushes to the permanent
   `testing` branch and on manual `workflow_dispatch`. It repeats formatting,
   Clippy, and test checks (with `OEM_REQUIRE_CROSS_TOOLCHAIN=1`), then runs
@@ -99,6 +101,11 @@ Unit tests in `crates/translation-core/src/`:
 
 Integration tests:
 
+- `tests/differential.rs` drives `InterpreterBackend` and `TranslatorBackend`
+  over the A64 algorithm fixtures with the same arguments and guest memory
+  image, comparing the returned `u64`, final `X0..=X30`, `SP`, `NZCV`, and
+  guest memory. Translator rejections must be explicit
+  `UnsupportedInstruction` errors naming an instruction in the fixture.
 - `tests/differential_arm64.rs` compares a reference oracle (instruction
   semantics and CPU-state transitions) against the local decoder.
 - `tests/elf_safety_stress.rs` builds well-formed and malformed AArch64 ELF

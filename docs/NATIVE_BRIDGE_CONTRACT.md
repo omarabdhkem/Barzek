@@ -305,7 +305,12 @@ mapping is immutable.
 
 ## 9. Verification
 
-The end-to-end test `crates/proxy-bridge/tests/e2e_native_bridge.rs`:
+`crates/translation-core/tests/differential.rs` runs `InterpreterBackend` and
+`TranslatorBackend` over the A64 algorithm fixtures with identical arguments
+and guest memory, comparing the returned `u64`, final `X0..=X30`, `SP`, `NZCV`,
+and the final guest memory image. The translator must either match the
+interpreter or explicitly return `UnsupportedInstruction`. The
+`crates/proxy-bridge/tests/e2e_native_bridge.rs` test:
 
 1. builds a synthetic ARM64 `ET_DYN` shared object in memory (ELF64,
    `EM_AARCH64`, `PT_LOAD`, `PT_DYNAMIC`, `.dynsym`, `.dynstr`, `.hash`,

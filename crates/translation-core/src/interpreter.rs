@@ -15,12 +15,30 @@ pub struct ReferenceInterpreter {
 /// Backwards-compatible alias for [`ReferenceInterpreter`].
 pub type ExecutionPlan = ReferenceInterpreter;
 
-#[derive(Debug, Clone, Copy, Default)]
-struct Nzcv {
-    n: bool,
-    z: bool,
-    c: bool,
-    v: bool,
+/// Architecturally visible ARM64 condition flags (`N`, `Z`, `C`, `V`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Nzcv {
+    /// Negative flag (`N`): the last flag-setting result had bit 63 set.
+    pub n: bool,
+    /// Zero flag (`Z`): the last flag-setting result was zero.
+    pub z: bool,
+    /// Carry flag (`C`): unsigned carry/no-borrow from the last comparison.
+    pub c: bool,
+    /// Overflow flag (`V`): signed overflow from the last comparison.
+    pub v: bool,
+}
+
+/// Complete guest state observed after a reference execution terminates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExecutionState {
+    /// Value returned to the caller (`X0` when `RET X30` returns to zero).
+    pub result: u64,
+    /// Final guest general-purpose registers `X0..=X30`.
+    pub registers: [u64; 31],
+    /// Final guest stack pointer.
+    pub sp: u64,
+    /// Final guest condition flags.
+    pub flags: Nzcv,
 }
 
 impl ReferenceInterpreter {
@@ -66,6 +84,20 @@ impl ReferenceInterpreter {
         memory: &mut GuestMemory,
         max_steps: usize,
     ) -> Result<u64, TranslationError> {
+        self.execute_with_state(arguments, memory, max_steps)
+            .map(|state| state.result)
+    }
+
+    /// Execute like [`Self::execute`] and also return the final guest state.
+    ///
+    /// The guest memory in `memory` is mutated in place; callers that need a
+    /// memory image comparison can clone it before the call.
+    pub fn execute_with_state(
+        &self,
+        arguments: [u64; 6],
+        memory: &mut GuestMemory,
+        max_steps: usize,
+    ) -> Result<ExecutionState, TranslationError> {
         let budget = max_steps.min(MAX_EXECUTION_STEPS);
         if budget == 0 {
             return Err(TranslationError::StepBudgetExceeded { max_steps: budget });
@@ -324,7 +356,12 @@ impl ReferenceInterpreter {
                 I::Return => {
                     let link = registers[30];
                     if link == 0 {
-                        return Ok(registers[0]);
+                        return Ok(ExecutionState {
+                            result: registers[0],
+                            registers,
+                            sp,
+                            flags: nzcv,
+                        });
                     }
                     branch_target(pc, (link as i64) - (pc as i64) * 4, self.instructions.len())?
                 }
