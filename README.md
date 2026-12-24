@@ -244,6 +244,10 @@ skips them when the NDK is not installed.
 Pull requests to `main` and pushes to `main` are gated by
 `.github/workflows/rust-ci.yml`: formatting, debug and release builds,
 Clippy with `-D warnings`, the test suite, and a benchmark compile check.
+It also includes the Differential interpreter vs translator job, which runs
+`cargo test -p translation-core --test differential --locked`, and the
+Minimum supported Rust version job, which builds the workspace with Rust
+1.90.0.
 
 `.github/workflows/testing-bench.yml` runs on pushes to `main` that change
 files under `crates/`, `Cargo.toml`, `Cargo.lock`, or the workflow itself, and
