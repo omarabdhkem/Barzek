@@ -351,6 +351,34 @@ fn fixtures() -> Vec<Fixture> {
             }],
         },
         Fixture {
+            name: "movn-immediate",
+            code: &[
+                0x1280_0e61, // mov w1, #-116 (MOVN w1, #0x73)
+                0x2a01_03e0, // mov w0, w1
+                0xd65f_03c0, // ret
+            ],
+            cases: vec![FixtureCase {
+                label: "the inverted field fills the low word".to_owned(),
+                arguments: [0, 0, 0, 0, 0, 0],
+                memory: GuestMemory::new().unwrap(),
+                expected: 0xffff_ff8c,
+            }],
+        },
+        Fixture {
+            name: "movn-immediate-64",
+            code: &[
+                0x9280_0e61, // movn x1, #0x73
+                0xaa01_03e0, // mov x0, x1
+                0xd65f_03c0, // ret
+            ],
+            cases: vec![FixtureCase {
+                label: "the inversion reaches bit 63".to_owned(),
+                arguments: [0, 0, 0, 0, 0, 0],
+                memory: GuestMemory::new().unwrap(),
+                expected: 0xffff_ffff_ffff_ff8c,
+            }],
+        },
+        Fixture {
             name: "adds-immediate-32",
             code: &[
                 0x3100_0402, // adds w2, w0, #1

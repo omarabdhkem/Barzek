@@ -949,17 +949,25 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         };
     }
 
-    // MOVZ / MOVK Xd, #imm16, LSL #shift.
+    // MOVN / MOVZ / MOVK Xd, #imm16, LSL #shift.
     let move_group = (word >> 23) & 0x3f;
     let hw = (word >> 21) & 0x3;
     // sf = 1 is the 64-bit form; sf = 0 is the 32-bit form, whose result is
     // zero-extended into the 64-bit destination register.
-    if (opc == 0b10 || opc == 0b11) && move_group == 0b100101 && (sf == 1 || hw < 2) {
+    if (opc == 0b00 || opc == 0b10 || opc == 0b11) && move_group == 0b100101 && (sf == 1 || hw < 2)
+    {
         check_registers(&[rd], offset)?;
         let shift = (hw * 16) as u8;
         let immediate = u64::from((word >> 5) & 0xffff);
         let shifted = immediate << shift;
+        // MOVN writes the inverted field, which the plain immediate moves
+        // already represent: the architectural effect is one register write.
+        let inverted = !shifted;
         return Ok(match (sf, opc) {
+            (1, 0b00) => Arm64Instruction::MovImmediate {
+                rd,
+                immediate: inverted,
+            },
             (1, 0b10) => Arm64Instruction::MovImmediate {
                 rd,
                 immediate: shifted,
@@ -968,6 +976,10 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
                 rd,
                 immediate,
                 shift,
+            },
+            (0, 0b00) => Arm64Instruction::MovImmediate32 {
+                rd,
+                immediate: inverted & 0xffff_ffff,
             },
             (_, 0b10) => Arm64Instruction::MovImmediate32 {
                 rd,
@@ -1312,6 +1324,34 @@ mod tests {
                 bit: 63,
                 nonzero: true,
                 displacement: 8,
+            })
+        );
+    }
+
+    #[test]
+    fn decodes_mov_not_immediate() {
+        // mov w1, #-116 is MOVN w1, #0x73
+        assert_eq!(
+            decode(0x1280_0e61, 0),
+            Ok(Arm64Instruction::MovImmediate32 {
+                rd: 1,
+                immediate: 0xffff_ff8c,
+            })
+        );
+        // movn x1, #0x73
+        assert_eq!(
+            decode(0x9280_0e61, 4),
+            Ok(Arm64Instruction::MovImmediate {
+                rd: 1,
+                immediate: 0xffff_ffff_ffff_ff8c,
+            })
+        );
+        // movn x2, #0x1, lsl #16
+        assert_eq!(
+            decode(0x92a0_0022, 8),
+            Ok(Arm64Instruction::MovImmediate {
+                rd: 2,
+                immediate: 0xffff_ffff_fffe_ffff,
             })
         );
     }
