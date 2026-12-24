@@ -1,6 +1,6 @@
 //! Safe, bounded interpreter for the reference ARM64 instruction subset.
 
-use crate::arm64::{AddressMode, Arm64Instruction as I, Condition, Shift, SystemRegister, decode};
+use crate::arm64::{AddressMode, Arm64Instruction as I, Condition, Shift, decode};
 use crate::{GuestMemory, TranslationError};
 
 /// Hard ceiling applied even if a caller supplies a larger execution budget.
