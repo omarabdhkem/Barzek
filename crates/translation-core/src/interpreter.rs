@@ -282,6 +282,19 @@ impl ReferenceInterpreter {
                         next_pc
                     }
                 }
+                I::TestBitBranch {
+                    rt,
+                    bit,
+                    nonzero,
+                    displacement,
+                } => {
+                    let bit_set = (read_zero_register(&registers, rt) >> bit) & 1 != 0;
+                    if bit_set == nonzero {
+                        branch_target(pc, displacement, self.instructions.len())?
+                    } else {
+                        next_pc
+                    }
+                }
                 I::BranchLink { displacement } => {
                     write_register(&mut registers, 30, (next_pc as u64) * 4);
                     branch_target(pc, displacement, self.instructions.len())?
@@ -386,6 +399,7 @@ fn branch_displacement(instruction: I) -> Option<i64> {
         I::Branch { displacement }
         | I::BranchCondition { displacement, .. }
         | I::CompareBranch { displacement, .. }
+        | I::TestBitBranch { displacement, .. }
         | I::BranchLink { displacement } => Some(displacement),
         _ => None,
     }
@@ -737,6 +751,28 @@ mod tests {
                 .unwrap(),
             42
         );
+    }
+
+    #[test]
+    fn tbz_and_tbnz_test_low_and_high_bits() {
+        let function = plan(&[
+            0xd280_0001, // movz x1, #0
+            0x3618_0040, // tbz x0, #3, +8
+            0xd280_0021, // movz x1, #1
+            0xb7f8_0040, // tbnz x0, #63, +8
+            0x9100_0821, // add x1, x1, #2
+            0xaa01_03e0, // mov x0, x1
+            0xd65f_03c0, // ret
+        ]);
+        for (value, expected) in [(0u64, 2u64), (8, 3), (1 << 63, 0), ((1 << 63) | 8, 1)] {
+            assert_eq!(
+                function
+                    .execute([value, 0, 0, 0, 0, 0], &mut GuestMemory::new().unwrap(), 20)
+                    .unwrap(),
+                expected,
+                "value={value:#x}"
+            );
+        }
     }
 
     #[test]

@@ -99,6 +99,59 @@ const SUM_SIX: &[u32] = &[
     0xd65f_03c0, // ret
 ];
 
+const BIT_BRANCHES: &[u32] = &[
+    0xd280_0001, // movz x1, #0
+    0x3618_0040, // tbz x0, #3, +8
+    0xd280_0021, // movz x1, #1
+    0xb7f8_0040, // tbnz x0, #63, +8
+    0x9100_0821, // add x1, x1, #2
+    0xaa01_03e0, // mov x0, x1
+    0xd65f_03c0, // ret
+];
+
+const COMPARE_IMMEDIATE: &[u32] = &[
+    0xf100_141f, // cmp x0, #5
+    0x5400_006a, // b.ge +12
+    0xd280_0020, // movz x0, #1
+    0x1400_0005, // b +20
+    0x5400_0061, // b.ne +12
+    0xd280_0000, // movz x0, #0
+    0x1400_0002, // b +8
+    0xd280_0040, // movz x0, #2
+    0xd65f_03c0, // ret
+];
+
+const CONDITION_MATRIX: &[u32] = &[
+    0xd280_0002, // movz x2, #0
+    0xeb01_001f, // cmp x0, x1
+    0x5400_0040, // b.eq +8
+    0x1400_0002, // b +8
+    0x9100_0442, // add x2, x2, #1
+    0x5400_0041, // b.ne +8
+    0x1400_0002, // b +8
+    0x9100_0842, // add x2, x2, #2
+    0x5400_0042, // b.hs +8
+    0x1400_0002, // b +8
+    0x9100_1042, // add x2, x2, #4
+    0x5400_0043, // b.lo +8
+    0x1400_0002, // b +8
+    0x9100_2042, // add x2, x2, #8
+    0x5400_004b, // b.lt +8
+    0x1400_0002, // b +8
+    0x9100_4042, // add x2, x2, #16
+    0x5400_004d, // b.le +8
+    0x1400_0002, // b +8
+    0x9100_8042, // add x2, x2, #32
+    0x5400_004c, // b.gt +8
+    0x1400_0002, // b +8
+    0x9101_0042, // add x2, x2, #64
+    0x5400_004a, // b.ge +8
+    0x1400_0002, // b +8
+    0x9102_0042, // add x2, x2, #128
+    0xaa02_03e0, // mov x0, x2
+    0xd65f_03c0, // ret
+];
+
 struct FixtureCase {
     label: String,
     arguments: [u64; 6],
@@ -188,6 +241,52 @@ fn fixtures() -> Vec<Fixture> {
             cases: vec![memory_copy_case()],
         },
         Fixture {
+            name: "bit-branches",
+            code: BIT_BRANCHES,
+            cases: [0u64, 8, 1 << 63, (1 << 63) | 8, u64::MAX]
+                .into_iter()
+                .map(|value| FixtureCase {
+                    label: format!("value={value:#x}"),
+                    arguments: [value, 0, 0, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: reference_bit_branches(value),
+                })
+                .collect(),
+        },
+        Fixture {
+            name: "compare-immediate",
+            code: COMPARE_IMMEDIATE,
+            cases: [0u64, 4, 5, 6, 10, i64::MAX as u64, u64::MAX]
+                .into_iter()
+                .map(|value| FixtureCase {
+                    label: format!("value={value}"),
+                    arguments: [value, 0, 0, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: reference_compare_immediate(value),
+                })
+                .collect(),
+        },
+        Fixture {
+            name: "condition-matrix",
+            code: CONDITION_MATRIX,
+            cases: [
+                (5u64, 5u64),
+                (5, 6),
+                (6, 5),
+                ((-2i64) as u64, 1),
+                (i64::MIN as u64, 1),
+                (u64::MAX, 0),
+            ]
+            .into_iter()
+            .map(|(left, right)| FixtureCase {
+                label: format!("{left:#x} vs {right:#x}"),
+                arguments: [left, right, 0, 0, 0, 0],
+                memory: GuestMemory::new().unwrap(),
+                expected: reference_condition_matrix(left, right),
+            })
+            .collect(),
+        },
+        Fixture {
             name: "sum-six",
             code: SUM_SIX,
             cases: vec![FixtureCase {
@@ -249,6 +348,59 @@ fn reference_hash_mix(value: u64) -> u64 {
     value ^= 0x7feb;
     value = value.wrapping_shr(7);
     value & 0xff
+}
+
+fn reference_bit_branches(value: u64) -> u64 {
+    let mut result = if value & (1 << 3) == 0 { 0 } else { 1 };
+    if value & (1 << 63) == 0 {
+        result += 2;
+    }
+    result
+}
+
+fn reference_compare_immediate(value: u64) -> u64 {
+    if (value as i64) < 5 {
+        1
+    } else if value == 5 {
+        0
+    } else {
+        2
+    }
+}
+
+fn reference_condition_matrix(left: u64, right: u64) -> u64 {
+    let result = left.wrapping_sub(right);
+    let sign = 1u64 << 63;
+    let n = result & sign != 0;
+    let z = result == 0;
+    let c = left >= right;
+    let v = (left ^ right) & (left ^ result) & sign != 0;
+    let mut mask = 0;
+    if z {
+        mask |= 1;
+    }
+    if !z {
+        mask |= 2;
+    }
+    if c {
+        mask |= 4;
+    }
+    if !c {
+        mask |= 8;
+    }
+    if n != v {
+        mask |= 16;
+    }
+    if z || n != v {
+        mask |= 32;
+    }
+    if !z && n == v {
+        mask |= 64;
+    }
+    if n == v {
+        mask |= 128;
+    }
+    mask
 }
 
 fn instruction_bytes(code: &[u32]) -> Vec<u8> {
@@ -338,17 +490,24 @@ fn translator_run(
         case.label
     );
     assert_eq!(
-        context.flags, 0,
-        "{}: the translated block wrote guest flags, and flag lowering is not part of this subset",
+        context.flags & !0xff,
+        0,
+        "{}: the translated block left bits outside the NZCV byte set",
         case.label
     );
+    let flags = Nzcv {
+        n: context.flags & 0x8 != 0,
+        z: context.flags & 0x4 != 0,
+        c: context.flags & 0x2 != 0,
+        v: context.flags & 0x1 != 0,
+    };
 
     Ok(ObservedRun {
         state: ExecutionState {
             result,
             registers: context.registers,
             sp: context.sp,
-            flags: Nzcv::default(),
+            flags,
         },
         memory,
     })
@@ -447,11 +606,9 @@ fn backends_agree_on_every_fixture_case() {
 fn unsupported_fixtures_fail_with_explicit_unsupported_instruction() {
     let translator = TranslatorBackend::new();
     let expected = [
-        ("fibonacci", FIBONACCI, 16usize),
-        ("array-sum", ARRAY_SUM, 8),
-        // Hash-mix and memory-copy are fully translated and checked above.
-        ("stack-frame", STACK_FRAME, 0),
-        ("nested-call", NESTED_CALL, 0),
+        // Hash-mix uses variable shifts, which remain outside the translator
+        // subset even after flags, branches, and indexed memory are lowered.
+        ("hash-mix", HASH_MIX, 12usize),
     ];
     for (name, words, offset) in expected {
         let code = instruction_bytes(words);
