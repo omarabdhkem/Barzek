@@ -16,6 +16,11 @@ returns the expected result.
 exclusively and returns `UnsupportedInstruction` rather than falling back to
 the bounded `ReferenceInterpreter`.
 
+**v0.5 M5 contract note:** `getTrampoline` consults the persistent SHA-256
+code cache before translating; cache keys bind the ELF digest, symbol, the
+function's ELF offset and size, backend identity, and lowering-subset
+version, and payload checksums are validated on every lookup.
+
 ## 1. ABI versions
 
 AOSP defines `NativeBridgeCallbacks` additively: each interface version
@@ -94,17 +99,27 @@ the C object only holds the interface table.
   - Selects `TranslatorBackend` once. The interpreter remains available to
     callers explicitly through `InterpreterBackend`, but the NativeBridge
     trampoline path never falls back to it.
-  - `runtime_callbacks` and `private_dir` may be `NULL` and are ignored.
+  - `private_dir`, when non-`NULL` and non-empty, selects the root directory of
+    the persistent code cache (created on first insertion). A `NULL` or empty
+    private directory falls back to `OEM_TRANSLATION_CACHE_DIR` when set,
+    otherwise to a deterministic directory under the system temporary
+    directory. `runtime_callbacks` may be `NULL` and is ignored.
 - **`loadLibrary(libpath, flag)`** parses the guest ELF and returns an opaque
   handle, or `NULL` with `getError` set. `flag` (RTLD options) is ignored:
   the guest image is loaded by this bridge, not by the host dynamic linker.
 - **`getTrampoline(handle, name, shorty, len)`** resolves `name` in the
-  loaded image, compiles it with `TranslatorBackend` into a direct x86_64
-  block, seals the result in W^X memory, and returns its entry address.
+  loaded image, looks up the persistent code cache keyed by the ELF SHA-256
+  digest, symbol, function ELF offset and size, backend identity, and
+  lowering-subset version before translating, then compiles a cache miss with
+  `TranslatorBackend`
+  into a direct x86_64 block, seals the result in W^X memory, and returns its
+  entry address. Cached payloads are still checksum-validated on lookup;
+  missing or corrupt entries are treated as misses and never executed.
   Functions containing instructions the translator cannot lower fail with
   `UnsupportedInstruction`; there is no interpreter fallback on this path.
-  Results are cached per `(handle, name)`; repeated calls return the same
-  pointer. `shorty` is Java's method shorty (`len` must match its length):
+  Results are also cached in memory per `(handle, name)` for the loaded
+  library's lifetime; repeated calls return the same pointer. `shorty` is
+  Java's method shorty (`len` must match its length):
   the first character is the return type and the rest are parameter types,
   restricted to value types `V Z B C S I J F D`, with `V` only allowed as
   the return type. Reference (`L`) and array (`[`) types are refused because

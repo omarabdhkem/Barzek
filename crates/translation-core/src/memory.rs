@@ -19,6 +19,11 @@ struct Region {
 pub struct GuestMemory {
     regions: Vec<Region>,
     stack_pointer: u64,
+    // Host helper entry points used by translated memory accesses. They live
+    // in the per-process sandbox rather than in cached translated code, so a
+    // translated block stays process-independent.
+    pub(crate) read_memory_bridge: usize,
+    pub(crate) write_memory_bridge: usize,
 }
 
 impl GuestMemory {
@@ -35,9 +40,13 @@ impl GuestMemory {
                 size: stack_size,
             },
         )?;
+        let (read_memory_bridge, write_memory_bridge) =
+            crate::translator::memory_bridge_addresses();
         let mut memory = Self {
             regions: Vec::new(),
             stack_pointer: STACK_TOP,
+            read_memory_bridge,
+            write_memory_bridge,
         };
         memory.map_region(stack_base, vec![0; stack_size])?;
         Ok(memory)

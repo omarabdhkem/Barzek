@@ -18,6 +18,12 @@ use crate::memory::GuestMemory;
 /// Guest general-purpose registers, `X0..=X30`.
 const GUEST_REGISTERS: usize = 31;
 
+/// Version of the supported instruction subset and x86_64 lowering.
+///
+/// This is part of the persistent code-cache key. Bump it whenever the set of
+/// lowered instructions or the emitted x86_64 changes.
+pub const TRANSLATOR_CACHE_VERSION: u32 = 1;
+
 /// Offset of guest `Xn` inside the frame.
 const fn register_offset(index: usize) -> usize {
     index * 8
@@ -367,6 +373,12 @@ const R11: u8 = 11;
 unsafe extern "C" {
     fn translation_core_read_memory_bridge();
     fn translation_core_write_memory_bridge();
+}
+pub(crate) fn memory_bridge_addresses() -> (usize, usize) {
+    (
+        translation_core_read_memory_bridge as *const () as usize,
+        translation_core_write_memory_bridge as *const () as usize,
+    )
 }
 
 core::arch::global_asm!(
@@ -763,12 +775,16 @@ impl Encoder {
             std::mem::offset_of!(GuestContext, memory) as i32,
         );
         self.store_frame(HELPER_MEMORY_SLOT, R11);
-        let helper = if load {
-            translation_core_read_memory_bridge as *const () as usize
+        // Load the process-local helper pointer from the live guest sandbox
+        // instead of embedding a host address in the translated block. This
+        // keeps cached blocks valid across processes with different ASLR
+        // layouts.
+        let helper_offset = if load {
+            std::mem::offset_of!(GuestMemory, read_memory_bridge)
         } else {
-            translation_core_write_memory_bridge as *const () as usize
+            std::mem::offset_of!(GuestMemory, write_memory_bridge)
         };
-        self.mov_imm64(R11, helper as u64);
+        self.mem_op(0x8b, R11, R11, helper_offset as i32);
         self.code.extend_from_slice(&[0x41, 0xff, 0xd3]); // call r11
     }
 

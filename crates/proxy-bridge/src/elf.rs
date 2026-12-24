@@ -14,6 +14,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use thiserror::Error;
+use translation_core::code_cache::ElfDigest;
 
 /// ELF machine identifier for AArch64 (`EM_AARCH64`).
 pub const EM_AARCH64: u16 = 183;
@@ -87,6 +88,7 @@ pub struct Symbol {
 /// The image is mapped into ordinary anonymous memory (not executable). It is
 /// used as a source for symbol lookup and code bytes for translation.
 pub struct LoadedLibrary {
+    elf_digest: ElfDigest,
     image: Box<[u8]>,
     base: u64,
     symbol_table: usize,
@@ -128,6 +130,7 @@ impl LoadedLibrary {
     /// Returns [`ElfError`] when the bytes are malformed or outside the
     /// supported ARM64 shared-object subset.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, ElfError> {
+        let elf_digest = ElfDigest::from_elf(bytes);
         let header = Header::parse(bytes)?;
 
         let mut loads = Vec::new();
@@ -285,6 +288,7 @@ impl LoadedLibrary {
         }
 
         Ok(Self {
+            elf_digest,
             image: image.into_boxed_slice(),
             base,
             symbol_table,
@@ -292,6 +296,11 @@ impl LoadedLibrary {
             string_table_size,
             symbol_count,
         })
+    }
+
+    /// Return the SHA-256 digest of the ELF bytes this image was loaded from.
+    pub fn elf_digest(&self) -> ElfDigest {
+        self.elf_digest
     }
 
     /// Base address of the mapped image in host memory.

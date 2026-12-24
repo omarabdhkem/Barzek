@@ -24,4 +24,4 @@ pub use interpreter::{
     ExecutionPlan, ExecutionState, MAX_EXECUTION_STEPS, Nzcv, ReferenceInterpreter,
 };
 pub use memory::GuestMemory;
-pub use translator::GuestContext;
+pub use translator::{GuestContext, TRANSLATOR_CACHE_VERSION};
