@@ -99,6 +99,12 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
         instruction,
         Arm64Instruction::Add { .. }
             | Arm64Instruction::Sub { .. }
+            | Arm64Instruction::And { .. }
+            | Arm64Instruction::Orr { .. }
+            | Arm64Instruction::Eor { .. }
+            | Arm64Instruction::Lsl { .. }
+            | Arm64Instruction::Lsr { .. }
+            | Arm64Instruction::Asr { .. }
             | Arm64Instruction::MovRegister { .. }
             | Arm64Instruction::MovImmediate { .. }
             | Arm64Instruction::Return
@@ -178,6 +184,42 @@ impl Encoder {
                 self.alu_frame(0x2b, RAX, register_offset(rm as usize));
                 self.store_frame(register_offset(rd as usize), RAX);
             }
+            Arm64Instruction::And {
+                rd,
+                rn,
+                rm,
+                shift,
+                amount,
+            } => self.lower_logical(0x23, rd, rn, rm, shift, amount),
+            Arm64Instruction::Orr {
+                rd,
+                rn,
+                rm,
+                shift,
+                amount,
+            } => self.lower_logical(0x0b, rd, rn, rm, shift, amount),
+            Arm64Instruction::Eor {
+                rd,
+                rn,
+                rm,
+                shift,
+                amount,
+            } => self.lower_logical(0x33, rd, rn, rm, shift, amount),
+            Arm64Instruction::Lsl { rd, rn, amount } => {
+                self.load_frame(RAX, register_offset(rn as usize));
+                self.shift_immediate(RAX, arm64::Shift::Lsl, amount);
+                self.store_frame(register_offset(rd as usize), RAX);
+            }
+            Arm64Instruction::Lsr { rd, rn, amount } => {
+                self.load_frame(RAX, register_offset(rn as usize));
+                self.shift_immediate(RAX, arm64::Shift::Lsr, amount);
+                self.store_frame(register_offset(rd as usize), RAX);
+            }
+            Arm64Instruction::Asr { rd, rn, amount } => {
+                self.load_frame(RAX, register_offset(rn as usize));
+                self.shift_immediate(RAX, arm64::Shift::Asr, amount);
+                self.store_frame(register_offset(rd as usize), RAX);
+            }
             Arm64Instruction::MovRegister { rd, rm } => {
                 self.load_frame(RAX, register_offset(rm as usize));
                 self.store_frame(register_offset(rd as usize), RAX);
@@ -189,6 +231,47 @@ impl Encoder {
             Arm64Instruction::Return => {}
             _ => {}
         }
+    }
+
+    fn lower_logical(
+        &mut self,
+        opcode: u8,
+        rd: u8,
+        rn: u8,
+        rm: u8,
+        shift: arm64::Shift,
+        amount: u8,
+    ) {
+        if rn == 31 {
+            self.code.extend_from_slice(&[0x31, 0xc0]); // xor eax, eax
+        } else {
+            self.load_frame(RAX, register_offset(rn as usize));
+        }
+        self.load_frame(R11, register_offset(rm as usize));
+        self.shift_immediate(R11, shift, amount);
+        self.alu_register(opcode, RAX, R11);
+        self.store_frame(register_offset(rd as usize), RAX);
+    }
+
+    fn alu_register(&mut self, opcode: u8, reg: u8, rm: u8) {
+        self.rex(reg, 0, rm);
+        self.code.push(opcode);
+        self.code.push(0xc0 | ((reg & 7) << 3) | (rm & 7));
+    }
+
+    fn shift_immediate(&mut self, reg: u8, shift: arm64::Shift, amount: u8) {
+        if amount == 0 {
+            return;
+        }
+        let group = match shift {
+            arm64::Shift::Lsl => 4,
+            arm64::Shift::Lsr => 5,
+            arm64::Shift::Asr => 7,
+        };
+        self.rex(0, 0, reg);
+        self.code.push(0xc1);
+        self.code.push(0xc0 | (group << 3) | (reg & 7));
+        self.code.push(amount);
     }
 
     /// REX prefix with `w` set, for a 64-bit operand.
@@ -308,6 +391,37 @@ mod tests {
         assert_eq!(result, 50);
         assert_eq!(context.registers[2], 42);
         assert_eq!(context.registers[0], 50);
+    }
+
+    #[test]
+    fn lowers_logical_register_instructions_with_shifts() {
+        let (and_result, _) = run(&[0x8a42_0820, 0xd65f_03c0], [0, 0xff00, 0x1234, 0, 0, 0]);
+        assert_eq!(and_result, 0x400);
+
+        let (orr_result, _) = run(
+            &[0xaa82_0420, 0xd65f_03c0],
+            [0, 0x123, 0x8000_0000_0000_0000, 0, 0, 0],
+        );
+        assert_eq!(orr_result, 0xc000_0000_0000_0123);
+
+        let (eor_result, _) = run(&[0xca02_0c20, 0xd65f_03c0], [0, 0x55, 0x13, 0, 0, 0]);
+        assert_eq!(eor_result, 0x55 ^ (0x13 << 3));
+    }
+
+    #[test]
+    fn lowers_immediate_shift_instructions() {
+        let (_, context) = run(
+            &[
+                0xd37b_e862, // LSL X2, X3, #5
+                0xd344_fca4, // LSR X4, X5, #4
+                0x9343_fc06, // ASR X6, X0, #3
+                0xd65f_03c0,
+            ],
+            [0xffff_ffff_ffff_fff8, 0, 0, 0x123, 0, 0x8000_0000_0000_0000],
+        );
+        assert_eq!(context.registers[2], 0x123 << 5);
+        assert_eq!(context.registers[4], 0x0800_0000_0000_0000);
+        assert_eq!(context.registers[6], u64::MAX);
     }
 
     #[test]
