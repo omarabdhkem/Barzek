@@ -323,6 +323,34 @@ fn fixtures() -> Vec<Fixture> {
             }],
         },
         Fixture {
+            name: "subs-flags",
+            code: &[
+                0xeb01_0002, // subs x2, x0, x1
+                0xaa02_03e0, // mov x0, x2
+                0xd65f_03c0, // ret
+            ],
+            cases: vec![FixtureCase {
+                label: "borrow sets N and clears C".to_owned(),
+                arguments: [3, 5, 0, 0, 0, 0],
+                memory: GuestMemory::new().unwrap(),
+                expected: 0xffff_ffff_ffff_fffe,
+            }],
+        },
+        Fixture {
+            name: "adds-carry",
+            code: &[
+                0xab01_0002, // adds x2, x0, x1
+                0xaa02_03e0, // mov x0, x2
+                0xd65f_03c0, // ret
+            ],
+            cases: vec![FixtureCase {
+                label: "carry out sets C and wraps to one".to_owned(),
+                arguments: [u64::MAX, 2, 0, 0, 0, 0],
+                memory: GuestMemory::new().unwrap(),
+                expected: 1,
+            }],
+        },
+        Fixture {
             name: "logical-shifted-32",
             code: &[
                 0x0a02_1020, // and w0, w1, w2, lsl #4

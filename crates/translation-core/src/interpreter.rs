@@ -170,6 +170,33 @@ impl ReferenceInterpreter {
                     write_register(&mut registers, rd, left.wrapping_sub(right));
                     next_pc
                 }
+                I::Adds {
+                    rd,
+                    rn,
+                    rm,
+                    shift,
+                    amount,
+                } => {
+                    let left = read_register(&registers, rn);
+                    let right = shift_value(read_register(&registers, rm), shift, amount);
+                    let (result, flags) = add_flags(left, right);
+                    nzcv = flags;
+                    write_register(&mut registers, rd, result);
+                    next_pc
+                }
+                I::Subs {
+                    rd,
+                    rn,
+                    rm,
+                    shift,
+                    amount,
+                } => {
+                    let left = read_register(&registers, rn);
+                    let right = shift_value(read_register(&registers, rm), shift, amount);
+                    nzcv = compare(left, right);
+                    write_register(&mut registers, rd, left.wrapping_sub(right));
+                    next_pc
+                }
                 I::AddImmediate { rd, rn, immediate } => {
                     let left = read_sp_register(&registers, sp, rn);
                     write_sp_register(&mut registers, &mut sp, rd, left.wrapping_add(immediate));
@@ -664,6 +691,18 @@ fn compare32(left: u64, right: u64) -> Nzcv {
         c: left >= right,
         v: (left ^ right) & (left ^ result) & sign != 0,
     }
+}
+
+fn add_flags(left: u64, right: u64) -> (u64, Nzcv) {
+    let result = left.wrapping_add(right);
+    let sign = 1u64 << 63;
+    let flags = Nzcv {
+        n: result & sign != 0,
+        z: result == 0,
+        c: result < left,
+        v: !(left ^ right) & (left ^ result) & sign != 0,
+    };
+    (result, flags)
 }
 
 fn condition_holds(flags: Nzcv, condition: Condition) -> bool {

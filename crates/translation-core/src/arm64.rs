@@ -114,6 +114,32 @@ pub enum Arm64Instruction {
         /// Shift amount in bits.
         amount: u8,
     },
+    /// `ADDS Xd, Xn, Xm, shift #amount` (64-bit, shifted register, sets flags).
+    Adds {
+        /// Destination register (`Xd`).
+        rd: u8,
+        /// First source register (`Xn`).
+        rn: u8,
+        /// Second source register (`Xm`).
+        rm: u8,
+        /// Shift applied to `Xm`.
+        shift: Shift,
+        /// Shift amount in bits.
+        amount: u8,
+    },
+    /// `SUBS Xd, Xn, Xm, shift #amount` (64-bit, shifted register, sets flags).
+    Subs {
+        /// Destination register (`Xd`).
+        rd: u8,
+        /// First source register (`Xn`).
+        rn: u8,
+        /// Second source register (`Xm`).
+        rm: u8,
+        /// Shift applied to `Xm`.
+        shift: Shift,
+        /// Shift amount in bits.
+        amount: u8,
+    },
     /// `ADD Xd, Xn, #immediate` (64-bit immediate, no flags).
     AddImmediate {
         /// Destination register (`Xd`).
@@ -654,6 +680,34 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         });
     }
 
+    // Flag-setting ADD/SUB (shifted register) with a real destination. The
+    // XZR-destination CMP form is decoded above; CMN and shifted CMP stay
+    // unsupported rather than being guessed at.
+    if sf == 1 && set_flags == 1 && arithmetic_group == 0b0_1011 && shift_bits <= 2 && bit_21 == 0 {
+        if rd == 31 {
+            return Err(TranslationError::UnsupportedInstruction { word, offset });
+        }
+        check_registers(&[rd, rn, rm], offset)?;
+        let shift = decode_shift(shift_bits);
+        return Ok(if op == 0 {
+            Arm64Instruction::Adds {
+                rd,
+                rn,
+                rm,
+                shift,
+                amount: imm6 as u8,
+            }
+        } else {
+            Arm64Instruction::Subs {
+                rd,
+                rn,
+                rm,
+                shift,
+                amount: imm6 as u8,
+            }
+        });
+    }
+
     let opc = (word >> 29) & 0x3;
     let logical_group = (word >> 24) & 0x1f;
     let variable_shift = word & 0xffe0_fc00;
@@ -1093,6 +1147,40 @@ mod tests {
                 bit: 63,
                 nonzero: true,
                 displacement: 8,
+            })
+        );
+    }
+
+    #[test]
+    fn decodes_flag_setting_add_and_sub() {
+        assert_eq!(
+            decode(0xeb01_0002, 0),
+            Ok(Arm64Instruction::Subs {
+                rd: 2,
+                rn: 0,
+                rm: 1,
+                shift: Shift::Lsl,
+                amount: 0,
+            })
+        );
+        assert_eq!(
+            decode(0xab01_0802, 4),
+            Ok(Arm64Instruction::Adds {
+                rd: 2,
+                rn: 0,
+                rm: 1,
+                shift: Shift::Lsl,
+                amount: 2,
+            })
+        );
+        assert_eq!(
+            decode(0xeb81_1002, 8),
+            Ok(Arm64Instruction::Subs {
+                rd: 2,
+                rn: 0,
+                rm: 1,
+                shift: Shift::Asr,
+                amount: 4,
             })
         );
     }

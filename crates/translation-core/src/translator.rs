@@ -167,6 +167,8 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::CompareRegister32 { .. }
             | Arm64Instruction::AddShifted { .. }
             | Arm64Instruction::SubShifted { .. }
+            | Arm64Instruction::Adds { .. }
+            | Arm64Instruction::Subs { .. }
             | Arm64Instruction::MovImmediate32 { .. }
             | Arm64Instruction::MovKeep32 { .. }
             | Arm64Instruction::LoadSized { .. }
@@ -777,6 +779,39 @@ impl Encoder {
                 self.alu_register(0x2b, RAX, R11);
                 self.store_frame(register_offset(rd as usize), RAX);
             }
+            // `add`/`sub` leave host SF, ZF, CF and OF in exactly the guest
+            // N, C, Z and V positions, so the result doubles as the flag
+            // source: run it once, pack the flags, then store.
+            Arm64Instruction::Adds {
+                rd,
+                rn,
+                rm,
+                shift,
+                amount,
+            } => {
+                self.load_frame(RAX, register_offset(rn as usize));
+                self.load_frame(R11, register_offset(rm as usize));
+                self.shift_immediate(R11, shift, amount);
+                self.alu_register(0x03, RAX, R11);
+                // The result is stored before the flags are packed: packing
+                // writes AL, CL and DL, which would otherwise destroy RAX.
+                self.store_frame(register_offset(rd as usize), RAX);
+                self.materialize_nzcv_add();
+            }
+            Arm64Instruction::Subs {
+                rd,
+                rn,
+                rm,
+                shift,
+                amount,
+            } => {
+                self.load_frame(RAX, register_offset(rn as usize));
+                self.load_frame(R11, register_offset(rm as usize));
+                self.shift_immediate(R11, shift, amount);
+                self.alu_register(0x2b, RAX, R11);
+                self.store_frame(register_offset(rd as usize), RAX);
+                self.materialize_nzcv();
+            }
             Arm64Instruction::AddImmediate { rd, rn, immediate } => {
                 self.load_frame(RAX, register_offset(rn as usize));
                 if immediate != 0 {
@@ -1327,6 +1362,23 @@ impl Encoder {
         self.code.extend_from_slice(&[0x0f, 0x98, 0xc0]); // sets al (N)
         self.code.extend_from_slice(&[0x0f, 0x94, 0xc1]); // setz cl (Z)
         self.code.extend_from_slice(&[0x0f, 0x93, 0xc2]); // setae dl (C)
+        self.code.extend_from_slice(&[0x41, 0x0f, 0x90, 0xc3]); // seto r11b (V)
+        self.code.extend_from_slice(&[0xc0, 0xe0, 0x03]); // shl al, 3
+        self.code.extend_from_slice(&[0xc0, 0xe1, 0x02]); // shl cl, 2
+        self.code.extend_from_slice(&[0xc0, 0xe2, 0x01]); // shl dl, 1
+        self.code.extend_from_slice(&[0x08, 0xc8]); // or al, cl
+        self.code.extend_from_slice(&[0x08, 0xd0]); // or al, dl
+        self.code.extend_from_slice(&[0x44, 0x08, 0xd8]); // or al, r11b
+        self.store_byte_frame(NZCV_OFFSET, RAX);
+    }
+
+    /// Like [`Self::materialize_nzcv`], but for addition: after `add` the host
+    /// carry flag is the guest carry itself, while the subtraction form has to
+    /// read it inverted (guest `C` is "no borrow").
+    fn materialize_nzcv_add(&mut self) {
+        self.code.extend_from_slice(&[0x0f, 0x98, 0xc0]); // sets al (N)
+        self.code.extend_from_slice(&[0x0f, 0x94, 0xc1]); // setz cl (Z)
+        self.code.extend_from_slice(&[0x0f, 0x92, 0xc2]); // setb dl (C)
         self.code.extend_from_slice(&[0x41, 0x0f, 0x90, 0xc3]); // seto r11b (V)
         self.code.extend_from_slice(&[0xc0, 0xe0, 0x03]); // shl al, 3
         self.code.extend_from_slice(&[0xc0, 0xe1, 0x02]); // shl cl, 2
