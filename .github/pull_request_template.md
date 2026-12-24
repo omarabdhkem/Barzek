@@ -42,7 +42,7 @@ Only for changes that touch translation, decoding, or execution:
 
 ## AI assistance
 
-<!-- Required by AGENTS.md. Write "none" if a human wrote all of it. -->
+<!-- Say which agent and model wrote the change, and what it ran. Write "none" if a human wrote all of it. -->
 
 - Tool and model used, if any:
 - Commands actually run by the agent:

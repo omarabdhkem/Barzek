@@ -36,7 +36,7 @@ cargo test --workspace
 cargo bench --no-run
 ```
 
-If a command cannot run, report the exact blocker and the closest validation performed (per `AGENTS.md`).
+If a command cannot run, report the exact blocker and the closest validation performed (see the validation gate in [`CONTRIBUTING.md`](../CONTRIBUTING.md)).
 
 ### Useful commands
 
