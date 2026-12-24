@@ -31,9 +31,10 @@ checks:
 - No speed, memory, or compatibility number appears here until it has been
   measured on this code and committed next to the claim (see milestone M6 of
   [the v0.5 plan](https://github.com/omarabdhkem/android-oem-bridge/issues/18)).
-- Unsupported input fails with an explicit error. There is no silent
-  fallback, no partial translation, and no claim of coverage that the decoder
-  does not have.
+- The NativeBridge path lowers what the translator supports and falls back to
+  the bounded reference interpreter for unsupported instructions. Input that
+  neither backend can execute is reported explicitly, with no partial
+  translation or claim of coverage the decoder does not have.
 
 Crate versions in `Cargo.toml` (currently `0.1.0`) are tracked separately
 from the milestone label (`v0.5.0-alpha`).
@@ -147,8 +148,9 @@ this repository claims otherwise.
   builds a synthetic
   AArch64 shared object in memory, loads it through the exported
   `NativeBridgeItf`, translates `add(x0, x1)`, executes the x86_64
-  trampoline, and asserts exact results (including `20 + 22 == 42`), plus
-  clean `UnsupportedInstruction` failure for an unsupported function.
+  trampoline, and asserts exact results (including `20 + 22 == 42`) with
+  translator lowering and interpreter fallback exercised by the NativeBridge
+  path.
 - Pull requests and pushes to `main` run the full gate in
   `.github/workflows/rust-ci.yml` (format, build, clippy, tests, bench
   compile). Pushes to `main` that touch `crates/` or the Cargo files also run
@@ -187,10 +189,19 @@ graph LR
     ART["Android ART Runtime"] --> ITF["NativeBridgeItf<br/>C ABI · advertised contract v3"]
     ITF --> FFI["Rust FFI + W^X Exec Memory<br/>libproxy_bridge.so"]
     FFI --> TB["TranslationBackend<br/>trait"]
+    TB --> TI["TranslatorInterpreterBackend<br/>translator first · interpreter fallback"]
+    TB --> TR["TranslatorBackend<br/>no fallback"]
+    TB --> IN["InterpreterBackend<br/>bounded reference interpreter"]
     TB --> DIG["External adapter<br/>Digitalis / Berberis<br/>(not bundled)"]
-    TB --> REF["ReferenceInterpreter<br/>bounded A64 integer subset"]
     FFI -.-> CACHE["SHA-256<br/>persistent code cache"]
 ```
+
+`InterpreterBackend` and `TranslatorBackend` implement `TranslationBackend`.
+`TranslatorInterpreterBackend` also implements `TranslationBackend`, uses the
+translator first, and falls back to the bounded reference interpreter only
+when the translator reports an unsupported instruction. The NativeBridge
+trampoline path selects this backend, so a function the translator cannot
+lower still runs through the interpreter.
 
 Solid arrows are the implemented proof-of-concept path. The dashed cache
 link marks a `translation-core` component that is not yet wired into
@@ -339,7 +350,9 @@ under [Apache-2.0](LICENSE).
 **ما لا تعمله النسخة الحالية:** ليست محاكيًا كاملًا ولا مترجمًا JIT كاملًا
 لمعمارية ARMv8/v9، ولا يوجد تكامل مع ART، ولا دعم لـNEON/SVE أو
 relocations أو TLS أو JNI، ولا عزل مساحات أسماء، ولا أرقام أداء منشورة.
-التغطية الحالية خمس تعليمات فقط، وكل ما هو خارجها يُرفض بوضوح.
+المجموع المستقيم يُخفض إلى `x86-64`، وكل ما عدا ذلك يعمل عبر المفسّر المرجعي المحدود،
+والعائلات التي يخفضها المترجم هي العمليات الحسابية الصحيحة والمنطق والإزاحات،
+والتحميل والتخزين، و`MOVZ` و`MOVK` و`RET`.
 
 ---
 
