@@ -123,6 +123,25 @@ pub enum Arm64Instruction {
         /// Unsigned immediate (optionally shifted left by 12).
         immediate: u64,
     },
+    /// `ADD Wd, Wn, #immediate` (32-bit immediate, no flags). The result is
+    /// zero-extended into the 64-bit destination register.
+    AddImmediate32 {
+        /// Destination register (`Wd`).
+        rd: u8,
+        /// Source register (`Wn`).
+        rn: u8,
+        /// Unsigned immediate (optionally shifted left by 12).
+        immediate: u64,
+    },
+    /// `SUB Wd, Wn, #immediate` (32-bit immediate, no flags).
+    SubImmediate32 {
+        /// Destination register (`Wd`).
+        rd: u8,
+        /// Source register (`Wn`).
+        rn: u8,
+        /// Unsigned immediate (optionally shifted left by 12).
+        immediate: u64,
+    },
     /// `SUB Xd, Xn, #immediate` (64-bit immediate, no flags).
     SubImmediate {
         /// Destination register (`Xd`).
@@ -265,6 +284,13 @@ pub enum Arm64Instruction {
     /// `CMP Xn, #immediate` (encoded as `SUBS XZR, Xn, #imm`).
     CompareImmediate {
         /// Source register (`Xn`).
+        rn: u8,
+        /// Unsigned immediate (optionally shifted left by 12).
+        immediate: u64,
+    },
+    /// `CMP Wn, #imm12{, LSL #12}`: `SUBS WZR, Wn, #imm`.
+    CompareImmediate32 {
+        /// Source register (`Wn`).
         rn: u8,
         /// Unsigned immediate (optionally shifted left by 12).
         immediate: u64,
@@ -635,6 +661,27 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         let immediate =
             u64::from((word >> 10) & 0xfff) << (if (word >> 22) & 1 == 0 { 0 } else { 12 });
         return Ok(Arm64Instruction::CompareImmediate { rn, immediate });
+    }
+
+    // 32-bit ADD/SUB (immediate). Register 31 is WZR here, not SP.
+    if sf == 0 && word & 0x1f00_0000 == 0x1100_0000 && set_flags == 0 {
+        check_gpr_or_zero(rd, offset)?;
+        check_gpr_or_zero(rn, offset)?;
+        let immediate =
+            u64::from((word >> 10) & 0xfff) << (if (word >> 22) & 1 == 0 { 0 } else { 12 });
+        return Ok(if op == 0 {
+            Arm64Instruction::AddImmediate32 { rd, rn, immediate }
+        } else {
+            Arm64Instruction::SubImmediate32 { rd, rn, immediate }
+        });
+    }
+
+    // CMP Wn, #imm12{, LSL #12}: SUBS WZR, Wn, #imm.
+    if sf == 0 && word & 0x1f00_0000 == 0x1100_0000 && set_flags == 1 && rd == 31 && op == 1 {
+        check_gpr(rn, offset)?;
+        let immediate =
+            u64::from((word >> 10) & 0xfff) << (if (word >> 22) & 1 == 0 { 0 } else { 12 });
+        return Ok(Arm64Instruction::CompareImmediate32 { rn, immediate });
     }
 
     // LSR/LSL are UBFM aliases; ASR is an SBFM alias.

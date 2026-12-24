@@ -163,6 +163,18 @@ impl ReferenceInterpreter {
                     write_sp_register(&mut registers, &mut sp, rd, left.wrapping_sub(immediate));
                     next_pc
                 }
+                I::AddImmediate32 { rd, rn, immediate } => {
+                    let left = read_zero_register(&registers, rn);
+                    let sum = left.wrapping_add(immediate) & 0xffff_ffff;
+                    write_register(&mut registers, rd, sum);
+                    next_pc
+                }
+                I::SubImmediate32 { rd, rn, immediate } => {
+                    let left = read_zero_register(&registers, rn);
+                    let difference = left.wrapping_sub(immediate) & 0xffff_ffff;
+                    write_register(&mut registers, rd, difference);
+                    next_pc
+                }
                 I::MovRegister { rd, rm } => {
                     let value = read_register(&registers, rm);
                     write_register(&mut registers, rd, value);
@@ -268,6 +280,10 @@ impl ReferenceInterpreter {
                 }
                 I::CompareImmediate { rn, immediate } => {
                     nzcv = compare(read_register(&registers, rn), immediate);
+                    next_pc
+                }
+                I::CompareImmediate32 { rn, immediate } => {
+                    nzcv = compare32(read_register(&registers, rn), immediate);
                     next_pc
                 }
                 I::Branch { displacement } => {
@@ -525,6 +541,19 @@ fn shift_value(value: u64, shift: Shift, amount: u8) -> u64 {
 fn compare(left: u64, right: u64) -> Nzcv {
     let result = left.wrapping_sub(right);
     let sign = 1u64 << 63;
+    Nzcv {
+        n: result & sign != 0,
+        z: result == 0,
+        c: left >= right,
+        v: (left ^ right) & (left ^ result) & sign != 0,
+    }
+}
+
+fn compare32(left: u64, right: u64) -> Nzcv {
+    let left = left & 0xffff_ffff;
+    let right = right & 0xffff_ffff;
+    let result = left.wrapping_sub(right) & 0xffff_ffff;
+    let sign = 1u64 << 31;
     Nzcv {
         n: result & sign != 0,
         z: result == 0,

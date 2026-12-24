@@ -154,6 +154,9 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::Sub { .. }
             | Arm64Instruction::AddImmediate { .. }
             | Arm64Instruction::SubImmediate { .. }
+            | Arm64Instruction::AddImmediate32 { .. }
+            | Arm64Instruction::SubImmediate32 { .. }
+            | Arm64Instruction::CompareImmediate32 { .. }
             | Arm64Instruction::AddShifted { .. }
             | Arm64Instruction::SubShifted { .. }
             | Arm64Instruction::MovImmediate32 { .. }
@@ -754,6 +757,32 @@ impl Encoder {
                 }
                 self.store_frame(register_offset(rd as usize), RAX);
             }
+            Arm64Instruction::AddImmediate32 { rd, rn, immediate } => {
+                if rn == 31 {
+                    self.mov_imm32(RAX, 0);
+                } else {
+                    self.load_frame32(RAX, register_offset(rn as usize));
+                }
+                if immediate != 0 {
+                    self.alu_immediate32(0, RAX, immediate as i32);
+                }
+                if rd != 31 {
+                    self.store_frame(register_offset(rd as usize), RAX);
+                }
+            }
+            Arm64Instruction::SubImmediate32 { rd, rn, immediate } => {
+                if rn == 31 {
+                    self.mov_imm32(RAX, 0);
+                } else {
+                    self.load_frame32(RAX, register_offset(rn as usize));
+                }
+                if immediate != 0 {
+                    self.alu_immediate32(5, RAX, immediate as i32);
+                }
+                if rd != 31 {
+                    self.store_frame(register_offset(rd as usize), RAX);
+                }
+            }
             Arm64Instruction::SubImmediate { rd, rn, immediate } => {
                 self.load_frame(RAX, register_offset(rn as usize));
                 if immediate != 0 {
@@ -860,6 +889,12 @@ impl Encoder {
                 self.load_frame(RAX, register_offset(rn as usize));
                 self.mov_imm64(R11, immediate);
                 self.alu_register(0x3b, RAX, R11); // cmp rax, r11
+                self.materialize_nzcv();
+            }
+            Arm64Instruction::CompareImmediate32 { rn, immediate } => {
+                self.load_frame32(RAX, register_offset(rn as usize));
+                self.mov_imm32(R11, immediate as u32);
+                self.alu_register32(0x3b, RAX, R11); // cmp eax, r11d
                 self.materialize_nzcv();
             }
             Arm64Instruction::Branch { displacement } => {
@@ -1384,6 +1419,35 @@ impl Encoder {
 
     fn store_frame(&mut self, disp: usize, reg: u8) {
         self.mem_op(0x89, reg, RSP, disp as i32);
+    }
+
+    /// `mov r32, [rsp + disp32]`; the 32-bit write zero-extends into the
+    /// 64-bit register, which is what a 32-bit guest operation produces.
+    fn load_frame32(&mut self, reg: u8, disp: usize) {
+        self.emit_rex(false, reg, 0, RSP);
+        self.code.push(0x8b);
+        self.code.push(0x80 | ((reg & 7) << 3) | (RSP & 7));
+        self.code.push(0x24);
+        self.code.extend_from_slice(&(disp as i32).to_le_bytes());
+    }
+
+    fn alu_immediate32(&mut self, group: u8, reg: u8, immediate: i32) {
+        self.emit_rex(false, 0, 0, reg);
+        self.code.push(0x81);
+        self.code.push(0xc0 | ((group & 7) << 3) | (reg & 7));
+        self.code.extend_from_slice(&immediate.to_le_bytes());
+    }
+
+    fn alu_register32(&mut self, opcode: u8, reg: u8, rm: u8) {
+        self.emit_rex(false, reg, 0, rm);
+        self.code.push(opcode);
+        self.code.push(0xc0 | ((reg & 7) << 3) | (rm & 7));
+    }
+
+    fn mov_imm32(&mut self, reg: u8, immediate: u32) {
+        self.emit_rex(false, 0, 0, reg);
+        self.code.push(0xb8 + (reg & 7));
+        self.code.extend_from_slice(&immediate.to_le_bytes());
     }
 
     fn alu_frame(&mut self, opcode: u8, reg: u8, disp: usize) {

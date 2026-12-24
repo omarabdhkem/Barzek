@@ -235,6 +235,66 @@ fn fixtures() -> Vec<Fixture> {
             }],
         },
         Fixture {
+            name: "add-sub-immediate-32",
+            code: &[
+                0x1100_0401, // add w1, w0, #1
+                0x5100_0822, // sub w2, w1, #2
+                0x1140_0443, // add w3, w2, #0x1000
+                0x1100_0060, // add w0, w3, #0
+                0xd65f_03c0, // ret
+            ],
+            cases: vec![
+                FixtureCase {
+                    label: "wraps and truncates to the low word".to_owned(),
+                    arguments: [0xffff_ffff_ffff_fffe, 0, 0, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 0x0ffd,
+                },
+                FixtureCase {
+                    label: "keeps the low word of a wide argument".to_owned(),
+                    arguments: [0x1234_5678_9abc_def1, 0, 0, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 0x9abc_eef0,
+                },
+                FixtureCase {
+                    label: "zero word still carries through the chain".to_owned(),
+                    arguments: [0, 0, 0, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 0x0fff,
+                },
+            ],
+        },
+        Fixture {
+            name: "cmp-immediate-32",
+            code: &[
+                0x7100_041f, // cmp w0, #1
+                0x5400_0040, // b.eq +8
+                0xd65f_03c0, // ret
+                0x1100_0800, // add w0, w0, #2
+                0xd65f_03c0, // ret
+            ],
+            cases: vec![
+                FixtureCase {
+                    label: "equal takes the branch".to_owned(),
+                    arguments: [1, 0, 0, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 3,
+                },
+                FixtureCase {
+                    label: "compares only the low word".to_owned(),
+                    arguments: [0x1_0000_0001, 0, 0, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 3,
+                },
+                FixtureCase {
+                    label: "not equal falls through".to_owned(),
+                    arguments: [0, 0, 0, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 0,
+                },
+            ],
+        },
+        Fixture {
             name: "fibonacci",
             code: FIBONACCI,
             cases: [0u64, 1, 2, 5, 10, 20, 50]
