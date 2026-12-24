@@ -252,6 +252,17 @@ pub enum Arm64Instruction {
         /// Signed displacement in bytes relative to the current instruction.
         displacement: i64,
     },
+    /// `TBZ`/`TBNZ` test one bit of a register and branch on its value.
+    TestBitBranch {
+        /// Register tested (`Xt`).
+        rt: u8,
+        /// Bit position `0..=63`.
+        bit: u8,
+        /// `true` for `TBNZ`, `false` for `TBZ`.
+        nonzero: bool,
+        /// Signed displacement in bytes relative to the current instruction.
+        displacement: i64,
+    },
     /// `BL` branch with link by a signed byte displacement.
     BranchLink {
         /// Signed displacement in bytes relative to the current instruction.
@@ -358,6 +369,20 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
             rt,
             nonzero: (word >> 24) & 1 != 0,
             displacement: sign_extend(u64::from((word >> 5) & 0x7ffff), 19) << 2,
+        });
+    }
+
+    // TBZ / TBNZ Xt, #bit, signed imm14. Bit 31 is the high bit of the bit
+    // position and bits 23..19 hold its low five bits.
+    if word & 0x7e00_0000 == 0x3600_0000 {
+        let rt = rd;
+        check_gpr_or_zero(rt, offset)?;
+        let bit = (((word >> 31) & 1) as u8) << 5 | (((word >> 19) & 0x1f) as u8);
+        return Ok(Arm64Instruction::TestBitBranch {
+            rt,
+            bit,
+            nonzero: (word >> 24) & 1 != 0,
+            displacement: sign_extend(u64::from((word >> 5) & 0x3fff), 14) << 2,
         });
     }
 
@@ -683,6 +708,24 @@ mod tests {
             })
         );
         assert_eq!(decode(0xd65f_03c0, 16), Ok(Arm64Instruction::Return));
+        assert_eq!(
+            decode(0x3618_0040, 20),
+            Ok(Arm64Instruction::TestBitBranch {
+                rt: 0,
+                bit: 3,
+                nonzero: false,
+                displacement: 8,
+            })
+        );
+        assert_eq!(
+            decode(0xb7f8_0040, 24),
+            Ok(Arm64Instruction::TestBitBranch {
+                rt: 0,
+                bit: 63,
+                nonzero: true,
+                displacement: 8,
+            })
+        );
     }
 
     #[test]

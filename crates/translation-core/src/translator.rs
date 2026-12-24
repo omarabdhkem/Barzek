@@ -1,10 +1,11 @@
-//! Straight-line ARM64 to x86_64 translation.
+//! ARM64 to x86_64 translation for a bounded, branch-validated function.
 //!
-//! Lowering keeps the whole guest register file in a spill area inside the
-//! frame the translated function reserves for itself. Guest state therefore
-//! never has to survive in a host register across an instruction boundary,
-//! which is what lets a translated block call back into the host without first
-//! working out which host registers are still live.
+//! Lowering keeps the whole guest register file and the NZCV byte in a spill
+//! area inside the frame the translated function reserves for itself. Guest
+//! state therefore never has to survive in a host register across an
+//! instruction boundary, which is what lets translated basic blocks branch
+//! and call back into the host without first working out which host registers
+//! are still live.
 //!
 //! The entry sequence stores every argument register before the first
 //! instruction runs, because that is the only moment the guest `X0..=X5` are
@@ -25,7 +26,7 @@ const fn register_offset(index: usize) -> usize {
 /// Offset of the guest stack pointer inside the frame.
 const SP_OFFSET: usize = GUEST_REGISTERS * 8;
 
-/// Offset of the guest flags inside the frame.
+/// Dedicated frame byte holding guest `NZCV`.
 const NZCV_OFFSET: usize = SP_OFFSET + 8;
 
 /// Offset of the context pointer inside the frame.
@@ -36,13 +37,18 @@ const HELPER_MEMORY_SLOT: usize = CONTEXT_SLOT + 8;
 const HELPER_ADDRESS_SLOT: usize = HELPER_MEMORY_SLOT + 8;
 const HELPER_VALUE_SLOT: usize = HELPER_ADDRESS_SLOT + 8;
 
+/// Temporary frame slots used by pair loads and stores.
+const TEMP_SLOT: usize = HELPER_VALUE_SLOT + 8;
+const TEMP2_SLOT: usize = TEMP_SLOT + 8;
+
 /// Bytes the translated function reserves on the host stack.
 ///
-/// The frame holds the register file, stack pointer, flags, context pointer
-/// and host-helper arguments. Its size keeps `rsp` 16-byte aligned inside the
-/// block: the caller's `call` leaves it eight bytes off, and the frame moves
-/// it back before anything in the block can call into the host.
-const FRAME_SIZE: usize = 296;
+/// The frame holds the register file, stack pointer, flags, context pointer,
+/// host-helper arguments and pair-access temporaries. Its size keeps `rsp`
+/// 16-byte aligned inside the block: the caller's `call` leaves it eight bytes
+/// off, and the frame moves it back before anything in the block can call into
+/// the host.
+const FRAME_SIZE: usize = TEMP2_SLOT + 8;
 
 /// Guest state the translated block reads on entry and writes on return.
 ///
@@ -55,7 +61,8 @@ pub struct GuestContext {
     pub registers: [u64; GUEST_REGISTERS],
     /// Guest stack pointer.
     pub sp: u64,
-    /// Guest condition flags.
+    /// Guest condition flags in the low byte: `N=bit 3`, `Z=bit 2`, `C=bit 1`,
+    /// `V=bit 0`. The remaining bits are written as zero on return.
     pub flags: u64,
     /// Non-zero once a helper the translated code called has failed.
     pub fault: u64,
@@ -63,7 +70,7 @@ pub struct GuestContext {
     pub memory: *mut GuestMemory,
 }
 
-/// Translate one straight-line function into an x86_64 block.
+/// Translate one function into an x86_64 block.
 ///
 /// The block takes the guest `X0..=X5` in the System V argument registers and
 /// a [`GuestContext`] pointer as its seventh argument, and returns the guest
@@ -80,8 +87,7 @@ pub(crate) fn translate(code: &[u8]) -> Result<Vec<u8>, TranslationError> {
         });
     }
 
-    let mut encoder = Encoder::new();
-    encoder.enter();
+    let mut instructions = Vec::with_capacity(code.len() / 4);
     for (index, chunk) in code.as_chunks::<4>().0.iter().enumerate() {
         let offset = index * 4;
         let word = u32::from_le_bytes(*chunk);
@@ -89,13 +95,48 @@ pub(crate) fn translate(code: &[u8]) -> Result<Vec<u8>, TranslationError> {
         if !is_supported(instruction) {
             return Err(TranslationError::UnsupportedInstruction { word, offset });
         }
-        encoder.lower(instruction);
-        if instruction == Arm64Instruction::Return {
-            encoder.leave();
-            return Ok(encoder.code);
+        instructions.push(instruction);
+    }
+    validate_branch_targets(&instructions)?;
+    let blocks = discover_basic_blocks(&instructions)?;
+
+    let mut encoder = Encoder::new();
+    let mut fixups = Vec::new();
+    let mut labels = vec![usize::MAX; instructions.len()];
+    encoder.enter();
+    for block in &blocks {
+        for index in block.start..block.end {
+            labels[index] = encoder.code.len();
+            encoder.lower(instructions[index], index * 4, &mut fixups);
         }
     }
-    Err(TranslationError::MissingReturn)
+
+    // A fall off the end of the function is a runtime branch-target fault,
+    // matching the interpreter rather than silently returning.
+    let guard = encoder.jmp_rel32();
+    fixups.push(Fixup {
+        rel32_offset: guard,
+        target: FixupTarget::Invalid,
+    });
+
+    let ret_dispatch_offset = encoder.code.len();
+    encoder.emit_return_dispatch(&labels, &mut fixups);
+
+    let invalid_offset = encoder.code.len();
+    encoder.emit_invalid_branch_fault();
+
+    let leave_offset = encoder.code.len();
+    encoder.leave();
+
+    patch_fixups(
+        &mut encoder.code,
+        &fixups,
+        &labels,
+        ret_dispatch_offset,
+        invalid_offset,
+        leave_offset,
+    )?;
+    Ok(encoder.code)
 }
 
 /// Whether the translator lowers this instruction today.
@@ -104,6 +145,8 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
         instruction,
         Arm64Instruction::Add { .. }
             | Arm64Instruction::Sub { .. }
+            | Arm64Instruction::AddImmediate { .. }
+            | Arm64Instruction::SubImmediate { .. }
             | Arm64Instruction::And { .. }
             | Arm64Instruction::Orr { .. }
             | Arm64Instruction::Eor { .. }
@@ -115,8 +158,206 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::MovKeep { .. }
             | Arm64Instruction::Load { .. }
             | Arm64Instruction::Store { .. }
+            | Arm64Instruction::LoadStoreIndexed { .. }
+            | Arm64Instruction::CompareRegister { .. }
+            | Arm64Instruction::CompareImmediate { .. }
+            | Arm64Instruction::Branch { .. }
+            | Arm64Instruction::BranchCondition { .. }
+            | Arm64Instruction::CompareBranch { .. }
+            | Arm64Instruction::TestBitBranch { .. }
+            | Arm64Instruction::BranchLink { .. }
+            | Arm64Instruction::LoadStorePair { .. }
             | Arm64Instruction::Return
     )
+}
+
+fn branch_displacement(instruction: Arm64Instruction) -> Option<i64> {
+    match instruction {
+        Arm64Instruction::Branch { displacement }
+        | Arm64Instruction::BranchCondition { displacement, .. }
+        | Arm64Instruction::CompareBranch { displacement, .. }
+        | Arm64Instruction::TestBitBranch { displacement, .. }
+        | Arm64Instruction::BranchLink { displacement } => Some(displacement),
+        _ => None,
+    }
+}
+
+/// Resolve a branch displacement and reject targets outside the function body.
+fn resolve_branch_target(
+    index: usize,
+    displacement: i64,
+    instruction_count: usize,
+) -> Result<usize, TranslationError> {
+    let target = (index as i64)
+        .checked_mul(4)
+        .and_then(|pc| pc.checked_add(displacement))
+        .ok_or(TranslationError::InvalidBranchTarget {
+            target: displacement,
+        })?;
+    if target < 0 || target % 4 != 0 || target >= (instruction_count as i64) * 4 {
+        return Err(TranslationError::InvalidBranchTarget { target });
+    }
+    Ok((target / 4) as usize)
+}
+
+fn validate_branch_targets(instructions: &[Arm64Instruction]) -> Result<(), TranslationError> {
+    for (index, instruction) in instructions.iter().enumerate() {
+        if let Some(displacement) = branch_displacement(*instruction) {
+            resolve_branch_target(index, displacement, instructions.len())?;
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BasicBlock {
+    start: usize,
+    end: usize,
+}
+
+/// Discover reachable basic blocks, keeping every target inside the body.
+fn discover_basic_blocks(
+    instructions: &[Arm64Instruction],
+) -> Result<Vec<BasicBlock>, TranslationError> {
+    let len = instructions.len();
+    let mut reachable = vec![false; len];
+    let mut worklist = vec![0usize];
+    while let Some(index) = worklist.pop() {
+        if index >= len {
+            return Err(TranslationError::InvalidBranchTarget {
+                target: (index as i64) * 4,
+            });
+        }
+        if reachable[index] {
+            continue;
+        }
+        reachable[index] = true;
+        let instruction = instructions[index];
+        match instruction {
+            Arm64Instruction::Branch { displacement } => {
+                worklist.push(resolve_branch_target(index, displacement, len)?);
+            }
+            Arm64Instruction::BranchLink { displacement } => {
+                worklist.push(resolve_branch_target(index, displacement, len)?);
+                if index + 1 < len {
+                    worklist.push(index + 1);
+                }
+            }
+            Arm64Instruction::BranchCondition { displacement, .. }
+            | Arm64Instruction::CompareBranch { displacement, .. }
+            | Arm64Instruction::TestBitBranch { displacement, .. } => {
+                worklist.push(resolve_branch_target(index, displacement, len)?);
+                if index + 1 < len {
+                    worklist.push(index + 1);
+                }
+            }
+            Arm64Instruction::Return => {}
+            _ => {
+                if index + 1 < len {
+                    worklist.push(index + 1);
+                }
+            }
+        }
+    }
+
+    let mut leaders = vec![false; len];
+    if len > 0 && reachable[0] {
+        leaders[0] = true;
+    }
+    for (index, instruction) in instructions.iter().enumerate() {
+        if !reachable[index] {
+            continue;
+        }
+        let control = matches!(
+            instruction,
+            Arm64Instruction::Branch { .. }
+                | Arm64Instruction::BranchLink { .. }
+                | Arm64Instruction::BranchCondition { .. }
+                | Arm64Instruction::CompareBranch { .. }
+                | Arm64Instruction::TestBitBranch { .. }
+                | Arm64Instruction::Return
+        );
+        if !control {
+            continue;
+        }
+        if let Some(displacement) = branch_displacement(*instruction) {
+            let target = resolve_branch_target(index, displacement, len)?;
+            if reachable[target] {
+                leaders[target] = true;
+            }
+        }
+        if index + 1 < len && reachable[index + 1] {
+            leaders[index + 1] = true;
+        }
+    }
+
+    let mut blocks = Vec::new();
+    let mut index = 0;
+    while index < len {
+        if !reachable[index] {
+            index += 1;
+            continue;
+        }
+        let start = index;
+        let mut end = index + 1;
+        while end < len && reachable[end] && !leaders[end] {
+            end += 1;
+        }
+        blocks.push(BasicBlock { start, end });
+        index = end;
+    }
+    Ok(blocks)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FixupTarget {
+    Instruction(usize),
+    RetDispatch,
+    Invalid,
+    Leave,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Fixup {
+    rel32_offset: usize,
+    target: FixupTarget,
+}
+
+fn patch_fixups(
+    code: &mut [u8],
+    fixups: &[Fixup],
+    labels: &[usize],
+    ret_dispatch: usize,
+    invalid: usize,
+    leave: usize,
+) -> Result<(), TranslationError> {
+    for fixup in fixups {
+        let target = match fixup.target {
+            FixupTarget::Instruction(offset) => labels
+                .get(offset / 4)
+                .copied()
+                .filter(|&label| label != usize::MAX)
+                .ok_or_else(|| TranslationError::BackendFailure {
+                    reason: format!("branch target offset {offset} was not emitted"),
+                })?,
+            FixupTarget::RetDispatch => ret_dispatch,
+            FixupTarget::Invalid => invalid,
+            FixupTarget::Leave => leave,
+        };
+        let displacement = i64::try_from(target)
+            .ok()
+            .and_then(|target| {
+                let next = i64::try_from(fixup.rel32_offset).ok()?.checked_add(4)?;
+                target.checked_sub(next)
+            })
+            .and_then(|displacement| i32::try_from(displacement).ok())
+            .ok_or_else(|| TranslationError::BackendFailure {
+                reason: "translated branch displacement is out of range".to_owned(),
+            })?;
+        code[fixup.rel32_offset..fixup.rel32_offset + 4]
+            .copy_from_slice(&displacement.to_le_bytes());
+    }
+    Ok(())
 }
 
 const RAX: u8 = 0;
@@ -200,9 +441,9 @@ const ARGUMENT_REGISTERS: [u8; 6] = [7, 6, 2, 1, 8, 9];
 /// Register convention, fixed here and used by every path: rsp is the frame
 /// base; rdi, rsi, rdx, rcx, r8 and r9 carry guest X0..=X5 from the moment a
 /// block is entered, so they are guest state until the entry spill writes them
-/// to the frame; that leaves rax and r11 as the only scratch. A helper call
-/// passes the guest context pointer in rax and reads its arguments from the
-/// frame.
+/// to the frame. After the spill every guest value lives in the frame, so the
+/// remaining registers are scratch between instructions and nothing is kept
+/// live across a helper call.
 struct Encoder {
     code: Vec<u8>,
 }
@@ -230,7 +471,8 @@ impl Encoder {
         self.load_base(R11, SP_OFFSET as i32);
         self.store_frame(SP_OFFSET, RAX);
         self.load_base(R11, NZCV_OFFSET as i32);
-        self.store_frame(NZCV_OFFSET, RAX);
+        self.and_immediate(RAX, 0xff);
+        self.store_byte_frame(NZCV_OFFSET, RAX);
     }
 
     /// Copy the register file back out through the context and return `X0`.
@@ -242,14 +484,14 @@ impl Encoder {
         }
         self.load_frame(RAX, SP_OFFSET);
         self.store_base(R11, SP_OFFSET as i32, RAX);
-        self.load_frame(RAX, NZCV_OFFSET);
+        self.load_byte_frame_zero(RAX, NZCV_OFFSET);
         self.store_base(R11, NZCV_OFFSET as i32, RAX);
         self.load_frame(RAX, register_offset(0));
         self.adjust_rsp(0, FRAME_SIZE as u32); // add rsp, FRAME_SIZE
         self.code.push(0xc3); // ret
     }
 
-    fn lower(&mut self, instruction: Arm64Instruction) {
+    fn lower(&mut self, instruction: Arm64Instruction, offset: usize, fixups: &mut Vec<Fixup>) {
         match instruction {
             Arm64Instruction::Add { rd, rn, rm } => {
                 self.load_frame(RAX, register_offset(rn as usize));
@@ -259,6 +501,20 @@ impl Encoder {
             Arm64Instruction::Sub { rd, rn, rm } => {
                 self.load_frame(RAX, register_offset(rn as usize));
                 self.alu_frame(0x2b, RAX, register_offset(rm as usize));
+                self.store_frame(register_offset(rd as usize), RAX);
+            }
+            Arm64Instruction::AddImmediate { rd, rn, immediate } => {
+                self.load_frame(RAX, register_offset(rn as usize));
+                if immediate != 0 {
+                    self.add_immediate(RAX, immediate as i32);
+                }
+                self.store_frame(register_offset(rd as usize), RAX);
+            }
+            Arm64Instruction::SubImmediate { rd, rn, immediate } => {
+                self.load_frame(RAX, register_offset(rn as usize));
+                if immediate != 0 {
+                    self.alu_immediate(5, RAX, immediate as i32);
+                }
                 self.store_frame(register_offset(rd as usize), RAX);
             }
             Arm64Instruction::And {
@@ -323,7 +579,103 @@ impl Encoder {
             Arm64Instruction::Store { rt, rn, offset } => {
                 self.lower_memory(false, rt, rn, offset);
             }
-            Arm64Instruction::Return => {}
+            Arm64Instruction::LoadStoreIndexed {
+                rt,
+                rn,
+                offset,
+                load,
+                mode,
+            } => self.lower_indexed_memory(rt, rn, offset, load, mode),
+            Arm64Instruction::CompareRegister { rn, rm } => {
+                self.load_frame(RAX, register_offset(rn as usize));
+                if rm == 31 {
+                    self.mov_imm64(R11, 0);
+                } else {
+                    self.load_frame(R11, register_offset(rm as usize));
+                }
+                self.alu_register(0x3b, RAX, R11); // cmp rax, r11
+                self.materialize_nzcv();
+            }
+            Arm64Instruction::CompareImmediate { rn, immediate } => {
+                self.load_frame(RAX, register_offset(rn as usize));
+                self.mov_imm64(R11, immediate);
+                self.alu_register(0x3b, RAX, R11); // cmp rax, r11
+                self.materialize_nzcv();
+            }
+            Arm64Instruction::Branch { displacement } => {
+                let target = branch_target(offset, displacement);
+                let rel32 = self.jmp_rel32();
+                fixups.push(Fixup {
+                    rel32_offset: rel32,
+                    target: FixupTarget::Instruction(target),
+                });
+            }
+            Arm64Instruction::BranchLink { displacement } => {
+                self.mov_imm64(RAX, (offset + 4) as u64);
+                self.store_frame(register_offset(30), RAX);
+                let target = branch_target(offset, displacement);
+                let rel32 = self.jmp_rel32();
+                fixups.push(Fixup {
+                    rel32_offset: rel32,
+                    target: FixupTarget::Instruction(target),
+                });
+            }
+            Arm64Instruction::BranchCondition {
+                condition,
+                displacement,
+            } => {
+                self.emit_condition(condition);
+                self.test_register(RAX, RAX);
+                let rel32 = self.jcc_rel32(0x5); // jne target
+                fixups.push(Fixup {
+                    rel32_offset: rel32,
+                    target: FixupTarget::Instruction(branch_target(offset, displacement)),
+                });
+            }
+            Arm64Instruction::CompareBranch {
+                rt,
+                nonzero,
+                displacement,
+            } => {
+                self.load_guest_value(rt);
+                self.test_register(RAX, RAX);
+                let condition = if nonzero { 0x5 } else { 0x4 }; // jne / je
+                let rel32 = self.jcc_rel32(condition);
+                fixups.push(Fixup {
+                    rel32_offset: rel32,
+                    target: FixupTarget::Instruction(branch_target(offset, displacement)),
+                });
+            }
+            Arm64Instruction::TestBitBranch {
+                rt,
+                bit,
+                nonzero,
+                displacement,
+            } => {
+                self.load_guest_value(rt);
+                self.bit_test(RAX, bit);
+                let condition = if nonzero { 0x2 } else { 0x3 }; // jc / jnc
+                let rel32 = self.jcc_rel32(condition);
+                fixups.push(Fixup {
+                    rel32_offset: rel32,
+                    target: FixupTarget::Instruction(branch_target(offset, displacement)),
+                });
+            }
+            Arm64Instruction::LoadStorePair {
+                rt,
+                rt2,
+                rn,
+                offset: displacement,
+                load,
+                mode,
+            } => self.lower_load_store_pair(rt, rt2, rn, displacement, load, mode),
+            Arm64Instruction::Return => {
+                let rel32 = self.jmp_rel32();
+                fixups.push(Fixup {
+                    rel32_offset: rel32,
+                    target: FixupTarget::RetDispatch,
+                });
+            }
             _ => {}
         }
     }
@@ -349,6 +701,60 @@ impl Encoder {
             self.store_frame(HELPER_VALUE_SLOT, RAX);
         }
 
+        self.call_memory_helper(load);
+
+        if load && rt != 31 {
+            self.store_frame(register_offset(rt as usize), RAX);
+        }
+    }
+
+    fn lower_indexed_memory(
+        &mut self,
+        rt: u8,
+        rn: u8,
+        offset: i64,
+        load: bool,
+        mode: arm64::AddressMode,
+    ) {
+        let base_disp = if rn == 31 {
+            SP_OFFSET
+        } else {
+            register_offset(rn as usize)
+        };
+        self.load_frame(R11, base_disp);
+        if offset != 0 {
+            self.add_immediate(R11, offset as i32);
+        }
+        self.store_frame(TEMP_SLOT, R11);
+        if mode == arm64::AddressMode::PreIndex {
+            self.store_stack_or_register(rn, R11);
+        }
+        if mode == arm64::AddressMode::PostIndex {
+            self.load_frame(R11, base_disp);
+        }
+        self.store_frame(HELPER_ADDRESS_SLOT, R11);
+
+        if !load {
+            if rt == 31 {
+                self.code.extend_from_slice(&[0x31, 0xc0]); // xor eax, eax
+            } else {
+                self.load_frame(RAX, register_offset(rt as usize));
+            }
+            self.store_frame(HELPER_VALUE_SLOT, RAX);
+        }
+
+        self.call_memory_helper(load);
+
+        if load && rt != 31 {
+            self.store_frame(register_offset(rt as usize), RAX);
+        }
+        if mode == arm64::AddressMode::PostIndex {
+            self.load_frame(R11, TEMP_SLOT);
+            self.store_stack_or_register(rn, R11);
+        }
+    }
+
+    fn call_memory_helper(&mut self, load: bool) {
         self.load_frame(RAX, CONTEXT_SLOT);
         self.mem_op(
             0x8b,
@@ -364,10 +770,72 @@ impl Encoder {
         };
         self.mov_imm64(R11, helper as u64);
         self.code.extend_from_slice(&[0x41, 0xff, 0xd3]); // call r11
+    }
 
-        if load && rt != 31 {
-            self.store_frame(register_offset(rt as usize), RAX);
+    fn lower_load_store_pair(
+        &mut self,
+        rt: u8,
+        rt2: u8,
+        rn: u8,
+        offset: i64,
+        load: bool,
+        mode: arm64::AddressMode,
+    ) {
+        let base_disp = if rn == 31 {
+            SP_OFFSET
+        } else {
+            register_offset(rn as usize)
+        };
+        self.load_frame(R11, base_disp);
+        if offset != 0 {
+            self.add_immediate(R11, offset as i32);
         }
+        self.store_frame(TEMP_SLOT, R11);
+        if mode == arm64::AddressMode::PreIndex {
+            self.store_stack_or_register(rn, R11);
+        }
+        if mode == arm64::AddressMode::PostIndex {
+            self.load_frame(R11, base_disp);
+        }
+        self.store_frame(HELPER_ADDRESS_SLOT, R11);
+        self.add_immediate(R11, 8);
+        self.store_frame(TEMP2_SLOT, R11);
+
+        self.lower_pair_access(load, rt);
+        self.load_frame(R11, TEMP2_SLOT);
+        self.store_frame(HELPER_ADDRESS_SLOT, R11);
+        self.lower_pair_access(load, rt2);
+
+        if mode == arm64::AddressMode::PostIndex {
+            self.load_frame(R11, TEMP_SLOT);
+            self.store_stack_or_register(rn, R11);
+        }
+    }
+
+    fn lower_pair_access(&mut self, load: bool, rt: u8) {
+        if load {
+            self.call_memory_helper(true);
+            if rt != 31 {
+                self.store_frame(register_offset(rt as usize), RAX);
+            }
+        } else {
+            if rt == 31 {
+                self.mov_imm64(RAX, 0);
+            } else {
+                self.load_frame(RAX, register_offset(rt as usize));
+            }
+            self.store_frame(HELPER_VALUE_SLOT, RAX);
+            self.call_memory_helper(false);
+        }
+    }
+
+    fn store_stack_or_register(&mut self, register: u8, source: u8) {
+        let disp = if register == 31 {
+            SP_OFFSET
+        } else {
+            register_offset(register as usize)
+        };
+        self.store_frame(disp, source);
     }
 
     fn lower_logical(
@@ -390,10 +858,136 @@ impl Encoder {
         self.store_frame(register_offset(rd as usize), RAX);
     }
 
+    fn load_guest_value(&mut self, register: u8) {
+        if register == 31 {
+            self.mov_imm64(RAX, 0);
+        } else {
+            self.load_frame(RAX, register_offset(register as usize));
+        }
+    }
+
+    /// After `cmp left, right`, host `SF`, `ZF`, `OF`, `CF` already match
+    /// guest `N`, `Z`, `V`, and `!C`. Pack that into the dedicated frame byte.
+    fn materialize_nzcv(&mut self) {
+        self.code.extend_from_slice(&[0x0f, 0x98, 0xc0]); // sets al (N)
+        self.code.extend_from_slice(&[0x0f, 0x94, 0xc1]); // setz cl (Z)
+        self.code.extend_from_slice(&[0x0f, 0x93, 0xc2]); // setae dl (C)
+        self.code.extend_from_slice(&[0x41, 0x0f, 0x90, 0xc3]); // seto r11b (V)
+        self.code.extend_from_slice(&[0xc0, 0xe0, 0x03]); // shl al, 3
+        self.code.extend_from_slice(&[0xc0, 0xe1, 0x02]); // shl cl, 2
+        self.code.extend_from_slice(&[0xc0, 0xe2, 0x01]); // shl dl, 1
+        self.code.extend_from_slice(&[0x08, 0xc8]); // or al, cl
+        self.code.extend_from_slice(&[0x08, 0xd0]); // or al, dl
+        self.code.extend_from_slice(&[0x44, 0x08, 0xd8]); // or al, r11b
+        self.store_byte_frame(NZCV_OFFSET, RAX);
+    }
+
+    /// Evaluate one guest condition from the NZCV byte into `rax` (0 or 1).
+    fn emit_condition(&mut self, condition: arm64::Condition) {
+        self.load_byte_frame_zero(RAX, NZCV_OFFSET);
+        match condition {
+            arm64::Condition::Eq => {
+                self.shift_immediate(RAX, arm64::Shift::Lsr, 2);
+                self.and_immediate(RAX, 1);
+            }
+            arm64::Condition::Ne => {
+                self.shift_immediate(RAX, arm64::Shift::Lsr, 2);
+                self.and_immediate(RAX, 1);
+                self.xor_immediate(RAX, 1);
+            }
+            arm64::Condition::Cs => {
+                self.shift_immediate(RAX, arm64::Shift::Lsr, 1);
+                self.and_immediate(RAX, 1);
+            }
+            arm64::Condition::Cc => {
+                self.shift_immediate(RAX, arm64::Shift::Lsr, 1);
+                self.and_immediate(RAX, 1);
+                self.xor_immediate(RAX, 1);
+            }
+            arm64::Condition::Lt => {
+                self.compute_n_xor_v();
+                self.mov_register(RAX, R11);
+            }
+            arm64::Condition::Ge => {
+                self.compute_n_xor_v();
+                self.mov_register(RAX, R11);
+                self.xor_immediate(RAX, 1);
+            }
+            arm64::Condition::Gt | arm64::Condition::Le => {
+                // R11 = N ^ V, RAX = Z, then combine.
+                self.mov_register(R11, RAX);
+                self.shift_immediate(R11, arm64::Shift::Lsr, 3);
+                self.alu_register(0x33, R11, RAX);
+                self.and_immediate(R11, 1);
+                self.shift_immediate(RAX, arm64::Shift::Lsr, 2);
+                self.and_immediate(RAX, 1);
+                self.alu_register(0x0b, RAX, R11);
+                self.and_immediate(RAX, 1);
+                if condition == arm64::Condition::Gt {
+                    self.xor_immediate(RAX, 1);
+                }
+            }
+        }
+    }
+
+    /// Compute `N != V` (i.e. `LT`) into `r11` from the NZCV byte in `rax`.
+    fn compute_n_xor_v(&mut self) {
+        self.mov_register(R11, RAX);
+        self.shift_immediate(R11, arm64::Shift::Lsr, 3);
+        self.alu_register(0x33, R11, RAX);
+        self.and_immediate(R11, 1);
+    }
+
+    fn emit_return_dispatch(&mut self, labels: &[usize], fixups: &mut Vec<Fixup>) {
+        self.load_frame(RAX, register_offset(30));
+        self.test_register(RAX, RAX);
+        let rel32 = self.jcc_rel32(0x4); // je leave when X30 == 0
+        fixups.push(Fixup {
+            rel32_offset: rel32,
+            target: FixupTarget::Leave,
+        });
+        for (index, &label) in labels.iter().enumerate().skip(1) {
+            if label == usize::MAX {
+                continue;
+            }
+            self.cmp_immediate(RAX, (index * 4) as i32);
+            let rel32 = self.jcc_rel32(0x4); // je translated instruction
+            fixups.push(Fixup {
+                rel32_offset: rel32,
+                target: FixupTarget::Instruction(index * 4),
+            });
+        }
+    }
+
+    fn emit_invalid_branch_fault(&mut self) {
+        self.load_frame(R11, CONTEXT_SLOT);
+        self.mov_imm64(RAX, 1);
+        self.store_base(R11, std::mem::offset_of!(GuestContext, fault) as i32, RAX);
+    }
+
     fn alu_register(&mut self, opcode: u8, reg: u8, rm: u8) {
         self.rex(reg, 0, rm);
         self.code.push(opcode);
         self.code.push(0xc0 | ((reg & 7) << 3) | (rm & 7));
+    }
+
+    fn mov_register(&mut self, destination: u8, source: u8) {
+        self.rex(source, 0, destination);
+        self.code.push(0x89); // mov r/m64, r64
+        self.code
+            .push(0xc0 | ((source & 7) << 3) | (destination & 7));
+    }
+
+    fn test_register(&mut self, reg: u8, other: u8) {
+        self.alu_register(0x85, reg, other); // test r/m64, r64
+    }
+
+    fn bit_test(&mut self, reg: u8, bit: u8) {
+        self.rex(0, 0, reg);
+        self.code.push(0x0f);
+        self.code.push(0xba);
+        self.code.push(0xc0 | (4 << 3) | (reg & 7)); // bt r/m64, imm8
+        self.code.push(bit);
     }
 
     fn shift_immediate(&mut self, reg: u8, shift: arm64::Shift, amount: u8) {
@@ -411,10 +1005,21 @@ impl Encoder {
         self.code.push(amount);
     }
 
+    /// Emit a REX prefix; `wide` selects 64-bit operand size.
+    fn emit_rex(&mut self, wide: bool, reg: u8, index: u8, base: u8) {
+        let mut rex = 0x40;
+        if wide {
+            rex |= 0x08;
+        }
+        rex |= ((reg >> 3) & 1) << 2;
+        rex |= ((index >> 3) & 1) << 1;
+        rex |= (base >> 3) & 1;
+        self.code.push(rex);
+    }
+
     /// REX prefix with `w` set, for a 64-bit operand.
     fn rex(&mut self, reg: u8, index: u8, base: u8) {
-        let rex = 0x48 | (((reg >> 3) & 1) << 2) | (((index >> 3) & 1) << 1) | ((base >> 3) & 1);
-        self.code.push(rex);
+        self.emit_rex(true, reg, index, base);
     }
 
     /// Emit `opcode reg, [base + disp32]` or `opcode [base + disp32], reg`.
@@ -441,6 +1046,25 @@ impl Encoder {
         self.mem_op(opcode, reg, RSP, disp as i32);
     }
 
+    fn load_byte_frame_zero(&mut self, reg: u8, disp: usize) {
+        // movzx r64, byte [rsp + disp32]
+        self.rex(reg, 0, RSP);
+        self.code.push(0x0f);
+        self.code.push(0xb6);
+        self.code.push(0x80 | ((reg & 7) << 3) | (RSP & 7));
+        self.code.push(0x24);
+        self.code.extend_from_slice(&(disp as i32).to_le_bytes());
+    }
+
+    fn store_byte_frame(&mut self, disp: usize, reg: u8) {
+        // mov byte [rsp + disp32], r8
+        self.emit_rex(false, reg, 0, RSP);
+        self.code.push(0x88);
+        self.code.push(0x80 | ((reg & 7) << 3) | (RSP & 7));
+        self.code.push(0x24);
+        self.code.extend_from_slice(&(disp as i32).to_le_bytes());
+    }
+
     fn load_base(&mut self, base: u8, disp: i32) {
         self.mem_op(0x8b, RAX, base, disp);
     }
@@ -464,17 +1088,58 @@ impl Encoder {
     }
 
     fn add_immediate(&mut self, reg: u8, immediate: i32) {
+        self.alu_immediate(0, reg, immediate);
+    }
+
+    fn and_immediate(&mut self, reg: u8, immediate: i32) {
+        self.alu_immediate(4, reg, immediate);
+    }
+
+    fn xor_immediate(&mut self, reg: u8, immediate: i32) {
+        self.alu_immediate(6, reg, immediate);
+    }
+
+    fn cmp_immediate(&mut self, reg: u8, immediate: i32) {
+        self.alu_immediate(7, reg, immediate);
+    }
+
+    fn alu_immediate(&mut self, group: u8, reg: u8, immediate: i32) {
         self.rex(0, 0, reg);
         self.code.push(0x81);
-        self.code.push(0xc0 | (reg & 7));
+        self.code.push(0xc0 | ((group & 7) << 3) | (reg & 7));
         self.code.extend_from_slice(&immediate.to_le_bytes());
     }
+
+    fn jcc_rel32(&mut self, condition: u8) -> usize {
+        self.code.push(0x0f);
+        self.code.push(0x80 | condition);
+        let offset = self.code.len();
+        self.code.extend_from_slice(&[0; 4]);
+        offset
+    }
+
+    fn jmp_rel32(&mut self) -> usize {
+        self.code.push(0xe9);
+        let offset = self.code.len();
+        self.code.extend_from_slice(&[0; 4]);
+        offset
+    }
+}
+
+fn branch_target(offset: usize, displacement: i64) -> usize {
+    (offset as i64 + displacement) as usize
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::exec_mem::ExecutableCode;
+
+    /// Bit positions of the guest condition flags inside the dedicated byte.
+    const NZCV_N: u8 = 1 << 3;
+    const NZCV_Z: u8 = 1 << 2;
+    const NZCV_C: u8 = 1 << 1;
+    const NZCV_V: u8 = 1 << 0;
 
     fn run(function: &[u32], arguments: [u64; 6]) -> (u64, GuestContext) {
         let bytes: Vec<u8> = function
@@ -505,6 +1170,14 @@ mod tests {
             &mut context,
         );
         (result, context)
+    }
+
+    fn translate_words(function: &[u32]) -> Result<Vec<u8>, TranslationError> {
+        let bytes: Vec<u8> = function
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect();
+        translate(&bytes)
     }
 
     #[test]
@@ -717,5 +1390,213 @@ mod tests {
         assert_eq!(result, 0);
         assert_eq!(context.registers[0], 0);
         assert_eq!(context.registers[1], 8);
+    }
+
+    #[test]
+    fn lowers_unconditional_branch_and_skips_unreachable_code() {
+        let function = [
+            0x1400_0003, // b +12 -> offset 12
+            0xd280_0020, // movz x0, #1 (unreachable)
+            0xd65f_03c0, // ret (unreachable)
+            0xd280_0540, // movz x0, #42
+            0xd65f_03c0, // ret
+        ];
+        let (result, context) = run(&function, [0; 6]);
+        assert_eq!(result, 42);
+        assert_eq!(context.registers[0], 42);
+    }
+
+    #[test]
+    fn lowers_branch_condition_on_materialized_nzcv() {
+        let function = [
+            0xeb01_001f, // cmp x0, x1
+            0x5400_0060, // b.eq +12 -> offset 16
+            0xd280_0000, // movz x0, #0
+            0xd65f_03c0, // ret
+            0xd280_0020, // movz x0, #1
+            0xd65f_03c0, // ret
+        ];
+        let (equal_result, equal_context) = run(&function, [5, 5, 0, 0, 0, 0]);
+        assert_eq!(equal_result, 1);
+        assert_eq!(equal_context.flags, u64::from(NZCV_Z | NZCV_C));
+
+        let (unequal_result, unequal_context) = run(&function, [5, 6, 0, 0, 0, 0]);
+        assert_eq!(unequal_result, 0);
+        assert_eq!(unequal_context.flags, u64::from(NZCV_N));
+    }
+
+    #[test]
+    fn lowers_every_supported_condition_and_materializes_nzcv() {
+        let cases = [
+            (arm64::Condition::Eq, 0u32, 5u64, 5u64, true),
+            (arm64::Condition::Ne, 1, 5, 5, false),
+            (arm64::Condition::Cs, 2, 1, 2, false),
+            (arm64::Condition::Cc, 3, 1, 2, true),
+            (arm64::Condition::Lt, 11, (-2i64) as u64, 1, true),
+            (arm64::Condition::Le, 13, 3, 3, true),
+            (arm64::Condition::Gt, 12, 3, 1, true),
+            (arm64::Condition::Ge, 10, (-2i64) as u64, 1, false),
+        ];
+        for (condition, code, left, right, expected) in cases {
+            let branch = 0x5400_0060 | code; // b.cond +12 -> offset 16
+            let function = [
+                0xeb01_001f, // cmp x0, x1
+                branch,
+                0xd280_0000, // movz x0, #0
+                0xd65f_03c0, // ret
+                0xd280_0020, // movz x0, #1
+                0xd65f_03c0, // ret
+            ];
+            let (result, context) = run(&function, [left, right, 0, 0, 0, 0]);
+            assert_eq!(
+                result,
+                u64::from(expected),
+                "{condition:?} for {left:#x} vs {right:#x}"
+            );
+            assert_eq!(context.flags & !0xff, 0);
+        }
+
+        // CMP #5 updates flags: 5 - 5 sets Z and C.
+        let (_, context) = run(
+            &[
+                0xf100_141f, // cmp x0, #5
+                0xd65f_03c0, // ret
+            ],
+            [5, 0, 0, 0, 0, 0],
+        );
+        assert_eq!(context.flags, u64::from(NZCV_Z | NZCV_C));
+    }
+
+    #[test]
+    fn materializes_negative_and_overflow_flags() {
+        // cmp x0, x1 with x0 = 1, x1 = 2: N=1, C=0, Z=0, V=0.
+        let (_, context) = run(&[0xeb01_001f, 0xd65f_03c0], [1, 2, 0, 0, 0, 0]);
+        assert_eq!(context.flags, u64::from(NZCV_N));
+
+        // cmp x0, x1 with x0 = i64::MIN, x1 = 1: N=0, Z=0, C=1, V=1.
+        let (_, context) = run(
+            &[0xeb01_001f, 0xd65f_03c0],
+            [i64::MIN as u64, 1, 0, 0, 0, 0],
+        );
+        assert_eq!(context.flags, u64::from(NZCV_C | NZCV_V));
+    }
+
+    #[test]
+    fn lowers_cbz_and_cbnz() {
+        for (word, test_zero) in [(0xb400_0060u32, true), (0xb500_0060u32, false)] {
+            let function = [
+                word,        // cbz/cbnz x0, +12 -> offset 12
+                0xd280_0020, // movz x0, #1
+                0xd65f_03c0, // ret
+                0xd280_0540, // movz x0, #42
+                0xd65f_03c0, // ret
+            ];
+            let (zero_result, _) = run(&function, [0, 0, 0, 0, 0, 0]);
+            let (nonzero_result, _) = run(&function, [5, 0, 0, 0, 0, 0]);
+            let (taken_result, fallthrough_result) = if test_zero {
+                (zero_result, nonzero_result)
+            } else {
+                (nonzero_result, zero_result)
+            };
+            assert_eq!(taken_result, 42);
+            assert_eq!(fallthrough_result, 1);
+        }
+    }
+
+    #[test]
+    fn lowers_tbz_and_tbnz() {
+        for (word, test_set) in [(0x3618_0060u32, false), (0x3718_0060u32, true)] {
+            let function = [
+                word,        // tbz/tbnz x0, #3, +12 -> offset 12
+                0xd280_0020, // movz x0, #1
+                0xd65f_03c0, // ret
+                0xd280_0540, // movz x0, #42
+                0xd65f_03c0, // ret
+            ];
+            let (bit_clear, _) = run(&function, [0, 0, 0, 0, 0, 0]);
+            let (bit_set, _) = run(&function, [8, 0, 0, 0, 0, 0]);
+            let (taken, fallthrough) = if test_set {
+                (bit_set, bit_clear)
+            } else {
+                (bit_clear, bit_set)
+            };
+            assert_eq!(taken, 42);
+            assert_eq!(fallthrough, 1);
+        }
+
+        // High bit position selects bit 31 of the encoding as well.
+        let function = [
+            0xb740_0060, // tbnz x0, #40, +12
+            0xd280_0020, // movz x0, #1
+            0xd65f_03c0, // ret
+            0xd280_0540, // movz x0, #42
+            0xd65f_03c0, // ret
+        ];
+        assert_eq!(run(&function, [1u64 << 40, 0, 0, 0, 0, 0]).0, 42);
+        assert_eq!(run(&function, [1u64 << 39, 0, 0, 0, 0, 0]).0, 1);
+    }
+
+    #[test]
+    fn lowers_branch_link_and_return() {
+        let function = [
+            0x9400_0003, // bl +12 -> offset 12
+            0xd280_001e, // movz x30, #0
+            0xd65f_03c0, // ret -> returns to host
+            0xd280_0540, // movz x0, #42
+            0xd65f_03c0, // ret -> returns to offset 4
+        ];
+        let (result, context) = run(&function, [0; 6]);
+        assert_eq!(result, 42);
+        assert_eq!(context.registers[0], 42);
+        assert_eq!(context.registers[30], 0);
+    }
+
+    #[test]
+    fn lowers_load_store_pair_with_pre_and_post_index_sp() {
+        let function = [
+            0xa9bf_07e0, // stp x0, x1, [sp, #-16]!
+            0xa8c1_0fe2, // ldp x2, x3, [sp], #16
+            0x8b03_0040, // add x0, x2, x3
+            0xd65f_03c0, // ret
+        ];
+        let (result, context) = run(&function, [20, 22, 0, 0, 0, 0]);
+        assert_eq!(result, 42);
+        assert_eq!(context.registers[2], 20);
+        assert_eq!(context.registers[3], 22);
+    }
+
+    #[test]
+    fn refuses_branches_outside_the_function_body() {
+        assert_eq!(
+            translate_words(&[0x1400_0040, 0xd65f_03c0]), // b +256; ret
+            Err(TranslationError::InvalidBranchTarget { target: 256 })
+        );
+        assert_eq!(
+            translate_words(&[0x17ff_fffe, 0xd65f_03c0]), // b -8; ret
+            Err(TranslationError::InvalidBranchTarget { target: -8 })
+        );
+        // A branch at the last word to one byte past the body.
+        assert_eq!(
+            translate_words(&[0xd65f_03c0, 0x1400_0001]), // ret; b +4
+            Err(TranslationError::InvalidBranchTarget { target: 8 })
+        );
+    }
+
+    #[test]
+    fn rejects_indirect_branches_and_calls() {
+        assert_eq!(
+            translate_words(&[0xd61f_0000, 0xd65f_03c0]), // br x0; ret
+            Err(TranslationError::UnsupportedInstruction {
+                word: 0xd61f_0000,
+                offset: 0,
+            })
+        );
+        assert_eq!(
+            translate_words(&[0xd63f_0020, 0xd65f_03c0]), // blr x1; ret
+            Err(TranslationError::UnsupportedInstruction {
+                word: 0xd63f_0020,
+                offset: 0,
+            })
+        );
     }
 }

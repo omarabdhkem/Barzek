@@ -146,6 +146,46 @@ const ORACLE: &[TestVector] = &[
             offset: 0,
         }),
     },
+    // TBZ X0, #3, +8
+    TestVector {
+        word: 0x3618_0040,
+        offset: 0,
+        expected: Ok(Arm64Instruction::TestBitBranch {
+            rt: 0,
+            bit: 3,
+            nonzero: false,
+            displacement: 8,
+        }),
+    },
+    // TBNZ X0, #63, +8
+    TestVector {
+        word: 0xb7f8_0040,
+        offset: 0,
+        expected: Ok(Arm64Instruction::TestBitBranch {
+            rt: 0,
+            bit: 63,
+            nonzero: true,
+            displacement: 8,
+        }),
+    },
+    // BR X0 (indirect branch) - unsupported
+    TestVector {
+        word: 0xd61f_0000,
+        offset: 0,
+        expected: Err(TranslationError::UnsupportedInstruction {
+            word: 0xd61f_0000,
+            offset: 0,
+        }),
+    },
+    // BLR X1 (indirect call) - unsupported
+    TestVector {
+        word: 0xd63f_0020,
+        offset: 0,
+        expected: Err(TranslationError::UnsupportedInstruction {
+            word: 0xd63f_0020,
+            offset: 0,
+        }),
+    },
     // Malformed / zero word
     TestVector {
         word: 0x0000_0000,
@@ -214,6 +254,9 @@ fn decoded_registers_are_within_supported_range() {
                 }
                 Arm64Instruction::MovImmediate { rd, .. } => {
                     assert!(*rd < SUPPORTED_REGISTER_COUNT);
+                }
+                Arm64Instruction::TestBitBranch { rt, .. } => {
+                    assert!(*rt < SUPPORTED_REGISTER_COUNT);
                 }
                 Arm64Instruction::Return => {}
                 other => panic!("oracle decoded an unchecked instruction: {other:?}"),

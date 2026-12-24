@@ -232,7 +232,7 @@ pub struct TranslationRequest<'a> {
 
 Backends must be thread-safe. Errors are explicit:
 `UnsupportedInstruction { word, offset }`, `UnsupportedRegister
-{ register, offset }`, `TruncatedInstruction`, `MissingReturn`, `EmptyInput`,
+{ register, offset }`, `TruncatedInstruction`, `EmptyInput`,
 `InvalidBranchTarget`, `StepBudgetExceeded`, `MemoryOutOfBounds`,
 `InvalidMemoryRegion`, `OverlappingMemoryRegion`, `BackendUnavailable`,
 `BackendRejected`, and `BackendFailure`.
@@ -242,10 +242,13 @@ Backends must be thread-safe. Errors are explicit:
 - `InterpreterBackend` (`"reference-interpreter"`) wraps
   `ReferenceInterpreter` (`compile` / `execute`) and supports the full
   instruction table below through the bounded interpreter.
-- `TranslatorBackend` (`"reference-translator"`) lowers the straight-line
-  `ADD`, `SUB`, `MOV`, `MOVZ`, and `RET` forms over `X0..X5` directly to
-  x86_64 and rejects every other instruction with `UnsupportedInstruction`.
-  It never falls back to the interpreter.
+- `TranslatorBackend` (`"reference-translator"`) decodes the whole function,
+  rejects branch targets outside the body, discovers reachable basic blocks,
+  and lowers the supported arithmetic, logical, shift, move, memory, compare,
+  flag, branch, call, and return forms in the instruction table below directly
+  to x86_64. Any instruction outside its subset, including indirect branches
+  (`BR`/`BLR`), fails with `UnsupportedInstruction`. It never falls back to
+  the interpreter.
 - `ReferenceBackend` (`"reference-arm64-subset"`) remains the compatibility
   backend that tries the direct x86_64 path and then interprets the expanded
   instruction forms with a one-million-step ceiling.
@@ -256,12 +259,15 @@ for the explicitly described stack forms.
 | Instruction family | Supported forms |
 | --- | --- |
 | Arithmetic | `ADD`/`SUB` shifted-register with `LSL`/`LSR`/`ASR`, immediate `ADD`/`SUB` (including SP adjustment), and `CMP` register/immediate |
-| Control flow | `B`, `B.cond` (`EQ`, `NE`, `CS`, `CC`, `LT`, `LE`, `GT`, `GE`), `CBZ`, `CBNZ`, `BL`, and `RET X30`; branch targets must remain inside the function |
+| Control flow | `B`, `B.cond` (`EQ`, `NE`, `CS`, `CC`, `LT`, `LE`, `GT`, `GE`), `CBZ`, `CBNZ`, `TBZ`, `TBNZ`, `BL`, and `RET X30`; branch targets must remain inside the function |
 | Bitwise and shifts | `AND`, `ORR`, `EOR`, immediate `LSL`/`LSR`/`ASR`, and variable `LSL`/`LSR` |
 | Memory and stack | 64-bit immediate-offset `LDR`/`STR`, unscaled offset/pre/post-index `LDR`/`STR`, and 64-bit `STP`/`LDP` offset/pre/post-index |
 | Move and return | `MOV` register alias, `MOVZ #imm16` (`LSL #0`), and `RET X30` |
 
-`CMP` updates NZCV. Guest X0-X5 are marshalled from System V `RDI, RSI,
+`CMP` updates NZCV. The translator materializes `N`, `Z`, `C`, and `V` into
+a dedicated frame byte (`N=bit 3`, `Z=bit 2`, `C=bit 1`, `V=bit 0`), which
+`B.cond` evaluates and which is copied to `GuestContext.flags` on return.
+Guest X0-X5 are marshalled from System V `RDI, RSI,
 RDX, RCX, R8, R9`; X6-X30 start at zero and the guest stack pointer refers
 to a private virtual stack. Results in X0 return through RAX. The executor
 uses bounds-checked Rust byte regions for guest loads/stores and never treats
@@ -332,7 +338,10 @@ mapping is immutable.
 `crates/translation-core/tests/differential.rs` runs `InterpreterBackend` and
 `TranslatorBackend` over the A64 algorithm fixtures with identical arguments
 and guest memory, comparing the returned `u64`, final `X0..=X30`, `SP`, `NZCV`,
-and the final guest memory image. The translator must either match the
+and the final guest memory image. The fixture set covers Fibonacci loops,
+array sums, stack pairs, nested `BL`/`RET`, `CBZ`/`CBNZ`, `TBZ`/`TBNZ`, all
+eight `B.cond` condition codes, and immediate and register `CMP`; variable
+shifts remain explicitly rejected. The translator must either match the
 interpreter or explicitly return `UnsupportedInstruction`. The
 `crates/proxy-bridge/tests/e2e_native_bridge.rs` test:
 
