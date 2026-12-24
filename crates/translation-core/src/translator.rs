@@ -202,6 +202,7 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::TestBitBranch { .. }
             | Arm64Instruction::BranchLink { .. }
             | Arm64Instruction::LoadStorePair { .. }
+            | Arm64Instruction::ReadSystemRegister { .. }
             | Arm64Instruction::Adrp { .. }
             | Arm64Instruction::Return
     )
@@ -1008,6 +1009,12 @@ impl Encoder {
                 self.lower_logical_immediate(0x33, rd, rn, u64::from(immediate), false);
             }
 
+            Arm64Instruction::ReadSystemRegister { rd, register } => {
+                self.mov_imm64(RAX, register.value());
+                if rd != 31 {
+                    self.store_frame(register_offset(rd as usize), RAX);
+                }
+            }
             Arm64Instruction::MovImmediate { rd, immediate } => {
                 self.mov_imm64(RAX, immediate);
                 self.store_frame(register_offset(rd as usize), RAX);

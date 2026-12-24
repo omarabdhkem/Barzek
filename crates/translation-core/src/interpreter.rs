@@ -1,6 +1,6 @@
 //! Safe, bounded interpreter for the reference ARM64 instruction subset.
 
-use crate::arm64::{AddressMode, Arm64Instruction as I, Condition, Shift, decode};
+use crate::arm64::{AddressMode, Arm64Instruction as I, Condition, Shift, SystemRegister, decode};
 use crate::{GuestMemory, TranslationError};
 
 /// Hard ceiling applied even if a caller supplies a larger execution budget.
@@ -271,6 +271,10 @@ impl ReferenceInterpreter {
                 I::MovRegister { rd, rm } => {
                     let value = read_register(&registers, rm);
                     write_register(&mut registers, rd, value);
+                    next_pc
+                }
+                I::ReadSystemRegister { rd, register } => {
+                    write_register(&mut registers, rd, register.value());
                     next_pc
                 }
                 I::MovImmediate { rd, immediate } => {

@@ -379,6 +379,36 @@ fn fixtures() -> Vec<Fixture> {
             }],
         },
         Fixture {
+            name: "read-system-register",
+            code: &[
+                0xd538_0023, // mrs x3, CTR_EL0
+                0xd538_00e4, // mrs x4, DCZID_EL0
+                0x8b04_0060, // add x0, x3, x4
+                0xd65f_03c0, // ret
+            ],
+            cases: vec![FixtureCase {
+                label: "the cache registers read as constants".to_owned(),
+                arguments: [0, 0, 0, 0, 0, 0],
+                memory: GuestMemory::new().unwrap(),
+                expected: 0x8444_c014,
+            }],
+        },
+        Fixture {
+            name: "read-system-register-zero",
+            code: &[
+                0xd53b_d041, // mrs x1, TPIDR_EL0
+                0xd53b_4402, // mrs x2, FPCR
+                0x8b02_0020, // add x0, x1, x2
+                0xd65f_03c0, // ret
+            ],
+            cases: vec![FixtureCase {
+                label: "the thread pointer and FPCR read as zero".to_owned(),
+                arguments: [0, 0, 0, 0, 0, 0],
+                memory: GuestMemory::new().unwrap(),
+                expected: 0,
+            }],
+        },
+        Fixture {
             name: "adds-immediate-32",
             code: &[
                 0x3100_0402, // adds w2, w0, #1

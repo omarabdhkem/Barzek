@@ -601,6 +601,59 @@ pub enum Arm64Instruction {
         /// Signed page offset in bytes, already shifted left by 12.
         immediate: i64,
     },
+    /// `MRS Xt, <systemreg>`: read a system register into a general-purpose
+    /// register.
+    ReadSystemRegister {
+        /// Destination register (`Xt`).
+        rd: u8,
+        /// Register read.
+        register: SystemRegister,
+    },
+}
+/// System registers the reference subset models with a defined value.
+///
+/// Each register listed here is read-only in the architecture or
+/// software-defined, so a constant is a faithful model of what a guest can
+/// observe while no operating system writes the register. The `libc.so.6`
+/// census also contains `MRS` reads of `S3_3_C2_C5_1` and `S3_3_C10_C2_4`.
+/// Neither has a value the architecture pins down for a guest: the
+/// disassembler names them only by their encoding, not as readable system
+/// registers. Both stay unsupported instead of being modelled with a guess.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SystemRegister {
+    /// `TPIDR_EL0` (`S3_3_C13_C0_2`): thread pointer, software-defined.
+    ThreadPointerEl0,
+    /// `TPIDR2_EL0` (`S3_3_C13_C0_5`): second thread pointer, software-defined.
+    ThreadPointer2El0,
+    /// `CTR_EL0` (`S3_0_C0_C0_1`): cache type register.
+    CacheTypeEl0,
+    /// `DCZID_EL0` (`S3_0_C0_C0_7`): data cache zero ID register.
+    DataCacheZeroIdEl0,
+    /// `FPCR` (`S3_3_C4_C4_0`): floating-point control register.
+    FloatingPointControl,
+    /// `FPSR` (`S3_3_C4_C4_1`): floating-point status register.
+    FloatingPointStatus,
+}
+
+impl SystemRegister {
+    /// The value this register reads as.
+    ///
+    /// The thread pointers are software-defined and nothing in the subset
+    /// writes them, so they read as zero. `CTR_EL0` reports 64-byte minimum
+    /// cache lines with PIPT instruction caching, which is what cache-sizing
+    /// code in the guest expects. `DCZID_EL0` sets `DZ`, telling the guest
+    /// that `DC ZVA` is prohibited: the subset does not implement it, and a
+    /// guest told otherwise would zero cache lines we cannot model. The
+    /// floating-point registers read as zero because no floating-point
+    /// instruction is in the subset.
+    pub const fn value(self) -> u64 {
+        match self {
+            Self::ThreadPointerEl0 | Self::ThreadPointer2El0 => 0,
+            Self::CacheTypeEl0 => 0x8444_c004,
+            Self::DataCacheZeroIdEl0 => 0x10,
+            Self::FloatingPointControl | Self::FloatingPointStatus => 0,
+        }
+    }
 }
 
 /// Decode one 32-bit A64 instruction word.
@@ -1171,6 +1224,27 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         });
     }
 
+    // MRS Xt, <systemreg>: read a modelled system register.
+    if word & 0xffe0_0000 == 0xd520_0000 {
+        let register = match (
+            (word >> 19) & 0x3,
+            (word >> 16) & 0x7,
+            (word >> 12) & 0xf,
+            (word >> 8) & 0xf,
+            (word >> 5) & 0x7,
+        ) {
+            (3, 3, 13, 0, 2) => SystemRegister::ThreadPointerEl0,
+            (3, 3, 13, 0, 5) => SystemRegister::ThreadPointer2El0,
+            (3, 0, 0, 0, 1) => SystemRegister::CacheTypeEl0,
+            (3, 0, 0, 0, 7) => SystemRegister::DataCacheZeroIdEl0,
+            (3, 3, 4, 4, 0) => SystemRegister::FloatingPointControl,
+            (3, 3, 4, 4, 1) => SystemRegister::FloatingPointStatus,
+            _ => return Err(TranslationError::UnsupportedInstruction { word, offset }),
+        };
+        check_gpr_or_zero(rd, offset)?;
+        return Ok(Arm64Instruction::ReadSystemRegister { rd, register });
+    }
+
     // ADRP: page address of a PC-relative label.
     if word >> 31 == 1 && word & 0x1f00_0000 == 0x1000_0000 {
         check_gpr(rd, offset)?;
@@ -1575,6 +1649,75 @@ mod tests {
             decode(0xd65f_0020, 0),
             Err(TranslationError::UnsupportedInstruction { .. })
         ));
+    }
+
+    #[test]
+    fn decodes_read_system_register() {
+        // mrs x1, TPIDR_EL0
+        assert_eq!(
+            decode(0xd53b_d041, 0),
+            Ok(Arm64Instruction::ReadSystemRegister {
+                rd: 1,
+                register: SystemRegister::ThreadPointerEl0,
+            })
+        );
+        // mrs x2, FPCR
+        assert_eq!(
+            decode(0xd53b_4402, 4),
+            Ok(Arm64Instruction::ReadSystemRegister {
+                rd: 2,
+                register: SystemRegister::FloatingPointControl,
+            })
+        );
+        // mrs x3, CTR_EL0
+        assert_eq!(
+            decode(0xd538_0023, 8),
+            Ok(Arm64Instruction::ReadSystemRegister {
+                rd: 3,
+                register: SystemRegister::CacheTypeEl0,
+            })
+        );
+        // mrs x4, DCZID_EL0
+        assert_eq!(
+            decode(0xd538_00e4, 12),
+            Ok(Arm64Instruction::ReadSystemRegister {
+                rd: 4,
+                register: SystemRegister::DataCacheZeroIdEl0,
+            })
+        );
+        // mrs x5, TPIDR2_EL0
+        assert_eq!(
+            decode(0xd53b_d0a5, 16),
+            Ok(Arm64Instruction::ReadSystemRegister {
+                rd: 5,
+                register: SystemRegister::ThreadPointer2El0,
+            })
+        );
+        // mrs x6, FPSR
+        assert_eq!(
+            decode(0xd53b_4426, 20),
+            Ok(Arm64Instruction::ReadSystemRegister {
+                rd: 6,
+                register: SystemRegister::FloatingPointStatus,
+            })
+        );
+        // mrs x0, S3_3_C2_C5_1 (debug breakpoint value register) has no
+        // architectural value, so it stays unsupported rather than guessed.
+        assert_eq!(
+            decode(0xd53b_2520, 24),
+            Err(TranslationError::UnsupportedInstruction {
+                word: 0xd53b_2520,
+                offset: 24
+            })
+        );
+        // mrs x0, S3_3_C10_C2_4 is implementation-defined for the same reason.
+        assert_eq!(
+            decode(0xd53b_a280, 28),
+            Err(TranslationError::UnsupportedInstruction {
+                word: 0xd53b_a280,
+                offset: 28
+            })
+        );
     }
 
     #[test]
