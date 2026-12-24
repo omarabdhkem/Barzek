@@ -104,8 +104,16 @@ the C object only holds the interface table.
   Functions containing instructions the translator cannot lower fail with
   `UnsupportedInstruction`; there is no interpreter fallback on this path.
   Results are cached per `(handle, name)`; repeated calls return the same
-  pointer. `shorty`/`len` are accepted for ABI compatibility and ignored.
-  Failure returns `NULL` and sets `getError`.
+  pointer. `shorty` is Java's method shorty (`len` must match its length):
+  the first character is the return type and the rest are parameter types,
+  restricted to value types `V Z B C S I J F D`, with `V` only allowed as
+  the return type. Reference (`L`) and array (`[`) types are refused because
+  they are pointers into the runtime's heap that this bridge cannot marshal.
+  Ordinary JNI native methods receive the implicit `JNIEnv*` and the
+  `jobject` or `jclass` ahead of the declared parameters while
+  `@CriticalNative` methods receive neither; the trampoline passes the
+  runtime's arguments through unchanged so both conventions work, but only
+  for value types. Failure returns `NULL` and sets `getError`.
 - **`isSupported(libpath)`** returns `true` only when the file's ELF header
   is little-endian ELF64, `ET_DYN`, `EM_AARCH64`. It reads the header only.
 - **`isCompatibleWith(version)`** returns `true` for `1..=3`, `false`

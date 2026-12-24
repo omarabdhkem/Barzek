@@ -168,6 +168,49 @@ pub unsafe extern "C" fn oem_nb_load_library(libpath: *const c_char, _flag: c_in
     }
 }
 
+fn validate_method_shorty(shorty: &str, len: u32) -> Result<(), String> {
+    if shorty.is_empty() {
+        return Err("empty method shorty".to_owned());
+    }
+    if shorty.len() != len as usize {
+        return Err(format!(
+            "method shorty length {} does not match len {len}",
+            shorty.len()
+        ));
+    }
+    for (index, character) in shorty.chars().enumerate() {
+        let is_return = index == 0;
+        match character {
+            'L' => {
+                return Err(format!(
+                    "method shorty type `L` at position {index} is an object reference, a pointer \
+                     into the runtime heap; reference and array types cannot be marshalled by this \
+                     bridge"
+                ));
+            }
+            '[' => {
+                return Err(format!(
+                    "method shorty type `[` at position {index} is an array, a pointer into the \
+                     runtime heap; reference and array types cannot be marshalled by this bridge"
+                ));
+            }
+            'V' if !is_return => {
+                return Err(format!(
+                    "method shorty type `V` at position {index} is only allowed as the return type"
+                ));
+            }
+            'V' | 'Z' | 'B' | 'C' | 'S' | 'I' | 'J' | 'F' | 'D' => {}
+            other => {
+                return Err(format!(
+                    "method shorty type `{other}` at position {index} is unsupported; accepted \
+                     types are V Z B C S I J F D"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// # Safety
 ///
 /// `name` (and `shorty`, when non-null) must be valid NUL-terminated C
@@ -176,8 +219,8 @@ pub unsafe extern "C" fn oem_nb_load_library(libpath: *const c_char, _flag: c_in
 pub unsafe extern "C" fn oem_nb_get_trampoline(
     handle: *mut c_void,
     name: *const c_char,
-    _shorty: *const c_char,
-    _len: u32,
+    shorty: *const c_char,
+    len: u32,
 ) -> *mut c_void {
     if handle.is_null() {
         set_last_error("getTrampoline: null handle");
@@ -191,6 +234,18 @@ pub unsafe extern "C" fn oem_nb_get_trampoline(
         set_last_error("getTrampoline: symbol name is not valid UTF-8");
         return std::ptr::null_mut();
     };
+    let Some(shorty) = (unsafe { c_str(shorty) }) else {
+        set_last_error("getTrampoline: null method shorty");
+        return std::ptr::null_mut();
+    };
+    let Ok(shorty) = shorty.to_str() else {
+        set_last_error("getTrampoline: method shorty is not valid UTF-8");
+        return std::ptr::null_mut();
+    };
+    if let Err(error) = validate_method_shorty(shorty, len) {
+        set_last_error(format!("getTrampoline: {error}"));
+        return std::ptr::null_mut();
+    }
 
     let id = handle as usize;
     let mut state = state();
