@@ -295,6 +295,66 @@ fn fixtures() -> Vec<Fixture> {
             ],
         },
         Fixture {
+            name: "logical-shifted-32",
+            code: &[
+                0x0a02_1020, // and w0, w1, w2, lsl #4
+                0x2a01_0003, // orr w3, w0, w1
+                0x4a42_2060, // eor w0, w3, w2, lsr #8
+                0x4b81_0400, // sub w0, w0, w1, asr #1
+                0xd65f_03c0, // ret
+            ],
+            cases: vec![
+                FixtureCase {
+                    label: "small operands".to_owned(),
+                    arguments: [0, 3, 1, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 2,
+                },
+                FixtureCase {
+                    label: "all ones stays in the low word".to_owned(),
+                    arguments: [0, 0xffff_ffff, 0xffff_ffff, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 0xff00_0001,
+                },
+                FixtureCase {
+                    label: "ignores the high words of the arguments".to_owned(),
+                    arguments: [0, 0x1_0000_0005, 0x2_0000_0002, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 3,
+                },
+            ],
+        },
+        Fixture {
+            name: "add-sub-shifted-32",
+            code: &[
+                0x0b02_0820, // add w0, w1, w2, lsl #2
+                0x6b41_041f, // cmp w0, w1, lsr #1
+                0x5400_004a, // b.ge +0x8
+                0x5100_0400, // sub w0, w0, #1
+                0xd65f_03c0, // ret
+            ],
+            cases: vec![
+                FixtureCase {
+                    label: "signed less subtracts".to_owned(),
+                    arguments: [0, 0xffff_ffff, 0, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 0xffff_fffe,
+                },
+                FixtureCase {
+                    label: "signed greater skips the subtract".to_owned(),
+                    arguments: [0, 4, 1, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 8,
+                },
+                FixtureCase {
+                    label: "high words ignored".to_owned(),
+                    arguments: [0, 0x7_0000_0002, 0x9_0000_0003, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 14,
+                },
+            ],
+        },
+        Fixture {
             name: "fibonacci",
             code: FIBONACCI,
             cases: [0u64, 1, 2, 5, 10, 20, 50]

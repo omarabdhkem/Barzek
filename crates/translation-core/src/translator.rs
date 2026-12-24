@@ -157,6 +157,13 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::AddImmediate32 { .. }
             | Arm64Instruction::SubImmediate32 { .. }
             | Arm64Instruction::CompareImmediate32 { .. }
+            | Arm64Instruction::AddShifted32 { .. }
+            | Arm64Instruction::SubShifted32 { .. }
+            | Arm64Instruction::And32 { .. }
+            | Arm64Instruction::Orr32 { .. }
+            | Arm64Instruction::Eor32 { .. }
+            | Arm64Instruction::MovRegister32 { .. }
+            | Arm64Instruction::CompareRegister32 { .. }
             | Arm64Instruction::AddShifted { .. }
             | Arm64Instruction::SubShifted { .. }
             | Arm64Instruction::MovImmediate32 { .. }
@@ -811,6 +818,71 @@ impl Encoder {
                 shift,
                 amount,
             } => self.lower_logical(0x33, rd, rn, rm, shift, amount),
+            Arm64Instruction::And32 {
+                rd,
+                rn,
+                rm,
+                shift,
+                amount,
+            } => self.lower_register32(0x23, rd, rn, rm, shift, amount),
+            Arm64Instruction::Orr32 {
+                rd,
+                rn,
+                rm,
+                shift,
+                amount,
+            } => self.lower_register32(0x0b, rd, rn, rm, shift, amount),
+            Arm64Instruction::Eor32 {
+                rd,
+                rn,
+                rm,
+                shift,
+                amount,
+            } => self.lower_register32(0x33, rd, rn, rm, shift, amount),
+            Arm64Instruction::AddShifted32 {
+                rd,
+                rn,
+                rm,
+                shift,
+                amount,
+            } => self.lower_register32(0x03, rd, rn, rm, shift, amount),
+            Arm64Instruction::SubShifted32 {
+                rd,
+                rn,
+                rm,
+                shift,
+                amount,
+            } => self.lower_register32(0x2b, rd, rn, rm, shift, amount),
+            Arm64Instruction::MovRegister32 { rd, rm } => {
+                if rm == 31 {
+                    self.mov_imm32(RAX, 0);
+                } else {
+                    self.load_frame32(RAX, register_offset(rm as usize));
+                }
+                if rd != 31 {
+                    self.store_frame(register_offset(rd as usize), RAX);
+                }
+            }
+            Arm64Instruction::CompareRegister32 {
+                rn,
+                rm,
+                shift,
+                amount,
+            } => {
+                if rn == 31 {
+                    self.mov_imm32(RAX, 0);
+                } else {
+                    self.load_frame32(RAX, register_offset(rn as usize));
+                }
+                if rm == 31 {
+                    self.mov_imm32(R11, 0);
+                } else {
+                    self.load_frame32(R11, register_offset(rm as usize));
+                }
+                self.shift_immediate32(R11, shift, amount);
+                self.alu_register32(0x3b, RAX, R11); // cmp eax, r11d
+                self.materialize_nzcv();
+            }
             Arm64Instruction::Lsl { rd, rn, amount } => {
                 self.load_frame(RAX, register_offset(rn as usize));
                 self.shift_immediate(RAX, arm64::Shift::Lsl, amount);
@@ -1193,6 +1265,34 @@ impl Encoder {
         self.store_frame(register_offset(rd as usize), RAX);
     }
 
+    /// 32-bit register operand form: both sources read as `W` registers,
+    /// register 31 reads as zero, and the result lands zero-extended.
+    fn lower_register32(
+        &mut self,
+        opcode: u8,
+        rd: u8,
+        rn: u8,
+        rm: u8,
+        shift: arm64::Shift,
+        amount: u8,
+    ) {
+        if rn == 31 {
+            self.mov_imm32(RAX, 0);
+        } else {
+            self.load_frame32(RAX, register_offset(rn as usize));
+        }
+        if rm == 31 {
+            self.mov_imm32(R11, 0);
+        } else {
+            self.load_frame32(R11, register_offset(rm as usize));
+        }
+        self.shift_immediate32(R11, shift, amount);
+        self.alu_register32(opcode, RAX, R11);
+        if rd != 31 {
+            self.store_frame(register_offset(rd as usize), RAX);
+        }
+    }
+
     fn load_guest_value(&mut self, register: u8) {
         if register == 31 {
             self.mov_imm64(RAX, 0);
@@ -1379,6 +1479,22 @@ impl Encoder {
             arm64::Shift::Asr => 7,
         };
         self.rex(0, 0, reg);
+        self.code.push(0xc1);
+        self.code.push(0xc0 | (group << 3) | (reg & 7));
+        self.code.push(amount);
+    }
+
+    /// `shift r/m32, imm8`; the 32-bit form keeps the guest's low word.
+    fn shift_immediate32(&mut self, reg: u8, shift: arm64::Shift, amount: u8) {
+        if amount == 0 {
+            return;
+        }
+        let group = match shift {
+            arm64::Shift::Lsl => 4,
+            arm64::Shift::Lsr => 5,
+            arm64::Shift::Asr => 7,
+        };
+        self.emit_rex(false, 0, 0, reg);
         self.code.push(0xc1);
         self.code.push(0xc0 | (group << 3) | (reg & 7));
         self.code.push(amount);

@@ -229,6 +229,89 @@ pub enum Arm64Instruction {
         /// Shift amount in bits.
         amount: u8,
     },
+    /// `AND Wd, Wn, Wm, shift #amount` (32-bit, shifted register).
+    And32 {
+        /// Destination register (`Wd`).
+        rd: u8,
+        /// First source register (`Wn`).
+        rn: u8,
+        /// Second source register (`Wm`).
+        rm: u8,
+        /// Shift applied to `Wm`.
+        shift: Shift,
+        /// Shift amount in bits.
+        amount: u8,
+    },
+    /// `ORR Wd, Wn, Wm, shift #amount` (32-bit, shifted register).
+    Orr32 {
+        /// Destination register (`Wd`).
+        rd: u8,
+        /// First source register (`Wn`).
+        rn: u8,
+        /// Second source register (`Wm`).
+        rm: u8,
+        /// Shift applied to `Wm`.
+        shift: Shift,
+        /// Shift amount in bits.
+        amount: u8,
+    },
+    /// `EOR Wd, Wn, Wm, shift #amount` (32-bit, shifted register).
+    Eor32 {
+        /// Destination register (`Wd`).
+        rd: u8,
+        /// First source register (`Wn`).
+        rn: u8,
+        /// Second source register (`Wm`).
+        rm: u8,
+        /// Shift applied to `Wm`.
+        shift: Shift,
+        /// Shift amount in bits.
+        amount: u8,
+    },
+    /// `MOV Wd, Wm` (encoded as `ORR Wd, WZR, Wm`).
+    MovRegister32 {
+        /// Destination register (`Wd`).
+        rd: u8,
+        /// Source register (`Wm`).
+        rm: u8,
+    },
+    /// `ADD Wd, Wn, Wm, shift #amount` (32-bit, shifted register).
+    AddShifted32 {
+        /// Destination register (`Wd`).
+        rd: u8,
+        /// First source register (`Wn`).
+        rn: u8,
+        /// Second source register (`Wm`).
+        rm: u8,
+        /// Shift applied to `Wm`.
+        shift: Shift,
+        /// Shift amount in bits.
+        amount: u8,
+    },
+    /// `SUB Wd, Wn, Wm, shift #amount` (32-bit, shifted register).
+    SubShifted32 {
+        /// Destination register (`Wd`).
+        rd: u8,
+        /// First source register (`Wn`).
+        rn: u8,
+        /// Second source register (`Wm`).
+        rm: u8,
+        /// Shift applied to `Wm`.
+        shift: Shift,
+        /// Shift amount in bits.
+        amount: u8,
+    },
+    /// `CMP Wn, Wm, shift #amount` (encoded as `SUBS WZR, Wn, Wm`).
+    CompareRegister32 {
+        /// First source register (`Wn`).
+        rn: u8,
+        /// Second source register (`Wm`).
+        rm: u8,
+        /// Shift applied to `Wm`.
+        shift: Shift,
+        /// Shift amount in bits.
+        amount: u8,
+    },
     /// `LSL Xd, Xn, #amount` immediate logical shift left.
     Lsl {
         /// Destination register (`Xd`).
@@ -600,6 +683,92 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
                 amount: imm6 as u8,
             }),
             2 => Ok(Arm64Instruction::Eor {
+                rd,
+                rn,
+                rm,
+                shift,
+                amount: imm6 as u8,
+            }),
+            _ => Err(TranslationError::UnsupportedInstruction { word, offset }),
+        };
+    }
+
+    // ADD/SUB (shifted register), 32-bit. Register 31 is WZR here, not SP.
+    if sf == 0
+        && set_flags == 0
+        && arithmetic_group == 0b0_1011
+        && shift_bits <= 2
+        && bit_21 == 0
+        && imm6 < 32
+    {
+        check_gpr_or_zero(rd, offset)?;
+        check_gpr_or_zero(rn, offset)?;
+        check_gpr_or_zero(rm, offset)?;
+        let shift = decode_shift(shift_bits);
+        return Ok(if op == 0 {
+            Arm64Instruction::AddShifted32 {
+                rd,
+                rn,
+                rm,
+                shift,
+                amount: imm6 as u8,
+            }
+        } else {
+            Arm64Instruction::SubShifted32 {
+                rd,
+                rn,
+                rm,
+                shift,
+                amount: imm6 as u8,
+            }
+        });
+    }
+
+    // CMP Wn, Wm{, shift #amount}: SUBS WZR, Wn, Wm.
+    if sf == 0
+        && op == 1
+        && set_flags == 1
+        && arithmetic_group == 0b0_1011
+        && shift_bits <= 2
+        && bit_21 == 0
+        && rd == 31
+        && imm6 < 32
+    {
+        check_gpr_or_zero(rn, offset)?;
+        check_gpr_or_zero(rm, offset)?;
+        return Ok(Arm64Instruction::CompareRegister32 {
+            rn,
+            rm,
+            shift: decode_shift(shift_bits),
+            amount: imm6 as u8,
+        });
+    }
+
+    // Logical (shifted-register), 32-bit, with LSL/LSR/ASR.
+    if sf == 0 && logical_group == 0b0_1010 && shift_bits <= 2 && bit_21 == 0 && imm6 < 32 {
+        check_gpr_or_zero(rd, offset)?;
+        check_gpr_or_zero(rm, offset)?;
+        let shift = decode_shift(shift_bits);
+        if opc == 1 && rn == 31 && shift == Shift::Lsl && imm6 == 0 {
+            return Ok(Arm64Instruction::MovRegister32 { rd, rm });
+        }
+        check_gpr_or_zero(rn, offset)?;
+        return match opc {
+            0 => Ok(Arm64Instruction::And32 {
+                rd,
+                rn,
+                rm,
+                shift,
+                amount: imm6 as u8,
+            }),
+            1 => Ok(Arm64Instruction::Orr32 {
+                rd,
+                rn,
+                rm,
+                shift,
+                amount: imm6 as u8,
+            }),
+            2 => Ok(Arm64Instruction::Eor32 {
                 rd,
                 rn,
                 rm,

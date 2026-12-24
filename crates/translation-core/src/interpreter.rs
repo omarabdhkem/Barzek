@@ -244,6 +244,82 @@ impl ReferenceInterpreter {
                     write_register(&mut registers, rd, left ^ right);
                     next_pc
                 }
+                I::AddShifted32 {
+                    rd,
+                    rn,
+                    rm,
+                    shift,
+                    amount,
+                } => {
+                    let left = read_zero_register(&registers, rn) & 0xffff_ffff;
+                    let right = shift_value32(read_zero_register(&registers, rm), shift, amount);
+                    write_register(&mut registers, rd, left.wrapping_add(right) & 0xffff_ffff);
+                    next_pc
+                }
+                I::SubShifted32 {
+                    rd,
+                    rn,
+                    rm,
+                    shift,
+                    amount,
+                } => {
+                    let left = read_zero_register(&registers, rn) & 0xffff_ffff;
+                    let right = shift_value32(read_zero_register(&registers, rm), shift, amount);
+                    write_register(&mut registers, rd, left.wrapping_sub(right) & 0xffff_ffff);
+                    next_pc
+                }
+                I::And32 {
+                    rd,
+                    rn,
+                    rm,
+                    shift,
+                    amount,
+                } => {
+                    let left = read_zero_register(&registers, rn) & 0xffff_ffff;
+                    let right = shift_value32(read_zero_register(&registers, rm), shift, amount);
+                    write_register(&mut registers, rd, left & right);
+                    next_pc
+                }
+                I::Orr32 {
+                    rd,
+                    rn,
+                    rm,
+                    shift,
+                    amount,
+                } => {
+                    let left = read_zero_register(&registers, rn) & 0xffff_ffff;
+                    let right = shift_value32(read_zero_register(&registers, rm), shift, amount);
+                    write_register(&mut registers, rd, left | right);
+                    next_pc
+                }
+                I::Eor32 {
+                    rd,
+                    rn,
+                    rm,
+                    shift,
+                    amount,
+                } => {
+                    let left = read_zero_register(&registers, rn) & 0xffff_ffff;
+                    let right = shift_value32(read_zero_register(&registers, rm), shift, amount);
+                    write_register(&mut registers, rd, left ^ right);
+                    next_pc
+                }
+                I::MovRegister32 { rd, rm } => {
+                    let value = read_zero_register(&registers, rm) & 0xffff_ffff;
+                    write_register(&mut registers, rd, value);
+                    next_pc
+                }
+                I::CompareRegister32 {
+                    rn,
+                    rm,
+                    shift,
+                    amount,
+                } => {
+                    let left = read_zero_register(&registers, rn) & 0xffff_ffff;
+                    let right = shift_value32(read_zero_register(&registers, rm), shift, amount);
+                    nzcv = compare32(left, right);
+                    next_pc
+                }
                 I::Lsl { rd, rn, amount } => {
                     let value = read_register(&registers, rn).wrapping_shl(u32::from(amount));
                     write_register(&mut registers, rd, value);
@@ -536,6 +612,17 @@ fn shift_value(value: u64, shift: Shift, amount: u8) -> u64 {
         Shift::Lsr => value.wrapping_shr(u32::from(amount)),
         Shift::Asr => ((value as i64) >> amount) as u64,
     }
+}
+
+/// Shift a 32-bit guest value; the result stays zero-extended in the low word.
+fn shift_value32(value: u64, shift: Shift, amount: u8) -> u64 {
+    let value = value & 0xffff_ffff;
+    let shifted = match shift {
+        Shift::Lsl => value.wrapping_shl(u32::from(amount)),
+        Shift::Lsr => value.wrapping_shr(u32::from(amount)),
+        Shift::Asr => u64::from(((value as u32) as i32 >> amount) as u32),
+    };
+    shifted & 0xffff_ffff
 }
 
 fn compare(left: u64, right: u64) -> Nzcv {
