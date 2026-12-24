@@ -8,6 +8,28 @@ fn le(d: &[u8], off: usize, n: usize) -> Option<u64> {
     Some(b.iter().rev().fold(0, |v, &x| (v << 8) | u64::from(x)))
 }
 
+/// The coverage number quoted for this milestone is measured over one exact
+/// file. A run over anything else is a different measurement and must be
+/// labelled as one, so the hash is recorded here and printed on every run.
+///   libc6 2.44-1ubuntu3 arm64, from
+///   https://ports.ubuntu.com/ubuntu-ports/pool/main/g/glibc/
+///   extracted to /tmp/arm/usr/lib/aarch64-linux-gnu/libc.so.6
+const BASELINE_SHA256: &str = "4538bd33c0639f7856bf3f1db06f389761eb53e5af02c650ff860208aa07e618";
+
+/// `sha256sum` is used rather than a hash crate: this is a developer tool, and
+/// the point is an independent check of the file, not a new dependency.
+fn sha256(path: &str) -> Option<String> {
+    let out = std::process::Command::new("sha256sum")
+        .arg(path)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8(out.stdout).ok()?;
+    text.split_whitespace().next().map(str::to_owned)
+}
+
 fn run(d: &[u8], all: bool) -> Option<()> {
     if d.get(..6)? != b"\x7fELF\x02\x01" || le(d, 18, 2)? != 183 {
         return None;
@@ -15,6 +37,7 @@ fn run(d: &[u8], all: bool) -> Option<()> {
     let shoff = usize::try_from(le(d, 0x28, 8)?).ok()?;
     let (entsize, count) = (le(d, 0x3a, 2)? as usize, le(d, 0x3c, 2)? as usize);
     let (mut total, mut ok, mut bad_reg) = (0u64, 0u64, 0u64);
+    let mut zeros = 0u64;
     let mut missing: HashMap<u32, (u64, u32)> = HashMap::new();
     for i in 0..count {
         let sh = shoff.checked_add(i.checked_mul(entsize)?)?;
@@ -27,6 +50,13 @@ fn run(d: &[u8], all: bool) -> Option<()> {
         let code = d.get(start..start.checked_add(size)?)?;
         for (n, w) in code.as_chunks::<4>().0.iter().enumerate() {
             let word = u32::from_le_bytes(*w);
+            // All-zero words inside an executable section are padding or data
+            // tables, not encodable instructions, so they stay out of the
+            // denominator instead of inflating the gap.
+            if word == 0 {
+                zeros += 1;
+                continue;
+            }
             total += 1;
             match decode(word, n * 4) {
                 Ok(_) => ok += 1,
@@ -44,6 +74,9 @@ fn run(d: &[u8], all: bool) -> Option<()> {
     println!("decoded: {:.1}%", pct(ok));
     println!("unsupported register: {:.1}%", pct(bad_reg));
     println!("unsupported instruction: {:.1}%", pct(total - ok - bad_reg));
+    println!(
+        "excluded: {zeros} all-zero words (padding inside executable sections, not instructions)"
+    );
     let mut top: Vec<_> = missing.into_values().collect();
     top.sort_unstable_by(|a, b| b.cmp(a));
     println!("top missing classes (count, sample word):");
@@ -90,6 +123,19 @@ fn main() {
     };
     let all = std::env::args().nth(2).as_deref() == Some("--all");
     let data = std::fs::read(&path).expect("cannot read file");
+    println!("file: {path}");
+    match sha256(&path) {
+        Some(hash) if hash == BASELINE_SHA256 => {
+            println!("sha256: {hash} (recorded baseline)");
+        }
+        Some(hash) => {
+            println!("sha256: {hash}");
+            println!(
+                "WARNING: different file from the recorded baseline, so this is a separate measurement"
+            );
+        }
+        None => println!("sha256: unavailable (sha256sum not found)"),
+    }
     if run(&data, all).is_none() {
         eprintln!("not a valid AArch64 ELF64 with executable sections");
         std::process::exit(1);
