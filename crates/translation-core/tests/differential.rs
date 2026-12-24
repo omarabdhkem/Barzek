@@ -15,6 +15,8 @@ use translation_core::{
     TranslationError, TranslationRequest, TranslatorBackend,
 };
 
+use translation_core::GuestContext;
+
 const ARRAY_ADDRESS: u64 = 0x1000;
 const GUEST_ADDRESS: u64 = 0x1000;
 const MAX_STEPS: usize = 1_000_000;
@@ -301,74 +303,55 @@ fn translator_run(
     let executable = ExecutableCode::from_code(machine_code).unwrap_or_else(|error| {
         panic!("failed to seal translated code for {}: {error}", case.label)
     });
-    let (result, first_six) = execute_translated(&executable, case.arguments);
-    let mut registers = [0u64; 31];
-    registers[..6].copy_from_slice(&first_six);
-    // The currently lowerable straight-line subset never writes SP, NZCV, or
-    // guest memory. Extending the translator to those instructions (M3/M4)
-    // requires extending this harness at the same time.
-    let memory = case.memory.clone();
+
+    // The block reads and writes the whole guest state through this context, so
+    // the harness sees exactly what the interpreter reports: every general
+    // purpose register, the stack pointer, the flags and the memory image the
+    // block left behind.
+    let mut memory = case.memory.clone();
+    let mut context = GuestContext {
+        registers: [0u64; 31],
+        sp: memory.stack_pointer(),
+        flags: 0,
+        fault: 0,
+        memory: &mut memory,
+    };
+
+    let entry: extern "C" fn(u64, u64, u64, u64, u64, u64, *mut GuestContext) -> u64 = unsafe {
+        // SAFETY: `translate` emits a block that follows this signature and keeps
+        // every guest value inside its own frame.
+        std::mem::transmute(executable.as_ptr())
+    };
+    let result = entry(
+        case.arguments[0],
+        case.arguments[1],
+        case.arguments[2],
+        case.arguments[3],
+        case.arguments[4],
+        case.arguments[5],
+        &mut context,
+    );
+
+    assert_eq!(
+        context.fault, 0,
+        "{}: the translated block reported a fault from a helper it called",
+        case.label
+    );
+    assert_eq!(
+        context.flags, 0,
+        "{}: the translated block wrote guest flags, and flag lowering is not part of this subset",
+        case.label
+    );
+
     Ok(ObservedRun {
         state: ExecutionState {
             result,
-            registers,
-            sp: memory.stack_pointer(),
+            registers: context.registers,
+            sp: context.sp,
             flags: Nzcv::default(),
         },
         memory,
     })
-}
-
-/// Execute a translated SysV block and capture the guest `X0..=X5` registers
-/// plus the returned `RAX` value. The wrapper loads the translated entry
-/// address and passes the host return address's stack slot (`[rsp+8]`) as the
-/// seventh argument; after the call it stores all six argument registers.
-#[cfg(target_arch = "x86_64")]
-fn execute_translated(executable: &ExecutableCode, arguments: [u64; 6]) -> (u64, [u64; 6]) {
-    let target = executable.as_ptr() as u64;
-    let mut wrapper_code = Vec::with_capacity(64);
-    // sub rsp, 8                       ; align stack for the nested call
-    wrapper_code.extend_from_slice(&[0x48, 0x83, 0xec, 0x08]);
-    // movabs rax, target
-    wrapper_code.extend_from_slice(&[0x48, 0xb8]);
-    wrapper_code.extend_from_slice(&target.to_le_bytes());
-    // call rax
-    wrapper_code.extend_from_slice(&[0xff, 0xd0]);
-    // mov r11, [rsp+16]                ; seventh argument: output pointer
-    wrapper_code.extend_from_slice(&[0x4c, 0x8b, 0x5c, 0x24, 0x10]);
-    // mov [r11+0], rdi; [r11+8], rsi; [r11+16], rdx;
-    // mov [r11+24], rcx; [r11+32], r8; [r11+40], r9
-    wrapper_code.extend_from_slice(&[0x49, 0x89, 0x3b]);
-    wrapper_code.extend_from_slice(&[0x49, 0x89, 0x73, 0x08]);
-    wrapper_code.extend_from_slice(&[0x49, 0x89, 0x53, 0x10]);
-    wrapper_code.extend_from_slice(&[0x49, 0x89, 0x4b, 0x18]);
-    wrapper_code.extend_from_slice(&[0x4d, 0x89, 0x43, 0x20]);
-    wrapper_code.extend_from_slice(&[0x4d, 0x89, 0x4b, 0x28]);
-    // add rsp, 8; ret
-    wrapper_code.extend_from_slice(&[0x48, 0x83, 0xc4, 0x08, 0xc3]);
-
-    let wrapper = ExecutableCode::from_code(&wrapper_code).expect("seal differential wrapper");
-    let function: extern "C" fn(u64, u64, u64, u64, u64, u64, *mut u64) -> u64 = unsafe {
-        // SAFETY: `wrapper` bytes emit the SysV seven-argument wrapper above
-        // and stay alive for the duration of the call.
-        std::mem::transmute(wrapper.as_ptr())
-    };
-    let mut first_six = [0u64; 6];
-    let result = function(
-        arguments[0],
-        arguments[1],
-        arguments[2],
-        arguments[3],
-        arguments[4],
-        arguments[5],
-        first_six.as_mut_ptr(),
-    );
-    (result, first_six)
-}
-
-#[cfg(not(target_arch = "x86_64"))]
-fn execute_translated(_executable: &ExecutableCode, _arguments: [u64; 6]) -> (u64, [u64; 6]) {
-    panic!("the differential translator harness requires an x86_64 host");
 }
 
 #[test]
@@ -466,10 +449,9 @@ fn unsupported_fixtures_fail_with_explicit_unsupported_instruction() {
     let expected = [
         ("fibonacci", FIBONACCI, 16usize),
         ("array-sum", ARRAY_SUM, 8),
-        ("hash-mix", HASH_MIX, 4),
+        // Hash-mix and memory-copy are fully translated and checked above.
         ("stack-frame", STACK_FRAME, 0),
         ("nested-call", NESTED_CALL, 0),
-        ("memory-copy", MEMORY_COPY, 0),
     ];
     for (name, words, offset) in expected {
         let code = instruction_bytes(words);

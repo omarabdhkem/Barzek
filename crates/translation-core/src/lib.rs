@@ -11,6 +11,7 @@ pub mod exec_mem;
 pub mod interpreter;
 pub mod memory;
 pub mod simd_bridge;
+mod translator;
 mod x86_64;
 
 pub use backend::{
@@ -23,3 +24,4 @@ pub use interpreter::{
     ExecutionPlan, ExecutionState, MAX_EXECUTION_STEPS, Nzcv, ReferenceInterpreter,
 };
 pub use memory::GuestMemory;
+pub use translator::GuestContext;

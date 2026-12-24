@@ -202,31 +202,9 @@ impl TranslationBackend for TranslatorBackend {
         &self,
         request: &TranslationRequest<'_>,
     ) -> Result<TranslatedBlock, TranslationError> {
-        if request.code.is_empty() {
-            return Err(TranslationError::EmptyInput);
-        }
-        if !request.code.len().is_multiple_of(4) {
-            let offset = request.code.len() / 4 * 4;
-            return Err(TranslationError::TruncatedInstruction {
-                offset,
-                remaining: request.code.len() - offset,
-            });
-        }
-
-        let mut output = Vec::new();
-        for (index, chunk) in request.code.as_chunks::<4>().0.iter().enumerate() {
-            let offset = index * 4;
-            let word = u32::from_le_bytes(*chunk);
-            let instruction = arm64::decode(word, offset)?;
-            if !can_emit_native(instruction) {
-                return Err(TranslationError::UnsupportedInstruction { word, offset });
-            }
-            x86_64::emit(&mut output, instruction, offset)?;
-            if instruction == arm64::Arm64Instruction::Return {
-                return Ok(TranslatedBlock::new(output));
-            }
-        }
-        Err(TranslationError::MissingReturn)
+        Ok(TranslatedBlock::new(crate::translator::translate(
+            request.code,
+        )?))
     }
 }
 
@@ -590,17 +568,17 @@ mod tests {
             }
         );
 
-        // ldr x0, [x1]; ret: also interpreter-only.
+        // ldur x0, [x1]; ret: unscaled loads remain interpreter-only.
         let error = backend
             .translate(&TranslationRequest {
-                code: &[0x20, 0x00, 0x40, 0xf9, 0xc0, 0x03, 0x5f, 0xd6],
+                code: &[0x20, 0x00, 0x40, 0xf8, 0xc0, 0x03, 0x5f, 0xd6],
                 guest_address: 0,
             })
             .unwrap_err();
         assert_eq!(
             error,
             TranslationError::UnsupportedInstruction {
-                word: 0xf940_0020,
+                word: 0xf840_0020,
                 offset: 0,
             }
         );
