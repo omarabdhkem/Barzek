@@ -62,6 +62,10 @@ pub(crate) fn emit(
             let right = guest_register(rm, offset)?;
             if destination == left {
                 sub_reg64(code, destination, right);
+            } else if destination == right {
+                mov_reg64(code, RAX, left);
+                sub_reg64(code, RAX, right);
+                mov_reg64(code, destination, RAX);
             } else {
                 mov_reg64(code, destination, left);
                 sub_reg64(code, destination, right);

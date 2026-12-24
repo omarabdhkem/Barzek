@@ -478,8 +478,34 @@ impl TranslationBackend for DynamicBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::exec_mem::ExecutableCode;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn reference_result(words: &[u32], arguments: [u64; 6]) -> u64 {
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let block = ReferenceBackend::new()
+            .translate(&TranslationRequest {
+                code: &code,
+                guest_address: 0,
+            })
+            .unwrap();
+        assert!(block.execution_plan().is_none());
+        let executable = ExecutableCode::from_code(block.code().unwrap()).unwrap();
+        let entry: extern "C" fn(u64, u64, u64, u64, u64, u64) -> u64 = unsafe {
+            // SAFETY: the reference backend emits the supported x86_64 subset
+            // following the System V ABI for six guest argument registers.
+            std::mem::transmute(executable.as_ptr())
+        };
+        entry(
+            arguments[0],
+            arguments[1],
+            arguments[2],
+            arguments[3],
+            arguments[4],
+            arguments[5],
+        )
+    }
 
     struct StubExternal {
         calls: Arc<AtomicUsize>,
@@ -715,5 +741,26 @@ mod tests {
                 offset: 0
             }
         ));
+    }
+
+    #[test]
+    fn reference_backend_subtracts_when_destination_aliases_the_right_operand() {
+        // sub x0, x1, x0; ret: rd == rm, result is X1 - X0.
+        let result = reference_result(&[0xcb00_0020, 0xd65f_03c0], [8, 50, 0, 0, 0, 0]);
+        assert_eq!(result, 42);
+    }
+
+    #[test]
+    fn reference_backend_subtracts_when_destination_aliases_the_left_operand() {
+        // sub x0, x0, x1; ret: rd == rn, result is X0 - X1.
+        let result = reference_result(&[0xcb01_0000, 0xd65f_03c0], [50, 8, 0, 0, 0, 0]);
+        assert_eq!(result, 42);
+    }
+
+    #[test]
+    fn reference_backend_subtracts_when_all_operands_alias() {
+        // sub x0, x0, x0; ret: rd == rn == rm.
+        let result = reference_result(&[0xcb00_0000, 0xd65f_03c0], [42, 8, 0, 0, 0, 0]);
+        assert_eq!(result, 0);
     }
 }

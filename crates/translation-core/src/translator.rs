@@ -691,4 +691,31 @@ mod tests {
             Err(TranslationError::UnsupportedInstruction { offset: 0, .. })
         ));
     }
+
+    #[test]
+    fn subtracts_when_destination_aliases_the_right_operand() {
+        // sub x0, x1, x0; ret: rd == rm, result is X1 - X0.
+        let (result, context) = run(&[0xcb00_0020, 0xd65f_03c0], [8, 50, 0, 0, 0, 0]);
+        assert_eq!(result, 42);
+        assert_eq!(context.registers[0], 42);
+        assert_eq!(context.registers[1], 50);
+    }
+
+    #[test]
+    fn subtracts_when_destination_aliases_the_left_operand() {
+        // sub x0, x0, x1; ret: rd == rn, result is X0 - X1.
+        let (result, context) = run(&[0xcb01_0000, 0xd65f_03c0], [50, 8, 0, 0, 0, 0]);
+        assert_eq!(result, 42);
+        assert_eq!(context.registers[0], 42);
+        assert_eq!(context.registers[1], 8);
+    }
+
+    #[test]
+    fn subtracts_when_all_operands_alias() {
+        // sub x0, x0, x0; ret: rd == rn == rm.
+        let (result, context) = run(&[0xcb00_0000, 0xd65f_03c0], [42, 8, 0, 0, 0, 0]);
+        assert_eq!(result, 0);
+        assert_eq!(context.registers[0], 0);
+        assert_eq!(context.registers[1], 8);
+    }
 }

@@ -776,4 +776,34 @@ mod tests {
             Err(TranslationError::InvalidBranchTarget { .. })
         ));
     }
+
+    #[test]
+    fn subtracts_when_destination_aliases_the_right_operand() {
+        // sub x0, x1, x0; ret: rd == rm, result is X1 - X0.
+        let function = plan(&[0xcb00_0020, 0xd65f_03c0]);
+        assert_eq!(
+            function.execute([8, 50, 0, 0, 0, 0], &mut GuestMemory::new().unwrap(), 10),
+            Ok(42)
+        );
+    }
+
+    #[test]
+    fn subtracts_when_destination_aliases_the_left_operand() {
+        // sub x0, x0, x1; ret: rd == rn, result is X0 - X1.
+        let function = plan(&[0xcb01_0000, 0xd65f_03c0]);
+        assert_eq!(
+            function.execute([50, 8, 0, 0, 0, 0], &mut GuestMemory::new().unwrap(), 10),
+            Ok(42)
+        );
+    }
+
+    #[test]
+    fn subtracts_when_all_operands_alias() {
+        // sub x0, x0, x0; ret: rd == rn == rm.
+        let function = plan(&[0xcb00_0000, 0xd65f_03c0]);
+        assert_eq!(
+            function.execute([42, 8, 0, 0, 0, 0], &mut GuestMemory::new().unwrap(), 10),
+            Ok(0)
+        );
+    }
 }
