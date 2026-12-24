@@ -1163,3 +1163,50 @@ fn unsupported_fixtures_fail_with_explicit_unsupported_instruction() {
         );
     }
 }
+
+/// Serialize every fixture case as JSON for the external oracle harness
+/// (`scripts/oracle-harness.py`), which runs the same bodies on an aarch64
+/// emulator. Only runs when `ORACLE_DUMP` names an output path, so an ordinary
+/// `cargo test` is unchanged.
+#[test]
+fn dump_fixtures_for_oracle_harness() {
+    let Ok(path) = std::env::var("ORACLE_DUMP") else {
+        return;
+    };
+    let mut out = String::from("[\n");
+    let mut first = true;
+    for fixture in fixtures() {
+        let words: Vec<String> = fixture
+            .code
+            .iter()
+            .map(|word| format!("\"{word:#010x}\""))
+            .collect();
+        for case in &fixture.cases {
+            let regions: Vec<String> = case
+                .memory
+                .regions()
+                .map(|(base, bytes)| {
+                    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+                    format!("{{\"base\": {base}, \"hex\": \"{hex}\"}}")
+                })
+                .collect();
+            let arguments: Vec<String> = case.arguments.iter().map(|v| v.to_string()).collect();
+            if !first {
+                out.push_str(",\n");
+            }
+            first = false;
+            out.push_str(&format!(
+                "  {{\"fixture\": {:?}, \"label\": {:?}, \"words\": [{}], \"arguments\": [{}], \"memory\": [{}], \"expected\": {}}}",
+                fixture.name,
+                case.label,
+                words.join(", "),
+                arguments.join(", "),
+                regions.join(", "),
+                case.expected
+            ));
+        }
+    }
+    out.push_str("\n]\n");
+    std::fs::write(&path, out).expect("write oracle dump");
+    eprintln!("oracle dump written to {path}");
+}
