@@ -98,7 +98,6 @@ impl ExecutableCode {
         self.mapping.ptr.as_ptr()
     }
 
-    /// Size of the writable mapping in bytes.
     /// Size of the sealed executable mapping in bytes.
     pub fn len(&self) -> usize {
         self.mapping.len
@@ -208,6 +207,30 @@ mod tests {
     #[test]
     #[cfg(target_os = "linux")]
     fn transitions_from_read_write_to_read_execute_and_unmaps_on_drop() {
+        // Other tests in this binary run concurrently on parallel threads and
+        // may call mmap while this test has dropped its mapping. The kernel
+        // can hand the just-released address to that concurrent mapping, so
+        // reading /proc/self/maps in-process can observe a fresh rw-p mapping
+        // at the same address and make the final assertion flaky. Re-run this
+        // test body in a child process that runs only this test with a single
+        // test thread, so no other thread can allocate at the released address
+        // and the absence from /proc/self/maps is deterministic.
+        const CHILD_ENV: &str = "EXEC_MEM_UNMAP_TEST_CHILD";
+        if std::env::var_os(CHILD_ENV).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "exec_mem::tests::transitions_from_read_write_to_read_execute_and_unmaps_on_drop",
+                    "--test-threads=1",
+                    "--nocapture",
+                ])
+                .env(CHILD_ENV, "1")
+                .status()
+                .unwrap();
+            assert!(status.success(), "child test process failed: {status}");
+            return;
+        }
+
         let mut writable = WritableCode::new(16).unwrap();
         let address = writable.as_mut_slice().as_ptr() as usize;
         assert_eq!(permissions(address).as_deref(), Some("rw-p"));

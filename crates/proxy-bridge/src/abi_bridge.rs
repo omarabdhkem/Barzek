@@ -111,13 +111,18 @@ const GUEST_CONTEXT_SIZE: usize = GUEST_REGISTERS * 8 + 32;
 
 /// Create a W^X trampoline for one translated x86_64 block.
 ///
+/// Callers must check `getError` after every invocation: a guest execution
+/// fault sets the error string and returns `u64::MAX`, rather than a result
+/// that could be mistaken for a successful zero.
+///
 /// A translated block takes the guest `X0..=X5` in the System V argument
 /// registers and a `*mut GuestContext` as its seventh argument, because it
 /// keeps the guest register file in its own frame and writes it back through
 /// that pointer. A NativeBridge caller only supplies the guest arguments, so
 /// this stub builds a context on its own stack, passes its address as the
 /// seventh argument and calls the block, which is appended to the same
-/// executable mapping.
+/// executable mapping. Each invocation owns its guest memory for the duration
+/// of the call.
 #[cfg(target_arch = "x86_64")]
 pub fn create_translated_trampoline(block: &[u8]) -> io::Result<ExecutableCode> {
     if block.is_empty() {
@@ -147,14 +152,59 @@ pub fn create_translated_trampoline(block: &[u8]) -> io::Result<ExecutableCode> 
     ] {
         emit_store_rsp32(&mut code, 0, (8 + offset) as i32);
     }
+    emit_mov_imm64(
+        &mut code,
+        0,
+        translated_guest_memory as *const () as usize as u64,
+    );
+    code.extend_from_slice(&[0xff, 0xd0]); // call rax
+    emit_store_rsp32(&mut code, 0, (8 + GUEST_REGISTERS * 8 + 24) as i32);
+    code.extend_from_slice(&[0x48, 0x85, 0xc0]); // test rax, rax
+    code.extend_from_slice(&[0x0f, 0x84]);
+    let allocation_failure_jump = code.len();
+    code.extend_from_slice(&[0, 0, 0, 0]); // jz allocation_failure
+    for (register, index) in [(7u8, 0usize), (6, 1), (2, 2), (1, 3), (8, 4), (9, 5)] {
+        emit_load_rsp32(&mut code, register, (8 + index * 8) as i32);
+    }
     // The context goes in rax, never rdi: every argument register already carries
     // guest state here, so rdi is guest X0 and writing it would destroy it.
     emit_lea_rsp32(&mut code, 0, 8); // lea rax, [rsp + 8]
     emit_store_rsp32(&mut code, 0, 0); // mov [rsp], rax
     let call_offset = code.len();
     code.extend_from_slice(&[0xe8, 0, 0, 0, 0]); // call rel32, patched below
+    emit_store_rsp32(&mut code, 0, (GUEST_CONTEXT_SIZE + 8) as i32);
+    emit_load_rsp32(&mut code, 7, (8 + GUEST_REGISTERS * 8 + 24) as i32);
+    emit_mov_imm64(
+        &mut code,
+        0,
+        free_translated_guest_memory as *const () as usize as u64,
+    );
+    code.extend_from_slice(&[0xff, 0xd0]); // call rax
+    emit_load_rsp32(&mut code, 7, (GUEST_CONTEXT_SIZE + 8) as i32);
+    emit_load_rsp32(&mut code, 6, (8 + GUEST_REGISTERS * 8 + 16) as i32);
+    emit_mov_imm64(
+        &mut code,
+        0,
+        translated_execution_result as *const () as usize as u64,
+    );
+    code.extend_from_slice(&[0xff, 0xd0]); // call rax
     emit_add_rsp32(&mut code, frame);
     code.push(0xc3); // ret
+
+    let allocation_failure_offset = code.len();
+    emit_mov_imm64(&mut code, 0, u64::MAX);
+    emit_add_rsp32(&mut code, frame);
+    code.push(0xc3); // ret
+    let displacement =
+        i32::try_from(allocation_failure_offset as i64 - (allocation_failure_jump + 4) as i64)
+            .map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "translated allocation failure branch is out of range",
+                )
+            })?;
+    code[allocation_failure_jump..allocation_failure_jump + 4]
+        .copy_from_slice(&displacement.to_le_bytes());
 
     let block_offset = code.len();
     code.extend_from_slice(block);
@@ -201,6 +251,15 @@ fn emit_store_rsp32(code: &mut Vec<u8>, source: u8, displacement: i32) {
 }
 
 #[cfg(target_arch = "x86_64")]
+fn emit_load_rsp32(code: &mut Vec<u8>, destination: u8, displacement: i32) {
+    code.push(if destination >= 8 { 0x4c } else { 0x48 });
+    code.push(0x8b);
+    code.push(0x84 | ((destination & 7) << 3)); // mod=10, r/m=100 (SIB)
+    code.push(0x24);
+    code.extend_from_slice(&displacement.to_le_bytes());
+}
+
+#[cfg(target_arch = "x86_64")]
 fn emit_lea_rsp32(code: &mut Vec<u8>, destination: u8, displacement: i32) {
     code.push(if destination >= 8 { 0x4c } else { 0x48 });
     code.push(0x8d);
@@ -239,13 +298,48 @@ fn emit_lea_rsp(code: &mut Vec<u8>, destination: u8) {
 }
 
 #[cfg(target_arch = "x86_64")]
+extern "C" fn translated_guest_memory() -> *mut GuestMemory {
+    match GuestMemory::new() {
+        Ok(memory) => Box::into_raw(Box::new(memory)),
+        Err(error) => {
+            set_last_error(format!(
+                "translated execution fault: guest memory allocation failed: {error}"
+            ));
+            std::ptr::null_mut()
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C" fn free_translated_guest_memory(memory: *mut GuestMemory) {
+    if !memory.is_null() {
+        // SAFETY: the trampoline passes the unique pointer returned by
+        // translated_guest_memory exactly once after the translated block returns.
+        drop(unsafe { Box::from_raw(memory) });
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C" fn translated_execution_result(result: u64, fault: u64) -> u64 {
+    if fault != 0 {
+        set_last_error(format!(
+            "translated execution fault {fault}: guest memory access failed"
+        ));
+        u64::MAX
+    } else {
+        set_last_error("no error");
+        result
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
 unsafe extern "C" fn dispatch(
     plan: *const ReferenceInterpreter,
     arguments: *const [u64; 6],
 ) -> u64 {
     if plan.is_null() || arguments.is_null() {
-        set_last_error("execution trampoline received a null internal argument");
-        return 0;
+        set_last_error("execution fault: trampoline received a null internal argument");
+        return u64::MAX;
     }
     // SAFETY: the generated stub embeds an Arc-owned plan pointer and passes
     // a pointer to its live 48-byte stack argument array for this call.
@@ -271,8 +365,8 @@ unsafe extern "C" fn dispatch(
             value
         }
         Err(error) => {
-            set_last_error(format!("execution: {error}"));
-            0
+            set_last_error(format!("execution fault: {error}"));
+            u64::MAX
         }
     }
 }
@@ -343,5 +437,32 @@ mod tests {
             unsafe { std::mem::transmute(executable.as_ptr()) };
         assert_eq!(add(20, 22), 42);
         assert_eq!(add(u64::MAX, 1), 0, "wrapping 64-bit addition");
+    }
+
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn translated_trampoline_allocates_fresh_guest_memory_per_call() {
+        use translation_core::{TranslationBackend, TranslationRequest, TranslatorBackend};
+
+        // ldr x0, [x1]; add x0, x0, x2; str x0, [x1]; ret
+        let bytes: Vec<u8> = [0xf940_0020u32, 0x8b02_0000, 0xf900_0020, 0xd65f_03c0]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        let block = TranslatorBackend::new()
+            .translate(&TranslationRequest {
+                code: &bytes,
+                guest_address: 0,
+            })
+            .expect("translate load/add/store");
+        let code = block.code().expect("the translator emits native code");
+        let executable = create_translated_trampoline(code).expect("seal the trampoline");
+        // SAFETY: the stub accepts six u64 System V arguments and returns
+        // guest X0 in RAX.
+        let increment: extern "C" fn(u64, u64, u64, u64, u64, u64) -> u64 =
+            unsafe { std::mem::transmute(executable.as_ptr()) };
+        let address = 0x7fff_0000_0000 - 8;
+        assert_eq!(increment(0, address, 1, 0, 0, 0), 1);
+        assert_eq!(increment(0, address, 1, 0, 0, 0), 1);
     }
 }

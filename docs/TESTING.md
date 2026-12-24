@@ -10,9 +10,11 @@ runtime.
 - `.github/workflows/rust-ci.yml` runs on pull requests to `main` and is the
   strict merge gate: `cargo fmt --all -- --check`,
   `cargo clippy --workspace --all-targets -- -D warnings`,
-  `cargo test --workspace`, and `cargo bench --no-run`. It also runs the
-  `differential` job (`cargo test -p translation-core --test differential
-  --locked`) on every pull request.
+  `cargo test --workspace --locked`,
+  `cargo test --workspace --release --locked`, and `cargo bench --no-run`.
+  It also runs the `differential` job
+  (`cargo test -p translation-core --test differential --locked`) on every
+  pull request.
 - `.github/workflows/testing-bench.yml` runs on pushes to `main` that change
   `crates/`, `Cargo.toml`, `Cargo.lock` or the workflow itself, and on manual
   `workflow_dispatch`. It repeats formatting, Clippy, and test checks (with
@@ -141,8 +143,9 @@ The harness in `crates/proxy-bridge/tests/common/mod.rs` looks for `clang`
 and the Rust toolchain's multi-target `rust-lld` (exposed to clang as
 `ld.lld`). When either is unavailable, the cross-compiled tests print a skip
 message instead of failing. Set `OEM_REQUIRE_CROSS_TOOLCHAIN=1` to turn a skip
-into a failure; CI sets it so the real-fixture path cannot silently
-disappear.
+into a failure. The `Run tests` step in `.github/workflows/rust-ci.yml` sets
+this variable for `cargo test --workspace --locked`; its separate release
+step runs `cargo test --workspace --release --locked`.
 
 The fixture is never executed natively: it is a real AArch64 ELF treated as
 data by the loader, while only translated x86_64 code runs on the host. No

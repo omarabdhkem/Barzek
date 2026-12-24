@@ -11,17 +11,17 @@ use std::ffi::{CStr, CString};
 use std::os::unix::ffi::OsStrExt;
 
 use proxy_bridge::abi::native_bridge_itf;
-
-const FILE_LEN: usize = 0x5d0;
+const FILE_LEN: usize = 0x700;
 const TEXT_OFF: usize = 0x200;
 const ADD_OFF: usize = 0x200;
 const MUL_OFF: usize = 0x208;
+const STORE_OFF: usize = 0x210;
 const DYNSTR_OFF: usize = 0x300;
 const DYNSYM_OFF: usize = 0x310;
-const HASH_OFF: usize = 0x360;
-const DYNAMIC_OFF: usize = 0x380;
-const SHSTRTAB_OFF: usize = 0x3e0;
-const SECTION_HEADERS_OFF: usize = 0x410;
+const HASH_OFF: usize = 0x370;
+const DYNAMIC_OFF: usize = 0x390;
+const SHSTRTAB_OFF: usize = 0x400;
+const SECTION_HEADERS_OFF: usize = 0x440;
 const SECTION_HEADER_COUNT: usize = 7;
 const PROGRAM_HEADER_COUNT: usize = 2;
 
@@ -121,6 +121,55 @@ fn loads_translates_and_executes_an_aarch64_function() {
 }
 
 #[test]
+fn translated_trampoline_stores_to_guest_memory() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("libsynthetic_arm64.so");
+    std::fs::write(&path, synthetic_aarch64_library()).unwrap();
+    let path_c = CString::new(path.as_os_str().as_bytes()).unwrap();
+
+    // SAFETY: the C-defined interface object is initialized at load time and
+    // only read here.
+    let itf = unsafe { &*native_bridge_itf() };
+    let initialize = itf.initialize.unwrap();
+    let instruction_set = CString::new("arm64").unwrap();
+    // SAFETY: null runtime callbacks/private dir are accepted; the
+    // instruction set is a valid C string.
+    assert!(unsafe { initialize(std::ptr::null(), std::ptr::null(), instruction_set.as_ptr(),) });
+
+    let load_library = itf.load_library.unwrap();
+    // SAFETY: `path_c` is a valid NUL-terminated path; flags are ignored.
+    let handle = unsafe { load_library(path_c.as_ptr(), 0) };
+    assert!(!handle.is_null());
+    let get_trampoline = itf.get_trampoline.unwrap();
+    let store_name = CString::new("store").unwrap();
+    let shorty = CString::new("VJJ").unwrap();
+    // SAFETY: the handle came from loadLibrary and the strings are valid.
+    let trampoline = unsafe { get_trampoline(handle, store_name.as_ptr(), shorty.as_ptr(), 3) };
+    let get_error = itf.get_error.unwrap();
+    // SAFETY: getError returns a live thread-local NUL-terminated string.
+    let error = unsafe { CStr::from_ptr(get_error()) }
+        .to_string_lossy()
+        .into_owned();
+    assert!(!trampoline.is_null(), "getTrampoline failed: {error}");
+
+    let store: unsafe extern "C" fn(u64, u64) = unsafe {
+        // SAFETY: `store` takes two guest integer arguments and returns void.
+        std::mem::transmute(trampoline)
+    };
+    // The translated trampoline creates a zeroed guest stack for this call.
+    // SAFETY: this address is within the trampoline's per-call stack mapping.
+    unsafe { store(0x7fff_0000_0000 - 8, 0x0123_4567_89ab_cdef) };
+    // SAFETY: getError returns a live thread-local NUL-terminated string.
+    let error = unsafe { CStr::from_ptr(get_error()) }
+        .to_string_lossy()
+        .into_owned();
+    assert_eq!(error, "no error");
+    let unload_library = itf.unload_library.unwrap();
+    // SAFETY: the handle is owned by the bridge and is unloaded once.
+    assert_eq!(unsafe { unload_library(handle) }, 0);
+}
+
+#[test]
 fn rejects_paths_that_are_not_arm64_shared_objects() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("not_arm64.so");
@@ -185,34 +234,38 @@ fn synthetic_aarch64_library() -> Vec<u8> {
     put_u64(&mut image, dynamic + 40, 96); // p_memsz
     put_u64(&mut image, dynamic + 48, 8); // p_align
 
-    // .text: add x0, x0, x1; ret; mul x0, x0, x1; ret
+    // .text: add x0, x0, x1; ret; mul x0, x0, x1; ret; str x1, [x0]; ret
     put_u32(&mut image, ADD_OFF, 0x8b01_0000);
     put_u32(&mut image, ADD_OFF + 4, 0xd65f_03c0);
     put_u32(&mut image, MUL_OFF, 0x9b01_7c00);
     put_u32(&mut image, MUL_OFF + 4, 0xd65f_03c0);
+    put_u32(&mut image, STORE_OFF, 0xf900_0001);
+    put_u32(&mut image, STORE_OFF + 4, 0xd65f_03c0);
 
-    // .dynstr: "\0add\0mul\0"
-    image[DYNSTR_OFF..DYNSTR_OFF + 9].copy_from_slice(b"\0add\0mul\0");
+    // .dynstr: "\0add\0mul\0store\0"
+    image[DYNSTR_OFF..DYNSTR_OFF + 15].copy_from_slice(b"\0add\0mul\0store\0");
 
-    // .dynsym: null entry, add, mul.
+    // .dynsym: null entry, add, mul, store.
     write_symbol(&mut image, 0, 0, 0, 0, 0);
     write_symbol(&mut image, 1, 1, 1, ADD_OFF as u64, 8);
     write_symbol(&mut image, 2, 5, 1, MUL_OFF as u64, 8);
+    write_symbol(&mut image, 3, 9, 1, STORE_OFF as u64, 8);
 
-    // .hash: nbucket = 1, nchain = 3, bucket[0] = 1, chain = [0, 0, 0].
+    // .hash: one bucket links the three exported symbols.
     put_u32(&mut image, HASH_OFF, 1);
-    put_u32(&mut image, HASH_OFF + 4, 3);
+    put_u32(&mut image, HASH_OFF + 4, 4);
     put_u32(&mut image, HASH_OFF + 8, 1);
     put_u32(&mut image, HASH_OFF + 12, 0);
-    put_u32(&mut image, HASH_OFF + 16, 0);
-    put_u32(&mut image, HASH_OFF + 20, 0);
+    put_u32(&mut image, HASH_OFF + 16, 2);
+    put_u32(&mut image, HASH_OFF + 20, 3);
+    put_u32(&mut image, HASH_OFF + 24, 0);
 
     // .dynamic: DT_HASH, DT_STRTAB, DT_SYMTAB, DT_STRSZ, DT_SYMENT, DT_NULL.
     let entries = [
         (4u64, HASH_OFF as u64),
         (5, DYNSTR_OFF as u64),
         (6, DYNSYM_OFF as u64),
-        (10, 9),
+        (10, 15),
         (11, 24),
         (0, 0),
     ];
@@ -228,10 +281,10 @@ fn synthetic_aarch64_library() -> Vec<u8> {
     // Section headers: null, .text, .dynsym, .dynstr, .hash, .dynamic, .shstrtab.
     let sections = [
         (0u32, 0u32, 0u64, 0u64, 0usize, 0u32, 0u32, 0u64, 0usize),
-        (1, 1, 6, TEXT_OFF as u64, 16, 0, 0, 4, 0), // .text
-        (7, 11, 2, DYNSYM_OFF as u64, 72, 3, 1, 8, 24), // .dynsym
-        (15, 3, 2, DYNSTR_OFF as u64, 9, 0, 0, 1, 0), // .dynstr
-        (23, 5, 2, HASH_OFF as u64, 24, 2, 0, 4, 0), // .hash
+        (1, 1, 6, TEXT_OFF as u64, 24, 0, 0, 4, 0), // .text
+        (7, 11, 2, DYNSYM_OFF as u64, 96, 3, 1, 8, 24), // .dynsym
+        (15, 3, 2, DYNSTR_OFF as u64, 15, 0, 0, 1, 0), // .dynstr
+        (23, 5, 2, HASH_OFF as u64, 28, 2, 0, 4, 0), // .hash
         (29, 6, 3, DYNAMIC_OFF as u64, 96, 3, 0, 8, 16), // .dynamic
         (
             38,
