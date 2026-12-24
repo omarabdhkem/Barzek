@@ -149,3 +149,13 @@ One maintainer reviews and merges. Expect a response within a week; a polite
 ping on the pull request after that is fine. Reviews focus on correctness,
 explicit failure paths, tests, and whether the documentation still matches
 the code.
+
+## Oracle check
+
+The differential harness compares the interpreter with the translator, so a bug the two share stays hidden. `make oracle-check` closes that gap from the outside: the test `dump_fixtures_for_oracle_harness` writes every fixture case (body words, arguments, mapped guest memory, expected result) as JSON, `scripts/oracle-harness.py` builds a static aarch64 ELF per case, runs it under `qemu-aarch64-static`, and compares the guest's X0 with the expected value.
+
+It needs `clang` with an aarch64 target, `lld`, `binutils-aarch64-linux-gnu` and `qemu-aarch64-static` (validated with 7.2.2). Run it whenever a fixture changes and before a release.
+
+A disagreement is a finding: print all three states and stop. Never retry it until it passes.
+
+What it cannot see: a case that reads a system register (`CTR_EL0`, `DCZID_EL0`) gets the emulator's own value, so it is reported as `ORACLE-VALUE` rather than a finding, and the fixture's expected value stays the interpreter's.

@@ -63,3 +63,13 @@ cross-compile:
 		CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER=$(ANDROID_NDK_BIN)/x86_64-linux-android21-clang \
 			cargo build -p proxy-bridge --target x86_64-linux-android; \
 	fi
+
+# Run the differential fixtures on an independent aarch64 emulator.
+# Needs clang with an aarch64 target, lld and qemu-aarch64-static.
+ORACLE_DUMP ?= /tmp/oracle-fixtures.json
+
+oracle-check:
+	ORACLE_DUMP=$(ORACLE_DUMP) cargo test -p translation-core --test differential dump_fixtures_for_oracle_harness
+	python3 scripts/oracle-harness.py $(ORACLE_DUMP)
+
+.PHONY: oracle-check
