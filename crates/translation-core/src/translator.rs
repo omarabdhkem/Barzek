@@ -97,9 +97,6 @@ pub(crate) fn translate(code: &[u8]) -> Result<Vec<u8>, TranslationError> {
         }
         instructions.push(instruction);
     }
-    if !instructions.contains(&Arm64Instruction::Return) {
-        return Err(TranslationError::MissingReturn);
-    }
     validate_branch_targets(&instructions)?;
     let blocks = discover_basic_blocks(&instructions)?;
 

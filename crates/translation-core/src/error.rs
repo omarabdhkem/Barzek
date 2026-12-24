@@ -31,9 +31,6 @@ pub enum TranslationError {
         /// Number of trailing bytes that could not form a full instruction.
         remaining: usize,
     },
-    /// The function has no terminating `RET` within the supplied bytes.
-    #[error("ARM64 function has no terminating RET instruction")]
-    MissingReturn,
     /// The input was empty.
     #[error("ARM64 input is empty")]
     EmptyInput,

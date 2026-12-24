@@ -232,7 +232,7 @@ pub struct TranslationRequest<'a> {
 
 Backends must be thread-safe. Errors are explicit:
 `UnsupportedInstruction { word, offset }`, `UnsupportedRegister
-{ register, offset }`, `TruncatedInstruction`, `MissingReturn`, `EmptyInput`,
+{ register, offset }`, `TruncatedInstruction`, `EmptyInput`,
 `InvalidBranchTarget`, `StepBudgetExceeded`, `MemoryOutOfBounds`,
 `InvalidMemoryRegion`, `OverlappingMemoryRegion`, `BackendUnavailable`,
 `BackendRejected`, and `BackendFailure`.

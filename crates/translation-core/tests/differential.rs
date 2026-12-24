@@ -603,6 +603,57 @@ fn backends_agree_on_every_fixture_case() {
 }
 
 #[test]
+fn body_falling_off_the_end_reports_invalid_branch_target() {
+    // movz x0, #42 with no RET: execution leaves the body after one step.
+    let code = instruction_bytes(&[0xd280_0540]);
+
+    let interpreter = InterpreterBackend::new();
+    let interpreted = interpreter
+        .translate(&TranslationRequest {
+            code: &code,
+            guest_address: GUEST_ADDRESS,
+        })
+        .expect("interpreter accepts a body without RET");
+    let plan = interpreted
+        .execution_plan()
+        .expect("interpreter returns an execution plan");
+    let mut memory = GuestMemory::new().unwrap();
+    assert_eq!(
+        plan.execute([0; 6], &mut memory, MAX_STEPS),
+        Err(TranslationError::InvalidBranchTarget { target: 4 })
+    );
+
+    let translator = TranslatorBackend::new();
+    let block = translator
+        .translate(&TranslationRequest {
+            code: &code,
+            guest_address: GUEST_ADDRESS,
+        })
+        .expect("translator accepts a body without RET");
+    let machine_code = block.code().expect("translator returns x86_64 code");
+    let executable = ExecutableCode::from_code(machine_code).unwrap_or_else(|error| {
+        panic!("failed to seal translated code for fall-off body: {error}")
+    });
+    let mut memory = GuestMemory::new().unwrap();
+    let mut context = GuestContext {
+        registers: [0u64; 31],
+        sp: memory.stack_pointer(),
+        flags: 0,
+        fault: 0,
+        memory: &mut memory,
+    };
+    let entry: extern "C" fn(u64, u64, u64, u64, u64, u64, *mut GuestContext) -> u64 = unsafe {
+        // SAFETY: `translate` emits a block that follows this signature.
+        std::mem::transmute(executable.as_ptr())
+    };
+    let _ = entry(0, 0, 0, 0, 0, 0, &mut context);
+    assert_ne!(
+        context.fault, 0,
+        "translator must fault with InvalidBranchTarget when the body falls off the end"
+    );
+}
+
+#[test]
 fn unsupported_fixtures_fail_with_explicit_unsupported_instruction() {
     let translator = TranslatorBackend::new();
     let expected = [

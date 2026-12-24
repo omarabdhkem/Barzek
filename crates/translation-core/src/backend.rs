@@ -127,13 +127,11 @@ impl TranslationBackend for ReferenceBackend {
         }
 
         let mut output = Vec::new();
-        let mut native_subset = true;
         for (index, chunk) in request.code.as_chunks::<4>().0.iter().enumerate() {
             let offset = index * 4;
             let word = u32::from_le_bytes(*chunk);
             let instruction = arm64::decode(word, offset)?;
             if !can_emit_native(instruction) {
-                native_subset = false;
                 break;
             }
             x86_64::emit(&mut output, instruction, offset)?;
@@ -142,9 +140,6 @@ impl TranslationBackend for ReferenceBackend {
             }
         }
 
-        if native_subset {
-            return Err(TranslationError::MissingReturn);
-        }
         Ok(TranslatedBlock::interpreted(Arc::new(
             ReferenceInterpreter::compile(request.code)?,
         )))
@@ -561,15 +556,25 @@ mod tests {
     }
 
     #[test]
-    fn reference_backend_requires_a_return() {
+    fn reference_backend_defers_a_body_without_return_to_the_interpreter() {
         let backend = ReferenceBackend::new();
-        let error = backend
+        let block = backend
             .translate(&TranslationRequest {
                 code: &[0x00, 0x00, 0x01, 0x8b],
                 guest_address: 0,
             })
-            .unwrap_err();
-        assert_eq!(error, TranslationError::MissingReturn);
+            .unwrap();
+        let plan = block
+            .execution_plan()
+            .expect("missing RET uses interpreter");
+        assert_eq!(
+            plan.execute(
+                [20, 22, 0, 0, 0, 0],
+                &mut crate::GuestMemory::new().unwrap(),
+                100
+            ),
+            Err(TranslationError::InvalidBranchTarget { target: 4 })
+        );
     }
 
     #[test]

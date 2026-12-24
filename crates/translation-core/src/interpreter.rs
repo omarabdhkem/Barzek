@@ -62,9 +62,6 @@ impl ReferenceInterpreter {
             .enumerate()
             .map(|(index, chunk)| decode(u32::from_le_bytes(*chunk), index * 4))
             .collect::<Result<Vec<_>, _>>()?;
-        if !instructions.contains(&I::Return) {
-            return Err(TranslationError::MissingReturn);
-        }
         for (index, instruction) in instructions.iter().enumerate() {
             if let Some(displacement) = branch_displacement(*instruction) {
                 validate_target(index, displacement, instructions.len())?;
