@@ -781,7 +781,7 @@ impl Encoder {
             }
             // `add`/`sub` leave host SF, ZF, CF and OF in exactly the guest
             // N, C, Z and V positions, so the result doubles as the flag
-            // source: run it once, pack the flags, then store.
+            // source: store the result, then pack the flags from it.
             Arm64Instruction::Adds {
                 rd,
                 rn,
