@@ -101,8 +101,11 @@ The exact ABI table, lifecycle, ownership, and non-goals are specified in
   `UnsupportedInstruction` or `UnsupportedRegister`.
 - `InterpreterBackend` and `TranslatorBackend`, both implementing
   `TranslationBackend`. `TranslatorBackend` is the target of milestone M3 and
-  lowers nothing yet: it returns `UnsupportedInstruction` for every function,
-  with no fallback to the interpreter.
+  lowers the supported straight-line subset directly to x86_64: integer
+  arithmetic, logical and shift instructions, loads and stores through the host
+  memory helper, `MOVZ`/`MOVK`, and `RET`. Unsupported instructions are
+  rejected with `UnsupportedInstruction`; callers must use an interpreter
+  fallback rather than treating this backend as an interpreter.
 - `DynamicBackend`, which delegates through `libloading` to an external
   backend when one is present. It probes `libberberis_arm64.so`,
   `libdigitalis_arm64.so`, and `libdigitalis.so` (or an explicit
@@ -148,10 +151,12 @@ this repository claims otherwise.
 These are explicit non-goals of this release, not hidden gaps:
 
 - **Not a full-system emulator and not a complete ARMv8/v9 JIT.** Only the
-  instruction forms listed above are implemented, and today they are
-  interpreted, not compiled: no floating point, no NEON/SVE, no atomics, no
-  system instructions, no exception handling, and no 32-bit (W-register)
-  forms. `TranslatorBackend` lowers nothing yet (milestone M3).
+  instruction forms listed above are implemented, and the interpreter still
+  handles the reference subset while `TranslatorBackend` compiles the
+  supported straight-line subset directly. Unsupported instructions continue
+  to fall back to interpretation: no floating point, no NEON/SVE, no atomics,
+  no system instructions, no exception handling, and no 32-bit (W-register)
+  forms.
 - **No ART integration.** Nothing here boots an app, loads a real OEM
   library end to end, or calls into the JVM.
 - **No namespace isolation, relocations, dependency resolution, TLS,
