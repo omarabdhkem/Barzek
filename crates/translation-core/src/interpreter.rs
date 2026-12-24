@@ -115,6 +115,8 @@ impl ReferenceInterpreter {
                     })?;
             let next_pc = pc + 1;
             pc = match instruction {
+                // Hints and BTI landing pads retire without changing state.
+                I::Hint { .. } => next_pc,
                 I::Add { rd, rn, rm } => {
                     let left = read_register(&registers, rn);
                     let right = read_register(&registers, rm);

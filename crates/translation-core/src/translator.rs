@@ -179,6 +179,7 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
 
 fn branch_displacement(instruction: Arm64Instruction) -> Option<i64> {
     match instruction {
+        Arm64Instruction::Hint { .. } => None,
         Arm64Instruction::Branch { displacement }
         | Arm64Instruction::BranchCondition { displacement, .. }
         | Arm64Instruction::CompareBranch { displacement, .. }
@@ -240,6 +241,7 @@ fn discover_basic_blocks(
         reachable[index] = true;
         let instruction = instructions[index];
         match instruction {
+            Arm64Instruction::Hint { .. } => {}
             Arm64Instruction::Branch { displacement } => {
                 worklist.push(resolve_branch_target(index, displacement, len)?);
             }
@@ -505,6 +507,7 @@ impl Encoder {
 
     fn lower(&mut self, instruction: Arm64Instruction, offset: usize, fixups: &mut Vec<Fixup>) {
         match instruction {
+            Arm64Instruction::Hint { .. } => {}
             Arm64Instruction::Add { rd, rn, rm } => {
                 self.load_frame(RAX, register_offset(rn as usize));
                 self.alu_frame(0x03, RAX, register_offset(rm as usize));

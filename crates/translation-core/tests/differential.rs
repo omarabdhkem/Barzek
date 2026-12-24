@@ -121,6 +121,16 @@ const COMPARE_IMMEDIATE: &[u32] = &[
     0xd65f_03c0, // ret
 ];
 
+const HINT_SEQUENCE: &[u32] = &[
+    0xd503_245f, // bti c
+    0xd503_201f, // nop
+    0xd503_233f, // paciasp
+    0xd503_23bf, // autiasp
+    0x9100_0400, // add x0, x0, #1
+    0xd503_20ff, // wfi
+    0xd65f_03c0, // ret
+];
+
 const CONDITION_MATRIX: &[u32] = &[
     0xd280_0002, // movz x2, #0
     0xeb01_001f, // cmp x0, x1
@@ -306,6 +316,16 @@ fn fixtures() -> Vec<Fixture> {
                 expected: reference_condition_matrix(left, right),
             })
             .collect(),
+        },
+        Fixture {
+            name: "hints",
+            code: HINT_SEQUENCE,
+            cases: vec![FixtureCase {
+                label: "hints and bti retire without changing state".to_owned(),
+                arguments: [7, 0, 0, 0, 0, 0],
+                memory: GuestMemory::new().unwrap(),
+                expected: 8,
+            }],
         },
         Fixture {
             name: "sum-six",

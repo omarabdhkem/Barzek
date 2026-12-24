@@ -62,6 +62,14 @@ pub enum AddressMode {
 /// A decoded instruction from the reference subset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Arm64Instruction {
+    /// Architectural hint (NOP, YIELD, BTI, pointer-authentication hints and
+    /// the rest of the HINT space). The architecture requires these to execute
+    /// as NOPs when their feature is absent, so they retire without changing
+    /// architectural state.
+    Hint {
+        /// The 7-bit hint immediate (`CRm:op2`).
+        immediate: u8,
+    },
     /// `ADD Xd, Xn, Xm` (64-bit, shifted register, no flags).
     Add {
         /// Destination register (`Xd`).
@@ -355,7 +363,15 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         });
     }
 
-    // B.cond (only the explicitly supported condition codes).
+    // HINT space: NOP, YIELD, WFE/WFI/SEV, BTI and the pointer-authentication
+    // hints, encoded as `1101 0101 0000 0011 0010 CRm op2 11111`.
+    if word & 0xffff_f01f == 0xd503_201f {
+        return Ok(Arm64Instruction::Hint {
+            immediate: ((word >> 5) & 0x7f) as u8,
+        });
+    }
+
+    // B.cond.
     if word & 0xff00_0010 == 0x5400_0000 {
         let condition = match word & 0xf {
             0 => Condition::Eq,
@@ -746,6 +762,22 @@ mod tests {
                 nonzero: true,
                 displacement: 8,
             })
+        );
+    }
+
+    #[test]
+    fn decodes_the_hint_space() {
+        assert_eq!(
+            decode(0xd503_201f, 0),
+            Ok(Arm64Instruction::Hint { immediate: 0 })
+        );
+        assert_eq!(
+            decode(0xd503_245f, 0),
+            Ok(Arm64Instruction::Hint { immediate: 34 })
+        );
+        assert_eq!(
+            decode(0xd503_233f, 0),
+            Ok(Arm64Instruction::Hint { immediate: 25 })
         );
     }
 
