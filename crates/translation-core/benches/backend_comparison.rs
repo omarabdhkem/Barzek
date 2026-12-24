@@ -3,22 +3,35 @@
 //! The fixture is `ARRAY_SUM` from
 //! `crates/translation-core/tests/fixtures/arm64_algorithms.rs`: a loop with
 //! `CBZ`/`CBNZ` conditionals and post-index `LDR` memory accesses. All three
-//! paths receive the same workload, a 1024-element zero-initialized `u64`
-//! guest array.
+//! paths receive the same workload: a 1024-element `u64` guest array filled
+//! before timing with the deterministic non-zero ramp `1, 2, ..., 1024`.
 //!
 //! - **Interpreter**: `InterpreterBackend::translate` produces the reference
-//!   interpreter plan, executed with `ReferenceInterpreter::execute`.
+//!   interpreter plan, executed with `ReferenceInterpreter::execute` over a
+//!   `GuestMemory` whose stack region holds the filled array.
 //! - **Translator**: `TranslatorBackend::translate` lowers the fixture to
 //!   x86_64, and the bridge's public `create_translated_trampoline` wraps it
-//!   in a callable trampoline. Each trampoline call allocates a fresh zeroed
-//!   `GuestMemory`, which is why the shared input is a zero-initialized array.
+//!   in a callable trampoline. The stub builds a `GuestContext` on its own
+//!   stack frame, allocates a fresh zeroed `GuestMemory` for the invocation,
+//!   stores that pointer in the context, and calls the translated block
+//!   appended to the same executable mapping with the context address as the
+//!   block's seventh argument. Because that allocation is zeroed on every
+//!   call, the benchmark prepends a small wrapper to the translated block
+//!   that points the context's memory field at a caller-owned `GuestMemory`
+//!   filled with the same ramp as the interpreter while the block runs, then
+//!   restores the stub's allocation before returning to the stub. The
+//!   fixture's array address is guest `X0`, passed in the first System V
+//!   argument; the stub saves `X0..=X5` in the stack context and reloads them
+//!   into the argument registers before calling the block, which spills them
+//!   into its frame and resolves each post-index `LDR` against the context's
+//!   memory pointer.
 //! - **Native C reference**: `backend_comparison_reference.c` implements the
 //!   same array-sum algorithm. It is compiled at benchmark start into a
 //!   temporary directory with the system C compiler and loaded with
 //!   `libloading`; it is not a build-time dependency of the library.
 //!
 //! Translation and compilation happen before Criterion starts timing, and
-//! setup asserts that all three paths return the same result. If no C
+//! setup asserts that all three paths return the same non-zero result. If no C
 //! compiler is available, the benchmark fails with an explicit error instead
 //! of skipping the native reference.
 
@@ -31,8 +44,8 @@ use criterion::Criterion;
 use libloading::Library;
 use proxy_bridge::abi_bridge::create_translated_trampoline;
 use translation_core::{
-    ExecutionPlan, GuestMemory, InterpreterBackend, MAX_EXECUTION_STEPS, TranslationBackend,
-    TranslationRequest, TranslatorBackend,
+    ExecutionPlan, GuestContext, GuestMemory, InterpreterBackend, MAX_EXECUTION_STEPS,
+    TranslationBackend, TranslationRequest, TranslatorBackend,
 };
 
 #[path = "../tests/fixtures/arm64_algorithms.rs"]
@@ -128,6 +141,65 @@ fn compile_native_reference() -> NativeReference {
     }
 }
 
+fn ramp_values() -> Vec<u64> {
+    (1..=ELEMENT_COUNT).collect()
+}
+
+fn fill_guest_array(memory: &mut GuestMemory, array_address: u64, values: &[u64]) {
+    for (index, &value) in values.iter().enumerate() {
+        memory
+            .write_u64(array_address + index as u64 * 8, value)
+            .expect("the fixture array fits inside the guest stack region");
+    }
+}
+
+/// Point the translated block's `GuestContext` at `memory` for one call.
+///
+/// `create_translated_trampoline` appends the supplied block to the stub and
+/// calls it with a stack-built `GuestContext` whose `memory` field points at a
+/// fresh zeroed allocation. The wrapper preserves the block's System V
+/// arguments and return value in `rax`, substitutes `memory` only while the
+/// translated block runs, and restores the stub's allocation before returning
+/// so the stub still frees exactly the allocation it made.
+fn wrap_translated_block_with_guest_memory(block: &[u8], memory: *mut GuestMemory) -> Vec<u8> {
+    let memory_offset = i32::try_from(std::mem::offset_of!(GuestContext, memory))
+        .expect("GuestContext's memory field offset fits in an x86_64 displacement");
+    let mut code = Vec::with_capacity(block.len() + 96);
+
+    // On entry [rsp] is the return address to the trampoline stub and
+    // [rsp + 8] is the GuestContext pointer (the block's seventh argument).
+    // Reserve three slots while keeping the stack 16-byte aligned: [rsp]
+    // holds the inner call's seventh argument, [rsp + 8] saves the stub's
+    // GuestMemory pointer, and [rsp + 16] is padding.
+    code.extend_from_slice(&[0x48, 0x83, 0xec, 0x18]); // sub rsp, 0x18
+    code.extend_from_slice(&[0x4c, 0x8b, 0x54, 0x24, 0x20]); // mov r10, [rsp + 0x20]
+    code.extend_from_slice(&[0x4c, 0x89, 0x14, 0x24]); // mov [rsp], r10
+    code.extend_from_slice(&[0x4d, 0x8b, 0x9a]); // mov r11, [r10 + memory_offset]
+    code.extend_from_slice(&memory_offset.to_le_bytes());
+    code.extend_from_slice(&[0x4c, 0x89, 0x5c, 0x24, 0x08]); // mov [rsp + 8], r11
+    code.extend_from_slice(&[0x49, 0xbb]); // movabs r11, memory
+    code.extend_from_slice(&(memory as usize as u64).to_le_bytes());
+    code.extend_from_slice(&[0x4d, 0x89, 0x9a]); // mov [r10 + memory_offset], r11
+    code.extend_from_slice(&memory_offset.to_le_bytes());
+    let call_offset = code.len();
+    code.extend_from_slice(&[0xe8, 0, 0, 0, 0]); // call rel32, patched below
+    // The block returns with guest X0 in rax; restore the stub's allocation
+    // using only volatile r10/r11.
+    code.extend_from_slice(&[0x4c, 0x8b, 0x14, 0x24]); // mov r10, [rsp]
+    code.extend_from_slice(&[0x4c, 0x8b, 0x5c, 0x24, 0x08]); // mov r11, [rsp + 8]
+    code.extend_from_slice(&[0x4d, 0x89, 0x9a]); // mov [r10 + memory_offset], r11
+    code.extend_from_slice(&memory_offset.to_le_bytes());
+    code.extend_from_slice(&[0x48, 0x83, 0xc4, 0x18]); // add rsp, 0x18
+    code.push(0xc3); // ret
+
+    let block_offset = code.len();
+    code.extend_from_slice(block);
+    let displacement = i32::try_from(block_offset as i64 - (call_offset + 5) as i64)
+        .expect("the translated block fits in one call displacement");
+    code[call_offset + 1..call_offset + 5].copy_from_slice(&displacement.to_le_bytes());
+    code
+}
+
 struct Paths {
     interpreter: Box<dyn FnMut() -> u64>,
     translator: Box<dyn FnMut() -> u64>,
@@ -142,6 +214,7 @@ fn build_paths(native: &NativeReference) -> Paths {
         .checked_sub(ELEMENT_COUNT * 8)
         .expect("guest stack is large enough for the fixture array");
     let arguments = [array_address, ELEMENT_COUNT, 0, 0, 0, 0];
+    let values = ramp_values();
 
     // Interpreter path: the reference interpreter plan on the shared input.
     let interpreter_block = InterpreterBackend::new()
@@ -156,12 +229,13 @@ fn build_paths(native: &NativeReference) -> Paths {
         .as_ref()
         .clone();
     let mut interpreter_memory = GuestMemory::new().expect("create interpreter guest memory");
+    fill_guest_array(&mut interpreter_memory, array_address, &values);
     let interpreter_result = plan
         .execute(arguments, &mut interpreter_memory, MAX_EXECUTION_STEPS)
         .expect("interpreter executes the array-sum fixture");
 
     // Translator path: translate once, then execute through the bridge's
-    // public translated-code trampoline.
+    // public translated-code trampoline with the same filled guest array.
     let translator_block = TranslatorBackend::new()
         .translate(&TranslationRequest {
             code: &code,
@@ -176,8 +250,15 @@ fn build_paths(native: &NativeReference) -> Paths {
         .code()
         .expect("TranslatorBackend returns x86_64 machine code")
         .to_vec();
-    let executable = create_translated_trampoline(&translated)
-        .expect("the bridge seals the translated trampoline");
+    let mut translated_memory =
+        Box::new(GuestMemory::new().expect("create translated guest memory"));
+    fill_guest_array(&mut translated_memory, array_address, &values);
+    let wrapped = wrap_translated_block_with_guest_memory(
+        &translated,
+        translated_memory.as_mut() as *mut GuestMemory,
+    );
+    let executable =
+        create_translated_trampoline(&wrapped).expect("the bridge seals the translated trampoline");
     // SAFETY: the trampoline stub takes guest X0..X5 in the System V argument
     // registers and returns guest X0 in RAX; `executable` keeps the mapping
     // alive for every call below.
@@ -192,10 +273,14 @@ fn build_paths(native: &NativeReference) -> Paths {
         arguments[5],
     );
 
-    // Native C reference on the same zero-initialized array values.
-    let native_input = vec![0u64; ELEMENT_COUNT as usize];
+    // Native C reference on the same nonzero ramp values.
+    let native_input = values;
     let native_result = (native.array_sum)(native_input.as_ptr(), native_input.len() as u64);
 
+    assert_ne!(
+        native_result, 0,
+        "the nonzero ramp must sum to a non-zero native C result"
+    );
     assert_eq!(
         interpreter_result, native_result,
         "interpreter and native C reference disagree on the array-sum fixture"
@@ -223,6 +308,7 @@ fn build_paths(native: &NativeReference) -> Paths {
             black_box(arguments[5]),
         );
         black_box(&executable);
+        black_box(&translated_memory);
         result
     });
     let native_function = native.array_sum;

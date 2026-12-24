@@ -53,17 +53,28 @@ measurement is in [Measured performance](#measured-performance).
 `ARRAY_SUM` fixture from
 `crates/translation-core/tests/fixtures/arm64_algorithms.rs`: a loop with
 `CBZ`/`CBNZ` conditionals and post-index `LDR` memory accesses that sums a
-1024-element zero-initialized `u64` guest array (8 KiB) with wrapping 64-bit
-`ADD`. The same zero-filled input array is used by all three paths: the
-interpreter executes the `InterpreterBackend` plan through
-`ReferenceInterpreter::execute`; the translator lowers the fixture once with
-`TranslatorBackend` and runs the generated x86_64 code through the bridge's
-public `create_translated_trampoline`, whose fresh per-call guest memory is
-zero-initialized; and the native C reference implements the same array-sum
-algorithm in `crates/translation-core/benches/backend_comparison_reference.c`,
-compiled at benchmark start with the system C compiler (`-O2`) and called
-directly. Translation and C compilation happen before Criterion starts
-timing, and setup asserts that all three paths return the same result.
+1024-element `u64` guest array (8 KiB) with wrapping 64-bit `ADD`. All three
+paths receive the same input, a deterministic non-zero ramp `1, 2, ..., 1024`
+written into the array before Criterion starts timing. The interpreter
+executes the `InterpreterBackend` plan through `ReferenceInterpreter::execute`
+over a `GuestMemory` holding the ramp; the translator lowers the fixture once
+with `TranslatorBackend` and runs the generated x86_64 code through the
+bridge's public `create_translated_trampoline`. That stub builds a
+`GuestContext` on its own stack frame, allocates a fresh zeroed `GuestMemory`
+for each invocation through `translated_guest_memory`, stores its pointer in
+the context, and calls the translated block appended to the same executable
+mapping with the context address as the block's seventh argument and the
+fixture's array address in guest `X0` (the first System V argument); the block
+spills `X0..=X5` into its own frame and resolves each post-index `LDR` against
+the context's memory pointer. Because the stub's per-call allocation is zeroed,
+the benchmark prepends a small wrapper to the translated block that points the
+context's memory field at a caller-owned `GuestMemory` filled with the same
+ramp while the block runs and restores the stub's allocation before returning.
+The native C reference implements the same array-sum algorithm in
+`crates/translation-core/benches/backend_comparison_reference.c`, compiled at
+benchmark start with the system C compiler (`-O2`) and called directly on the
+same ramp. Translation and C compilation happen before Criterion starts timing,
+and setup asserts that all three paths return the same non-zero result.
 
 Medians are the `median.point_estimate` values from Criterion's
 `estimates.json` for this run; slowdown is relative to the native C
@@ -71,14 +82,14 @@ reference.
 
 | Path | Median time | Slowdown vs native C |
 | --- | --- | --- |
-| Interpreter (`ReferenceInterpreter`) | 14.413441 µs (14413.440858010303 ns) | 38.38× |
-| Translator (`TranslatorBackend` + bridge trampoline) | 6.330031 µs (6330.031053820545 ns) | 16.86× |
-| Native C reference (`array_sum_c`) | 0.375531 µs (375.53080173792205 ns) | 1.00× |
+| Interpreter (`ReferenceInterpreter`) | 12.810015 µs (12810.014515455305 ns) | 34.12× |
+| Translator (`TranslatorBackend` + bridge trampoline) | 6.320022 µs (6320.022472089903 ns) | 16.83× |
+| Native C reference (`array_sum_c`) | 0.375460 µs (375.459792279903 ns) | 1.00× |
 
 Measured on `x86_64` with CPU `AMD EPYC 7763 64-Core Processor` (from
 `/proc/cpuinfo`) and `rustc 1.100.0 (0ef1bc386 2026-11-09)`. The translator
-path is about 2.28× faster than the interpreter on this fixture, and still
-16.86× slower than native C. These are synthetic fixture measurements on this
+path is about 2.03× faster than the interpreter on this fixture, and still
+16.83× slower than native C. These are synthetic fixture measurements on this
 machine, not Android application numbers.
 
 A release is cut by `.github/workflows/release-artifacts.yml`. It runs the
