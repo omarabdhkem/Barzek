@@ -3,7 +3,7 @@
 # Targets mirror the repository validation gate and the release packaging
 # layout used by .github/workflows/release-artifacts.yml.
 
-.PHONY: build test lint bench fmt doc package-check cross-compile
+.PHONY: build test lint bench fmt doc fixtures-check package-check cross-compile
 
 # Default target: build the workspace.
 build:
@@ -24,6 +24,10 @@ bench:
 # Check formatting for the whole workspace.
 fmt:
 	cargo fmt --all -- --check
+
+# Round-trip every fixture encoding through llvm-mc (local check; needs llvm-mc).
+fixtures-check:
+	python3 scripts/check-encodings.py
 
 # Build workspace API documentation without external dependencies.
 doc:

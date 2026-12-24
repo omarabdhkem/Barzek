@@ -56,6 +56,24 @@ reasoning.
 
 Note: CI pins clippy to the stable toolchain it runs, so a newer local toolchain may report lints the gate does not.
 
+## Encoding fixtures
+
+Fixture encodings are hand-typed, and a wrong constant is invisible to the test
+suite: the interpreter and the translator both decode whatever constant they are
+given, so they agree with each other and with the mistake. Every word in a
+fixture body is checked against `llvm-mc` instead: it must disassemble to a real
+instruction, that disassembly must assemble back to the same word, and the
+fixture's comment must assemble to the same word.
+
+```sh
+make fixtures-check
+```
+
+It needs `llvm-mc` on `PATH` (LLVM 15 or newer). CI does not install `llvm-mc`,
+so this is a local check: run it whenever you change fixtures and say in the
+pull request that you did.
+
+
 ## What belongs here
 
 The workspace is limited to `crates/translation-core` and
