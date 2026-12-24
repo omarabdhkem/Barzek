@@ -150,7 +150,8 @@ pub(crate) fn translate(code: &[u8]) -> Result<Vec<u8>, TranslationError> {
 const fn is_supported(instruction: Arm64Instruction) -> bool {
     matches!(
         instruction,
-        Arm64Instruction::Add { .. }
+        Arm64Instruction::Hint { .. }
+            | Arm64Instruction::Add { .. }
             | Arm64Instruction::Sub { .. }
             | Arm64Instruction::AddImmediate { .. }
             | Arm64Instruction::SubImmediate { .. }
@@ -260,7 +261,13 @@ fn discover_basic_blocks(
         reachable[index] = true;
         let instruction = instructions[index];
         match instruction {
-            Arm64Instruction::Hint { .. } => {}
+            // Hints (NOP, BTI, PACIA/AUTIA, WFI) retire and fall through; they
+            // are not block terminators, so reachability continues past them.
+            Arm64Instruction::Hint { .. } => {
+                if index + 1 < len {
+                    worklist.push(index + 1);
+                }
+            }
             Arm64Instruction::Branch { displacement } => {
                 worklist.push(resolve_branch_target(index, displacement, len)?);
             }
