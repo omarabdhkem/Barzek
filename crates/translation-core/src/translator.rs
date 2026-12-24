@@ -31,13 +31,18 @@ const NZCV_OFFSET: usize = SP_OFFSET + 8;
 /// Offset of the context pointer inside the frame.
 const CONTEXT_SLOT: usize = NZCV_OFFSET + 8;
 
+/// Frame slots used to pass memory access arguments to host helpers.
+const HELPER_MEMORY_SLOT: usize = CONTEXT_SLOT + 8;
+const HELPER_ADDRESS_SLOT: usize = HELPER_MEMORY_SLOT + 8;
+const HELPER_VALUE_SLOT: usize = HELPER_ADDRESS_SLOT + 8;
+
 /// Bytes the translated function reserves on the host stack.
 ///
-/// The used part is the register file, the stack pointer, the flags and the
-/// context pointer. The total is padded so that `rsp` is 16-byte aligned
-/// inside the block: the caller's `call` leaves it eight bytes off, and the
-/// frame moves it back before anything in the block can call into the host.
-const FRAME_SIZE: usize = 280;
+/// The frame holds the register file, stack pointer, flags, context pointer
+/// and host-helper arguments. Its size keeps `rsp` 16-byte aligned inside the
+/// block: the caller's `call` leaves it eight bytes off, and the frame moves
+/// it back before anything in the block can call into the host.
+const FRAME_SIZE: usize = 296;
 
 /// Guest state the translated block reads on entry and writes on return.
 ///
@@ -107,6 +112,8 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::Asr { .. }
             | Arm64Instruction::MovRegister { .. }
             | Arm64Instruction::MovImmediate { .. }
+            | Arm64Instruction::Load { .. }
+            | Arm64Instruction::Store { .. }
             | Arm64Instruction::Return
     )
 }
@@ -114,6 +121,75 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
 const RAX: u8 = 0;
 const RSP: u8 = 4;
 const R11: u8 = 11;
+
+unsafe extern "C" {
+    fn translation_core_read_memory_bridge();
+    fn translation_core_write_memory_bridge();
+}
+
+core::arch::global_asm!(
+    r#"
+    .text
+    .global translation_core_read_memory_bridge
+    .type translation_core_read_memory_bridge,@function
+translation_core_read_memory_bridge:
+    push rax
+    mov rdi, [rsp]
+    mov rsi, [rsp + {memory_slot}]
+    mov rdx, [rsp + {address_slot}]
+    call {read_helper}
+    add rsp, 8
+    ret
+    .size translation_core_read_memory_bridge, .-translation_core_read_memory_bridge
+
+    .global translation_core_write_memory_bridge
+    .type translation_core_write_memory_bridge,@function
+translation_core_write_memory_bridge:
+    push rax
+    mov rdi, [rsp]
+    mov rsi, [rsp + {memory_slot}]
+    mov rdx, [rsp + {address_slot}]
+    mov rcx, [rsp + {value_slot}]
+    call {write_helper}
+    add rsp, 8
+    ret
+    .size translation_core_write_memory_bridge, .-translation_core_write_memory_bridge
+    "#,
+    memory_slot = const HELPER_MEMORY_SLOT + 16,
+    address_slot = const HELPER_ADDRESS_SLOT + 16,
+    value_slot = const HELPER_VALUE_SLOT + 16,
+    read_helper = sym read_memory_helper,
+    write_helper = sym write_memory_helper,
+);
+
+extern "C" fn read_memory_helper(
+    context: *mut GuestContext,
+    memory: *mut GuestMemory,
+    address: u64,
+) -> u64 {
+    // SAFETY: the translated block receives these pointers from its live context.
+    match unsafe { &*memory }.read_u64(address) {
+        Ok(value) => value,
+        Err(_) => {
+            // SAFETY: the same context pointer was supplied to the translated block.
+            unsafe { (*context).fault = 1 };
+            0
+        }
+    }
+}
+
+extern "C" fn write_memory_helper(
+    context: *mut GuestContext,
+    memory: *mut GuestMemory,
+    address: u64,
+    value: u64,
+) {
+    // SAFETY: the translated block receives these pointers from its live context.
+    if unsafe { &mut *memory }.write_u64(address, value).is_err() {
+        // SAFETY: the same context pointer was supplied to the translated block.
+        unsafe { (*context).fault = 1 };
+    }
+}
 
 /// System V argument registers that carry the guest `X0..=X5` on entry.
 const ARGUMENT_REGISTERS: [u8; 6] = [7, 6, 2, 1, 8, 9];
@@ -228,8 +304,56 @@ impl Encoder {
                 self.mov_imm64(RAX, immediate);
                 self.store_frame(register_offset(rd as usize), RAX);
             }
+            Arm64Instruction::Load { rt, rn, offset } => {
+                self.lower_memory(true, rt, rn, offset);
+            }
+            Arm64Instruction::Store { rt, rn, offset } => {
+                self.lower_memory(false, rt, rn, offset);
+            }
             Arm64Instruction::Return => {}
             _ => {}
+        }
+    }
+
+    fn lower_memory(&mut self, load: bool, rt: u8, rn: u8, offset: i64) {
+        let base_offset = if rn == 31 {
+            SP_OFFSET
+        } else {
+            register_offset(rn as usize)
+        };
+        self.load_frame(R11, base_offset);
+        if offset != 0 {
+            self.add_immediate(R11, offset as i32);
+        }
+        self.store_frame(HELPER_ADDRESS_SLOT, R11);
+
+        if !load {
+            if rt == 31 {
+                self.code.extend_from_slice(&[0x31, 0xc0]); // xor eax, eax
+            } else {
+                self.load_frame(RAX, register_offset(rt as usize));
+            }
+            self.store_frame(HELPER_VALUE_SLOT, RAX);
+        }
+
+        self.load_frame(RAX, CONTEXT_SLOT);
+        self.mem_op(
+            0x8b,
+            R11,
+            RAX,
+            std::mem::offset_of!(GuestContext, memory) as i32,
+        );
+        self.store_frame(HELPER_MEMORY_SLOT, R11);
+        let helper = if load {
+            translation_core_read_memory_bridge as *const () as usize
+        } else {
+            translation_core_write_memory_bridge as *const () as usize
+        };
+        self.mov_imm64(R11, helper as u64);
+        self.code.extend_from_slice(&[0x41, 0xff, 0xd3]); // call r11
+
+        if load && rt != 31 {
+            self.store_frame(register_offset(rt as usize), RAX);
         }
     }
 
@@ -323,6 +447,13 @@ impl Encoder {
     fn mov_imm64(&mut self, reg: u8, immediate: u64) {
         self.rex(0, 0, reg);
         self.code.push(0xb8 + (reg & 7));
+        self.code.extend_from_slice(&immediate.to_le_bytes());
+    }
+
+    fn add_immediate(&mut self, reg: u8, immediate: i32) {
+        self.rex(0, 0, reg);
+        self.code.push(0x81);
+        self.code.push(0xc0 | (reg & 7));
         self.code.extend_from_slice(&immediate.to_le_bytes());
     }
 }
@@ -429,6 +560,38 @@ mod tests {
         let (result, context) = run(&[0xaa01_03e0, 0xd65f_03c0], [7, 7, 0, 0, 0, 0]);
         assert_eq!(result, 7);
         assert_eq!(context.registers[0], 7);
+    }
+
+    #[test]
+    fn stores_then_loads_a_value_through_guest_memory() {
+        let function: [u32; 3] = [0xf900_0401, 0xf940_0402, 0xd65f_03c0]; // str x1, [x0, #8]; ldr x2, [x0, #8]; ret
+        let bytes: Vec<u8> = function
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect();
+        let block = translate(&bytes).expect("translate");
+        let executable = ExecutableCode::from_code(&block).expect("seal translated block");
+        let mut memory = GuestMemory::new().expect("guest memory");
+        memory.map_zeroed(0x1000, 16).expect("map guest memory");
+        let mut context = GuestContext {
+            registers: [0; GUEST_REGISTERS],
+            sp: memory.stack_pointer(),
+            flags: 0,
+            fault: 0,
+            memory: &mut memory,
+        };
+        let entry: extern "C" fn(u64, u64, u64, u64, u64, u64, *mut GuestContext) -> u64 = unsafe {
+            // SAFETY: the block follows the ABI documented on `translate`.
+            std::mem::transmute(executable.as_ptr())
+        };
+
+        let value = 0x0123_4567_89ab_cdef;
+        let result = entry(0x1000, value, 0, 0, 0, 0, &mut context);
+
+        assert_eq!(result, 0x1000);
+        assert_eq!(context.registers[2], value);
+        assert_eq!(memory.read_u64(0x1008), Ok(value));
+        assert_eq!(context.fault, 0);
     }
 
     #[test]

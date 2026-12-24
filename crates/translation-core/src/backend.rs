@@ -568,17 +568,17 @@ mod tests {
             }
         );
 
-        // ldr x0, [x1]; ret: also interpreter-only.
+        // ldur x0, [x1]; ret: unscaled loads remain interpreter-only.
         let error = backend
             .translate(&TranslationRequest {
-                code: &[0x20, 0x00, 0x40, 0xf9, 0xc0, 0x03, 0x5f, 0xd6],
+                code: &[0x20, 0x00, 0x40, 0xf8, 0xc0, 0x03, 0x5f, 0xd6],
                 guest_address: 0,
             })
             .unwrap_err();
         assert_eq!(
             error,
             TranslationError::UnsupportedInstruction {
-                word: 0xf940_0020,
+                word: 0xf840_0020,
                 offset: 0,
             }
         );
