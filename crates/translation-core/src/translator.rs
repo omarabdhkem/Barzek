@@ -154,6 +154,12 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::Sub { .. }
             | Arm64Instruction::AddImmediate { .. }
             | Arm64Instruction::SubImmediate { .. }
+            | Arm64Instruction::AddShifted { .. }
+            | Arm64Instruction::SubShifted { .. }
+            | Arm64Instruction::MovImmediate32 { .. }
+            | Arm64Instruction::MovKeep32 { .. }
+            | Arm64Instruction::LoadSized { .. }
+            | Arm64Instruction::StoreSized { .. }
             | Arm64Instruction::And { .. }
             | Arm64Instruction::Orr { .. }
             | Arm64Instruction::Eor { .. }
@@ -713,6 +719,32 @@ impl Encoder {
             Arm64Instruction::Sub { rd, rn, rm } => {
                 self.load_frame(RAX, register_offset(rn as usize));
                 self.alu_frame(0x2b, RAX, register_offset(rm as usize));
+                self.store_frame(register_offset(rd as usize), RAX);
+            }
+            Arm64Instruction::AddShifted {
+                rd,
+                rn,
+                rm,
+                shift,
+                amount,
+            } => {
+                self.load_frame(RAX, register_offset(rn as usize));
+                self.load_frame(R11, register_offset(rm as usize));
+                self.shift_immediate(R11, shift, amount);
+                self.alu_register(0x03, RAX, R11);
+                self.store_frame(register_offset(rd as usize), RAX);
+            }
+            Arm64Instruction::SubShifted {
+                rd,
+                rn,
+                rm,
+                shift,
+                amount,
+            } => {
+                self.load_frame(RAX, register_offset(rn as usize));
+                self.load_frame(R11, register_offset(rm as usize));
+                self.shift_immediate(R11, shift, amount);
+                self.alu_register(0x2b, RAX, R11);
                 self.store_frame(register_offset(rd as usize), RAX);
             }
             Arm64Instruction::AddImmediate { rd, rn, immediate } => {
