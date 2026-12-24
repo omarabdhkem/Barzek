@@ -132,6 +132,21 @@ the C object only holds the interface table.
   `getError`. Namespace isolation is not implemented, so the bridge refuses
   to silently ignore a namespace.
 
+### Trampoline failure signalling
+
+- A failed trampoline invocation returns `u64::MAX` and sets `getError` on
+  the calling thread with a descriptive message. This applies to internal
+  argument validation, guest-memory allocation failures, and guest execution
+  faults in both interpreter-plan and translated-block trampolines.
+- A successful guest function can legitimately return `u64::MAX` (for
+  example, `u64::MAX` as an identity result or a wrapping arithmetic result).
+  A return value of `u64::MAX` therefore does not by itself mean the call
+  failed.
+- `getError` is the only reliable failure signal: callers must check it after
+  every trampoline invocation and must not infer failure from the return
+  value alone. A successful invocation sets `getError` to `"no error"`; a
+  failed invocation leaves a non-`"no error"` message describing the fault.
+
 ## 4. Thread-safety guarantees
 
 - `initialize` is safe to call concurrently and any number of times. Backend

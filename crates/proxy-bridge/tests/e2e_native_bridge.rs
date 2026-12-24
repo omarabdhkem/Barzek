@@ -10,7 +10,8 @@
 use std::ffi::{CStr, CString};
 use std::os::unix::ffi::OsStrExt;
 
-use proxy_bridge::abi::native_bridge_itf;
+use proxy_bridge::abi::{NativeBridgeCallbacks, native_bridge_itf};
+
 const FILE_LEN: usize = 0x700;
 const TEXT_OFF: usize = 0x200;
 const ADD_OFF: usize = 0x200;
@@ -27,6 +28,14 @@ const PROGRAM_HEADER_COUNT: usize = 2;
 
 const ET_DYN: u16 = 3;
 const EM_AARCH64: u16 = 183;
+
+fn error_text(itf: &NativeBridgeCallbacks) -> String {
+    let get_error = itf.get_error.expect("getError is part of the v3 interface");
+    // SAFETY: getError returns a live thread-local NUL-terminated string.
+    unsafe { CStr::from_ptr(get_error()) }
+        .to_string_lossy()
+        .into_owned()
+}
 
 #[test]
 fn loads_translates_and_executes_an_aarch64_function() {
@@ -91,6 +100,10 @@ fn loads_translates_and_executes_an_aarch64_function() {
     // SAFETY: same call with edge values.
     assert_eq!(unsafe { add(0, 0) }, 0);
     assert_eq!(unsafe { add(u64::MAX, 1) }, 0, "wrapping 64-bit addition");
+    // A guest can legitimately return `u64::MAX`; the value alone is not a
+    // failure signal, and getError stays clear.
+    assert_eq!(unsafe { add(u64::MAX, 0) }, u64::MAX);
+    assert_eq!(error_text(), "no error");
 
     // Trampolines are cached per (handle, symbol).
     // SAFETY: same valid arguments as above.
@@ -164,6 +177,93 @@ fn translated_trampoline_stores_to_guest_memory() {
         .to_string_lossy()
         .into_owned();
     assert_eq!(error, "no error");
+    let unload_library = itf.unload_library.unwrap();
+    // SAFETY: the handle is owned by the bridge and is unloaded once.
+    assert_eq!(unsafe { unload_library(handle) }, 0);
+}
+
+#[test]
+fn trampoline_failures_return_max_and_are_distinguished_by_get_error() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("libsynthetic_arm64.so");
+    std::fs::write(&path, synthetic_aarch64_library()).unwrap();
+    let path_c = CString::new(path.as_os_str().as_bytes()).unwrap();
+
+    // SAFETY: the C-defined interface object is initialized at load time and
+    // only read here.
+    let itf = unsafe { &*native_bridge_itf() };
+    let initialize = itf.initialize.unwrap();
+    let instruction_set = CString::new("arm64").unwrap();
+    // SAFETY: null runtime callbacks/private dir are accepted; the
+    // instruction set is a valid C string.
+    assert!(unsafe { initialize(std::ptr::null(), std::ptr::null(), instruction_set.as_ptr()) });
+
+    let load_library = itf.load_library.unwrap();
+    // SAFETY: `path_c` is a valid NUL-terminated path; flags are ignored.
+    let handle = unsafe { load_library(path_c.as_ptr(), 0) };
+    assert!(!handle.is_null(), "loadLibrary failed: {}", error_text(itf));
+
+    let get_trampoline = itf.get_trampoline.unwrap();
+    let add_name = CString::new("add").unwrap();
+    let store_name = CString::new("store").unwrap();
+    let add_shorty = CString::new("JJJ").unwrap();
+    let store_shorty = CString::new("VJJ").unwrap();
+    // SAFETY: the handle came from loadLibrary and the strings are valid.
+    let add_entry = unsafe {
+        get_trampoline(
+            handle,
+            add_name.as_ptr(),
+            add_shorty.as_ptr(),
+            add_shorty.as_bytes().len() as u32,
+        )
+    };
+    assert!(
+        !add_entry.is_null(),
+        "getTrampoline(add) failed: {}",
+        error_text(itf)
+    );
+    // SAFETY: same handle and valid NUL-terminated strings.
+    let store_entry = unsafe {
+        get_trampoline(
+            handle,
+            store_name.as_ptr(),
+            store_shorty.as_ptr(),
+            store_shorty.as_bytes().len() as u32,
+        )
+    };
+    assert!(
+        !store_entry.is_null(),
+        "getTrampoline(store) failed: {}",
+        error_text(itf)
+    );
+
+    // A guest function may legitimately return `u64::MAX`; that call is a
+    // success and getError reports no error.
+    // SAFETY: `add` takes two u64 arguments and returns guest X0 in RAX.
+    let add: unsafe extern "C" fn(u64, u64) -> u64 = unsafe { std::mem::transmute(add_entry) };
+    // SAFETY: the generated code only performs integer addition.
+    assert_eq!(unsafe { add(u64::MAX, 0) }, u64::MAX);
+    assert_eq!(error_text(itf), "no error");
+
+    // A failing guest store returns the same sentinel value, but sets
+    // getError; only getError distinguishes the failure from a successful
+    // `u64::MAX` result.
+    // SAFETY: `store` takes the guest address and value, and returns guest
+    // X0 in RAX after str x1, [x0]; ret.
+    let store: unsafe extern "C" fn(u64, u64) -> u64 = unsafe { std::mem::transmute(store_entry) };
+    // SAFETY: this address is outside the trampoline's per-call guest stack.
+    assert_eq!(unsafe { store(0x1000, 0xdead_beef) }, u64::MAX);
+    let error = error_text(itf);
+    assert!(
+        error.contains("fault") && error.contains("memory"),
+        "failed trampoline call must set a guest memory fault error: {error}"
+    );
+
+    // The previous failure does not poison later successful calls.
+    // SAFETY: same `add` signature as above.
+    assert_eq!(unsafe { add(20, 22) }, 42);
+    assert_eq!(error_text(itf), "no error");
+
     let unload_library = itf.unload_library.unwrap();
     // SAFETY: the handle is owned by the bridge and is unloaded once.
     assert_eq!(unsafe { unload_library(handle) }, 0);
