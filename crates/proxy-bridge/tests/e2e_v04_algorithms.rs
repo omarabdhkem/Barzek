@@ -225,11 +225,11 @@ fn native_bridge_trampoline_runs_fibonacci_with_interpreter_fallback() {
     assert!(!handle.is_null());
 
     let name = CString::new("fibonacci").unwrap();
-    let shorty = CString::new("").unwrap();
+    let shorty = CString::new("JJ").unwrap();
     // SAFETY: the handle was returned by loadLibrary and both strings remain
     // alive for the call.
     let trampoline =
-        unsafe { itf.get_trampoline.unwrap()(handle, name.as_ptr(), shorty.as_ptr(), 0) };
+        unsafe { itf.get_trampoline.unwrap()(handle, name.as_ptr(), shorty.as_ptr(), 2) };
     assert!(
         !trampoline.is_null(),
         "fibonacci trampoline must be created"
@@ -245,7 +245,7 @@ fn native_bridge_trampoline_runs_fibonacci_with_interpreter_fallback() {
     let missing = CString::new("missing").unwrap();
     // SAFETY: the handle and both NUL-terminated strings remain valid.
     assert!(
-        unsafe { itf.get_trampoline.unwrap()(handle, missing.as_ptr(), shorty.as_ptr(), 0) }
+        unsafe { itf.get_trampoline.unwrap()(handle, missing.as_ptr(), shorty.as_ptr(), 2) }
             .is_null()
     );
 
