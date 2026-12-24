@@ -351,6 +351,50 @@ fn fixtures() -> Vec<Fixture> {
             }],
         },
         Fixture {
+            name: "adds-immediate-32",
+            code: &[
+                0x3100_0402, // adds w2, w0, #1
+                0x2a02_03e0, // mov w0, w2
+                0xd65f_03c0, // ret
+            ],
+            cases: vec![
+                FixtureCase {
+                    label: "carry out wraps the low word to zero".to_owned(),
+                    arguments: [0xffff_ffff, 0, 0, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 0,
+                },
+                FixtureCase {
+                    label: "no carry keeps the sum".to_owned(),
+                    arguments: [5, 0, 0, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 6,
+                },
+            ],
+        },
+        Fixture {
+            name: "subs-immediate-32",
+            code: &[
+                0x7100_0402, // subs w2, w0, #1
+                0x2a02_03e0, // mov w0, w2
+                0xd65f_03c0, // ret
+            ],
+            cases: vec![
+                FixtureCase {
+                    label: "borrow under zero stays in the low word".to_owned(),
+                    arguments: [0, 0, 0, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 0xffff_ffff,
+                },
+                FixtureCase {
+                    label: "the high half of the argument is ignored".to_owned(),
+                    arguments: [0x1_0000_0005, 0, 0, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 4,
+                },
+            ],
+        },
+        Fixture {
             name: "and-immediate-32",
             code: &[
                 0x1214_0c00, // and w0, w0, #0xf000

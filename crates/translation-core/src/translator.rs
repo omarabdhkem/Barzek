@@ -169,6 +169,8 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::SubShifted { .. }
             | Arm64Instruction::Adds { .. }
             | Arm64Instruction::Subs { .. }
+            | Arm64Instruction::AddsImmediate32 { .. }
+            | Arm64Instruction::SubsImmediate32 { .. }
             | Arm64Instruction::AndImmediate { .. }
             | Arm64Instruction::OrrImmediate { .. }
             | Arm64Instruction::EorImmediate { .. }
@@ -825,6 +827,30 @@ impl Encoder {
                 }
                 self.store_frame(register_offset(rd as usize), RAX);
             }
+            Arm64Instruction::AddsImmediate32 { rd, rn, immediate } => {
+                if rn == 31 {
+                    self.mov_imm32(RAX, 0);
+                } else {
+                    self.load_frame32(RAX, register_offset(rn as usize));
+                }
+                // The operation runs even for a zero immediate: the flags are
+                // the point of this form, and skipping it would leave the
+                // previous instruction's flags in place.
+                self.alu_immediate32(0, RAX, immediate as i32);
+                self.store_frame(register_offset(rd as usize), RAX);
+                self.materialize_nzcv_add();
+            }
+            Arm64Instruction::SubsImmediate32 { rd, rn, immediate } => {
+                if rn == 31 {
+                    self.mov_imm32(RAX, 0);
+                } else {
+                    self.load_frame32(RAX, register_offset(rn as usize));
+                }
+                self.alu_immediate32(5, RAX, immediate as i32);
+                self.store_frame(register_offset(rd as usize), RAX);
+                self.materialize_nzcv();
+            }
+
             Arm64Instruction::AddImmediate32 { rd, rn, immediate } => {
                 if rn == 31 {
                     self.mov_imm32(RAX, 0);

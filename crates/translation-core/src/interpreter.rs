@@ -244,6 +244,24 @@ impl ReferenceInterpreter {
                     write_register(&mut registers, rd, sum);
                     next_pc
                 }
+                I::AddsImmediate32 { rd, rn, immediate } => {
+                    let left = read_zero_register(&registers, rn) as u32;
+                    let (result, flags) = add_flags32(left, immediate as u32);
+                    nzcv = flags;
+                    write_register(&mut registers, rd, u64::from(result));
+                    next_pc
+                }
+                I::SubsImmediate32 { rd, rn, immediate } => {
+                    let left = read_zero_register(&registers, rn);
+                    nzcv = compare32(left, immediate);
+                    write_register(
+                        &mut registers,
+                        rd,
+                        left.wrapping_sub(immediate) & 0xffff_ffff,
+                    );
+                    next_pc
+                }
+
                 I::SubImmediate32 { rd, rn, immediate } => {
                     let left = read_zero_register(&registers, rn);
                     let difference = left.wrapping_sub(immediate) & 0xffff_ffff;
@@ -722,6 +740,18 @@ fn compare32(left: u64, right: u64) -> Nzcv {
         c: left >= right,
         v: (left ^ right) & (left ^ result) & sign != 0,
     }
+}
+
+fn add_flags32(left: u32, right: u32) -> (u32, Nzcv) {
+    let result = left.wrapping_add(right);
+    let sign = 1u32 << 31;
+    let flags = Nzcv {
+        n: result & sign != 0,
+        z: result == 0,
+        c: u64::from(result) < u64::from(left),
+        v: !(left ^ right) & (left ^ result) & sign != 0,
+    };
+    (result, flags)
 }
 
 fn add_flags(left: u64, right: u64) -> (u64, Nzcv) {

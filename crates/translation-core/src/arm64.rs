@@ -195,6 +195,25 @@ pub enum Arm64Instruction {
         immediate: u32,
     },
 
+    /// `ADDS Wd, Wn, #immediate` (32-bit immediate, sets flags).
+    AddsImmediate32 {
+        /// Destination register (`Wd`).
+        rd: u8,
+        /// First source register (`Wn`).
+        rn: u8,
+        /// Unshifted immediate, already scaled by `LSL #12` when encoded.
+        immediate: u64,
+    },
+    /// `SUBS Wd, Wn, #immediate` (32-bit immediate, sets flags).
+    SubsImmediate32 {
+        /// Destination register (`Wd`).
+        rd: u8,
+        /// First source register (`Wn`).
+        rn: u8,
+        /// Unshifted immediate, already scaled by `LSL #12` when encoded.
+        immediate: u64,
+    },
+
     /// `ADD Xd, Xn, #immediate` (64-bit immediate, no flags).
     AddImmediate {
         /// Destination register (`Xd`).
@@ -1004,6 +1023,21 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         return Ok(Arm64Instruction::CompareImmediate32 { rn, immediate });
     }
 
+    // ADDS/SUBS Wd, Wn, #imm12{, LSL #12}: the flag-setting 32-bit immediate
+    // forms with a real destination. Register 31 is WZR here, and the
+    // XZR-destination CMP form is decoded above.
+    if sf == 0 && word & 0x1f00_0000 == 0x1100_0000 && set_flags == 1 && rd != 31 {
+        check_gpr(rd, offset)?;
+        check_gpr_or_zero(rn, offset)?;
+        let immediate =
+            u64::from((word >> 10) & 0xfff) << (if (word >> 22) & 1 == 0 { 0 } else { 12 });
+        return Ok(if op == 0 {
+            Arm64Instruction::AddsImmediate32 { rd, rn, immediate }
+        } else {
+            Arm64Instruction::SubsImmediate32 { rd, rn, immediate }
+        });
+    }
+
     // LSR/LSL are UBFM aliases; ASR is an SBFM alias.
     let bitfield_opcode = word & 0x7f80_0000;
     if sf == 1 && matches!(bitfield_opcode, 0x5300_0000 | 0x1300_0000) && (word >> 22) & 1 == 1 {
@@ -1278,6 +1312,46 @@ mod tests {
                 bit: 63,
                 nonzero: true,
                 displacement: 8,
+            })
+        );
+    }
+
+    #[test]
+    fn decodes_flag_setting_add_and_sub_immediate_32() {
+        // adds w2, w0, #1
+        assert_eq!(
+            decode(0x3100_0402, 0),
+            Ok(Arm64Instruction::AddsImmediate32 {
+                rd: 2,
+                rn: 0,
+                immediate: 1,
+            })
+        );
+        // subs w2, w0, #1
+        assert_eq!(
+            decode(0x7100_0402, 4),
+            Ok(Arm64Instruction::SubsImmediate32 {
+                rd: 2,
+                rn: 0,
+                immediate: 1,
+            })
+        );
+        // adds w2, w0, #0x1000, lsl #12
+        assert_eq!(
+            decode(0x3140_0402, 8),
+            Ok(Arm64Instruction::AddsImmediate32 {
+                rd: 2,
+                rn: 0,
+                immediate: 0x1000,
+            })
+        );
+        // subs w2, w0, #0xff
+        assert_eq!(
+            decode(0x7103_fc02, 12),
+            Ok(Arm64Instruction::SubsImmediate32 {
+                rd: 2,
+                rn: 0,
+                immediate: 0xff,
             })
         );
     }
