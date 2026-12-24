@@ -290,6 +290,15 @@ pub enum Arm64Instruction {
         /// Signed displacement in bytes relative to the current instruction.
         displacement: i64,
     },
+    /// 32-bit `CBZ`/`CBNZ` (`Wt`), which test only the low word.
+    CompareBranch32 {
+        /// Register tested (`Wt`).
+        rt: u8,
+        /// `true` for `CBNZ`, `false` for `CBZ`.
+        nonzero: bool,
+        /// Signed displacement in bytes relative to the current instruction.
+        displacement: i64,
+    },
     /// `TBZ`/`TBNZ` test one bit of a register and branch on its value.
     TestBitBranch {
         /// Register tested (`Xt`).
@@ -415,13 +424,22 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
     }
 
     // CBZ / CBNZ Xn, signed imm19.
-    if word & 0x7e00_0000 == 0x3400_0000 && sf == 1 {
+    if word & 0x7e00_0000 == 0x3400_0000 {
         let rt = rd;
         check_gpr_or_zero(rt, offset)?;
-        return Ok(Arm64Instruction::CompareBranch {
+        let nonzero = (word >> 24) & 1 != 0;
+        let displacement = sign_extend(u64::from((word >> 5) & 0x7ffff), 19) << 2;
+        if sf == 1 {
+            return Ok(Arm64Instruction::CompareBranch {
+                rt,
+                nonzero,
+                displacement,
+            });
+        }
+        return Ok(Arm64Instruction::CompareBranch32 {
             rt,
-            nonzero: (word >> 24) & 1 != 0,
-            displacement: sign_extend(u64::from((word >> 5) & 0x7ffff), 19) << 2,
+            nonzero,
+            displacement,
         });
     }
 

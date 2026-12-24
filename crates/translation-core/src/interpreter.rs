@@ -295,6 +295,18 @@ impl ReferenceInterpreter {
                         next_pc
                     }
                 }
+                I::CompareBranch32 {
+                    rt,
+                    nonzero,
+                    displacement,
+                } => {
+                    let is_nonzero = (read_zero_register(&registers, rt) as u32) != 0;
+                    if is_nonzero == nonzero {
+                        branch_target(pc, displacement, self.instructions.len())?
+                    } else {
+                        next_pc
+                    }
+                }
                 I::TestBitBranch {
                     rt,
                     bit,
@@ -413,6 +425,7 @@ fn branch_displacement(instruction: I) -> Option<i64> {
         | I::BranchCondition { displacement, .. }
         | I::CompareBranch { displacement, .. }
         | I::TestBitBranch { displacement, .. }
+        | I::CompareBranch32 { displacement, .. }
         | I::BranchLink { displacement } => Some(displacement),
         _ => None,
     }

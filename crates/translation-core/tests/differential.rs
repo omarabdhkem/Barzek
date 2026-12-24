@@ -338,6 +338,54 @@ fn fixtures() -> Vec<Fixture> {
             }],
         },
         Fixture {
+            name: "cbz-w32",
+            code: &[
+                0x3400_0041, // branch on the low word only
+                0xd280_00e1, // movz x1, #7
+                0xd280_0002, // movz x2, #0
+                0xaa01_03e0, // mov x0, x1
+                0xd65f_03c0, // ret
+            ],
+            cases: vec![
+                FixtureCase {
+                    label: "cbz w1 branches when only the upper word is set".to_owned(),
+                    arguments: [0, 0x1_0000_0000, 0, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 0x1_0000_0000,
+                },
+                FixtureCase {
+                    label: "cbz w1 falls through when the low word is set".to_owned(),
+                    arguments: [0, 1, 0, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 7,
+                },
+            ],
+        },
+        Fixture {
+            name: "cbnz-w32",
+            code: &[
+                0x3500_0041, // branch on the low word only
+                0xd280_00e1, // movz x1, #7
+                0xd280_0002, // movz x2, #0
+                0xaa01_03e0, // mov x0, x1
+                0xd65f_03c0, // ret
+            ],
+            cases: vec![
+                FixtureCase {
+                    label: "cbnz w1 falls through when only the upper word is set".to_owned(),
+                    arguments: [0, 0x1_0000_0000, 0, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 7,
+                },
+                FixtureCase {
+                    label: "cbnz w1 branches when the low word is set".to_owned(),
+                    arguments: [0, 1, 0, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 1,
+                },
+            ],
+        },
+        Fixture {
             name: "hints",
             code: HINT_SEQUENCE,
             cases: vec![FixtureCase {

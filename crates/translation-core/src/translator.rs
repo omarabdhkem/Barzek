@@ -170,6 +170,7 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::Branch { .. }
             | Arm64Instruction::BranchCondition { .. }
             | Arm64Instruction::CompareBranch { .. }
+            | Arm64Instruction::CompareBranch32 { .. }
             | Arm64Instruction::TestBitBranch { .. }
             | Arm64Instruction::BranchLink { .. }
             | Arm64Instruction::LoadStorePair { .. }
@@ -184,6 +185,7 @@ fn branch_displacement(instruction: Arm64Instruction) -> Option<i64> {
         | Arm64Instruction::BranchCondition { displacement, .. }
         | Arm64Instruction::CompareBranch { displacement, .. }
         | Arm64Instruction::TestBitBranch { displacement, .. }
+        | Arm64Instruction::CompareBranch32 { displacement, .. }
         | Arm64Instruction::BranchLink { displacement } => Some(displacement),
         _ => None,
     }
@@ -253,6 +255,7 @@ fn discover_basic_blocks(
             }
             Arm64Instruction::BranchCondition { displacement, .. }
             | Arm64Instruction::CompareBranch { displacement, .. }
+            | Arm64Instruction::CompareBranch32 { displacement, .. }
             | Arm64Instruction::TestBitBranch { displacement, .. } => {
                 worklist.push(resolve_branch_target(index, displacement, len)?);
                 if index + 1 < len {
@@ -282,6 +285,7 @@ fn discover_basic_blocks(
                 | Arm64Instruction::BranchLink { .. }
                 | Arm64Instruction::BranchCondition { .. }
                 | Arm64Instruction::CompareBranch { .. }
+                | Arm64Instruction::CompareBranch32 { .. }
                 | Arm64Instruction::TestBitBranch { .. }
                 | Arm64Instruction::Return
         );
@@ -671,6 +675,21 @@ impl Encoder {
                 self.load_guest_value(rt);
                 self.test_register(RAX, RAX);
                 let condition = if nonzero { 0x5 } else { 0x4 }; // jne / je
+                let rel32 = self.jcc_rel32(condition);
+                fixups.push(Fixup {
+                    rel32_offset: rel32,
+                    target: FixupTarget::Instruction(branch_target(offset, displacement)),
+                });
+            }
+            Arm64Instruction::CompareBranch32 {
+                rt,
+                nonzero,
+                displacement,
+            } => {
+                self.load_guest_value(rt);
+                // test eax, eax - only the low word decides the branch.
+                self.code.extend_from_slice(&[0x85, 0xc0]);
+                let condition = if nonzero { 0x05 } else { 0x04 }; // jne / je
                 let rel32 = self.jcc_rel32(condition);
                 fixups.push(Fixup {
                     rel32_offset: rel32,
