@@ -1,11 +1,10 @@
 //! End-to-end tests for bounded ARM64 control flow, memory, and ABI bridging.
 //!
-//! These fixtures deliberately select [`InterpreterBackend`] so the v0.4
-//! interpreter subset remains covered while the NativeBridge trampoline path
-//! is routed exclusively through [`TranslatorBackend`].
+//! These fixtures select [`InterpreterBackend`] for direct interpreter
+//! coverage and exercise the NativeBridge translator/interpreter fallback.
 
 use std::collections::HashMap;
-use std::ffi::{CStr, CString, c_void};
+use std::ffi::{CString, c_void};
 use std::os::unix::ffi::OsStrExt;
 
 use proxy_bridge::{
@@ -207,9 +206,9 @@ fn native_bridge_executes_real_arm64_algorithm_fixtures() {
 }
 
 #[test]
-fn native_bridge_trampoline_rejects_interpreter_only_functions() {
+fn native_bridge_trampoline_runs_fibonacci_with_interpreter_fallback() {
     let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("libv04_interpreter_only.so");
+    let path = directory.path().join("libv04_fibonacci.so");
     let functions = [("fibonacci", FIBONACCI)];
     std::fs::write(&path, synthetic_library(&functions)).unwrap();
     let path_c = CString::new(path.as_os_str().as_bytes()).unwrap();
@@ -232,16 +231,22 @@ fn native_bridge_trampoline_rejects_interpreter_only_functions() {
     let trampoline =
         unsafe { itf.get_trampoline.unwrap()(handle, name.as_ptr(), shorty.as_ptr(), 0) };
     assert!(
-        trampoline.is_null(),
-        "interpreter-only function must not produce a translated trampoline"
+        !trampoline.is_null(),
+        "fibonacci trampoline must be created"
     );
-    // SAFETY: getError returns a live, thread-local C string.
-    let error = unsafe { CStr::from_ptr(itf.get_error.unwrap()()) }
-        .to_string_lossy()
-        .into_owned();
+
+    // SAFETY: fibonacci takes and returns one u64, and the bridge keeps its
+    // executable trampoline alive for the process lifetime.
+    let fibonacci: extern "C" fn(u64) -> u64 = unsafe { std::mem::transmute(trampoline) };
+    for n in [0, 1, 2, 10, 20] {
+        assert_eq!(fibonacci(n), reference_fibonacci(n));
+    }
+
+    let missing = CString::new("missing").unwrap();
+    // SAFETY: the handle and both NUL-terminated strings remain valid.
     assert!(
-        error.contains("unsupported ARM64 instruction"),
-        "unexpected error: {error}"
+        unsafe { itf.get_trampoline.unwrap()(handle, missing.as_ptr(), shorty.as_ptr(), 0) }
+            .is_null()
     );
 
     // SAFETY: the handle was returned by loadLibrary and is unloaded once.

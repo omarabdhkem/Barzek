@@ -208,6 +208,37 @@ impl TranslationBackend for TranslatorBackend {
     }
 }
 
+/// Uses the translator first and falls back to the bounded interpreter only
+/// when the translator reports an unsupported instruction.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct TranslatorInterpreterBackend;
+
+impl TranslatorInterpreterBackend {
+    /// Create a translator-first backend with interpreter fallback.
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+impl TranslationBackend for TranslatorInterpreterBackend {
+    fn name(&self) -> &str {
+        "translator-interpreter"
+    }
+
+    fn translate(
+        &self,
+        request: &TranslationRequest<'_>,
+    ) -> Result<TranslatedBlock, TranslationError> {
+        match TranslatorBackend::new().translate(request) {
+            Ok(block) => Ok(block),
+            Err(TranslationError::UnsupportedInstruction { .. }) => {
+                InterpreterBackend::new().translate(request)
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
 fn can_emit_native(instruction: arm64::Arm64Instruction) -> bool {
     match instruction {
         arm64::Arm64Instruction::Add { rd, rn, rm }
@@ -582,6 +613,41 @@ mod tests {
                 offset: 0,
             }
         );
+    }
+
+    #[test]
+    fn translator_interpreter_backend_falls_back_only_for_unsupported_instructions() {
+        let backend = TranslatorInterpreterBackend::new();
+        let translated = backend
+            .translate(&TranslationRequest {
+                // add x0, x0, x1; ret
+                code: &[0x00, 0x00, 0x01, 0x8b, 0xc0, 0x03, 0x5f, 0xd6],
+                guest_address: 0,
+            })
+            .unwrap();
+        assert!(translated.code().is_some());
+        assert!(translated.execution_plan().is_none());
+
+        let interpreted = backend
+            .translate(&TranslationRequest {
+                // A conditional loop: cbz x1, +0x14; ldr; add; sub; cbnz x1, -0xc; ret.
+                code: &[
+                    0x03, 0x00, 0x80, 0xd2, // movz x3, #0
+                    0x25, 0x00, 0x80, 0xd2, // movz x5, #1
+                    0xa1, 0x00, 0x00, 0xb4, // cbz x1, +0x14
+                    0x02, 0x84, 0x40, 0xf8, // ldr x2, [x0], #8
+                    0x63, 0x00, 0x02, 0x8b, // add x3, x3, x2
+                    0x21, 0x00, 0x05, 0xcb, // sub x1, x1, x5
+                    0xa1, 0xff, 0xff, 0xb5, // cbnz x1, -0xc
+                    0xe0, 0x03, 0x03, 0xaa, // mov x0, x3
+                    0xc0, 0x03, 0x5f, 0xd6, // ret
+                ],
+                guest_address: 0,
+            })
+            .unwrap();
+        assert!(interpreted.code().is_none());
+        assert!(interpreted.execution_plan().is_some());
+        assert_eq!(backend.name(), "translator-interpreter");
     }
 
     #[test]

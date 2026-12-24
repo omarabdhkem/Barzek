@@ -24,7 +24,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard, OnceLock};
 
 use translation_core::{
-    ExecutableCode, ReferenceInterpreter, TranslationBackend, TranslationRequest, TranslatorBackend,
+    ExecutableCode, ReferenceInterpreter, TranslationBackend, TranslationRequest,
+    TranslatorInterpreterBackend,
 };
 
 use crate::abi::{
@@ -107,7 +108,7 @@ fn backend() -> Result<&'static dyn TranslationBackend, translation_core::Transl
 }
 
 fn select_backend() -> Result<Box<dyn TranslationBackend>, translation_core::TranslationError> {
-    Ok(Box::new(TranslatorBackend::new()))
+    Ok(Box::new(TranslatorInterpreterBackend::new()))
 }
 
 /// # Safety

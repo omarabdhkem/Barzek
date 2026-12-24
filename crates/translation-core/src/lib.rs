@@ -16,7 +16,7 @@ mod x86_64;
 
 pub use backend::{
     DynamicBackend, HybridBackend, InterpreterBackend, ReferenceBackend, TranslatedBlock,
-    TranslationBackend, TranslationRequest, TranslatorBackend,
+    TranslationBackend, TranslationRequest, TranslatorBackend, TranslatorInterpreterBackend,
 };
 pub use error::TranslationError;
 pub use exec_mem::{ExecutableCode, WritableCode};
