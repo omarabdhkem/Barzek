@@ -22,7 +22,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 2;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 3;
 
 /// Offset of guest `Xn` inside the frame.
 const fn register_offset(index: usize) -> usize {
@@ -1184,6 +1184,24 @@ impl Encoder {
         };
         self.mem_op(0x8b, R11, R11, helper_offset as i32);
         self.code.extend_from_slice(&[0x41, 0xff, 0xd3]); // call r11
+        self.leave_on_fault();
+    }
+
+    /// Leave the block at once if the last helper reported a fault, so that no
+    /// later guest instruction runs. Preserves `rax`, which holds a loaded
+    /// value on the success path.
+    fn leave_on_fault(&mut self) {
+        self.load_frame(R11, CONTEXT_SLOT);
+        // cmp qword [r11 + fault], 0
+        self.code.extend_from_slice(&[0x49, 0x83, 0xbb]);
+        let fault = std::mem::offset_of!(GuestContext, fault) as i32;
+        self.code.extend_from_slice(&fault.to_le_bytes());
+        self.code.push(0);
+        self.code.extend_from_slice(&[0x0f, 0x84, 0, 0, 0, 0]); // je past the exit
+        let exit_start = self.code.len();
+        self.leave();
+        let skip = (self.code.len() - exit_start) as i32;
+        self.code[exit_start - 4..exit_start].copy_from_slice(&skip.to_le_bytes());
     }
 
     fn lower_load_store_pair(
@@ -1709,6 +1727,35 @@ mod tests {
             .flat_map(|word| word.to_le_bytes())
             .collect();
         translate(&bytes)
+    }
+
+    #[test]
+    fn a_memory_fault_stops_the_block_before_later_stores() {
+        // LDR X2, [X0]; STR X2, [X1]; RET with X0 unmapped.
+        let bytes: Vec<u8> = [0xf940_0002u32, 0xf900_0022, 0xd65f_03c0]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect();
+        let block = translate(&bytes).expect("translate");
+        let executable = ExecutableCode::from_code(&block).expect("seal translated block");
+        let mut memory = GuestMemory::new().expect("guest memory");
+        memory
+            .map_region(0x1000, 42u64.to_le_bytes().to_vec())
+            .expect("map");
+        let mut context = GuestContext {
+            registers: [0; GUEST_REGISTERS],
+            sp: memory.stack_pointer(),
+            flags: 0,
+            fault: 0,
+            memory: &mut memory,
+        };
+        let entry: extern "C" fn(u64, u64, u64, u64, u64, u64, *mut GuestContext) -> u64 = unsafe {
+            // SAFETY: the block follows the ABI documented on `translate`.
+            std::mem::transmute(executable.as_ptr())
+        };
+        entry(0xdead_0000, 0x1000, 0, 0, 0, 0, &mut context);
+        assert_ne!(context.fault, 0);
+        assert_eq!(memory.read_u64(0x1000), Ok(42));
     }
 
     #[test]
