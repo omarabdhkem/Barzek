@@ -1,3 +1,8 @@
+ORACLE_EXCLUDED = {
+    "read-system-register": "the oracle cannot adjudicate a synthetic constant: the model's CTR_EL0 and DCZID_EL0 values are our choice, and qemu reports the host's",
+}
+EXCLUDED_BY_NAME = []
+
 #!/usr/bin/env python3
 """Run the Rust differential fixtures on an independent aarch64 oracle.
 
@@ -102,7 +107,7 @@ def ret_count(case):
 def build_source(case, body, code_base):
     regions = placed_regions(case)
     lines = [".text", ".global _start", "_start:", "  mov x9, sp", "  sub sp, sp, #%d" % FRAME, "  msr nzcv, xzr",
-             "  str x9, [sp, #528]"]
+             "  str x9, [sp, #528]", ]
     for register in range(6, 31):
         lines.append("  movz x%d, #0" % register)
     if ret_count(case) >= 2:
@@ -203,7 +208,9 @@ def compare(label, case, observed):
     oracle_delta = observed["entry_sp"] - observed["final_sp"]
     model_delta = expected["entry_sp"] - expected["sp"]
     if oracle_delta != model_delta:
-        problems.append("sp delta = %d, expected %d" % (oracle_delta, model_delta))
+        problems.append("sp delta = %d, expected %d (observed entry %#x final %#x, model entry %#x sp %#x)" % (
+            oracle_delta, model_delta, observed["entry_sp"], observed["final_sp"],
+            expected["entry_sp"], expected["sp"]))
     for got, want in zip(observed["memory"], expected["memory"]):
         if got["hex"] != want["hex"]:
             problems.append("memory at 0x%x = %s, expected %s" % (
@@ -236,6 +243,16 @@ def main():
         if error:
             findings.append((label, error))
             continue
+        skip_reason = None
+        for prefix, reason in ORACLE_EXCLUDED.items():
+            if label.startswith(prefix):
+                skip_reason = reason
+        if skip_reason is not None:
+            EXCLUDED_BY_NAME.append((label, skip_reason))
+            continue
+        if ret_count(case) >= 2:
+            uncomparable.append((label, "body contains more than one ret: the harness cannot tell the top-level return from a callee return, so the final state is not captured"))
+            continue
         ran += 1
         observed = parse_state(raw, case)
         problems, skip = compare(label, case, observed)
@@ -248,16 +265,17 @@ def main():
             uncomparable.append((label, "body relocated to 0x%x: %s" % (code_base, detail)))
         else:
             findings.append((label, detail))
-    print("%d cases run, %d findings, %d not comparable, %d with one register excluded" % (
-        ran, len(findings), len(uncomparable), excluded))
+    print("%d cases run, %d findings, %d not comparable, %d with one register excluded, %d excluded by name" % (
+        ran, len(findings), len(uncomparable), excluded, len(EXCLUDED_BY_NAME)))
     for label, detail in findings:
         print("FINDING %s: %s" % (label, detail))
     for label, detail in uncomparable:
         print("NOT-COMPARABLE %s: %s" % (label, detail))
+    for label, reason in EXCLUDED_BY_NAME:
+        print("EXCLUDED %s: %s" % (label, reason))
     return 1 if findings else 0
 
 
 if __name__ == "__main__":
     sys.exit(main())
 
-print("x30 excluded: %d case(s) whose body returns mid-flow (x30 holds the harness trampoline)" % globals().get("X30N", 0))

@@ -150,12 +150,17 @@ ping on the pull request after that is fine. Reviews focus on correctness,
 explicit failure paths, tests, and whether the documentation still matches
 the code.
 
-## Oracle check
+### Oracle check
 
-The differential harness compares the interpreter with the translator, so a bug the two share stays hidden. `make oracle-check` closes that gap from the outside: the test `dump_fixtures_for_oracle_harness` writes every fixture case (body words, arguments, mapped guest memory, expected result) as JSON, `scripts/oracle-harness.py` builds a static aarch64 ELF per case, runs it under `qemu-aarch64-static`, and compares the guest's X0 with the expected value.
+`make oracle-check` runs every differential fixture under `qemu-aarch64-static` and compares the guest's full final state with the interpreter's: X0..X30, SP, NZCV and every mapped result region, byte for byte. It needs `clang`, `lld`, `binutils-aarch64-linux-gnu` and `qemu-user-static`, plus the dump that the dump test in `crates/translation-core/tests/differential.rs` writes (the Makefile passes its path as `ORACLE_DUMP`).
 
-It needs `clang` with an aarch64 target, `lld`, `binutils-aarch64-linux-gnu` and `qemu-aarch64-static` (validated with 7.2.2). Run it whenever a fixture changes and before a release.
+Each case gets one ELF: fixture regions become writable sections at their fixture addresses, the body links at 0x1000, and a generated `_start` clears the registers and NZCV, branches into the body, then writes the final register file, SP, NZCV and the mapped regions to stdout as a hex block.
 
-A disagreement is a finding: print all three states and stop. Never retry it until it passes.
+What is not compared, and why the output names it:
 
-What it cannot see: a case that reads a system register (`CTR_EL0`, `DCZID_EL0`) gets the emulator's own value, so it is reported as `ORACLE-VALUE` rather than a finding, and the fixture's expected value stays the interpreter's.
+- SP is compared as a delta (`entry_sp - final_sp`), because qemu-user supplies its own stack.
+- The two `read-system-register` cases are excluded by name. The oracle cannot adjudicate a synthetic constant: the model's CTR_EL0 and DCZID_EL0 are values we chose, qemu reports the host's, so a disagreement is not evidence about the translation. Those cases stay in the differential harness, where they prove the translator and the interpreter agree on the constant we picked.
+- A body with more than one `ret` is not comparable: the harness cannot tell the top-level return from a callee return, so the final state is not captured.
+- A case whose body must be relocated because a fixture region occupies its page is reported NOT-COMPARABLE when the body is PC-relative.
+
+A finding is a difference between the interpreter and qemu. Check the generated `.s` under `/tmp/oracle/` before believing one: the first nine findings, and two later ones, were harness defects.
