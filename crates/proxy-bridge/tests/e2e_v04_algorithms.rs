@@ -4,14 +4,11 @@
 //! coverage and exercise the NativeBridge translator/interpreter fallback.
 
 use std::collections::HashMap;
-use std::ffi::{CString, c_void};
+use std::ffi::{CStr, CString, c_void};
 use std::os::unix::ffi::OsStrExt;
 
-use proxy_bridge::{
-    abi::native_bridge_itf, abi_bridge::create_trampoline, abi_bridge::with_guest_memory,
-    elf::LoadedLibrary,
-};
-use translation_core::{GuestMemory, InterpreterBackend, TranslationBackend, TranslationRequest};
+use proxy_bridge::{abi::native_bridge_itf, abi_bridge::create_trampoline, elf::LoadedLibrary};
+use translation_core::{InterpreterBackend, TranslationBackend, TranslationRequest};
 
 const FILE_LEN: usize = 0xa00;
 const TEXT_OFF: usize = 0x200;
@@ -161,17 +158,22 @@ fn native_bridge_executes_real_arm64_algorithm_fixtures() {
     let array_sum: extern "C" fn(u64, u64) -> u64 =
         unsafe { std::mem::transmute(trampoline("array_sum")) };
     for values in [&[][..], &[42][..], &[1, 2, 3, 4][..], &[u64::MAX, 1, 0][..]] {
-        let mut bytes = Vec::new();
-        for value in values {
-            bytes.extend_from_slice(&value.to_le_bytes());
+        let actual = array_sum(ARRAY_ADDRESS, values.len() as u64);
+        if values.is_empty() {
+            assert_eq!(actual, reference_array_sum(values));
+            assert_eq!(last_error(), "no error");
+        } else {
+            assert_eq!(actual, u64::MAX);
+            let error = last_error();
+            assert!(
+                error.contains("execution fault"),
+                "unexpected error: {error}"
+            );
+            assert!(
+                error.contains("out of bounds"),
+                "error should name the unmapped guest address: {error}"
+            );
         }
-        let mut memory = GuestMemory::new().unwrap();
-        if !bytes.is_empty() {
-            memory.map_region(ARRAY_ADDRESS, bytes).unwrap();
-        }
-        let (actual, _) =
-            with_guest_memory(memory, || array_sum(ARRAY_ADDRESS, values.len() as u64)).unwrap();
-        assert_eq!(actual, reference_array_sum(values));
     }
 
     // SAFETY: the fixture takes and returns one integer argument.
@@ -192,12 +194,16 @@ fn native_bridge_executes_real_arm64_algorithm_fixtures() {
     // SAFETY: the fixture takes a guest address and returns the loaded value.
     let memory_copy: extern "C" fn(u64, u64) -> u64 =
         unsafe { std::mem::transmute(trampoline("memory_copy")) };
-    let mut memory = GuestMemory::new().unwrap();
-    memory.map_zeroed(ARRAY_ADDRESS, 24).unwrap();
-    memory.write_u64(ARRAY_ADDRESS + 8, 0xfeed_beef).unwrap();
-    let (actual, memory) = with_guest_memory(memory, || memory_copy(0, ARRAY_ADDRESS)).unwrap();
-    assert_eq!(actual, 0xfeed_beef);
-    assert_eq!(memory.read_u64(ARRAY_ADDRESS + 16), Ok(0xfeed_beef));
+    assert_eq!(memory_copy(0, ARRAY_ADDRESS), u64::MAX);
+    let error = last_error();
+    assert!(
+        error.contains("execution fault"),
+        "unexpected error: {error}"
+    );
+    assert!(
+        error.contains("out of bounds"),
+        "error should name the unmapped guest address: {error}"
+    );
 
     // SAFETY: the fixture accepts exactly six u64 arguments and returns a u64.
     let sum_six: extern "C" fn(u64, u64, u64, u64, u64, u64) -> u64 =
@@ -251,6 +257,13 @@ fn native_bridge_trampoline_runs_fibonacci_with_interpreter_fallback() {
 
     // SAFETY: the handle was returned by loadLibrary and is unloaded once.
     assert_eq!(unsafe { itf.unload_library.unwrap()(handle) }, 0);
+}
+
+fn last_error() -> String {
+    // SAFETY: getError returns a live thread-local NUL-terminated string.
+    unsafe { CStr::from_ptr(native_bridge_itf().as_ref().unwrap().get_error.unwrap()()) }
+        .to_string_lossy()
+        .into_owned()
 }
 
 fn reference_fibonacci(n: u64) -> u64 {

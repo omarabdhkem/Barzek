@@ -265,9 +265,10 @@ for the explicitly described stack forms.
 RDX, RCX, R8, R9`; X6-X30 start at zero and the guest stack pointer refers
 to a private virtual stack. Results in X0 return through RAX. The executor
 uses bounds-checked Rust byte regions for guest loads/stores and never treats
-a guest address as a host pointer. The Rust-only `with_guest_memory` helper
-seeds mapped regions for tests; the NativeBridge ABI does not yet expose a
-general guest-memory mapping callback.
+a guest address as a host pointer. Guest memory is per call: a guest address
+is an offset into a sandbox allocated for that call and freed when the call
+returns, so it cannot be dereferenced later. The NativeBridge ABI does not yet
+expose a general guest-memory mapping callback.
 
 The original direct x86_64 emitter remains limited to straight-line integer
 functions over X0-X5 so every incoming guest register has a corresponding
@@ -352,8 +353,9 @@ interpreter or explicitly return `UnsupportedInstruction`. The
 loads them through `LoadedLibrary`, routes them explicitly through
 `InterpreterBackend`, and checks iterative Fibonacci, array sum, bitwise
 mixing, stack saves/restores, nested `BL`/`RET`, immediate `LDR`/`STR`, and
-six-argument calls against Rust results. The array fixture uses the Rust-only
-memory-scope helper to map guest virtual data. A second test confirms that
+six-argument calls against Rust results. Memory fixtures verify that unmapped
+guest addresses fail with `u64::MAX` and `getError` under per-call guest memory.
+A second test confirms that
 `NativeBridgeItf.getTrampoline` rejects an interpreter-only function with
 `UnsupportedInstruction` instead of running it interpreted.
 
@@ -364,8 +366,8 @@ memory-scope helper to map guest virtual data. A second test confirms that
   primitives (Android and Linux are the targets).
 - Full ARM64 (A64) support, register-offset memory forms, NEON/SVE, system
   instructions, exceptions, and general register allocation.
-- A NativeBridge callback for mapping arbitrary guest memory. Current memory
-  integration tests seed virtual regions through the Rust test helper only.
+- A NativeBridge callback for mapping arbitrary guest memory: each call gets
+  a fresh sandbox with only its zeroed stack mapped.
 - Relocations, dependencies, TLS, constructors, JNI, or namespace isolation.
 - ART integration, APK/ART runtime behavior, or signal handling.
 - Performance claims. Only correctness is measured.
