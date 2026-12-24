@@ -24,6 +24,13 @@ pub struct GuestMemory {
     // translated block stays process-independent.
     pub(crate) read_memory_bridge: usize,
     pub(crate) write_memory_bridge: usize,
+    // Width-specific entry points for byte, halfword, and word accesses.
+    pub(crate) read_memory_bridge8: usize,
+    pub(crate) read_memory_bridge16: usize,
+    pub(crate) read_memory_bridge32: usize,
+    pub(crate) write_memory_bridge8: usize,
+    pub(crate) write_memory_bridge16: usize,
+    pub(crate) write_memory_bridge32: usize,
 }
 
 impl GuestMemory {
@@ -42,11 +49,29 @@ impl GuestMemory {
         )?;
         let (read_memory_bridge, write_memory_bridge) =
             crate::translator::memory_bridge_addresses();
+        let (
+            [
+                read_memory_bridge8,
+                read_memory_bridge16,
+                read_memory_bridge32,
+            ],
+            [
+                write_memory_bridge8,
+                write_memory_bridge16,
+                write_memory_bridge32,
+            ],
+        ) = crate::translator::sized_memory_bridge_addresses();
         let mut memory = Self {
             regions: Vec::new(),
             stack_pointer: STACK_TOP,
             read_memory_bridge,
             write_memory_bridge,
+            read_memory_bridge8,
+            read_memory_bridge16,
+            read_memory_bridge32,
+            write_memory_bridge8,
+            write_memory_bridge16,
+            write_memory_bridge32,
         };
         memory.map_region(stack_base, vec![0; stack_size])?;
         Ok(memory)
@@ -100,6 +125,41 @@ impl GuestMemory {
     pub fn write_u64(&mut self, address: u64, value: u64) -> Result<(), TranslationError> {
         let (region, offset) = self.resolve(address, 8)?;
         self.regions[region].bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+        Ok(())
+    }
+
+    /// Read a little-endian guest value of `width` bytes, zero-extended.
+    pub fn read_width(&self, address: u64, width: u64) -> Result<u64, TranslationError> {
+        if !matches!(width, 1 | 2 | 4 | 8) {
+            return Err(TranslationError::MemoryOutOfBounds {
+                address,
+                width: width as usize,
+            });
+        }
+        let (region, offset) = self.resolve(address, width as usize)?;
+        let mut bytes = [0u8; 8];
+        let end = offset + width as usize;
+        bytes[..width as usize].copy_from_slice(&self.regions[region].bytes[offset..end]);
+        Ok(u64::from_le_bytes(bytes))
+    }
+
+    /// Write the low `width` bytes of `value` as a little-endian guest value.
+    pub fn write_width(
+        &mut self,
+        address: u64,
+        width: u64,
+        value: u64,
+    ) -> Result<(), TranslationError> {
+        if !matches!(width, 1 | 2 | 4 | 8) {
+            return Err(TranslationError::MemoryOutOfBounds {
+                address,
+                width: width as usize,
+            });
+        }
+        let (region, offset) = self.resolve(address, width as usize)?;
+        let bytes = value.to_le_bytes();
+        let end = offset + width as usize;
+        self.regions[region].bytes[offset..end].copy_from_slice(&bytes[..width as usize]);
         Ok(())
     }
 

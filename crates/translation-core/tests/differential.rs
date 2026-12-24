@@ -121,6 +121,26 @@ const COMPARE_IMMEDIATE: &[u32] = &[
     0xd65f_03c0, // ret
 ];
 
+const WIDE_MOVE_32_SEQUENCE: &[u32] = &[
+    0x529f_ffe0, // mov w0, #0xffff
+    0x72bf_ffe0, // movk w0, #0xffff, lsl #16
+    0x9100_0400, // add x0, x0, #1
+    0x5280_1fe2, // mov w2, #0xff
+    0x72a0_1542, // movk w2, #0xaa, lsl #16
+    0x8b02_0000, // add x0, x0, x2
+    0xd65f_03c0, // ret
+];
+
+const HINT_SEQUENCE: &[u32] = &[
+    0xd503_245f, // bti c
+    0xd503_201f, // nop
+    0xd503_233f, // paciasp
+    0xd503_23bf, // autiasp
+    0x9100_0400, // add x0, x0, #1
+    0xd503_20ff, // wfi
+    0xd65f_03c0, // ret
+];
+
 const CONDITION_MATRIX: &[u32] = &[
     0xd280_0002, // movz x2, #0
     0xeb01_001f, // cmp x0, x1
@@ -148,6 +168,27 @@ const CONDITION_MATRIX: &[u32] = &[
     0x5400_004a, // b.ge +8
     0x1400_0002, // b +8
     0x9102_0042, // add x2, x2, #128
+    0x5400_0044, // b.mi +8
+    0x1400_0002, // b +8
+    0x9104_0042, // add x2, x2, #256
+    0x5400_0045, // b.pl +8
+    0x1400_0002, // b +8
+    0x9108_0042, // add x2, x2, #512
+    0x5400_0046, // b.vs +8
+    0x1400_0002, // b +8
+    0x9110_0042, // add x2, x2, #1024
+    0x5400_0047, // b.vc +8
+    0x1400_0002, // b +8
+    0x9120_0042, // add x2, x2, #2048
+    0x5400_0048, // b.hi +8
+    0x1400_0002, // b +8
+    0x9140_0442, // add x2, x2, #4096 (lsl #12)
+    0x5400_0049, // b.ls +8
+    0x1400_0002, // b +8
+    0x9140_0842, // add x2, x2, #8192 (lsl #12)
+    0x5400_004f, // b.nv +8 (always taken)
+    0x1400_0002, // b +8
+    0x9140_1042, // add x2, x2, #16384
     0xaa02_03e0, // mov x0, x2
     0xd65f_03c0, // ret
 ];
@@ -171,7 +212,148 @@ struct ObservedRun {
 }
 
 fn fixtures() -> Vec<Fixture> {
+    let mut sized_memory = GuestMemory::new().unwrap();
+    sized_memory.map_region(0x1000, vec![0xff; 16]).unwrap();
     Vec::from([
+        Fixture {
+            name: "sized-memory",
+            code: &[
+                0xf9000020, // str x0, [x1]
+                0x39400422, // ldrb w2, [x1, #1]
+                0x79400423, // ldrh w3, [x1, #2]
+                0xb9400424, // ldr w4, [x1, #4]
+                0x39002020, // strb w0, [x1, #8]
+                0x79001420, // strh w0, [x1, #10]
+                0xf9400420, // ldr x0, [x1, #8]
+                0xd65f03c0, // ret
+            ],
+            cases: vec![FixtureCase {
+                label: "byte, halfword and word accesses".to_string(),
+                arguments: [0x1234_5678_9abc_def1, 0x1000, 0, 0, 0, 0],
+                memory: sized_memory.clone(),
+                expected: 0xffff_ffff_def1_fff1,
+            }],
+        },
+        Fixture {
+            name: "add-sub-immediate-32",
+            code: &[
+                0x1100_0401, // add w1, w0, #1
+                0x5100_0822, // sub w2, w1, #2
+                0x1140_0443, // add w3, w2, #0x1000
+                0x1100_0060, // add w0, w3, #0
+                0xd65f_03c0, // ret
+            ],
+            cases: vec![
+                FixtureCase {
+                    label: "wraps and truncates to the low word".to_owned(),
+                    arguments: [0xffff_ffff_ffff_fffe, 0, 0, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 0x0ffd,
+                },
+                FixtureCase {
+                    label: "keeps the low word of a wide argument".to_owned(),
+                    arguments: [0x1234_5678_9abc_def1, 0, 0, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 0x9abc_eef0,
+                },
+                FixtureCase {
+                    label: "zero word still carries through the chain".to_owned(),
+                    arguments: [0, 0, 0, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 0x0fff,
+                },
+            ],
+        },
+        Fixture {
+            name: "cmp-immediate-32",
+            code: &[
+                0x7100_041f, // cmp w0, #1
+                0x5400_0040, // b.eq +8
+                0xd65f_03c0, // ret
+                0x1100_0800, // add w0, w0, #2
+                0xd65f_03c0, // ret
+            ],
+            cases: vec![
+                FixtureCase {
+                    label: "equal takes the branch".to_owned(),
+                    arguments: [1, 0, 0, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 3,
+                },
+                FixtureCase {
+                    label: "compares only the low word".to_owned(),
+                    arguments: [0x1_0000_0001, 0, 0, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 3,
+                },
+                FixtureCase {
+                    label: "not equal falls through".to_owned(),
+                    arguments: [0, 0, 0, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 0,
+                },
+            ],
+        },
+        Fixture {
+            name: "logical-shifted-32",
+            code: &[
+                0x0a02_1020, // and w0, w1, w2, lsl #4
+                0x2a01_0003, // orr w3, w0, w1
+                0x4a42_2060, // eor w0, w3, w2, lsr #8
+                0x4b81_0400, // sub w0, w0, w1, asr #1
+                0xd65f_03c0, // ret
+            ],
+            cases: vec![
+                FixtureCase {
+                    label: "small operands".to_owned(),
+                    arguments: [0, 3, 1, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 2,
+                },
+                FixtureCase {
+                    label: "all ones stays in the low word".to_owned(),
+                    arguments: [0, 0xffff_ffff, 0xffff_ffff, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 0xff00_0001,
+                },
+                FixtureCase {
+                    label: "ignores the high words of the arguments".to_owned(),
+                    arguments: [0, 0x1_0000_0005, 0x2_0000_0002, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 3,
+                },
+            ],
+        },
+        Fixture {
+            name: "add-sub-shifted-32",
+            code: &[
+                0x0b02_0820, // add w0, w1, w2, lsl #2
+                0x6b41_041f, // cmp w0, w1, lsr #1
+                0x5400_004a, // b.ge +0x8
+                0x5100_0400, // sub w0, w0, #1
+                0xd65f_03c0, // ret
+            ],
+            cases: vec![
+                FixtureCase {
+                    label: "signed less subtracts".to_owned(),
+                    arguments: [0, 0xffff_ffff, 0, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 0xffff_fffe,
+                },
+                FixtureCase {
+                    label: "signed greater skips the subtract".to_owned(),
+                    arguments: [0, 4, 1, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 8,
+                },
+                FixtureCase {
+                    label: "high words ignored".to_owned(),
+                    arguments: [0, 0x7_0000_0002, 0x9_0000_0003, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 14,
+                },
+            ],
+        },
         Fixture {
             name: "fibonacci",
             code: FIBONACCI,
@@ -287,6 +469,74 @@ fn fixtures() -> Vec<Fixture> {
             .collect(),
         },
         Fixture {
+            name: "wide-move-32",
+            code: WIDE_MOVE_32_SEQUENCE,
+            cases: vec![FixtureCase {
+                label: "32-bit wide moves zero-extend and movk keeps the lane".to_owned(),
+                arguments: [0, 0, 0, 0, 0, 0],
+                memory: GuestMemory::new().unwrap(),
+                expected: 0x1_00aa_00ff,
+            }],
+        },
+        Fixture {
+            name: "cbz-w32",
+            code: &[
+                0x3400_0041, // branch on the low word only
+                0xd280_00e1, // movz x1, #7
+                0xd280_0002, // movz x2, #0
+                0xaa01_03e0, // mov x0, x1
+                0xd65f_03c0, // ret
+            ],
+            cases: vec![
+                FixtureCase {
+                    label: "cbz w1 branches when only the upper word is set".to_owned(),
+                    arguments: [0, 0x1_0000_0000, 0, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 0x1_0000_0000,
+                },
+                FixtureCase {
+                    label: "cbz w1 falls through when the low word is set".to_owned(),
+                    arguments: [0, 1, 0, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 7,
+                },
+            ],
+        },
+        Fixture {
+            name: "cbnz-w32",
+            code: &[
+                0x3500_0041, // branch on the low word only
+                0xd280_00e1, // movz x1, #7
+                0xd280_0002, // movz x2, #0
+                0xaa01_03e0, // mov x0, x1
+                0xd65f_03c0, // ret
+            ],
+            cases: vec![
+                FixtureCase {
+                    label: "cbnz w1 falls through when only the upper word is set".to_owned(),
+                    arguments: [0, 0x1_0000_0000, 0, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 7,
+                },
+                FixtureCase {
+                    label: "cbnz w1 branches when the low word is set".to_owned(),
+                    arguments: [0, 1, 0, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 1,
+                },
+            ],
+        },
+        Fixture {
+            name: "hints",
+            code: HINT_SEQUENCE,
+            cases: vec![FixtureCase {
+                label: "hints and bti retire without changing state".to_owned(),
+                arguments: [7, 0, 0, 0, 0, 0],
+                memory: GuestMemory::new().unwrap(),
+                expected: 8,
+            }],
+        },
+        Fixture {
             name: "sum-six",
             code: SUM_SIX,
             cases: vec![FixtureCase {
@@ -400,6 +650,26 @@ fn reference_condition_matrix(left: u64, right: u64) -> u64 {
     if n == v {
         mask |= 128;
     }
+    if n {
+        mask |= 256;
+    }
+    if !n {
+        mask |= 512;
+    }
+    if v {
+        mask |= 1024;
+    }
+    if !v {
+        mask |= 2048;
+    }
+    if c && !z {
+        mask |= 4096;
+    }
+    if !c || z {
+        mask |= 8192;
+    }
+    // B.cond with condition 1111 (NV) is always taken on A64.
+    mask |= 16384;
     mask
 }
 

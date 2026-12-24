@@ -15,10 +15,10 @@
 use translation_core::TranslationError;
 use translation_core::arm64::{Arm64Instruction, Shift, decode};
 
-// Oracle register operands cover X0-X7. The decoder also accepts X29/X30 for
-// specific roles, so this bound only constrains the oracle's ordinary operand
-// register checks.
-const SUPPORTED_REGISTER_COUNT: u8 = 8;
+// The decoder accepts every architectural general-purpose register X0-X30.
+// Register 31 is the zero register or the stack pointer depending on the
+// encoding, and each decode site decides which one it means.
+const SUPPORTED_REGISTER_COUNT: u8 = 31;
 
 // Test vector for the oracle.
 #[derive(Debug, PartialEq, Eq)]
@@ -195,13 +195,14 @@ const ORACLE: &[TestVector] = &[
             offset: 0,
         }),
     },
-    // Register outside supported range (X8)
+    // ADD X8, X0, X1 - registers above X7 are ordinary operands.
     TestVector {
         word: 0x8b01_0008,
         offset: 0,
-        expected: Err(TranslationError::UnsupportedRegister {
-            register: 8,
-            offset: 0,
+        expected: Ok(Arm64Instruction::Add {
+            rd: 8,
+            rn: 0,
+            rm: 1,
         }),
     },
 ];
@@ -266,16 +267,16 @@ fn decoded_registers_are_within_supported_range() {
 }
 
 #[test]
-fn rejects_instructions_with_unsupported_registers() {
-    let bad_add = decode(0x8b01_0008, 0);
+fn rejects_register_31_where_it_is_not_an_operand() {
+    // ADD X31, X0, X1: X31 means the stack pointer only in the encodings that
+    // document it, so a shifted-register ADD must still reject it.
     assert!(matches!(
-        bad_add,
-        Err(TranslationError::UnsupportedRegister { register: 8, .. })
+        decode(0x8b01_001f, 0),
+        Err(TranslationError::UnsupportedRegister { register: 31, .. })
     ));
-    let bad_sub = decode(0xcb02_0008, 0);
     assert!(matches!(
-        bad_sub,
-        Err(TranslationError::UnsupportedRegister { register: 8, .. })
+        decode(0xcb02_001f, 0),
+        Err(TranslationError::UnsupportedRegister { register: 31, .. })
     ));
 }
 

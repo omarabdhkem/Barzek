@@ -115,6 +115,8 @@ impl ReferenceInterpreter {
                     })?;
             let next_pc = pc + 1;
             pc = match instruction {
+                // Hints and BTI landing pads retire without changing state.
+                I::Hint { .. } => next_pc,
                 I::Add { rd, rn, rm } => {
                     let left = read_register(&registers, rn);
                     let right = read_register(&registers, rm);
@@ -161,6 +163,18 @@ impl ReferenceInterpreter {
                     write_sp_register(&mut registers, &mut sp, rd, left.wrapping_sub(immediate));
                     next_pc
                 }
+                I::AddImmediate32 { rd, rn, immediate } => {
+                    let left = read_zero_register(&registers, rn);
+                    let sum = left.wrapping_add(immediate) & 0xffff_ffff;
+                    write_register(&mut registers, rd, sum);
+                    next_pc
+                }
+                I::SubImmediate32 { rd, rn, immediate } => {
+                    let left = read_zero_register(&registers, rn);
+                    let difference = left.wrapping_sub(immediate) & 0xffff_ffff;
+                    write_register(&mut registers, rd, difference);
+                    next_pc
+                }
                 I::MovRegister { rd, rm } => {
                     let value = read_register(&registers, rm);
                     write_register(&mut registers, rd, value);
@@ -168,6 +182,20 @@ impl ReferenceInterpreter {
                 }
                 I::MovImmediate { rd, immediate } => {
                     write_register(&mut registers, rd, immediate);
+                    next_pc
+                }
+                I::MovImmediate32 { rd, immediate } => {
+                    write_register(&mut registers, rd, immediate);
+                    next_pc
+                }
+                I::MovKeep32 {
+                    rd,
+                    immediate,
+                    shift,
+                } => {
+                    let mask = 0xffffu64 << shift;
+                    let value = read_register(&registers, rd) & 0xffff_ffff;
+                    write_register(&mut registers, rd, (value & !mask) | (immediate << shift));
                     next_pc
                 }
                 I::MovKeep {
@@ -216,6 +244,82 @@ impl ReferenceInterpreter {
                     write_register(&mut registers, rd, left ^ right);
                     next_pc
                 }
+                I::AddShifted32 {
+                    rd,
+                    rn,
+                    rm,
+                    shift,
+                    amount,
+                } => {
+                    let left = read_zero_register(&registers, rn) & 0xffff_ffff;
+                    let right = shift_value32(read_zero_register(&registers, rm), shift, amount);
+                    write_register(&mut registers, rd, left.wrapping_add(right) & 0xffff_ffff);
+                    next_pc
+                }
+                I::SubShifted32 {
+                    rd,
+                    rn,
+                    rm,
+                    shift,
+                    amount,
+                } => {
+                    let left = read_zero_register(&registers, rn) & 0xffff_ffff;
+                    let right = shift_value32(read_zero_register(&registers, rm), shift, amount);
+                    write_register(&mut registers, rd, left.wrapping_sub(right) & 0xffff_ffff);
+                    next_pc
+                }
+                I::And32 {
+                    rd,
+                    rn,
+                    rm,
+                    shift,
+                    amount,
+                } => {
+                    let left = read_zero_register(&registers, rn) & 0xffff_ffff;
+                    let right = shift_value32(read_zero_register(&registers, rm), shift, amount);
+                    write_register(&mut registers, rd, left & right);
+                    next_pc
+                }
+                I::Orr32 {
+                    rd,
+                    rn,
+                    rm,
+                    shift,
+                    amount,
+                } => {
+                    let left = read_zero_register(&registers, rn) & 0xffff_ffff;
+                    let right = shift_value32(read_zero_register(&registers, rm), shift, amount);
+                    write_register(&mut registers, rd, left | right);
+                    next_pc
+                }
+                I::Eor32 {
+                    rd,
+                    rn,
+                    rm,
+                    shift,
+                    amount,
+                } => {
+                    let left = read_zero_register(&registers, rn) & 0xffff_ffff;
+                    let right = shift_value32(read_zero_register(&registers, rm), shift, amount);
+                    write_register(&mut registers, rd, left ^ right);
+                    next_pc
+                }
+                I::MovRegister32 { rd, rm } => {
+                    let value = read_zero_register(&registers, rm) & 0xffff_ffff;
+                    write_register(&mut registers, rd, value);
+                    next_pc
+                }
+                I::CompareRegister32 {
+                    rn,
+                    rm,
+                    shift,
+                    amount,
+                } => {
+                    let left = read_zero_register(&registers, rn) & 0xffff_ffff;
+                    let right = shift_value32(read_zero_register(&registers, rm), shift, amount);
+                    nzcv = compare32(left, right);
+                    next_pc
+                }
                 I::Lsl { rd, rn, amount } => {
                     let value = read_register(&registers, rn).wrapping_shl(u32::from(amount));
                     write_register(&mut registers, rd, value);
@@ -254,6 +358,10 @@ impl ReferenceInterpreter {
                     nzcv = compare(read_register(&registers, rn), immediate);
                     next_pc
                 }
+                I::CompareImmediate32 { rn, immediate } => {
+                    nzcv = compare32(read_register(&registers, rn), immediate);
+                    next_pc
+                }
                 I::Branch { displacement } => {
                     branch_target(pc, displacement, self.instructions.len())?
                 }
@@ -273,6 +381,18 @@ impl ReferenceInterpreter {
                     displacement,
                 } => {
                     let is_nonzero = read_zero_register(&registers, rt) != 0;
+                    if is_nonzero == nonzero {
+                        branch_target(pc, displacement, self.instructions.len())?
+                    } else {
+                        next_pc
+                    }
+                }
+                I::CompareBranch32 {
+                    rt,
+                    nonzero,
+                    displacement,
+                } => {
+                    let is_nonzero = (read_zero_register(&registers, rt) as u32) != 0;
                     if is_nonzero == nonzero {
                         branch_target(pc, displacement, self.instructions.len())?
                     } else {
@@ -305,6 +425,28 @@ impl ReferenceInterpreter {
                 I::Store { rt, rn, offset } => {
                     let address = effective_address(&registers, sp, rn, offset)?;
                     memory.write_u64(address, read_zero_register(&registers, rt))?;
+                    next_pc
+                }
+                I::LoadSized {
+                    rt,
+                    rn,
+                    offset,
+                    width,
+                } => {
+                    let address = effective_address(&registers, sp, rn, offset)?;
+                    let value = memory.read_width(address, u64::from(width))?;
+                    write_register(&mut registers, rt, value);
+                    next_pc
+                }
+                I::StoreSized {
+                    rt,
+                    rn,
+                    offset,
+                    width,
+                } => {
+                    let address = effective_address(&registers, sp, rn, offset)?;
+                    let value = read_zero_register(&registers, rt);
+                    memory.write_width(address, u64::from(width), value)?;
                     next_pc
                 }
                 I::LoadStoreIndexed {
@@ -397,6 +539,7 @@ fn branch_displacement(instruction: I) -> Option<i64> {
         | I::BranchCondition { displacement, .. }
         | I::CompareBranch { displacement, .. }
         | I::TestBitBranch { displacement, .. }
+        | I::CompareBranch32 { displacement, .. }
         | I::BranchLink { displacement } => Some(displacement),
         _ => None,
     }
@@ -471,9 +614,33 @@ fn shift_value(value: u64, shift: Shift, amount: u8) -> u64 {
     }
 }
 
+/// Shift a 32-bit guest value; the result stays zero-extended in the low word.
+fn shift_value32(value: u64, shift: Shift, amount: u8) -> u64 {
+    let value = value & 0xffff_ffff;
+    let shifted = match shift {
+        Shift::Lsl => value.wrapping_shl(u32::from(amount)),
+        Shift::Lsr => value.wrapping_shr(u32::from(amount)),
+        Shift::Asr => u64::from(((value as u32) as i32 >> amount) as u32),
+    };
+    shifted & 0xffff_ffff
+}
+
 fn compare(left: u64, right: u64) -> Nzcv {
     let result = left.wrapping_sub(right);
     let sign = 1u64 << 63;
+    Nzcv {
+        n: result & sign != 0,
+        z: result == 0,
+        c: left >= right,
+        v: (left ^ right) & (left ^ result) & sign != 0,
+    }
+}
+
+fn compare32(left: u64, right: u64) -> Nzcv {
+    let left = left & 0xffff_ffff;
+    let right = right & 0xffff_ffff;
+    let result = left.wrapping_sub(right) & 0xffff_ffff;
+    let sign = 1u64 << 31;
     Nzcv {
         n: result & sign != 0,
         z: result == 0,
@@ -492,6 +659,13 @@ fn condition_holds(flags: Nzcv, condition: Condition) -> bool {
         Condition::Le => flags.z || flags.n != flags.v,
         Condition::Gt => !flags.z && flags.n == flags.v,
         Condition::Ge => flags.n == flags.v,
+        Condition::Hi => flags.c && !flags.z,
+        Condition::Ls => !flags.c || flags.z,
+        Condition::Mi => flags.n,
+        Condition::Pl => !flags.n,
+        Condition::Vs => flags.v,
+        Condition::Vc => !flags.v,
+        Condition::Al => true,
     }
 }
 

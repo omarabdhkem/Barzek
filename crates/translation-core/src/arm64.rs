@@ -21,6 +21,20 @@ pub enum Condition {
     Gt,
     /// Signed greater than or equal (`>=`).
     Ge,
+    /// Unsigned higher (`C == 1` and `Z == 0`).
+    Hi,
+    /// Unsigned lower or same (`C == 0` or `Z == 1`).
+    Ls,
+    /// Minus, negative (`N == 1`).
+    Mi,
+    /// Plus, positive or zero (`N == 0`).
+    Pl,
+    /// Overflow (`V == 1`).
+    Vs,
+    /// No overflow (`V == 0`).
+    Vc,
+    /// Always taken.
+    Al,
 }
 
 /// Shift kinds accepted as shifted-register operands.
@@ -48,6 +62,14 @@ pub enum AddressMode {
 /// A decoded instruction from the reference subset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Arm64Instruction {
+    /// Architectural hint (NOP, YIELD, BTI, pointer-authentication hints and
+    /// the rest of the HINT space). The architecture requires these to execute
+    /// as NOPs when their feature is absent, so they retire without changing
+    /// architectural state.
+    Hint {
+        /// The 7-bit hint immediate (`CRm:op2`).
+        immediate: u8,
+    },
     /// `ADD Xd, Xn, Xm` (64-bit, shifted register, no flags).
     Add {
         /// Destination register (`Xd`).
@@ -101,6 +123,25 @@ pub enum Arm64Instruction {
         /// Unsigned immediate (optionally shifted left by 12).
         immediate: u64,
     },
+    /// `ADD Wd, Wn, #immediate` (32-bit immediate, no flags). The result is
+    /// zero-extended into the 64-bit destination register.
+    AddImmediate32 {
+        /// Destination register (`Wd`).
+        rd: u8,
+        /// Source register (`Wn`).
+        rn: u8,
+        /// Unsigned immediate (optionally shifted left by 12).
+        immediate: u64,
+    },
+    /// `SUB Wd, Wn, #immediate` (32-bit immediate, no flags).
+    SubImmediate32 {
+        /// Destination register (`Wd`).
+        rd: u8,
+        /// Source register (`Wn`).
+        rn: u8,
+        /// Unsigned immediate (optionally shifted left by 12).
+        immediate: u64,
+    },
     /// `SUB Xd, Xn, #immediate` (64-bit immediate, no flags).
     SubImmediate {
         /// Destination register (`Xd`).
@@ -127,6 +168,22 @@ pub enum Arm64Instruction {
     /// `MOVK Xd, #imm16, LSL #shift`.
     MovKeep {
         /// Destination register (`Xd`).
+        rd: u8,
+        /// 16-bit immediate value.
+        immediate: u64,
+        /// Shift amount in bits.
+        shift: u8,
+    },
+    /// `MOVZ Wd, #imm16, LSL #shift` (32-bit wide move, zero-extended).
+    MovImmediate32 {
+        /// Destination register (`Wd`).
+        rd: u8,
+        /// Zero-extended 32-bit immediate value.
+        immediate: u64,
+    },
+    /// `MOVK Wd, #imm16, LSL #shift` (32-bit wide move, zero-extended).
+    MovKeep32 {
+        /// Destination register (`Wd`).
         rd: u8,
         /// 16-bit immediate value.
         immediate: u64,
@@ -168,6 +225,89 @@ pub enum Arm64Instruction {
         /// Second source register (`Xm`).
         rm: u8,
         /// Shift applied to `Xm`.
+        shift: Shift,
+        /// Shift amount in bits.
+        amount: u8,
+    },
+    /// `AND Wd, Wn, Wm, shift #amount` (32-bit, shifted register).
+    And32 {
+        /// Destination register (`Wd`).
+        rd: u8,
+        /// First source register (`Wn`).
+        rn: u8,
+        /// Second source register (`Wm`).
+        rm: u8,
+        /// Shift applied to `Wm`.
+        shift: Shift,
+        /// Shift amount in bits.
+        amount: u8,
+    },
+    /// `ORR Wd, Wn, Wm, shift #amount` (32-bit, shifted register).
+    Orr32 {
+        /// Destination register (`Wd`).
+        rd: u8,
+        /// First source register (`Wn`).
+        rn: u8,
+        /// Second source register (`Wm`).
+        rm: u8,
+        /// Shift applied to `Wm`.
+        shift: Shift,
+        /// Shift amount in bits.
+        amount: u8,
+    },
+    /// `EOR Wd, Wn, Wm, shift #amount` (32-bit, shifted register).
+    Eor32 {
+        /// Destination register (`Wd`).
+        rd: u8,
+        /// First source register (`Wn`).
+        rn: u8,
+        /// Second source register (`Wm`).
+        rm: u8,
+        /// Shift applied to `Wm`.
+        shift: Shift,
+        /// Shift amount in bits.
+        amount: u8,
+    },
+    /// `MOV Wd, Wm` (encoded as `ORR Wd, WZR, Wm`).
+    MovRegister32 {
+        /// Destination register (`Wd`).
+        rd: u8,
+        /// Source register (`Wm`).
+        rm: u8,
+    },
+    /// `ADD Wd, Wn, Wm, shift #amount` (32-bit, shifted register).
+    AddShifted32 {
+        /// Destination register (`Wd`).
+        rd: u8,
+        /// First source register (`Wn`).
+        rn: u8,
+        /// Second source register (`Wm`).
+        rm: u8,
+        /// Shift applied to `Wm`.
+        shift: Shift,
+        /// Shift amount in bits.
+        amount: u8,
+    },
+    /// `SUB Wd, Wn, Wm, shift #amount` (32-bit, shifted register).
+    SubShifted32 {
+        /// Destination register (`Wd`).
+        rd: u8,
+        /// First source register (`Wn`).
+        rn: u8,
+        /// Second source register (`Wm`).
+        rm: u8,
+        /// Shift applied to `Wm`.
+        shift: Shift,
+        /// Shift amount in bits.
+        amount: u8,
+    },
+    /// `CMP Wn, Wm, shift #amount` (encoded as `SUBS WZR, Wn, Wm`).
+    CompareRegister32 {
+        /// First source register (`Wn`).
+        rn: u8,
+        /// Second source register (`Wm`).
+        rm: u8,
+        /// Shift applied to `Wm`.
         shift: Shift,
         /// Shift amount in bits.
         amount: u8,
@@ -231,6 +371,13 @@ pub enum Arm64Instruction {
         /// Unsigned immediate (optionally shifted left by 12).
         immediate: u64,
     },
+    /// `CMP Wn, #imm12{, LSL #12}`: `SUBS WZR, Wn, #imm`.
+    CompareImmediate32 {
+        /// Source register (`Wn`).
+        rn: u8,
+        /// Unsigned immediate (optionally shifted left by 12).
+        immediate: u64,
+    },
     /// `B` unconditional branch by a signed byte displacement.
     Branch {
         /// Signed displacement in bytes relative to the current instruction.
@@ -246,6 +393,15 @@ pub enum Arm64Instruction {
     /// `CBZ`/`CBNZ` compare-and-branch on a register.
     CompareBranch {
         /// Register tested (`Xt`).
+        rt: u8,
+        /// `true` for `CBNZ`, `false` for `CBZ`.
+        nonzero: bool,
+        /// Signed displacement in bytes relative to the current instruction.
+        displacement: i64,
+    },
+    /// 32-bit `CBZ`/`CBNZ` (`Wt`), which test only the low word.
+    CompareBranch32 {
+        /// Register tested (`Wt`).
         rt: u8,
         /// `true` for `CBNZ`, `false` for `CBZ`.
         nonzero: bool,
@@ -285,6 +441,28 @@ pub enum Arm64Instruction {
         rn: u8,
         /// Signed byte offset from the base register.
         offset: i64,
+    },
+    /// `LDRB`/`LDRH`/`LDR Wt` unsigned-offset load of a byte, halfword, or word.
+    LoadSized {
+        /// Destination register (`Wt`).
+        rt: u8,
+        /// Base address register (`Xn`).
+        rn: u8,
+        /// Unsigned byte offset from the base register.
+        offset: i64,
+        /// Access width in bytes (1, 2, or 4).
+        width: u8,
+    },
+    /// `STRB`/`STRH`/`STR Wt` unsigned-offset store of a byte, halfword, or word.
+    StoreSized {
+        /// Source register (`Wt`).
+        rt: u8,
+        /// Base address register (`Xn`).
+        rn: u8,
+        /// Unsigned byte offset from the base register.
+        offset: i64,
+        /// Access width in bytes (1, 2, or 4).
+        width: u8,
     },
     /// Unscaled or indexed single-register load/store.
     LoadStoreIndexed {
@@ -341,18 +519,33 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         });
     }
 
-    // B.cond (only the explicitly supported condition codes).
+    // HINT space: NOP, YIELD, WFE/WFI/SEV, BTI and the pointer-authentication
+    // hints, encoded as `1101 0101 0000 0011 0010 CRm op2 11111`.
+    if word & 0xffff_f01f == 0xd503_201f {
+        return Ok(Arm64Instruction::Hint {
+            immediate: ((word >> 5) & 0x7f) as u8,
+        });
+    }
+
+    // B.cond.
     if word & 0xff00_0010 == 0x5400_0000 {
         let condition = match word & 0xf {
             0 => Condition::Eq,
             1 => Condition::Ne,
             2 => Condition::Cs,
             3 => Condition::Cc,
+            4 => Condition::Mi,
+            5 => Condition::Pl,
+            6 => Condition::Vs,
+            7 => Condition::Vc,
+            8 => Condition::Hi,
+            9 => Condition::Ls,
             10 => Condition::Ge,
             11 => Condition::Lt,
             12 => Condition::Gt,
             13 => Condition::Le,
-            _ => return Err(TranslationError::UnsupportedInstruction { word, offset }),
+            // A64 encodes 1111 as NV, which B.cond treats as always taken.
+            _ => Condition::Al,
         };
         let immediate = sign_extend(u64::from((word >> 5) & 0x7ffff), 19) << 2;
         return Ok(Arm64Instruction::BranchCondition {
@@ -362,13 +555,22 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
     }
 
     // CBZ / CBNZ Xn, signed imm19.
-    if word & 0x7e00_0000 == 0x3400_0000 && sf == 1 {
+    if word & 0x7e00_0000 == 0x3400_0000 {
         let rt = rd;
         check_gpr_or_zero(rt, offset)?;
-        return Ok(Arm64Instruction::CompareBranch {
+        let nonzero = (word >> 24) & 1 != 0;
+        let displacement = sign_extend(u64::from((word >> 5) & 0x7ffff), 19) << 2;
+        if sf == 1 {
+            return Ok(Arm64Instruction::CompareBranch {
+                rt,
+                nonzero,
+                displacement,
+            });
+        }
+        return Ok(Arm64Instruction::CompareBranch32 {
             rt,
-            nonzero: (word >> 24) & 1 != 0,
-            displacement: sign_extend(u64::from((word >> 5) & 0x7ffff), 19) << 2,
+            nonzero,
+            displacement,
         });
     }
 
@@ -491,24 +693,121 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         };
     }
 
+    // ADD/SUB (shifted register), 32-bit. Register 31 is WZR here, not SP.
+    if sf == 0
+        && set_flags == 0
+        && arithmetic_group == 0b0_1011
+        && shift_bits <= 2
+        && bit_21 == 0
+        && imm6 < 32
+    {
+        check_gpr_or_zero(rd, offset)?;
+        check_gpr_or_zero(rn, offset)?;
+        check_gpr_or_zero(rm, offset)?;
+        let shift = decode_shift(shift_bits);
+        return Ok(if op == 0 {
+            Arm64Instruction::AddShifted32 {
+                rd,
+                rn,
+                rm,
+                shift,
+                amount: imm6 as u8,
+            }
+        } else {
+            Arm64Instruction::SubShifted32 {
+                rd,
+                rn,
+                rm,
+                shift,
+                amount: imm6 as u8,
+            }
+        });
+    }
+
+    // CMP Wn, Wm{, shift #amount}: SUBS WZR, Wn, Wm.
+    if sf == 0
+        && op == 1
+        && set_flags == 1
+        && arithmetic_group == 0b0_1011
+        && shift_bits <= 2
+        && bit_21 == 0
+        && rd == 31
+        && imm6 < 32
+    {
+        check_gpr_or_zero(rn, offset)?;
+        check_gpr_or_zero(rm, offset)?;
+        return Ok(Arm64Instruction::CompareRegister32 {
+            rn,
+            rm,
+            shift: decode_shift(shift_bits),
+            amount: imm6 as u8,
+        });
+    }
+
+    // Logical (shifted-register), 32-bit, with LSL/LSR/ASR.
+    if sf == 0 && logical_group == 0b0_1010 && shift_bits <= 2 && bit_21 == 0 && imm6 < 32 {
+        check_gpr_or_zero(rd, offset)?;
+        check_gpr_or_zero(rm, offset)?;
+        let shift = decode_shift(shift_bits);
+        if opc == 1 && rn == 31 && shift == Shift::Lsl && imm6 == 0 {
+            return Ok(Arm64Instruction::MovRegister32 { rd, rm });
+        }
+        check_gpr_or_zero(rn, offset)?;
+        return match opc {
+            0 => Ok(Arm64Instruction::And32 {
+                rd,
+                rn,
+                rm,
+                shift,
+                amount: imm6 as u8,
+            }),
+            1 => Ok(Arm64Instruction::Orr32 {
+                rd,
+                rn,
+                rm,
+                shift,
+                amount: imm6 as u8,
+            }),
+            2 => Ok(Arm64Instruction::Eor32 {
+                rd,
+                rn,
+                rm,
+                shift,
+                amount: imm6 as u8,
+            }),
+            _ => Err(TranslationError::UnsupportedInstruction { word, offset }),
+        };
+    }
+
     // MOVZ / MOVK Xd, #imm16, LSL #shift.
     let move_group = (word >> 23) & 0x3f;
     let hw = (word >> 21) & 0x3;
-    if sf == 1 && (opc == 0b10 || opc == 0b11) && move_group == 0b100101 {
+    // sf = 1 is the 64-bit form; sf = 0 is the 32-bit form, whose result is
+    // zero-extended into the 64-bit destination register.
+    if (opc == 0b10 || opc == 0b11) && move_group == 0b100101 && (sf == 1 || hw < 2) {
         check_registers(&[rd], offset)?;
         let shift = (hw * 16) as u8;
         let immediate = u64::from((word >> 5) & 0xffff);
-        return Ok(if opc == 0b10 {
-            Arm64Instruction::MovImmediate {
+        let shifted = immediate << shift;
+        return Ok(match (sf, opc) {
+            (1, 0b10) => Arm64Instruction::MovImmediate {
                 rd,
-                immediate: immediate << shift,
-            }
-        } else {
-            Arm64Instruction::MovKeep {
+                immediate: shifted,
+            },
+            (1, _) => Arm64Instruction::MovKeep {
                 rd,
                 immediate,
                 shift,
-            }
+            },
+            (_, 0b10) => Arm64Instruction::MovImmediate32 {
+                rd,
+                immediate: shifted & 0xffff_ffff,
+            },
+            _ => Arm64Instruction::MovKeep32 {
+                rd,
+                immediate,
+                shift,
+            },
         });
     }
 
@@ -531,6 +830,27 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         let immediate =
             u64::from((word >> 10) & 0xfff) << (if (word >> 22) & 1 == 0 { 0 } else { 12 });
         return Ok(Arm64Instruction::CompareImmediate { rn, immediate });
+    }
+
+    // 32-bit ADD/SUB (immediate). Register 31 is WZR here, not SP.
+    if sf == 0 && word & 0x1f00_0000 == 0x1100_0000 && set_flags == 0 {
+        check_gpr_or_zero(rd, offset)?;
+        check_gpr_or_zero(rn, offset)?;
+        let immediate =
+            u64::from((word >> 10) & 0xfff) << (if (word >> 22) & 1 == 0 { 0 } else { 12 });
+        return Ok(if op == 0 {
+            Arm64Instruction::AddImmediate32 { rd, rn, immediate }
+        } else {
+            Arm64Instruction::SubImmediate32 { rd, rn, immediate }
+        });
+    }
+
+    // CMP Wn, #imm12{, LSL #12}: SUBS WZR, Wn, #imm.
+    if sf == 0 && word & 0x1f00_0000 == 0x1100_0000 && set_flags == 1 && rd == 31 && op == 1 {
+        check_gpr(rn, offset)?;
+        let immediate =
+            u64::from((word >> 10) & 0xfff) << (if (word >> 22) & 1 == 0 { 0 } else { 12 });
+        return Ok(Arm64Instruction::CompareImmediate32 { rn, immediate });
     }
 
     // LSR/LSL are UBFM aliases; ASR is an SBFM alias.
@@ -556,6 +876,36 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
                 rd,
                 rn,
                 amount: immr,
+            });
+        }
+    }
+
+    // Unsigned-offset byte, halfword, and word LDR/STR.
+    if word & 0x3f00_0000 == 0x3900_0000 {
+        let size = (word >> 30) & 0x3;
+        let opc = (word >> 22) & 0x3;
+        if size < 3 {
+            if opc > 1 {
+                return Err(TranslationError::UnsupportedInstruction { word, offset });
+            }
+            check_gpr_or_zero(rd, offset)?;
+            check_gpr_or_sp(rn, offset)?;
+            let width = 1u8 << size;
+            let byte_offset = i64::from((word >> 10) & 0xfff) * i64::from(width);
+            return Ok(if opc == 1 {
+                Arm64Instruction::LoadSized {
+                    rt: rd,
+                    rn,
+                    offset: byte_offset,
+                    width,
+                }
+            } else {
+                Arm64Instruction::StoreSized {
+                    rt: rd,
+                    rn,
+                    offset: byte_offset,
+                    width,
+                }
             });
         }
     }
@@ -671,7 +1021,7 @@ fn check_registers(registers: &[u8], offset: usize) -> Result<(), TranslationErr
 }
 
 fn supported_gpr(register: u8) -> bool {
-    register < 8 || matches!(register, 29 | 30)
+    register < 31
 }
 
 #[cfg(test)]
@@ -726,6 +1076,79 @@ mod tests {
                 displacement: 8,
             })
         );
+    }
+
+    #[test]
+    fn decodes_32_bit_wide_moves() {
+        assert_eq!(
+            decode(0x5280_0003, 0),
+            Ok(Arm64Instruction::MovImmediate32 {
+                rd: 3,
+                immediate: 0
+            })
+        );
+        assert_eq!(
+            decode(0x5280_0044, 0),
+            Ok(Arm64Instruction::MovImmediate32 {
+                rd: 4,
+                immediate: 2
+            })
+        );
+        assert_eq!(
+            decode(0x72a2_4681, 0),
+            Ok(Arm64Instruction::MovKeep32 {
+                rd: 1,
+                immediate: 0x1234,
+                shift: 16,
+            })
+        );
+    }
+
+    #[test]
+    fn decodes_the_hint_space() {
+        assert_eq!(
+            decode(0xd503_201f, 0),
+            Ok(Arm64Instruction::Hint { immediate: 0 })
+        );
+        assert_eq!(
+            decode(0xd503_245f, 0),
+            Ok(Arm64Instruction::Hint { immediate: 34 })
+        );
+        assert_eq!(
+            decode(0xd503_233f, 0),
+            Ok(Arm64Instruction::Hint { immediate: 25 })
+        );
+    }
+
+    #[test]
+    fn decodes_every_condition_code() {
+        let expected = [
+            Condition::Eq,
+            Condition::Ne,
+            Condition::Cs,
+            Condition::Cc,
+            Condition::Mi,
+            Condition::Pl,
+            Condition::Vs,
+            Condition::Vc,
+            Condition::Hi,
+            Condition::Ls,
+            Condition::Ge,
+            Condition::Lt,
+            Condition::Gt,
+            Condition::Le,
+            Condition::Al,
+            Condition::Al,
+        ];
+        for (code, condition) in expected.into_iter().enumerate() {
+            assert_eq!(
+                decode(0x5400_0040 | code as u32, 0),
+                Ok(Arm64Instruction::BranchCondition {
+                    condition,
+                    displacement: 8,
+                })
+            );
+        }
     }
 
     #[test]
