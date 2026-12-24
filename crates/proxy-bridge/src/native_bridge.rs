@@ -19,13 +19,14 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, OsStr, c_char, c_int, c_void};
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard, OnceLock};
 
+use translation_core::code_cache::CodeCache;
 use translation_core::{
-    ExecutableCode, ReferenceInterpreter, TranslationBackend, TranslationRequest,
-    TranslatorInterpreterBackend,
+    ExecutableCode, ReferenceInterpreter, TRANSLATOR_CACHE_VERSION, TranslationBackend,
+    TranslationRequest, TranslatorInterpreterBackend,
 };
 
 use crate::abi::{
@@ -37,6 +38,11 @@ use crate::elf::LoadedLibrary;
 static BACKEND: OnceLock<Box<dyn TranslationBackend>> = OnceLock::new();
 static STATE: LazyLock<Mutex<BridgeState>> = LazyLock::new(|| Mutex::new(BridgeState::new()));
 static NEXT_HANDLE: AtomicUsize = AtomicUsize::new(1);
+static CACHE_HITS: AtomicU64 = AtomicU64::new(0);
+static CACHE_MISSES: AtomicU64 = AtomicU64::new(0);
+
+const DEFAULT_CACHE_DIR_NAME: &str = "oem-native-bridge-cache";
+const CACHE_DIR_ENV: &str = "OEM_TRANSLATION_CACHE_DIR";
 
 thread_local! {
     static LAST_ERROR: RefCell<CString> =
@@ -46,6 +52,7 @@ thread_local! {
 struct BridgeState {
     libraries: HashMap<usize, LoadedLibrary>,
     trampolines: HashMap<(usize, String), usize>,
+    cache_root: Option<PathBuf>,
     // Sealed code is kept for the process lifetime; see the module docs.
     executable: Vec<ExecutableCode>,
     execution_plans: Vec<std::sync::Arc<ReferenceInterpreter>>,
@@ -56,6 +63,7 @@ impl BridgeState {
         Self {
             libraries: HashMap::new(),
             trampolines: HashMap::new(),
+            cache_root: None,
             executable: Vec::new(),
             execution_plans: Vec::new(),
         }
@@ -66,6 +74,28 @@ fn state() -> MutexGuard<'static, BridgeState> {
     STATE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Number of trampoline requests served from the persistent code cache.
+pub fn code_cache_hit_count() -> u64 {
+    CACHE_HITS.load(Ordering::Relaxed)
+}
+
+/// Number of trampoline requests that had to be translated on a cache miss.
+pub fn code_cache_miss_count() -> u64 {
+    CACHE_MISSES.load(Ordering::Relaxed)
+}
+
+fn cache_root(state: &BridgeState) -> PathBuf {
+    if let Some(root) = &state.cache_root {
+        return root.clone();
+    }
+    if let Some(root) = std::env::var_os(CACHE_DIR_ENV).map(PathBuf::from)
+        && !root.as_os_str().is_empty()
+    {
+        return root;
+    }
+    std::env::temp_dir().join(DEFAULT_CACHE_DIR_NAME)
 }
 
 pub(crate) fn set_last_error(message: impl AsRef<str>) {
@@ -117,7 +147,7 @@ fn select_backend() -> Result<Box<dyn TranslationBackend>, translation_core::Tra
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oem_nb_initialize(
     _runtime_callbacks: *const NativeBridgeRuntimeCallbacks,
-    _private_dir: *const c_char,
+    private_dir: *const c_char,
     instruction_set: *const c_char,
 ) -> bool {
     let Some(instruction_set) = (unsafe { c_str(instruction_set) }) else {
@@ -136,8 +166,18 @@ pub unsafe extern "C" fn oem_nb_initialize(
         }
     }
 
+    let cache_root = unsafe { c_str(private_dir) }
+        .map(|path| path.to_bytes())
+        .filter(|bytes| !bytes.is_empty())
+        .map(|bytes| PathBuf::from(OsStr::from_bytes(bytes)));
+
     match backend() {
-        Ok(_) => true,
+        Ok(_) => {
+            if let Some(cache_root) = cache_root {
+                state().cache_root = Some(cache_root);
+            }
+            true
+        }
         Err(error) => {
             set_last_error(format!("initialize: {error}"));
             false
@@ -253,23 +293,28 @@ pub unsafe extern "C" fn oem_nb_get_trampoline(
         return trampoline as *mut c_void;
     }
 
-    let Some(library) = state.libraries.get(&id) else {
-        set_last_error(format!("getTrampoline: invalid library handle 0x{id:x}"));
-        return std::ptr::null_mut();
-    };
-    let symbol = match library.symbol(name) {
-        Ok(symbol) => symbol,
-        Err(error) => {
-            set_last_error(format!("getTrampoline: {error}"));
+    let (symbol, symbol_offset, elf_digest, cache_root) = {
+        let Some(library) = state.libraries.get(&id) else {
+            set_last_error(format!("getTrampoline: invalid library handle 0x{id:x}"));
             return std::ptr::null_mut();
-        }
-    };
-    let code = match library.code_for(&symbol) {
-        Ok(code) => code.to_vec(),
-        Err(error) => {
-            set_last_error(format!("getTrampoline: {error}"));
+        };
+        let symbol = match library.symbol(name) {
+            Ok(symbol) => symbol,
+            Err(error) => {
+                set_last_error(format!("getTrampoline: {error}"));
+                return std::ptr::null_mut();
+            }
+        };
+        let Some(symbol_offset) = symbol.address.checked_sub(library.base()) else {
+            set_last_error("getTrampoline: symbol address is outside the loaded image");
             return std::ptr::null_mut();
-        }
+        };
+        (
+            symbol,
+            symbol_offset,
+            library.elf_digest(),
+            cache_root(&state),
+        )
     };
 
     let backend = match backend() {
@@ -279,26 +324,20 @@ pub unsafe extern "C" fn oem_nb_get_trampoline(
             return std::ptr::null_mut();
         }
     };
-    let block = match backend.translate(&TranslationRequest {
-        code: &code,
-        guest_address: symbol.address,
-    }) {
-        Ok(block) => block,
-        Err(error) => {
-            set_last_error(format!("getTrampoline: {error}"));
-            return std::ptr::null_mut();
-        }
-    };
-    let (executable, execution_plan) = if let Some(plan) = block.execution_plan().cloned() {
-        match crate::abi_bridge::create_trampoline(plan) {
-            Ok((executable, plan)) => (executable, Some(plan)),
-            Err(error) => {
-                set_last_error(format!("getTrampoline: executable memory: {error}"));
-                return std::ptr::null_mut();
-            }
-        }
-    } else if let Some(code) = block.code() {
-        match crate::abi_bridge::create_translated_trampoline(code) {
+    let cache = CodeCache::for_translator(
+        cache_root,
+        backend.name(),
+        name,
+        symbol_offset,
+        symbol.size,
+        TRANSLATOR_CACHE_VERSION,
+    );
+    // Missing, corrupt, or checksum-mismatched entries are cache misses; the
+    // validated bytes are never executed.
+    let cached = cache.lookup(elf_digest).unwrap_or_default();
+    let (executable, execution_plan) = if let Some(mapped) = cached {
+        CACHE_HITS.fetch_add(1, Ordering::Relaxed);
+        match crate::abi_bridge::create_translated_trampoline(mapped.as_bytes()) {
             Ok(executable) => (executable, None),
             Err(error) => {
                 set_last_error(format!("getTrampoline: executable memory: {error}"));
@@ -306,8 +345,55 @@ pub unsafe extern "C" fn oem_nb_get_trampoline(
             }
         }
     } else {
-        set_last_error("getTrampoline: backend returned no executable representation");
-        return std::ptr::null_mut();
+        CACHE_MISSES.fetch_add(1, Ordering::Relaxed);
+        let code = {
+            let Some(library) = state.libraries.get(&id) else {
+                set_last_error(format!("getTrampoline: invalid library handle 0x{id:x}"));
+                return std::ptr::null_mut();
+            };
+            match library.code_for(&symbol) {
+                Ok(code) => code.to_vec(),
+                Err(error) => {
+                    set_last_error(format!("getTrampoline: {error}"));
+                    return std::ptr::null_mut();
+                }
+            }
+        };
+        let block = match backend.translate(&TranslationRequest {
+            code: &code,
+            guest_address: symbol.address,
+        }) {
+            Ok(block) => block,
+            Err(error) => {
+                set_last_error(format!("getTrampoline: {error}"));
+                return std::ptr::null_mut();
+            }
+        };
+        if let Some(plan) = block.execution_plan().cloned() {
+            match crate::abi_bridge::create_trampoline(plan) {
+                Ok((executable, plan)) => (executable, Some(plan)),
+                Err(error) => {
+                    set_last_error(format!("getTrampoline: executable memory: {error}"));
+                    return std::ptr::null_mut();
+                }
+            }
+        } else if let Some(code) = block.code() {
+            match crate::abi_bridge::create_translated_trampoline(code) {
+                Ok(executable) => {
+                    // The cache is an optimization: a write failure must not
+                    // prevent executing freshly translated code.
+                    let _ = cache.insert(elf_digest, code);
+                    (executable, None)
+                }
+                Err(error) => {
+                    set_last_error(format!("getTrampoline: executable memory: {error}"));
+                    return std::ptr::null_mut();
+                }
+            }
+        } else {
+            set_last_error("getTrampoline: backend returned no executable representation");
+            return std::ptr::null_mut();
+        }
     };
 
     let trampoline = executable.as_ptr() as usize;

@@ -43,9 +43,8 @@ from the milestone label (`v0.5.0-alpha`).
 
 This milestone includes straight-line x86-64 lowering for integer arithmetic,
 logical and shift instructions, loads and stores through the host memory
-helper, `MOVZ`, `MOVK`, and `RET`; the trampoline fix; and the differential
-harness. Flags, conditional branches, the code cache in the trampoline path,
-and performance measurement are not implemented yet.
+helper, `MOVZ`, `MOVK`, flags, conditional branches, and the persistent code
+cache in the trampoline path; performance measurement is milestone M6.
 
 A release is cut by `.github/workflows/release-artifacts.yml`. It runs the
 same gate as CI, then builds two bundles and checks them before anything is
@@ -89,8 +88,9 @@ documented integration seam (see [External backend](#external-backend-seam)).
   headers). The guest image is treated as data and is never executable.
 - Handles, trampolines, and error strings with documented ownership and
   thread-safety rules; `getError` is thread-local.
-- `getTrampoline` caches translated code in memory per `(handle, symbol)` for
-  the lifetime of the loaded library.
+- `getTrampoline` consults the persistent code cache before translating and
+  caches trampolines in memory per `(handle, symbol)` for the lifetime of the
+  loaded library.
 
 The exact ABI table, lifecycle, ownership, and non-goals are specified in
 [`docs/NATIVE_BRIDGE_CONTRACT.md`](docs/NATIVE_BRIDGE_CONTRACT.md).
@@ -125,9 +125,10 @@ The exact ABI table, lifecycle, ownership, and non-goals are specified in
 - W^X executable code memory: anonymous `mmap` as read/write, then
   `mprotect` to read/execute. The type system prevents a mapping from being
   writable and executable at the same time.
-- A persistent code cache keyed by a SHA-256 ELF digest, with the backend
-  identity bound into each entry and payload checksums validated on lookup.
-  **It is not yet wired into the trampoline path** (milestone M5).
+- A persistent code cache keyed by a SHA-256 ELF digest, with the symbol, its
+  ELF offset and size, backend identity, and lowering-subset version bound
+  into each entry and payload checksums validated on every `getTrampoline`
+  lookup.
 - x86_64 copy and CRC-32C helpers with runtime-dispatched AVX2 and SSE4.2
   fast paths and portable fallbacks. These accelerate memory copies and
   checksums for the cache; they do not translate instructions faster.
@@ -172,8 +173,6 @@ These are explicit non-goals of this release, not hidden gaps:
 - **No namespace isolation, relocations, dependency resolution, TLS,
   constructors, or JNI support.** The loader rejects these explicitly where
   relevant.
-- **No persistent cache in the trampoline path yet.** The SHA-256 cache
-  exists in `translation-core`; `getTrampoline` still caches in memory.
 - **No memory-model validation.** No litmus tests for ARM64/x86_64 ordering;
   the translated subset has no atomics or shared memory semantics yet.
 - **No production security boundary.** This is a correctness-first proof of
@@ -193,7 +192,7 @@ graph LR
     TB --> TR["TranslatorBackend<br/>no fallback"]
     TB --> IN["InterpreterBackend<br/>bounded reference interpreter"]
     TB --> DIG["External adapter<br/>Digitalis / Berberis<br/>(not bundled)"]
-    FFI -.-> CACHE["SHA-256<br/>persistent code cache"]
+    FFI --> CACHE["SHA-256<br/>persistent code cache"]
 ```
 
 `InterpreterBackend` and `TranslatorBackend` implement `TranslationBackend`.
@@ -203,10 +202,9 @@ when the translator reports an unsupported instruction. The NativeBridge
 trampoline path selects this backend, so a function the translator cannot
 lower still runs through the interpreter.
 
-Solid arrows are the implemented proof-of-concept path. The dashed cache
-link marks a `translation-core` component that is not yet wired into
-trampoline lookup, and the external adapter is a documented ABI seam rather
-than an integrated upstream build.
+Solid arrows are the implemented proof-of-concept path, including persistent
+cache lookup before translation. The external adapter is a documented ABI
+seam rather than an integrated upstream build.
 
 ## Quick start
 

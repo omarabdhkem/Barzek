@@ -94,6 +94,28 @@ impl CodeCache {
         }
     }
 
+    /// Create a cache for one translated function of a backend.
+    ///
+    /// The key combines the ELF digest passed to [`Self::lookup`] with the
+    /// backend identity, the lowering-subset version, the symbol name, and
+    /// the function's offset and size within the ELF image. The offset and
+    /// size keep two functions that share a symbol name from colliding under
+    /// one entry. Bump `subset_version` whenever lowering or the supported
+    /// instruction subset changes.
+    pub fn for_translator(
+        root: impl Into<PathBuf>,
+        backend_id: &str,
+        symbol: &str,
+        function_offset: u64,
+        function_size: u64,
+        subset_version: u32,
+    ) -> Self {
+        let identity = format!(
+            "{backend_id}\0{symbol}\0offset:{function_offset:#x}\0size:{function_size:#x}\0subset-version:{subset_version}"
+        );
+        Self::new(root, &identity)
+    }
+
     /// Return a read-only memory-mapped snapshot of a disk entry, if one exists.
     pub fn lookup(&self, elf_digest: ElfDigest) -> Result<Option<MappedCode>, CacheError> {
         let path = self.entry_path(elf_digest);
@@ -336,5 +358,74 @@ mod tests {
             cache.insert(ElfDigest::from_elf(b"arm64 elf"), b""),
             Err(CacheError::EmptyPayload)
         ));
+    }
+
+    #[test]
+    fn translator_cache_key_includes_symbol_and_subset_version() {
+        let directory = tempfile::tempdir().unwrap();
+        let elf_digest = ElfDigest::from_elf(b"arm64 elf");
+        let add_cache =
+            CodeCache::for_translator(directory.path(), "reference-translator", "add", 0x200, 8, 1);
+        add_cache.insert(elf_digest, b"add-code").unwrap();
+
+        let same =
+            CodeCache::for_translator(directory.path(), "reference-translator", "add", 0x200, 8, 1);
+        assert_eq!(
+            same.lookup(elf_digest).unwrap().unwrap().as_bytes(),
+            b"add-code"
+        );
+
+        let other_symbol =
+            CodeCache::for_translator(directory.path(), "reference-translator", "sub", 0x200, 8, 1);
+        assert!(other_symbol.lookup(elf_digest).unwrap().is_none());
+
+        let other_version =
+            CodeCache::for_translator(directory.path(), "reference-translator", "add", 0x200, 8, 2);
+        assert!(other_version.lookup(elf_digest).unwrap().is_none());
+    }
+
+    #[test]
+    fn translator_cache_key_includes_function_offset_and_size() {
+        let directory = tempfile::tempdir().unwrap();
+        let elf_digest = ElfDigest::from_elf(b"arm64 elf");
+        let first = CodeCache::for_translator(
+            directory.path(),
+            "reference-translator",
+            "duplicate",
+            0x200,
+            8,
+            1,
+        );
+        first.insert(elf_digest, b"first-code").unwrap();
+
+        let same_offset_other_size = CodeCache::for_translator(
+            directory.path(),
+            "reference-translator",
+            "duplicate",
+            0x200,
+            12,
+            1,
+        );
+        assert!(same_offset_other_size.lookup(elf_digest).unwrap().is_none());
+
+        let other_offset = CodeCache::for_translator(
+            directory.path(),
+            "reference-translator",
+            "duplicate",
+            0x208,
+            8,
+            1,
+        );
+        assert!(other_offset.lookup(elf_digest).unwrap().is_none());
+        other_offset.insert(elf_digest, b"second-code").unwrap();
+
+        assert_eq!(
+            first.lookup(elf_digest).unwrap().unwrap().as_bytes(),
+            b"first-code"
+        );
+        assert_eq!(
+            other_offset.lookup(elf_digest).unwrap().unwrap().as_bytes(),
+            b"second-code"
+        );
     }
 }
