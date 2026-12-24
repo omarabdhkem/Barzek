@@ -7,6 +7,7 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue?style=for-the-badge)](LICENSE)
 [![Rust 1.90+](https://img.shields.io/badge/Rust-1.90%2B%20%C2%B7%20edition%202024-orange?style=for-the-badge&logo=rust)](https://www.rust-lang.org/)
 [![Status: alpha proof of concept](https://img.shields.io/badge/status-alpha%20proof%20of%20concept-yellow?style=for-the-badge)](#project-status)
+[![Milestone: v0.5.0-alpha](https://img.shields.io/badge/milestone-v0.5.0--alpha-blue?style=for-the-badge)](#v050-alpha)
 
 [Overview](#overview) · [Implemented](#what-is-implemented) · [Not implemented](#what-is-not-implemented) · [Architecture](#architecture) · [Quick start](#quick-start) · [Testing](#testing-and-benchmarks) · [Roadmap](#roadmap) · [Credits](#credits--upstream) · [بالعربية](#نظرة-عامة-بالعربية)
 
@@ -19,8 +20,8 @@ not a complete ARMv8/v9 JIT, and not a drop-in `NativeBridge` for a shipping
 Android build. It exists to answer one narrow question with code: can an
 AArch64 shared object be loaded through the official `NativeBridgeItf`
 entry points, translated on the x86_64 host, and executed with the correct
-result? Today the answer is yes for a documented subset of A64 integer and
-control-flow instructions, executed by a bounded reference interpreter.
+result? Today the straight-line subset is lowered to x86-64, and everything
+else falls back to the bounded reference interpreter.
 
 A few rules this README follows, because they are the first thing a reviewer
 checks:
@@ -30,12 +31,21 @@ checks:
 - No speed, memory, or compatibility number appears here until it has been
   measured on this code and committed next to the claim (see milestone M6 of
   [the v0.5 plan](https://github.com/omarabdhkem/android-oem-bridge/issues/18)).
-- Unsupported input fails with an explicit error. There is no silent
-  fallback, no partial translation, and no claim of coverage that the decoder
-  does not have.
+- The NativeBridge path lowers what the translator supports and falls back to
+  the bounded reference interpreter for unsupported instructions. Input that
+  neither backend can execute is reported explicitly, with no partial
+  translation or claim of coverage the decoder does not have.
 
 Crate versions in `Cargo.toml` (currently `0.1.0`) are tracked separately
-from the release labels (`v0.3.0-alpha`), which name project milestones.
+from the milestone label (`v0.5.0-alpha`).
+
+### v0.5.0-alpha
+
+This milestone includes straight-line x86-64 lowering for integer arithmetic,
+logical and shift instructions, loads and stores through the host memory
+helper, `MOVZ`, `MOVK`, and `RET`; the trampoline fix; and the differential
+harness. Flags, conditional branches, the code cache in the trampoline path,
+and performance measurement are not implemented yet.
 
 A release is cut by `.github/workflows/release-artifacts.yml`. It runs the
 same gate as CI, then builds two bundles and checks them before anything is
@@ -91,7 +101,7 @@ The exact ABI table, lifecycle, ownership, and non-goals are specified in
 - `ReferenceInterpreter`, a deterministic correctness oracle for the
   implemented subset: `ADD`/`SUB` (register, shifted register, immediate),
   `AND`/`ORR`/`EOR`, `LSL`/`LSR`/`ASR` (immediate and register), `MOV`
-  (register), `MOVZ #imm16`, `CMP` (register and immediate), `B`, `B.cond`
+  (register), `MOVZ #imm16`, `MOVK`, `CMP` (register and immediate), `B`, `B.cond`
   (`EQ`, `NE`, `CS`, `CC`, `LT`, `LE`, `GT`, `GE`), `CBZ`/`CBNZ`, `BL`,
   `LDR`/`STR` (offset, pre-index, post-index), `LDP`/`STP`, and `RET X30`,
   over registers `X0..X7`, `X29`, `X30`, and `SP`. It tracks `NZCV`, runs on
@@ -138,8 +148,9 @@ this repository claims otherwise.
   builds a synthetic
   AArch64 shared object in memory, loads it through the exported
   `NativeBridgeItf`, translates `add(x0, x1)`, executes the x86_64
-  trampoline, and asserts exact results (including `20 + 22 == 42`), plus
-  clean `UnsupportedInstruction` failure for an unsupported function.
+  trampoline, and asserts exact results (including `20 + 22 == 42`) with
+  translator lowering and interpreter fallback exercised by the NativeBridge
+  path.
 - Pull requests and pushes to `main` run the full gate in
   `.github/workflows/rust-ci.yml` (format, build, clippy, tests, bench
   compile). Pushes to `main` that touch `crates/` or the Cargo files also run
@@ -151,12 +162,11 @@ this repository claims otherwise.
 These are explicit non-goals of this release, not hidden gaps:
 
 - **Not a full-system emulator and not a complete ARMv8/v9 JIT.** Only the
-  instruction forms listed above are implemented, and the interpreter still
-  handles the reference subset while `TranslatorBackend` compiles the
-  supported straight-line subset directly. Unsupported instructions continue
-  to fall back to interpretation: no floating point, no NEON/SVE, no atomics,
-  no system instructions, no exception handling, and no 32-bit (W-register)
-  forms.
+  straight-line subset is lowered to x86-64; everything else falls back to
+  the interpreter. This subset covers integer arithmetic, logical and shift
+  instructions, loads and stores, `MOVZ`, `MOVK`, and `RET`. There is no
+  floating point, NEON/SVE, atomics, system instructions, exception handling,
+  or 32-bit (W-register) support.
 - **No ART integration.** Nothing here boots an app, loads a real OEM
   library end to end, or calls into the JVM.
 - **No namespace isolation, relocations, dependency resolution, TLS,
@@ -179,10 +189,19 @@ graph LR
     ART["Android ART Runtime"] --> ITF["NativeBridgeItf<br/>C ABI · advertised contract v3"]
     ITF --> FFI["Rust FFI + W^X Exec Memory<br/>libproxy_bridge.so"]
     FFI --> TB["TranslationBackend<br/>trait"]
+    TB --> TI["TranslatorInterpreterBackend<br/>translator first · interpreter fallback"]
+    TB --> TR["TranslatorBackend<br/>no fallback"]
+    TB --> IN["InterpreterBackend<br/>bounded reference interpreter"]
     TB --> DIG["External adapter<br/>Digitalis / Berberis<br/>(not bundled)"]
-    TB --> REF["ReferenceInterpreter<br/>bounded A64 integer subset"]
     FFI -.-> CACHE["SHA-256<br/>persistent code cache"]
 ```
+
+`InterpreterBackend` and `TranslatorBackend` implement `TranslationBackend`.
+`TranslatorInterpreterBackend` also implements `TranslationBackend`, uses the
+translator first, and falls back to the bounded reference interpreter only
+when the translator reports an unsupported instruction. The NativeBridge
+trampoline path selects this backend, so a function the translator cannot
+lower still runs through the interpreter.
 
 Solid arrows are the implemented proof-of-concept path. The dashed cache
 link marks a `translation-core` component that is not yet wired into
@@ -236,24 +255,19 @@ skips them when the NDK is not installed.
 Pull requests to `main` and pushes to `main` are gated by
 `.github/workflows/rust-ci.yml`: formatting, debug and release builds,
 Clippy with `-D warnings`, the test suite, and a benchmark compile check.
+It also includes the Differential interpreter vs translator job, which runs
+`cargo test -p translation-core --test differential --locked`, and the
+Minimum supported Rust version job, which builds the workspace with Rust
+1.90.0.
 
-`.github/workflows/testing-bench.yml` runs on pushes to `main` that touch
-`crates/`, `Cargo.toml`, `Cargo.lock` or the workflow itself, and on manual
-dispatch. It repeats the checks, runs `cargo bench --workspace`, and archives
-`target/criterion`, `metadata.txt` (commit SHA, branch, UTC timestamp, runner,
-Rust/Cargo versions, CPU), and `hardware.txt` (CPU topology, flags, memory) as
-one Actions artifact. The artifact is named after the CPU it ran on, so runs
-from the same hardware line up and two different machines never mix:
+`.github/workflows/testing-bench.yml` runs on pushes to `main` that change
+files under `crates/`, `Cargo.toml`, `Cargo.lock`, or the workflow itself, and
+on manual dispatch. It checks formatting, runs Clippy and the tests (requiring
+the cross-compilation toolchain), runs `cargo bench --workspace`, and uploads
+the Criterion reports with run metadata and a hardware fingerprint as an
+Actions artifact named for the CPU model.
 
-```sh
-gh run list --workflow testing-bench.yml --branch main
-gh run download RUN_ID --name criterion-report-CPU_KEY --dir artifacts/RUN_ID
-```
-
-Substitute the run id from the list and the CPU key shown on the artifact.
-
-Results are never committed back to Git. The detailed test inventory and
-artifact comparison steps are documented in
+The detailed test inventory and artifact comparison steps are documented in
 [`docs/TESTING.md`](https://github.com/omarabdhkem/android-oem-bridge/blob/main/docs/TESTING.md).
 
 **What the benchmarks measure today:** the AVX2/SSE4.2 copy and CRC-32C
@@ -336,7 +350,9 @@ under [Apache-2.0](LICENSE).
 **ما لا تعمله النسخة الحالية:** ليست محاكيًا كاملًا ولا مترجمًا JIT كاملًا
 لمعمارية ARMv8/v9، ولا يوجد تكامل مع ART، ولا دعم لـNEON/SVE أو
 relocations أو TLS أو JNI، ولا عزل مساحات أسماء، ولا أرقام أداء منشورة.
-التغطية الحالية خمس تعليمات فقط، وكل ما هو خارجها يُرفض بوضوح.
+التسلسل المستقيم من التعليمات، بدون فروع يُخفض إلى `x86-64`، وكل ما عدا ذلك يعمل عبر المفسّر المرجعي المحدود،
+والعائلات التي يخفضها المترجم هي العمليات الحسابية الصحيحة والمنطق والإزاحات،
+والتحميل والتخزين، و`MOVZ` و`MOVK` و`RET`.
 
 ---
 
