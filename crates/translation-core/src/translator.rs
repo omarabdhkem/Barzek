@@ -82,7 +82,7 @@ pub struct GuestContext {
 /// The block takes the guest `X0..=X5` in the System V argument registers and
 /// a [`GuestContext`] pointer as its seventh argument, and returns the guest
 /// `X0` in `rax`.
-pub(crate) fn translate(code: &[u8]) -> Result<Vec<u8>, TranslationError> {
+pub(crate) fn translate(code: &[u8], guest_address: u64) -> Result<Vec<u8>, TranslationError> {
     if code.is_empty() {
         return Err(TranslationError::EmptyInput);
     }
@@ -107,7 +107,7 @@ pub(crate) fn translate(code: &[u8]) -> Result<Vec<u8>, TranslationError> {
     validate_branch_targets(&instructions)?;
     let blocks = discover_basic_blocks(&instructions)?;
 
-    let mut encoder = Encoder::new();
+    let mut encoder = Encoder::new(guest_address);
     let mut fixups = Vec::new();
     let mut labels = vec![usize::MAX; instructions.len()];
     encoder.enter();
@@ -192,6 +192,7 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::TestBitBranch { .. }
             | Arm64Instruction::BranchLink { .. }
             | Arm64Instruction::LoadStorePair { .. }
+            | Arm64Instruction::Adrp { .. }
             | Arm64Instruction::Return
     )
 }
@@ -680,11 +681,15 @@ const ARGUMENT_REGISTERS: [u8; 6] = [7, 6, 2, 1, 8, 9];
 /// live across a helper call.
 struct Encoder {
     code: Vec<u8>,
+    guest_address: u64,
 }
 
 impl Encoder {
-    fn new() -> Self {
-        Self { code: Vec::new() }
+    fn new(guest_address: u64) -> Self {
+        Self {
+            code: Vec::new(),
+            guest_address,
+        }
     }
 
     /// Reserve the frame, spill the argument registers and pick up the
@@ -728,6 +733,14 @@ impl Encoder {
     fn lower(&mut self, instruction: Arm64Instruction, offset: usize, fixups: &mut Vec<Fixup>) {
         match instruction {
             Arm64Instruction::Hint { .. } => {}
+            Arm64Instruction::Adrp { rd, immediate } => {
+                let address = self.guest_address.wrapping_add(offset as u64);
+                let page = address & !0xfff;
+                self.mov_imm64(RAX, page.wrapping_add(immediate as u64));
+                if rd != 31 {
+                    self.store_frame(register_offset(rd as usize), RAX);
+                }
+            }
             Arm64Instruction::Add { rd, rn, rm } => {
                 self.load_frame(RAX, register_offset(rn as usize));
                 self.alu_frame(0x03, RAX, register_offset(rm as usize));
@@ -1677,7 +1690,7 @@ mod tests {
             .iter()
             .flat_map(|word| word.to_le_bytes())
             .collect();
-        let block = translate(&bytes).expect("translate");
+        let block = translate(&bytes, 0).expect("translate");
         let executable = ExecutableCode::from_code(&block).expect("seal translated block");
         let mut memory = GuestMemory::new().expect("guest memory");
         let mut context = GuestContext {
@@ -1708,7 +1721,7 @@ mod tests {
             .iter()
             .flat_map(|word| word.to_le_bytes())
             .collect();
-        translate(&bytes)
+        translate(&bytes, 0)
     }
 
     #[test]
@@ -1812,7 +1825,7 @@ mod tests {
             .iter()
             .flat_map(|word| word.to_le_bytes())
             .collect();
-        let block = translate(&bytes).expect("translate");
+        let block = translate(&bytes, 0).expect("translate");
         let executable = ExecutableCode::from_code(&block).expect("seal translated block");
         let mut memory = GuestMemory::new().expect("guest memory");
         memory.map_zeroed(0x1000, 16).expect("map guest memory");
@@ -1844,7 +1857,7 @@ mod tests {
             .iter()
             .flat_map(|word| word.to_le_bytes())
             .collect();
-        let block = translate(&bytes).expect("translate");
+        let block = translate(&bytes, 0).expect("translate");
         let executable = ExecutableCode::from_code(&block).expect("seal translated block");
         let mut memory = GuestMemory::new().expect("guest memory");
         memory.map_zeroed(0x1000, 16).expect("map guest memory");
@@ -1891,7 +1904,7 @@ mod tests {
             .flat_map(|word| word.to_le_bytes())
             .collect();
         assert!(matches!(
-            translate(&bytes),
+            translate(&bytes, 0),
             Err(TranslationError::UnsupportedInstruction { offset: 0, .. })
         ));
     }

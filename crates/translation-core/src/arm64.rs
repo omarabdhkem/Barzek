@@ -494,6 +494,13 @@ pub enum Arm64Instruction {
     },
     /// `RET X30`.
     Return,
+    /// `ADRP Xd, label`: load the 4 KiB page address of a PC-relative label.
+    Adrp {
+        /// Destination register (`Xd`).
+        rd: u8,
+        /// Signed page offset in bytes, already shifted left by 12.
+        immediate: i64,
+    },
 }
 
 /// Decode one 32-bit A64 instruction word.
@@ -971,6 +978,18 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
             offset: pair_offset,
             load: (word >> 22) & 1 != 0,
             mode,
+        });
+    }
+
+    // ADRP: page address of a PC-relative label.
+    if word >> 31 == 1 && word & 0x1f00_0000 == 0x1000_0000 {
+        check_gpr(rd, offset)?;
+        let immlo = u64::from((word >> 29) & 0x3);
+        let immhi = u64::from((word >> 5) & 0x7ffff);
+        let pages = sign_extend((immhi << 2) | immlo, 21);
+        return Ok(Arm64Instruction::Adrp {
+            rd,
+            immediate: pages * 0x1000,
         });
     }
 

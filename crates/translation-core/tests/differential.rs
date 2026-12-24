@@ -295,6 +295,34 @@ fn fixtures() -> Vec<Fixture> {
             ],
         },
         Fixture {
+            name: "adrp-page",
+            code: &[
+                0xb000_0001, // adrp x1, #0x1000
+                0xd000_0000, // adrp x0, #0x2000
+                0x8b01_0000, // add x0, x0, x1
+                0xd65f_03c0, // ret
+            ],
+            cases: vec![FixtureCase {
+                label: "page of the instruction address plus the page offset".to_owned(),
+                arguments: [0, 0, 0, 0, 0, 0],
+                memory: GuestMemory::new().unwrap(),
+                expected: 0x5000,
+            }],
+        },
+        Fixture {
+            name: "adrp-negative",
+            code: &[
+                0xf0ff_ffe0, // adrp x0, #-0x1000
+                0xd65f_03c0, // ret
+            ],
+            cases: vec![FixtureCase {
+                label: "negative page offset".to_owned(),
+                arguments: [0, 0, 0, 0, 0, 0],
+                memory: GuestMemory::new().unwrap(),
+                expected: 0,
+            }],
+        },
+        Fixture {
             name: "logical-shifted-32",
             code: &[
                 0x0a02_1020, // and w0, w1, w2, lsl #4

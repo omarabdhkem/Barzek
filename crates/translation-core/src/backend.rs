@@ -141,7 +141,7 @@ impl TranslationBackend for ReferenceBackend {
         }
 
         Ok(TranslatedBlock::interpreted(Arc::new(
-            ReferenceInterpreter::compile(request.code)?,
+            ReferenceInterpreter::compile_at(request.code, request.guest_address)?,
         )))
     }
 }
@@ -168,7 +168,7 @@ impl TranslationBackend for InterpreterBackend {
         request: &TranslationRequest<'_>,
     ) -> Result<TranslatedBlock, TranslationError> {
         Ok(TranslatedBlock::interpreted(Arc::new(
-            ReferenceInterpreter::compile(request.code)?,
+            ReferenceInterpreter::compile_at(request.code, request.guest_address)?,
         )))
     }
 }
@@ -199,6 +199,7 @@ impl TranslationBackend for TranslatorBackend {
     ) -> Result<TranslatedBlock, TranslationError> {
         Ok(TranslatedBlock::new(crate::translator::translate(
             request.code,
+            request.guest_address,
         )?))
     }
 }

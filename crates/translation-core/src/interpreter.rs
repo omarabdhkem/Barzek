@@ -10,6 +10,7 @@ pub const MAX_EXECUTION_STEPS: usize = 1_000_000;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReferenceInterpreter {
     instructions: Vec<I>,
+    guest_address: u64,
 }
 
 /// Backwards-compatible alias for [`ReferenceInterpreter`].
@@ -44,6 +45,13 @@ pub struct ExecutionState {
 impl ReferenceInterpreter {
     /// Decode one function and reject branches that leave its instruction body.
     pub fn compile(code: &[u8]) -> Result<Self, TranslationError> {
+        Self::compile_at(code, 0)
+    }
+
+    /// Decode one function loaded at `guest_address`.
+    ///
+    /// PC-relative instructions resolve against this address.
+    pub fn compile_at(code: &[u8], guest_address: u64) -> Result<Self, TranslationError> {
         if code.is_empty() {
             return Err(TranslationError::EmptyInput);
         }
@@ -67,7 +75,10 @@ impl ReferenceInterpreter {
                 validate_target(index, displacement, instructions.len())?;
             }
         }
-        Ok(Self { instructions })
+        Ok(Self {
+            instructions,
+            guest_address,
+        })
     }
 
     /// Execute with six System V integer arguments and an explicit step budget.
@@ -117,6 +128,12 @@ impl ReferenceInterpreter {
             pc = match instruction {
                 // Hints and BTI landing pads retire without changing state.
                 I::Hint { .. } => next_pc,
+                I::Adrp { rd, immediate } => {
+                    let address = self.guest_address.wrapping_add((pc as u64) * 4);
+                    let page = address & !0xfff;
+                    write_register(&mut registers, rd, page.wrapping_add(immediate as u64));
+                    next_pc
+                }
                 I::Add { rd, rn, rm } => {
                     let left = read_register(&registers, rn);
                     let right = read_register(&registers, rm);
