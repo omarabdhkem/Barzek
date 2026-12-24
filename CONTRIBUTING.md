@@ -73,6 +73,12 @@ It needs `llvm-mc` on `PATH` (LLVM 15 or newer). CI does not install `llvm-mc`,
 so this is a local check: run it whenever you change fixtures and say in the
 pull request that you did.
 
+The assembler and the disassembler disagree on some system register names:
+`ctr_el0` assembles to the `S3_0` form while `CTR_EL0` assembles to `S3_3`,
+and the disassembler reads `0xd53b0020` as `CTR_EL0`. One direction is not a
+check. When they disagree, trust the disassembly and the architecture manual,
+and make the fixture comment match the encoding you actually use.
+
 
 ## What belongs here
 
