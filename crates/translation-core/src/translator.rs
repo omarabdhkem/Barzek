@@ -112,6 +112,7 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::Asr { .. }
             | Arm64Instruction::MovRegister { .. }
             | Arm64Instruction::MovImmediate { .. }
+            | Arm64Instruction::MovKeep { .. }
             | Arm64Instruction::Load { .. }
             | Arm64Instruction::Store { .. }
             | Arm64Instruction::Return
@@ -302,6 +303,18 @@ impl Encoder {
             }
             Arm64Instruction::MovImmediate { rd, immediate } => {
                 self.mov_imm64(RAX, immediate);
+                self.store_frame(register_offset(rd as usize), RAX);
+            }
+            Arm64Instruction::MovKeep {
+                rd,
+                immediate,
+                shift,
+            } => {
+                self.load_frame(RAX, register_offset(rd as usize));
+                self.mov_imm64(R11, !(0xffffu64 << shift));
+                self.alu_register(0x23, RAX, R11);
+                self.mov_imm64(R11, immediate << shift);
+                self.alu_register(0x0b, RAX, R11);
                 self.store_frame(register_offset(rd as usize), RAX);
             }
             Arm64Instruction::Load { rt, rn, offset } => {
@@ -499,6 +512,32 @@ mod tests {
         let (result, context) = run(&[0xd280_0540, 0xd65f_03c0], [0; 6]);
         assert_eq!(result, 42);
         assert_eq!(context.registers[0], 42);
+    }
+
+    #[test]
+    fn lowers_movz_at_all_halfword_positions() {
+        let immediate = 0x1234u64;
+        for hw in 0..4 {
+            let shift = hw * 16;
+            let movz = 0xd280_0000 | (hw << 21) | ((immediate as u32) << 5);
+            let (result, context) = run(&[movz, 0xd65f_03c0], [u64::MAX; 6]);
+            assert_eq!(result, immediate << shift);
+            assert_eq!(context.registers[0], immediate << shift);
+        }
+    }
+
+    #[test]
+    fn lowers_movk_at_all_halfword_positions() {
+        let initial = 0x1122_3344_5566_7788u64;
+        let immediate = 0xabcd_u64;
+        for hw in 0..4 {
+            let shift = hw * 16;
+            let movk = 0xf280_0000 | (hw << 21) | ((immediate as u32) << 5);
+            let (result, context) = run(&[movk, 0xd65f_03c0], [initial, 0, 0, 0, 0, 0]);
+            let expected = (initial & !(0xffff << shift)) | (immediate << shift);
+            assert_eq!(result, expected);
+            assert_eq!(context.registers[0], expected);
+        }
     }
 
     #[test]

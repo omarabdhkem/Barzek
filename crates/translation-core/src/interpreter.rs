@@ -173,6 +173,20 @@ impl ReferenceInterpreter {
                     write_register(&mut registers, rd, immediate);
                     next_pc
                 }
+                I::MovKeep {
+                    rd,
+                    immediate,
+                    shift,
+                } => {
+                    let mask = 0xffffu64 << shift;
+                    let value = read_register(&registers, rd);
+                    write_register(
+                        &mut registers,
+                        rd,
+                        (value & !mask) | (immediate << shift),
+                    );
+                    next_pc
+                }
                 I::And {
                     rd,
                     rn,

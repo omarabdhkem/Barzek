@@ -117,12 +117,21 @@ pub enum Arm64Instruction {
         /// Source register (`Xm`).
         rm: u8,
     },
-    /// `MOVZ Xd, #imm16` (logical shift left 0).
+    /// `MOVZ Xd, #imm16, LSL #shift`.
     MovImmediate {
         /// Destination register (`Xd`).
         rd: u8,
-        /// Zero-extended 16-bit immediate value.
+        /// Zero-extended and shifted immediate value.
         immediate: u64,
+    },
+    /// `MOVK Xd, #imm16, LSL #shift`.
+    MovKeep {
+        /// Destination register (`Xd`).
+        rd: u8,
+        /// 16-bit immediate value.
+        immediate: u64,
+        /// Shift amount in bits.
+        shift: u8,
     },
     /// `AND Xd, Xn, Xm, shift #amount` (64-bit, shifted register).
     And {
@@ -457,13 +466,25 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         };
     }
 
-    // MOVZ Xd, #imm16, LSL #0.
+    // MOVZ / MOVK Xd, #imm16, LSL #shift.
     let move_group = (word >> 23) & 0x3f;
     let hw = (word >> 21) & 0x3;
-    if sf == 1 && opc == 0b10 && move_group == 0b100101 && hw == 0 {
+    if sf == 1 && (opc == 0b10 || opc == 0b11) && move_group == 0b100101 {
         check_registers(&[rd], offset)?;
+        let shift = (hw * 16) as u8;
         let immediate = u64::from((word >> 5) & 0xffff);
-        return Ok(Arm64Instruction::MovImmediate { rd, immediate });
+        return Ok(if opc == 0b10 {
+            Arm64Instruction::MovImmediate {
+                rd,
+                immediate: immediate << shift,
+            }
+        } else {
+            Arm64Instruction::MovKeep {
+                rd,
+                immediate,
+                shift,
+            }
+        });
     }
 
     // ADD/SUB (immediate), including SP adjustments used by stack frames.
