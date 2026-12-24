@@ -41,6 +41,19 @@ CI runs the same gate on every pull request, plus a debug and a release build.
 If a command cannot run in your environment, say which one and what you ran
 instead in the pull request description. Do not mark a box you did not run.
 
+Run the gate on the commit you are merging, not on an earlier one. A green CI
+run does not replace reading the diff.
+
+A passing run is only evidence if the test could have failed. An equality
+assertion over zero-filled data passes even when the path skips its work, so a
+test that guards behaviour needs deterministic non-zero input, an assertion
+that the reference result is non-zero, and equality against an independently
+computed value.
+
+Benchmark numbers come from a real run in the same environment, with the
+machine and toolchain recorded beside them. Never a number produced by
+reasoning.
+
 Note: CI pins clippy to the stable toolchain it runs, so a newer local toolchain may report lints the gate does not.
 
 ## What belongs here
@@ -72,19 +85,31 @@ translation or execution:
    and guest memory that is virtual and never a host pointer.
 4. **Contract notes.** If a change alters the ABI contract or its limits, add
    a line to `docs/NATIVE_BRIDGE_CONTRACT.md` in the same pull request.
+5. **Claims follow code.** Every factual sentence added to `README.md`, `docs/`,
+   or a doc comment is checked against code that actually exists. Models invent
+   function names, allocation behaviour and call paths; this is the defect class
+   that reaches `main` most often.
 
 ## Pull requests
 
 - Branch from `main` (`feat/<slug>`, `fix/<slug>`, `docs/<slug>`,
   `chore/<slug>`). Never commit directly to `main`.
+- Stage explicit paths. Never `git add -A`. Keep scratch files under `/tmp`,
+  never in the repository tree; a `zz-*` file in the repository root means this
+  rule was broken.
 - Keep a pull request to one concern. Separate refactors from behavior
   changes.
 - Use Conventional Commit subjects (`feat:`, `fix:`, `docs:`, `test:`,
   `chore:`, `perf:`); release notes are generated from them.
 - Add or update tests for any behavior change. New public items need Rustdoc.
 - Fill in the pull request template, including the validation gate.
+- Merge with a merge commit, never a squash, and record the resulting `main`
+  commit in the pull request.
+- When a change falsifies a claim elsewhere (a README bullet, the repository
+  description), fix it in the same piece of work rather than leaving a
+  contradiction.
 - If an AI agent wrote part of the change, say so and name the commands that
-  were actually run. `AGENTS.md` holds the rules those agents must follow.
+  were actually run. The rules in this file bind it too.
 
 ## Reporting bugs and requesting features
 
