@@ -155,6 +155,22 @@ pub enum Arm64Instruction {
         /// Shift amount in bits.
         shift: u8,
     },
+    /// `MOVZ Wd, #imm16, LSL #shift` (32-bit wide move, zero-extended).
+    MovImmediate32 {
+        /// Destination register (`Wd`).
+        rd: u8,
+        /// Zero-extended 32-bit immediate value.
+        immediate: u64,
+    },
+    /// `MOVK Wd, #imm16, LSL #shift` (32-bit wide move, zero-extended).
+    MovKeep32 {
+        /// Destination register (`Wd`).
+        rd: u8,
+        /// 16-bit immediate value.
+        immediate: u64,
+        /// Shift amount in bits.
+        shift: u8,
+    },
     /// `AND Xd, Xn, Xm, shift #amount` (64-bit, shifted register).
     And {
         /// Destination register (`Xd`).
@@ -531,21 +547,32 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
     // MOVZ / MOVK Xd, #imm16, LSL #shift.
     let move_group = (word >> 23) & 0x3f;
     let hw = (word >> 21) & 0x3;
-    if sf == 1 && (opc == 0b10 || opc == 0b11) && move_group == 0b100101 {
+    // sf = 1 is the 64-bit form; sf = 0 is the 32-bit form, whose result is
+    // zero-extended into the 64-bit destination register.
+    if (opc == 0b10 || opc == 0b11) && move_group == 0b100101 && (sf == 1 || hw < 2) {
         check_registers(&[rd], offset)?;
         let shift = (hw * 16) as u8;
         let immediate = u64::from((word >> 5) & 0xffff);
-        return Ok(if opc == 0b10 {
-            Arm64Instruction::MovImmediate {
+        let shifted = immediate << shift;
+        return Ok(match (sf, opc) {
+            (1, 0b10) => Arm64Instruction::MovImmediate {
                 rd,
-                immediate: immediate << shift,
-            }
-        } else {
-            Arm64Instruction::MovKeep {
+                immediate: shifted,
+            },
+            (1, _) => Arm64Instruction::MovKeep {
                 rd,
                 immediate,
                 shift,
-            }
+            },
+            (_, 0b10) => Arm64Instruction::MovImmediate32 {
+                rd,
+                immediate: shifted & 0xffff_ffff,
+            },
+            _ => Arm64Instruction::MovKeep32 {
+                rd,
+                immediate,
+                shift,
+            },
         });
     }
 
@@ -761,6 +788,32 @@ mod tests {
                 bit: 63,
                 nonzero: true,
                 displacement: 8,
+            })
+        );
+    }
+
+    #[test]
+    fn decodes_32_bit_wide_moves() {
+        assert_eq!(
+            decode(0x5280_0003, 0),
+            Ok(Arm64Instruction::MovImmediate32 {
+                rd: 3,
+                immediate: 0
+            })
+        );
+        assert_eq!(
+            decode(0x5280_0044, 0),
+            Ok(Arm64Instruction::MovImmediate32 {
+                rd: 4,
+                immediate: 2
+            })
+        );
+        assert_eq!(
+            decode(0x72a2_4681, 0),
+            Ok(Arm64Instruction::MovKeep32 {
+                rd: 1,
+                immediate: 0x1234,
+                shift: 16,
             })
         );
     }

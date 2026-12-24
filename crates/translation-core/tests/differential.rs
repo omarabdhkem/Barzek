@@ -121,6 +121,16 @@ const COMPARE_IMMEDIATE: &[u32] = &[
     0xd65f_03c0, // ret
 ];
 
+const WIDE_MOVE_32_SEQUENCE: &[u32] = &[
+    0x529f_ffe0, // mov w0, #0xffff
+    0x72bf_ffe0, // movk w0, #0xffff, lsl #16
+    0x9100_0400, // add x0, x0, #1
+    0x5280_1fe2, // mov w2, #0xff
+    0x72a0_1542, // movk w2, #0xaa, lsl #16
+    0x8b02_0000, // add x0, x0, x2
+    0xd65f_03c0, // ret
+];
+
 const HINT_SEQUENCE: &[u32] = &[
     0xd503_245f, // bti c
     0xd503_201f, // nop
@@ -316,6 +326,16 @@ fn fixtures() -> Vec<Fixture> {
                 expected: reference_condition_matrix(left, right),
             })
             .collect(),
+        },
+        Fixture {
+            name: "wide-move-32",
+            code: WIDE_MOVE_32_SEQUENCE,
+            cases: vec![FixtureCase {
+                label: "32-bit wide moves zero-extend and movk keeps the lane".to_owned(),
+                arguments: [0, 0, 0, 0, 0, 0],
+                memory: GuestMemory::new().unwrap(),
+                expected: 0x1_00aa_00ff,
+            }],
         },
         Fixture {
             name: "hints",

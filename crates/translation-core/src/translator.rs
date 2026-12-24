@@ -576,6 +576,22 @@ impl Encoder {
                 self.mov_imm64(RAX, immediate);
                 self.store_frame(register_offset(rd as usize), RAX);
             }
+            Arm64Instruction::MovImmediate32 { rd, immediate } => {
+                self.mov_imm64(RAX, immediate);
+                self.store_frame(register_offset(rd as usize), RAX);
+            }
+            Arm64Instruction::MovKeep32 {
+                rd,
+                immediate,
+                shift,
+            } => {
+                self.load_frame(RAX, register_offset(rd as usize));
+                self.mov_imm64(R11, !(0xffffu64 << shift) & 0xffff_ffff);
+                self.alu_register(0x23, RAX, R11);
+                self.mov_imm64(R11, immediate << shift);
+                self.alu_register(0x0b, RAX, R11);
+                self.store_frame(register_offset(rd as usize), RAX);
+            }
             Arm64Instruction::MovKeep {
                 rd,
                 immediate,
