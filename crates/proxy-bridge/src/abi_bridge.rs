@@ -332,6 +332,11 @@ extern "C" fn translated_execution_result(result: u64, fault: u64) -> u64 {
     }
 }
 
+/// Execute an interpreter plan for the generated trampoline.
+///
+/// Every failure path sets `getError` and returns `u64::MAX`. A guest may
+/// also return `u64::MAX` successfully, so callers must inspect `getError`
+/// rather than the return value alone.
 #[cfg(target_arch = "x86_64")]
 unsafe extern "C" fn dispatch(
     plan: *const ReferenceInterpreter,
@@ -415,6 +420,40 @@ mod tests {
         let (result, _memory) =
             with_guest_memory(memory, || function(0, 0x1000, 0, 0, 0, 0)).unwrap();
         assert_eq!(result, 42);
+    }
+
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn dispatch_rejects_null_internal_arguments_with_max_and_error() {
+        use std::ffi::CStr;
+
+        let code = [0xd65f_03c0u32]; // ret
+        let bytes: Vec<u8> = code.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let plan = Arc::new(ReferenceInterpreter::compile(&bytes).unwrap());
+        let arguments = [0u64; 6];
+        let last_error = || {
+            // SAFETY: getError returns a live thread-local NUL-terminated string.
+            let pointer = crate::native_bridge::oem_nb_get_error();
+            // SAFETY: getError's pointer is valid for the calling thread.
+            unsafe { CStr::from_ptr(pointer) }
+                .to_string_lossy()
+                .into_owned()
+        };
+
+        // SAFETY: null pointers are explicitly rejected by dispatch.
+        assert_eq!(
+            unsafe { dispatch(std::ptr::null(), &arguments as *const [u64; 6]) },
+            u64::MAX
+        );
+        assert!(last_error().contains("null internal argument"));
+
+        // SAFETY: the plan pointer is valid and live for this call; the
+        // argument pointer is intentionally null.
+        assert_eq!(
+            unsafe { dispatch(Arc::as_ptr(&plan), std::ptr::null()) },
+            u64::MAX
+        );
+        assert!(last_error().contains("null internal argument"));
     }
 
     #[test]

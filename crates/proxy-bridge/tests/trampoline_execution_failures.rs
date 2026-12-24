@@ -42,6 +42,21 @@ fn interpreter_trampoline_reports_guest_execution_failure() {
     let zero: extern "C" fn() -> u64 = unsafe { std::mem::transmute(zero_executable.as_ptr()) };
     assert_eq!(zero(), 0);
     assert_eq!(last_error(), "no error");
+
+    // A successful interpreter execution may legitimately return the same
+    // `u64::MAX` sentinel; only getError distinguishes it from a fault.
+    let sub_code = [0xcb01_0000u32, 0xd65f_03c0]; // sub x0, x0, x1; ret
+    let sub_bytes: Vec<u8> = sub_code
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+    let sub_plan = std::sync::Arc::new(ReferenceInterpreter::compile(&sub_bytes).unwrap());
+    let (sub_executable, _sub_plan) = create_trampoline(sub_plan).unwrap();
+    // SAFETY: the trampoline takes six u64 arguments and returns a u64.
+    let sub: extern "C" fn(u64, u64) -> u64 =
+        unsafe { std::mem::transmute(sub_executable.as_ptr()) };
+    assert_eq!(sub(0, 1), u64::MAX, "wrapping 64-bit subtraction");
+    assert_eq!(last_error(), "no error");
 }
 
 #[test]
