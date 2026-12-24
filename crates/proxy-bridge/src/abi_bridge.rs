@@ -1,6 +1,5 @@
 //! System V AMD64 entry stubs for interpreted ARM64 plans and translated blocks.
 
-use std::cell::RefCell;
 use std::io;
 use std::sync::Arc;
 
@@ -10,10 +9,6 @@ use crate::native_bridge::set_last_error;
 
 /// Guest general-purpose registers in a [`translation_core::GuestContext`].
 const GUEST_REGISTERS: usize = 31;
-
-thread_local! {
-    static ACTIVE_MEMORY: RefCell<Option<GuestMemory>> = const { RefCell::new(None) };
-}
 
 /// The first eight AAPCS64 integer argument registers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,39 +23,6 @@ impl From<SystemVArguments> for Aapcs64Registers {
         let mut registers = [0; 8];
         registers[..6].copy_from_slice(&arguments.0);
         Self(registers)
-    }
-}
-
-/// Run a NativeBridge trampoline with a temporary virtual guest-memory map.
-///
-/// The memory is restored to the caller after the function returns, including
-/// stores performed by the guest. The override is thread-local and cannot be
-/// nested.
-pub fn with_guest_memory<R>(
-    memory: GuestMemory,
-    callback: impl FnOnce() -> R,
-) -> Result<(R, GuestMemory), &'static str> {
-    let previous = ACTIVE_MEMORY.with(|active| active.replace(Some(memory)));
-    if let Some(previous) = previous {
-        ACTIVE_MEMORY.with(|active| active.replace(Some(previous)));
-        return Err("guest-memory scopes cannot be nested");
-    }
-    let scope = MemoryScope;
-    let result = callback();
-    let memory = ACTIVE_MEMORY.with(|active| active.replace(None));
-    std::mem::forget(scope);
-    memory
-        .map(|memory| (result, memory))
-        .ok_or("guest-memory scope was unexpectedly cleared")
-}
-
-struct MemoryScope;
-
-impl Drop for MemoryScope {
-    fn drop(&mut self) {
-        ACTIVE_MEMORY.with(|active| {
-            active.replace(None);
-        });
     }
 }
 
@@ -352,18 +314,14 @@ unsafe extern "C" fn dispatch(
     // SAFETY: the generated stub allocates and initializes all six u64 slots
     // before calling this function, and the pointer is valid for this call.
     let arguments = unsafe { *arguments };
-    let result = ACTIVE_MEMORY.with(|active| {
-        let mut active = active.borrow_mut();
-        if let Some(memory) = active.as_mut() {
-            plan.execute(arguments, memory, MAX_EXECUTION_STEPS)
-        } else {
-            let mut memory = match GuestMemory::new() {
-                Ok(memory) => memory,
-                Err(error) => return Err(error),
-            };
-            plan.execute(arguments, &mut memory, MAX_EXECUTION_STEPS)
+    let mut memory = match GuestMemory::new() {
+        Ok(memory) => memory,
+        Err(error) => {
+            set_last_error(format!("execution fault: {error}"));
+            return u64::MAX;
         }
-    });
+    };
+    let result = plan.execute(arguments, &mut memory, MAX_EXECUTION_STEPS);
     match result {
         Ok(value) => {
             set_last_error("no error");
@@ -379,6 +337,18 @@ unsafe extern "C" fn dispatch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_arch = "x86_64")]
+    fn last_error() -> String {
+        use std::ffi::CStr;
+
+        // SAFETY: getError returns a live thread-local NUL-terminated string.
+        let pointer = crate::native_bridge::oem_nb_get_error();
+        // SAFETY: getError's pointer is valid for the calling thread.
+        unsafe { CStr::from_ptr(pointer) }
+            .to_string_lossy()
+            .into_owned()
+    }
 
     #[test]
     fn maps_six_system_v_arguments_to_aapcs64_x0_through_x5() {
@@ -403,7 +373,7 @@ mod tests {
 
     #[test]
     #[cfg(target_arch = "x86_64")]
-    fn generated_entry_uses_only_registered_guest_memory() {
+    fn unmapped_guest_memory_load_fails_with_max_and_error() {
         let code = [0xf940_0020u32, 0xd65f_03c0]; // ldr x0, [x1]; ret
         let bytes: Vec<u8> = code.iter().flat_map(|word| word.to_le_bytes()).collect();
         let plan = Arc::new(ReferenceInterpreter::compile(&bytes).unwrap());
@@ -413,32 +383,63 @@ mod tests {
             // six-argument System V signature.
             std::mem::transmute(executable.as_ptr())
         };
-        let mut memory = GuestMemory::new().unwrap();
-        memory
-            .map_region(0x1000, 42u64.to_le_bytes().to_vec())
-            .unwrap();
-        let (result, _memory) =
-            with_guest_memory(memory, || function(0, 0x1000, 0, 0, 0, 0)).unwrap();
-        assert_eq!(result, 42);
+        assert_eq!(function(0, 0x1000, 0, 0, 0, 0), u64::MAX);
+        let error = last_error();
+        assert!(
+            error.contains("execution fault"),
+            "unexpected error: {error}"
+        );
+        assert!(
+            error.contains("out of bounds"),
+            "error should name the unmapped guest address: {error}"
+        );
+    }
+
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn guest_store_is_visible_within_one_call_but_not_across_calls() {
+        // str x0, [x1]; ldr x0, [x1]; ret
+        let store_load_bytes: Vec<u8> = [0xf900_0020u32, 0xf940_0020, 0xd65f_03c0]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        let store_load_plan = Arc::new(ReferenceInterpreter::compile(&store_load_bytes).unwrap());
+        let (store_load_executable, _store_load_plan) = create_trampoline(store_load_plan).unwrap();
+        // SAFETY: the generated stub and compiled plan use this exact
+        // six-argument System V signature.
+        let store_load: extern "C" fn(u64, u64, u64, u64, u64, u64) -> u64 =
+            unsafe { std::mem::transmute(store_load_executable.as_ptr()) };
+
+        // ldr x0, [x1]; ret
+        let load_bytes: Vec<u8> = [0xf940_0020u32, 0xd65f_03c0]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        let load_plan = Arc::new(ReferenceInterpreter::compile(&load_bytes).unwrap());
+        let (load_executable, _load_plan) = create_trampoline(load_plan).unwrap();
+        // SAFETY: the generated stub and compiled plan use this exact
+        // six-argument System V signature.
+        let load: extern "C" fn(u64, u64, u64, u64, u64, u64) -> u64 =
+            unsafe { std::mem::transmute(load_executable.as_ptr()) };
+
+        let address = 0x7fff_0000_0000 - 8;
+        assert_eq!(store_load(42, address, 0, 0, 0, 0), 42);
+        assert_eq!(last_error(), "no error");
+        assert_eq!(
+            load(0, address, 0, 0, 0, 0),
+            0,
+            "the next call must receive fresh zeroed guest memory"
+        );
+        assert_eq!(last_error(), "no error");
     }
 
     #[test]
     #[cfg(target_arch = "x86_64")]
     fn dispatch_rejects_null_internal_arguments_with_max_and_error() {
-        use std::ffi::CStr;
-
         let code = [0xd65f_03c0u32]; // ret
         let bytes: Vec<u8> = code.iter().flat_map(|word| word.to_le_bytes()).collect();
         let plan = Arc::new(ReferenceInterpreter::compile(&bytes).unwrap());
         let arguments = [0u64; 6];
-        let last_error = || {
-            // SAFETY: getError returns a live thread-local NUL-terminated string.
-            let pointer = crate::native_bridge::oem_nb_get_error();
-            // SAFETY: getError's pointer is valid for the calling thread.
-            unsafe { CStr::from_ptr(pointer) }
-                .to_string_lossy()
-                .into_owned()
-        };
 
         // SAFETY: null pointers are explicitly rejected by dispatch.
         assert_eq!(
