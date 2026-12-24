@@ -381,8 +381,8 @@ fn fixtures() -> Vec<Fixture> {
         Fixture {
             name: "read-system-register",
             code: &[
-                0xd538_0023, // mrs x3, CTR_EL0
-                0xd538_00e4, // mrs x4, DCZID_EL0
+                0xd53b_0023, // mrs x3, CTR_EL0
+                0xd53b_00e4, // mrs x4, DCZID_EL0
                 0x8b04_0060, // add x0, x3, x4
                 0xd65f_03c0, // ret
             ],

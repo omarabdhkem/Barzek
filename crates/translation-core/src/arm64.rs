@@ -625,9 +625,9 @@ pub enum SystemRegister {
     ThreadPointerEl0,
     /// `TPIDR2_EL0` (`S3_3_C13_C0_5`): second thread pointer, software-defined.
     ThreadPointer2El0,
-    /// `CTR_EL0` (`S3_0_C0_C0_1`): cache type register.
+    /// `CTR_EL0` (`S3_3_C0_C0_1`): cache type register.
     CacheTypeEl0,
-    /// `DCZID_EL0` (`S3_0_C0_C0_7`): data cache zero ID register.
+    /// `DCZID_EL0` (`S3_3_C0_C0_7`): data cache zero ID register.
     DataCacheZeroIdEl0,
     /// `FPCR` (`S3_3_C4_C4_0`): floating-point control register.
     FloatingPointControl,
@@ -1235,8 +1235,8 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         ) {
             (3, 3, 13, 0, 2) => SystemRegister::ThreadPointerEl0,
             (3, 3, 13, 0, 5) => SystemRegister::ThreadPointer2El0,
-            (3, 0, 0, 0, 1) => SystemRegister::CacheTypeEl0,
-            (3, 0, 0, 0, 7) => SystemRegister::DataCacheZeroIdEl0,
+            (3, 3, 0, 0, 1) => SystemRegister::CacheTypeEl0,
+            (3, 3, 0, 0, 7) => SystemRegister::DataCacheZeroIdEl0,
             (3, 3, 4, 4, 0) => SystemRegister::FloatingPointControl,
             (3, 3, 4, 4, 1) => SystemRegister::FloatingPointStatus,
             _ => return Err(TranslationError::UnsupportedInstruction { word, offset }),
@@ -1671,7 +1671,7 @@ mod tests {
         );
         // mrs x3, CTR_EL0
         assert_eq!(
-            decode(0xd538_0023, 8),
+            decode(0xd53b_0023, 8),
             Ok(Arm64Instruction::ReadSystemRegister {
                 rd: 3,
                 register: SystemRegister::CacheTypeEl0,
@@ -1679,7 +1679,7 @@ mod tests {
         );
         // mrs x4, DCZID_EL0
         assert_eq!(
-            decode(0xd538_00e4, 12),
+            decode(0xd53b_00e4, 12),
             Ok(Arm64Instruction::ReadSystemRegister {
                 rd: 4,
                 register: SystemRegister::DataCacheZeroIdEl0,
