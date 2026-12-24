@@ -3,7 +3,7 @@ use std::ffi::CStr;
 use proxy_bridge::abi::native_bridge_itf;
 use proxy_bridge::abi_bridge::{create_trampoline, create_translated_trampoline};
 use translation_core::{
-    GuestMemory, ReferenceInterpreter, TranslationBackend, TranslationRequest, TranslatorBackend,
+    ReferenceInterpreter, TranslationBackend, TranslationRequest, TranslatorBackend,
 };
 
 fn last_error() -> String {
@@ -55,9 +55,7 @@ fn translated_trampoline_reports_guest_context_fault() {
             guest_address: 0,
         })
         .unwrap();
-    let (executable, _memory) =
-        create_translated_trampoline(block.code().unwrap(), Box::new(GuestMemory::new().unwrap()))
-            .unwrap();
+    let executable = create_translated_trampoline(block.code().unwrap()).unwrap();
     // SAFETY: the trampoline takes guest X0/X1 and returns guest X0 in RAX.
     let load: extern "C" fn(u64, u64) -> u64 = unsafe { std::mem::transmute(executable.as_ptr()) };
 

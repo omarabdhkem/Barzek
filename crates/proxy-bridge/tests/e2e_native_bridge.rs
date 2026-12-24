@@ -11,9 +11,6 @@ use std::ffi::{CStr, CString};
 use std::os::unix::ffi::OsStrExt;
 
 use proxy_bridge::abi::native_bridge_itf;
-use proxy_bridge::abi_bridge::with_guest_memory;
-use translation_core::GuestMemory;
-
 const FILE_LEN: usize = 0x700;
 const TEXT_OFF: usize = 0x200;
 const ADD_OFF: usize = 0x200;
@@ -159,14 +156,14 @@ fn translated_trampoline_stores_to_guest_memory() {
         // SAFETY: `store` takes two guest integer arguments and returns void.
         std::mem::transmute(trampoline)
     };
-    let mut memory = GuestMemory::new().unwrap();
-    memory.map_zeroed(0x1000, 8).unwrap();
-    let (_, memory) = with_guest_memory(memory, || {
-        // SAFETY: the guest address is mapped in the active GuestMemory.
-        unsafe { store(0x1000, 0x0123_4567_89ab_cdef) }
-    })
-    .unwrap();
-    assert_eq!(memory.read_u64(0x1000), Ok(0x0123_4567_89ab_cdef));
+    // The translated trampoline creates a zeroed guest stack for this call.
+    // SAFETY: this address is within the trampoline's per-call stack mapping.
+    unsafe { store(0x7fff_0000_0000 - 8, 0x0123_4567_89ab_cdef) };
+    // SAFETY: getError returns a live thread-local NUL-terminated string.
+    let error = unsafe { CStr::from_ptr(get_error()) }
+        .to_string_lossy()
+        .into_owned();
+    assert_eq!(error, "no error");
     let unload_library = itf.unload_library.unwrap();
     // SAFETY: the handle is owned by the bridge and is unloaded once.
     assert_eq!(unsafe { unload_library(handle) }, 0);
