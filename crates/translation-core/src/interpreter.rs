@@ -197,6 +197,37 @@ impl ReferenceInterpreter {
                     write_register(&mut registers, rd, left.wrapping_sub(right));
                     next_pc
                 }
+                I::AndImmediate { rd, rn, immediate } => {
+                    let left = read_register(&registers, rn);
+                    write_register(&mut registers, rd, left & immediate);
+                    next_pc
+                }
+                I::OrrImmediate { rd, rn, immediate } => {
+                    let left = read_register(&registers, rn);
+                    write_register(&mut registers, rd, left | immediate);
+                    next_pc
+                }
+                I::EorImmediate { rd, rn, immediate } => {
+                    let left = read_register(&registers, rn);
+                    write_register(&mut registers, rd, left ^ immediate);
+                    next_pc
+                }
+                I::AndImmediate32 { rd, rn, immediate } => {
+                    let left = read_register(&registers, rn) as u32;
+                    write_register(&mut registers, rd, u64::from(left & immediate));
+                    next_pc
+                }
+                I::OrrImmediate32 { rd, rn, immediate } => {
+                    let left = read_register(&registers, rn) as u32;
+                    write_register(&mut registers, rd, u64::from(left | immediate));
+                    next_pc
+                }
+                I::EorImmediate32 { rd, rn, immediate } => {
+                    let left = read_register(&registers, rn) as u32;
+                    write_register(&mut registers, rd, u64::from(left ^ immediate));
+                    next_pc
+                }
+
                 I::AddImmediate { rd, rn, immediate } => {
                     let left = read_sp_register(&registers, sp, rn);
                     write_sp_register(&mut registers, &mut sp, rd, left.wrapping_add(immediate));

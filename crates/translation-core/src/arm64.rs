@@ -140,6 +140,61 @@ pub enum Arm64Instruction {
         /// Shift amount in bits.
         amount: u8,
     },
+    /// `AND Xd, Xn, #immediate` (64-bit logical immediate, no flags).
+    AndImmediate {
+        /// Destination register (`Xd`).
+        rd: u8,
+        /// First source register (`Xn`).
+        rn: u8,
+        /// Expanded bitmask.
+        immediate: u64,
+    },
+    /// `ORR Xd, Xn, #immediate` (64-bit logical immediate, no flags).
+    OrrImmediate {
+        /// Destination register (`Xd`).
+        rd: u8,
+        /// First source register (`Xn`).
+        rn: u8,
+        /// Expanded bitmask.
+        immediate: u64,
+    },
+    /// `EOR Xd, Xn, #immediate` (64-bit logical immediate, no flags).
+    EorImmediate {
+        /// Destination register (`Xd`).
+        rd: u8,
+        /// First source register (`Xn`).
+        rn: u8,
+        /// Expanded bitmask.
+        immediate: u64,
+    },
+    /// `AND Wd, Wn, #immediate` (32-bit logical immediate, no flags).
+    AndImmediate32 {
+        /// Destination register (`Wd`).
+        rd: u8,
+        /// First source register (`Wn`).
+        rn: u8,
+        /// Expanded bitmask, in the low 32 bits.
+        immediate: u32,
+    },
+    /// `ORR Wd, Wn, #immediate` (32-bit logical immediate, no flags).
+    OrrImmediate32 {
+        /// Destination register (`Wd`).
+        rd: u8,
+        /// First source register (`Wn`).
+        rn: u8,
+        /// Expanded bitmask, in the low 32 bits.
+        immediate: u32,
+    },
+    /// `EOR Wd, Wn, #immediate` (32-bit logical immediate, no flags).
+    EorImmediate32 {
+        /// Destination register (`Wd`).
+        rd: u8,
+        /// First source register (`Wn`).
+        rn: u8,
+        /// Expanded bitmask, in the low 32 bits.
+        immediate: u32,
+    },
+
     /// `ADD Xd, Xn, #immediate` (64-bit immediate, no flags).
     AddImmediate {
         /// Destination register (`Xd`).
@@ -720,6 +775,41 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         });
     }
 
+    // Logical (immediate), both widths: AND/ORR/EOR against one expanded
+    // bitmask. ANDS (opc 3) stays unsupported, as its shifted form already is,
+    // and a reserved mask field falls through to the unsupported tail.
+    if word & 0x1f80_0000 == 0x1200_0000 && (sf == 1 || (word >> 22) & 1 == 0) {
+        let datasize = if sf == 1 { 64 } else { 32 };
+        let n = (word >> 22) & 1;
+        let immr = (word >> 16) & 0x3f;
+        let imms = (word >> 10) & 0x3f;
+        if let Some(immediate) = decode_logical_immediate(n, immr, imms, datasize) {
+            check_gpr(rd, offset)?;
+            check_gpr_or_zero(rn, offset)?;
+            return Ok(match (sf, opc) {
+                (1, 0) => Arm64Instruction::AndImmediate { rd, rn, immediate },
+                (1, 1) => Arm64Instruction::OrrImmediate { rd, rn, immediate },
+                (1, 2) => Arm64Instruction::EorImmediate { rd, rn, immediate },
+                (0, 0) => Arm64Instruction::AndImmediate32 {
+                    rd,
+                    rn,
+                    immediate: immediate as u32,
+                },
+                (0, 1) => Arm64Instruction::OrrImmediate32 {
+                    rd,
+                    rn,
+                    immediate: immediate as u32,
+                },
+                (0, 2) => Arm64Instruction::EorImmediate32 {
+                    rd,
+                    rn,
+                    immediate: immediate as u32,
+                },
+                _ => return Err(TranslationError::UnsupportedInstruction { word, offset }),
+            });
+        }
+    }
+
     // Logical (shifted-register), 64-bit, with LSL/LSR/ASR.
     if sf == 1 && logical_group == 0b0_1010 && shift_bits <= 2 && bit_21 == 0 {
         check_registers(&[rd, rm], offset)?;
@@ -1065,6 +1155,47 @@ fn sign_extend(value: u64, bits: u32) -> i64 {
     ((value << shift) as i64) >> shift
 }
 
+/// Expand a logical-immediate field into its bitmask, or `None` when the
+/// encoding is reserved. This is the ARM `DecodeBitMasks` expansion for the
+/// immediate forms: the element size comes from `N:NOT(imms)`, the pattern is
+/// `S + 1` ones rotated right by `R`, and that element repeats to fill the
+/// register.
+fn decode_logical_immediate(n: u32, immr: u32, imms: u32, datasize: u32) -> Option<u64> {
+    let combined = (n << 6) | (!imms & 0x3f);
+    if combined == 0 {
+        return None;
+    }
+    let len = 31 - combined.leading_zeros();
+    let esize = 1u32 << len;
+    if datasize < esize {
+        return None;
+    }
+    let levels = esize - 1;
+    let s = imms & levels;
+    if s == levels {
+        return None;
+    }
+    let r = immr & levels;
+    let element_mask = if esize == 64 {
+        u64::MAX
+    } else {
+        (1u64 << esize) - 1
+    };
+    let welem = (1u64 << (s + 1)) - 1;
+    let rotated = if r == 0 {
+        welem
+    } else {
+        ((welem >> r) | (welem << (esize - r))) & element_mask
+    };
+    let mut mask = 0u64;
+    let mut shift = 0;
+    while shift < datasize {
+        mask |= rotated << shift;
+        shift += esize;
+    }
+    Some(mask)
+}
+
 fn check_gpr(register: u8, offset: usize) -> Result<(), TranslationError> {
     if !supported_gpr(register) {
         return Err(TranslationError::UnsupportedRegister { register, offset });
@@ -1147,6 +1278,63 @@ mod tests {
                 bit: 63,
                 nonzero: true,
                 displacement: 8,
+            })
+        );
+    }
+
+    #[test]
+    fn decodes_logical_immediate() {
+        // and w0, w0, #0xf000
+        assert_eq!(
+            decode(0x1214_0c00, 0),
+            Ok(Arm64Instruction::AndImmediate32 {
+                rd: 0,
+                rn: 0,
+                immediate: 0xf000,
+            })
+        );
+        // and x2, x0, #0xff
+        assert_eq!(
+            decode(0x9240_1c02, 4),
+            Ok(Arm64Instruction::AndImmediate {
+                rd: 2,
+                rn: 0,
+                immediate: 0xff,
+            })
+        );
+        // orr x2, x0, #1
+        assert_eq!(
+            decode(0xb240_0002, 8),
+            Ok(Arm64Instruction::OrrImmediate {
+                rd: 2,
+                rn: 0,
+                immediate: 1,
+            })
+        );
+        // eor x2, x0, #0xffff
+        assert_eq!(
+            decode(0xd240_3c02, 12),
+            Ok(Arm64Instruction::EorImmediate {
+                rd: 2,
+                rn: 0,
+                immediate: 0xffff,
+            })
+        );
+        // orr w1, w1, #1
+        assert_eq!(
+            decode(0x3200_0021, 16),
+            Ok(Arm64Instruction::OrrImmediate32 {
+                rd: 1,
+                rn: 1,
+                immediate: 1,
+            })
+        );
+        // N = 0 with an all-ones imms field is a reserved encoding.
+        assert_eq!(
+            decode(0x9200_fc00, 20),
+            Err(TranslationError::UnsupportedInstruction {
+                word: 0x9200_fc00,
+                offset: 20,
             })
         );
     }

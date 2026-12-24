@@ -169,6 +169,12 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::SubShifted { .. }
             | Arm64Instruction::Adds { .. }
             | Arm64Instruction::Subs { .. }
+            | Arm64Instruction::AndImmediate { .. }
+            | Arm64Instruction::OrrImmediate { .. }
+            | Arm64Instruction::EorImmediate { .. }
+            | Arm64Instruction::AndImmediate32 { .. }
+            | Arm64Instruction::OrrImmediate32 { .. }
+            | Arm64Instruction::EorImmediate32 { .. }
             | Arm64Instruction::MovImmediate32 { .. }
             | Arm64Instruction::MovKeep32 { .. }
             | Arm64Instruction::LoadSized { .. }
@@ -957,6 +963,25 @@ impl Encoder {
                 self.load_frame(RAX, register_offset(rm as usize));
                 self.store_frame(register_offset(rd as usize), RAX);
             }
+            Arm64Instruction::AndImmediate { rd, rn, immediate } => {
+                self.lower_logical_immediate(0x23, rd, rn, immediate, true);
+            }
+            Arm64Instruction::OrrImmediate { rd, rn, immediate } => {
+                self.lower_logical_immediate(0x0b, rd, rn, immediate, true);
+            }
+            Arm64Instruction::EorImmediate { rd, rn, immediate } => {
+                self.lower_logical_immediate(0x33, rd, rn, immediate, true);
+            }
+            Arm64Instruction::AndImmediate32 { rd, rn, immediate } => {
+                self.lower_logical_immediate(0x23, rd, rn, u64::from(immediate), false);
+            }
+            Arm64Instruction::OrrImmediate32 { rd, rn, immediate } => {
+                self.lower_logical_immediate(0x0b, rd, rn, u64::from(immediate), false);
+            }
+            Arm64Instruction::EorImmediate32 { rd, rn, immediate } => {
+                self.lower_logical_immediate(0x33, rd, rn, u64::from(immediate), false);
+            }
+
             Arm64Instruction::MovImmediate { rd, immediate } => {
                 self.mov_imm64(RAX, immediate);
                 self.store_frame(register_offset(rd as usize), RAX);
@@ -1346,6 +1371,27 @@ impl Encoder {
         if rd != 31 {
             self.store_frame(register_offset(rd as usize), RAX);
         }
+    }
+
+    /// Logical immediate: one expanded mask, applied to `X` or `W` operands.
+    /// The mask is materialised in `r11` because x86 has no wide immediate
+    /// form for `and`/`or`/`xor`, and a 32-bit operation zero-extends the
+    /// result before it is stored back into the guest register file.
+    fn lower_logical_immediate(&mut self, opcode: u8, rd: u8, rn: u8, immediate: u64, wide: bool) {
+        if wide {
+            self.load_guest_value(rn);
+            self.mov_imm64(R11, immediate);
+            self.alu_register(opcode, RAX, R11);
+        } else {
+            if rn == 31 {
+                self.mov_imm32(RAX, 0);
+            } else {
+                self.load_frame32(RAX, register_offset(rn as usize));
+            }
+            self.mov_imm32(R11, immediate as u32);
+            self.alu_register32(opcode, RAX, R11);
+        }
+        self.store_frame(register_offset(rd as usize), RAX);
     }
 
     fn load_guest_value(&mut self, register: u8) {

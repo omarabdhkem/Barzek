@@ -351,6 +351,64 @@ fn fixtures() -> Vec<Fixture> {
             }],
         },
         Fixture {
+            name: "and-immediate-32",
+            code: &[
+                0x1214_0c00, // and w0, w0, #0xf000
+                0xd65f_03c0, // ret
+            ],
+            cases: vec![
+                FixtureCase {
+                    label: "all ones keeps only the mask, zero-extended".to_owned(),
+                    arguments: [u64::MAX, 0, 0, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 0xf000,
+                },
+                FixtureCase {
+                    label: "one nibble out of the low word".to_owned(),
+                    arguments: [0x1234_5678, 0, 0, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 0x5000,
+                },
+            ],
+        },
+        Fixture {
+            name: "logical-immediate-64",
+            code: &[
+                0x9240_1c02, // and x2, x0, #0xff
+                0xaa02_03e0, // mov x0, x2
+                0xd65f_03c0, // ret
+            ],
+            cases: vec![FixtureCase {
+                label: "keeps the low byte only".to_owned(),
+                arguments: [0x1234_5678_9abc_def0, 0, 0, 0, 0, 0],
+                memory: GuestMemory::new().unwrap(),
+                expected: 0xf0,
+            }],
+        },
+        Fixture {
+            name: "orr-eor-immediate",
+            code: &[
+                0xb240_0002, // orr x2, x0, #1
+                0xd240_3c42, // eor x2, x2, #0xffff
+                0xaa02_03e0, // mov x0, x2
+                0xd65f_03c0, // ret
+            ],
+            cases: vec![
+                FixtureCase {
+                    label: "set one bit then flip the low halfword".to_owned(),
+                    arguments: [0x1000, 0, 0, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 0xeffe,
+                },
+                FixtureCase {
+                    label: "the high half of the register survives".to_owned(),
+                    arguments: [0xffff_ffff_ffff_0000, 0, 0, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 0xffff_ffff_ffff_fffe,
+                },
+            ],
+        },
+        Fixture {
             name: "logical-shifted-32",
             code: &[
                 0x0a02_1020, // and w0, w1, w2, lsl #4
