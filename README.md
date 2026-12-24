@@ -36,8 +36,8 @@ checks:
   neither backend can execute is reported explicitly, with no partial
   translation or claim of coverage the decoder does not have.
 
-Crate versions in `Cargo.toml` (currently `0.1.0`) are tracked separately
-from the milestone label (`v0.5.0-alpha`).
+Crate versions in `Cargo.toml` are `0.5.0` for this release; they are
+tracked separately from the milestone label (`v0.5.0-alpha`).
 
 ### v0.5.0-alpha
 
