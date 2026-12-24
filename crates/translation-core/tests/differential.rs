@@ -1173,40 +1173,83 @@ fn dump_fixtures_for_oracle_harness() {
     let Ok(path) = std::env::var("ORACLE_DUMP") else {
         return;
     };
+    let interpreter = InterpreterBackend::new();
     let mut out = String::from("[\n");
     let mut first = true;
     for fixture in fixtures() {
+        let code = instruction_bytes(fixture.code);
         let words: Vec<String> = fixture
             .code
             .iter()
             .map(|word| format!("\"{word:#010x}\""))
             .collect();
         for case in &fixture.cases {
-            let regions: Vec<String> = case
-                .memory
-                .regions()
-                .map(|(base, bytes)| {
-                    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-                    format!("{{\"base\": {base}, \"hex\": \"{hex}\"}}")
-                })
+            let observed = interpreter_run(&interpreter, &code, case);
+            let mut initial = String::new();
+            let mut final_memory = String::new();
+            for (position, (base, bytes)) in oracle_regions(&case.memory).iter().enumerate() {
+                if position > 0 {
+                    initial.push_str(", ");
+                    final_memory.push_str(", ");
+                }
+                let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+                initial.push_str(&format!("{{\"base\": {base}, \"hex\": \"{hex}\"}}"));
+                let mut after = String::new();
+                for offset in (0..bytes.len()).step_by(8) {
+                    let value = observed.memory.read_u64(base + offset as u64).unwrap_or(0);
+                    for byte in value.to_le_bytes() {
+                        after.push_str(&format!("{byte:02x}"));
+                    }
+                }
+                final_memory.push_str(&format!("{{\"base\": {base}, \"hex\": \"{after}\"}}"));
+            }
+            let registers: Vec<String> = observed
+                .state
+                .registers
+                .iter()
+                .map(|value| value.to_string())
                 .collect();
-            let arguments: Vec<String> = case.arguments.iter().map(|v| v.to_string()).collect();
+            let flags = observed.state.flags;
+            let nzcv = (u8::from(flags.n) << 3)
+                | (u8::from(flags.z) << 2)
+                | (u8::from(flags.c) << 1)
+                | u8::from(flags.v);
             if !first {
                 out.push_str(",\n");
             }
             first = false;
             out.push_str(&format!(
-                "  {{\"fixture\": {:?}, \"label\": {:?}, \"words\": [{}], \"arguments\": [{}], \"memory\": [{}], \"expected\": {}}}",
+                "  {{\"fixture\": {:?}, \"label\": {:?}, \"words\": [{}], \"arguments\": [{}], \"memory\": [{}], \"expected\": {}, \"state\": {{\"registers\": [{}], \"sp\": {}, \"entry_sp\": {}, \"nzcv\": {}, \"memory\": [{}]}}}}",
                 fixture.name,
                 case.label,
                 words.join(", "),
-                arguments.join(", "),
-                regions.join(", "),
-                case.expected
+                case.arguments
+                    .iter()
+                    .map(|value| value.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                initial,
+                case.expected,
+                registers.join(", "),
+                observed.state.sp,
+                case.memory.stack_pointer(),
+                nzcv,
+                final_memory
             ));
         }
     }
     out.push_str("\n]\n");
     std::fs::write(&path, out).expect("write oracle dump");
     eprintln!("oracle dump written to {path}");
+}
+
+/// The memory regions the oracle harness reproduces, in order: everything the
+/// fixture maps except the interpreter's default stack, which the emulator
+/// supplies itself.
+fn oracle_regions(memory: &GuestMemory) -> Vec<(u64, Vec<u8>)> {
+    memory
+        .regions()
+        .filter(|(base, _)| *base < 0x7ff0_0000_0000)
+        .map(|(base, bytes)| (base, bytes.to_vec()))
+        .collect()
 }
