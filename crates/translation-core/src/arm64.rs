@@ -21,6 +21,20 @@ pub enum Condition {
     Gt,
     /// Signed greater than or equal (`>=`).
     Ge,
+    /// Unsigned higher (`C == 1` and `Z == 0`).
+    Hi,
+    /// Unsigned lower or same (`C == 0` or `Z == 1`).
+    Ls,
+    /// Minus, negative (`N == 1`).
+    Mi,
+    /// Plus, positive or zero (`N == 0`).
+    Pl,
+    /// Overflow (`V == 1`).
+    Vs,
+    /// No overflow (`V == 0`).
+    Vc,
+    /// Always taken.
+    Al,
 }
 
 /// Shift kinds accepted as shifted-register operands.
@@ -348,11 +362,18 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
             1 => Condition::Ne,
             2 => Condition::Cs,
             3 => Condition::Cc,
+            4 => Condition::Mi,
+            5 => Condition::Pl,
+            6 => Condition::Vs,
+            7 => Condition::Vc,
+            8 => Condition::Hi,
+            9 => Condition::Ls,
             10 => Condition::Ge,
             11 => Condition::Lt,
             12 => Condition::Gt,
             13 => Condition::Le,
-            _ => return Err(TranslationError::UnsupportedInstruction { word, offset }),
+            // A64 encodes 1111 as NV, which B.cond treats as always taken.
+            _ => Condition::Al,
         };
         let immediate = sign_extend(u64::from((word >> 5) & 0x7ffff), 19) << 2;
         return Ok(Arm64Instruction::BranchCondition {
@@ -726,6 +747,37 @@ mod tests {
                 displacement: 8,
             })
         );
+    }
+
+    #[test]
+    fn decodes_every_condition_code() {
+        let expected = [
+            Condition::Eq,
+            Condition::Ne,
+            Condition::Cs,
+            Condition::Cc,
+            Condition::Mi,
+            Condition::Pl,
+            Condition::Vs,
+            Condition::Vc,
+            Condition::Hi,
+            Condition::Ls,
+            Condition::Ge,
+            Condition::Lt,
+            Condition::Gt,
+            Condition::Le,
+            Condition::Al,
+            Condition::Al,
+        ];
+        for (code, condition) in expected.into_iter().enumerate() {
+            assert_eq!(
+                decode(0x5400_0040 | code as u32, 0),
+                Ok(Arm64Instruction::BranchCondition {
+                    condition,
+                    displacement: 8,
+                })
+            );
+        }
     }
 
     #[test]

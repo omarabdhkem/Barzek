@@ -492,6 +492,13 @@ fn condition_holds(flags: Nzcv, condition: Condition) -> bool {
         Condition::Le => flags.z || flags.n != flags.v,
         Condition::Gt => !flags.z && flags.n == flags.v,
         Condition::Ge => flags.n == flags.v,
+        Condition::Hi => flags.c && !flags.z,
+        Condition::Ls => !flags.c || flags.z,
+        Condition::Mi => flags.n,
+        Condition::Pl => !flags.n,
+        Condition::Vs => flags.v,
+        Condition::Vc => !flags.v,
+        Condition::Al => true,
     }
 }
 

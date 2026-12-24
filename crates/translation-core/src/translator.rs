@@ -902,6 +902,50 @@ impl Encoder {
     fn emit_condition(&mut self, condition: arm64::Condition) {
         self.load_byte_frame_zero(RAX, NZCV_OFFSET);
         match condition {
+            // C set and Z clear.
+            arm64::Condition::Hi => {
+                self.mov_register(R11, RAX);
+                self.shift_immediate(R11, arm64::Shift::Lsr, 2);
+                self.and_immediate(R11, 1);
+                self.xor_immediate(R11, 1);
+                self.shift_immediate(RAX, arm64::Shift::Lsr, 1);
+                self.and_immediate(RAX, 1);
+                self.alu_register(0x23, RAX, R11);
+            }
+            // C clear or Z set.
+            arm64::Condition::Ls => {
+                self.mov_register(R11, RAX);
+                self.shift_immediate(R11, arm64::Shift::Lsr, 2);
+                self.and_immediate(R11, 1);
+                self.shift_immediate(RAX, arm64::Shift::Lsr, 1);
+                self.and_immediate(RAX, 1);
+                self.xor_immediate(RAX, 1);
+                self.alu_register(0x0b, RAX, R11);
+            }
+            // N set.
+            arm64::Condition::Mi => {
+                self.shift_immediate(RAX, arm64::Shift::Lsr, 3);
+                self.and_immediate(RAX, 1);
+            }
+            // N clear.
+            arm64::Condition::Pl => {
+                self.shift_immediate(RAX, arm64::Shift::Lsr, 3);
+                self.and_immediate(RAX, 1);
+                self.xor_immediate(RAX, 1);
+            }
+            // V set.
+            arm64::Condition::Vs => {
+                self.and_immediate(RAX, 1);
+            }
+            // V clear.
+            arm64::Condition::Vc => {
+                self.and_immediate(RAX, 1);
+                self.xor_immediate(RAX, 1);
+            }
+            // Always taken.
+            arm64::Condition::Al => {
+                self.mov_imm64(RAX, 1);
+            }
             arm64::Condition::Eq => {
                 self.shift_immediate(RAX, arm64::Shift::Lsr, 2);
                 self.and_immediate(RAX, 1);

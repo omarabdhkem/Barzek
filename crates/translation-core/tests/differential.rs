@@ -148,6 +148,27 @@ const CONDITION_MATRIX: &[u32] = &[
     0x5400_004a, // b.ge +8
     0x1400_0002, // b +8
     0x9102_0042, // add x2, x2, #128
+    0x5400_0044, // b.mi +8
+    0x1400_0002, // b +8
+    0x9104_0042, // add x2, x2, #256
+    0x5400_0045, // b.pl +8
+    0x1400_0002, // b +8
+    0x9108_0042, // add x2, x2, #512
+    0x5400_0046, // b.vs +8
+    0x1400_0002, // b +8
+    0x9110_0042, // add x2, x2, #1024
+    0x5400_0047, // b.vc +8
+    0x1400_0002, // b +8
+    0x9120_0042, // add x2, x2, #2048
+    0x5400_0048, // b.hi +8
+    0x1400_0002, // b +8
+    0x9140_0442, // add x2, x2, #4096 (lsl #12)
+    0x5400_0049, // b.ls +8
+    0x1400_0002, // b +8
+    0x9140_0842, // add x2, x2, #8192 (lsl #12)
+    0x5400_004f, // b.nv +8 (always taken)
+    0x1400_0002, // b +8
+    0x9140_1042, // add x2, x2, #16384
     0xaa02_03e0, // mov x0, x2
     0xd65f_03c0, // ret
 ];
@@ -400,6 +421,26 @@ fn reference_condition_matrix(left: u64, right: u64) -> u64 {
     if n == v {
         mask |= 128;
     }
+    if n {
+        mask |= 256;
+    }
+    if !n {
+        mask |= 512;
+    }
+    if v {
+        mask |= 1024;
+    }
+    if !v {
+        mask |= 2048;
+    }
+    if c && !z {
+        mask |= 4096;
+    }
+    if !c || z {
+        mask |= 8192;
+    }
+    // B.cond with condition 1111 (NV) is always taken on A64.
+    mask |= 16384;
     mask
 }
 
