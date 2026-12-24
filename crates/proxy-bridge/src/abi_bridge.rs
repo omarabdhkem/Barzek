@@ -117,9 +117,13 @@ const GUEST_CONTEXT_SIZE: usize = GUEST_REGISTERS * 8 + 32;
 /// that pointer. A NativeBridge caller only supplies the guest arguments, so
 /// this stub builds a context on its own stack, passes its address as the
 /// seventh argument and calls the block, which is appended to the same
-/// executable mapping.
+/// executable mapping. The returned memory allocation must be retained for
+/// as long as the executable code.
 #[cfg(target_arch = "x86_64")]
-pub fn create_translated_trampoline(block: &[u8]) -> io::Result<ExecutableCode> {
+pub fn create_translated_trampoline(
+    block: &[u8],
+    mut memory: Box<GuestMemory>,
+) -> io::Result<(ExecutableCode, Box<GuestMemory>)> {
     if block.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -127,6 +131,7 @@ pub fn create_translated_trampoline(block: &[u8]) -> io::Result<ExecutableCode> 
         ));
     }
 
+    let fallback_memory = (&mut *memory) as *mut GuestMemory;
     let mut code = Vec::with_capacity(block.len() + 512);
     // [rsp] carries the seventh argument; the context sits directly above it,
     // and the frame size leaves rsp 16-byte aligned before the call.
@@ -146,6 +151,17 @@ pub fn create_translated_trampoline(block: &[u8]) -> io::Result<ExecutableCode> 
         GUEST_REGISTERS * 8 + 24,
     ] {
         emit_store_rsp32(&mut code, 0, (8 + offset) as i32);
+    }
+    emit_mov_imm64(&mut code, 7, fallback_memory as u64);
+    emit_mov_imm64(
+        &mut code,
+        0,
+        translated_guest_memory as *const () as usize as u64,
+    );
+    code.extend_from_slice(&[0xff, 0xd0]); // call rax
+    emit_store_rsp32(&mut code, 0, (8 + GUEST_REGISTERS * 8 + 24) as i32);
+    for (register, index) in [(7u8, 0usize), (6, 1), (2, 2), (1, 3), (8, 4), (9, 5)] {
+        emit_load_rsp32(&mut code, register, (8 + index * 8) as i32);
     }
     // The context goes in rax, never rdi: every argument register already carries
     // guest state here, so rdi is guest X0 and writing it would destroy it.
@@ -167,12 +183,15 @@ pub fn create_translated_trampoline(block: &[u8]) -> io::Result<ExecutableCode> 
     })?;
     code[call_offset + 1..call_offset + 5].copy_from_slice(&displacement.to_le_bytes());
 
-    ExecutableCode::from_code(&code)
+    ExecutableCode::from_code(&code).map(|executable| (executable, memory))
 }
 
 #[cfg(not(target_arch = "x86_64"))]
-pub fn create_translated_trampoline(block: &[u8]) -> io::Result<ExecutableCode> {
-    let _ = block;
+pub fn create_translated_trampoline(
+    block: &[u8],
+    memory: Box<GuestMemory>,
+) -> io::Result<(ExecutableCode, Box<GuestMemory>)> {
+    let _ = (block, memory);
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "the NativeBridge trampoline currently requires x86_64",
@@ -196,6 +215,15 @@ fn emit_store_rsp32(code: &mut Vec<u8>, source: u8, displacement: i32) {
     code.push(if source >= 8 { 0x4c } else { 0x48 });
     code.push(0x89);
     code.push(0x84 | ((source & 7) << 3)); // mod=10, r/m=100 (SIB)
+    code.push(0x24);
+    code.extend_from_slice(&displacement.to_le_bytes());
+}
+
+#[cfg(target_arch = "x86_64")]
+fn emit_load_rsp32(code: &mut Vec<u8>, destination: u8, displacement: i32) {
+    code.push(if destination >= 8 { 0x4c } else { 0x48 });
+    code.push(0x8b);
+    code.push(0x84 | ((destination & 7) << 3)); // mod=10, r/m=100 (SIB)
     code.push(0x24);
     code.extend_from_slice(&displacement.to_le_bytes());
 }
@@ -236,6 +264,18 @@ fn emit_lea_rsp(code: &mut Vec<u8>, destination: u8) {
     code.push(0x8d);
     code.push(0x04 | ((destination & 7) << 3));
     code.push(0x24);
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C" fn translated_guest_memory(fallback: *mut GuestMemory) -> *mut GuestMemory {
+    if let Some(memory) = ACTIVE_MEMORY.with(|active| {
+        let mut active = active.borrow_mut();
+        active.as_mut().map(|memory| memory as *mut GuestMemory)
+    }) {
+        memory
+    } else {
+        fallback
+    }
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -336,7 +376,9 @@ mod tests {
             })
             .expect("translate add");
         let code = block.code().expect("the translator emits native code");
-        let executable = create_translated_trampoline(code).expect("seal the trampoline");
+        let (executable, _memory) =
+            create_translated_trampoline(code, Box::new(GuestMemory::new().expect("guest memory")))
+                .expect("seal the trampoline");
         // SAFETY: the stub takes the guest arguments in the System V argument
         // registers and returns guest X0 in rax.
         let add: extern "C" fn(u64, u64) -> u64 =

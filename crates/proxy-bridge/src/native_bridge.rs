@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard, OnceLock};
 
 use translation_core::{
-    ExecutableCode, ReferenceInterpreter, TranslationBackend, TranslationRequest,
+    ExecutableCode, GuestMemory, ReferenceInterpreter, TranslationBackend, TranslationRequest,
     TranslatorInterpreterBackend,
 };
 
@@ -49,6 +49,7 @@ struct BridgeState {
     // Sealed code is kept for the process lifetime; see the module docs.
     executable: Vec<ExecutableCode>,
     execution_plans: Vec<std::sync::Arc<ReferenceInterpreter>>,
+    translated_memories: HashMap<usize, Box<GuestMemory>>,
 }
 
 impl BridgeState {
@@ -58,6 +59,7 @@ impl BridgeState {
             trampolines: HashMap::new(),
             executable: Vec::new(),
             execution_plans: Vec::new(),
+            translated_memories: HashMap::new(),
         }
     }
 }
@@ -234,31 +236,42 @@ pub unsafe extern "C" fn oem_nb_get_trampoline(
             return std::ptr::null_mut();
         }
     };
-    let (executable, execution_plan) = if let Some(plan) = block.execution_plan().cloned() {
-        match crate::abi_bridge::create_trampoline(plan) {
-            Ok((executable, plan)) => (executable, Some(plan)),
-            Err(error) => {
-                set_last_error(format!("getTrampoline: executable memory: {error}"));
-                return std::ptr::null_mut();
+    let (executable, execution_plan, translated_memory) =
+        if let Some(plan) = block.execution_plan().cloned() {
+            match crate::abi_bridge::create_trampoline(plan) {
+                Ok((executable, plan)) => (executable, Some(plan), None),
+                Err(error) => {
+                    set_last_error(format!("getTrampoline: executable memory: {error}"));
+                    return std::ptr::null_mut();
+                }
             }
-        }
-    } else if let Some(code) = block.code() {
-        match crate::abi_bridge::create_translated_trampoline(code) {
-            Ok(executable) => (executable, None),
-            Err(error) => {
-                set_last_error(format!("getTrampoline: executable memory: {error}"));
-                return std::ptr::null_mut();
+        } else if let Some(code) = block.code() {
+            let memory = match GuestMemory::new() {
+                Ok(memory) => Box::new(memory),
+                Err(error) => {
+                    set_last_error(format!("getTrampoline: guest memory: {error}"));
+                    return std::ptr::null_mut();
+                }
+            };
+            match crate::abi_bridge::create_translated_trampoline(code, memory) {
+                Ok((executable, memory)) => (executable, None, Some(memory)),
+                Err(error) => {
+                    set_last_error(format!("getTrampoline: executable memory: {error}"));
+                    return std::ptr::null_mut();
+                }
             }
-        }
-    } else {
-        set_last_error("getTrampoline: backend returned no executable representation");
-        return std::ptr::null_mut();
-    };
+        } else {
+            set_last_error("getTrampoline: backend returned no executable representation");
+            return std::ptr::null_mut();
+        };
 
     let trampoline = executable.as_ptr() as usize;
     state.executable.push(executable);
     if let Some(plan) = execution_plan {
         state.execution_plans.push(plan);
+    }
+    if let Some(memory) = translated_memory {
+        state.translated_memories.insert(trampoline, memory);
     }
     state.trampolines.insert((id, name.to_owned()), trampoline);
     trampoline as *mut c_void
