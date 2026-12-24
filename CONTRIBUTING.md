@@ -160,7 +160,7 @@ What is not compared, and why the output names it:
 
 - SP is compared as a delta (`entry_sp - final_sp`), because qemu-user supplies its own stack.
 - The two `read-system-register` cases are excluded by name. The oracle cannot adjudicate a synthetic constant: the model's CTR_EL0 and DCZID_EL0 are values we chose, qemu reports the host's, so a disagreement is not evidence about the translation. Those cases stay in the differential harness, where they prove the translator and the interpreter agree on the constant we picked.
-- A body with more than one `ret` is not comparable: the harness cannot tell the top-level return from a callee return, so the final state is not captured.
+- A body with more than one `ret` is entered with X30 pointing at a trampoline that branches to the state dump, and its final `ret` is kept, so the body's own return and a callee's return both land where they would in place. A single-`ret` body has its trailing `ret` replaced by that branch instead, because its X30 is zero.
 - A case whose body must be relocated because a fixture region occupies its page is reported NOT-COMPARABLE when the body is PC-relative.
 
 A finding is a difference between the interpreter and qemu. Check the generated `.s` under `/tmp/oracle/` before believing one: the first nine findings, and two later ones, were harness defects.

@@ -81,7 +81,7 @@ def is_pc_relative(words):
 
 def body_words(case):
     body = list(case["words"])
-    if body and word_value(body[-1]) in (0xD65F03C0, 0xD65F0BFF):
+    if ret_count(case) < 2 and body and word_value(body[-1]) in (0xD65F03C0, 0xD65F0BFF):
         body = body[:-1]
     return body
 
@@ -249,9 +249,6 @@ def main():
                 skip_reason = reason
         if skip_reason is not None:
             EXCLUDED_BY_NAME.append((label, skip_reason))
-            continue
-        if ret_count(case) >= 2:
-            uncomparable.append((label, "body contains more than one ret: the harness cannot tell the top-level return from a callee return, so the final state is not captured"))
             continue
         ran += 1
         observed = parse_state(raw, case)
