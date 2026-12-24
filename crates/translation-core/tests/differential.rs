@@ -449,10 +449,9 @@ fn unsupported_fixtures_fail_with_explicit_unsupported_instruction() {
     let expected = [
         ("fibonacci", FIBONACCI, 16usize),
         ("array-sum", ARRAY_SUM, 8),
-        ("hash-mix", HASH_MIX, 4),
+        // Hash-mix and memory-copy are fully translated and checked above.
         ("stack-frame", STACK_FRAME, 0),
         ("nested-call", NESTED_CALL, 0),
-        ("memory-copy", MEMORY_COPY, 0),
     ];
     for (name, words, offset) in expected {
         let code = instruction_bytes(words);
