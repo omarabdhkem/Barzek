@@ -60,16 +60,16 @@ executes the `InterpreterBackend` plan through `ReferenceInterpreter::execute`
 over a `GuestMemory` holding the ramp; the translator lowers the fixture once
 with `TranslatorBackend` and runs the generated x86_64 code through the
 bridge's public `create_translated_trampoline`. That stub builds a
-`GuestContext` on its own stack frame, allocates a fresh zeroed `GuestMemory`
-for each invocation through `translated_guest_memory`, stores its pointer in
-the context, and calls the translated block appended to the same executable
-mapping with the context address as the block's seventh argument and the
-fixture's array address in guest `X0` (the first System V argument); the block
-spills `X0..=X5` into its own frame and resolves each post-index `LDR` against
-the context's memory pointer. Because the stub's per-call allocation is zeroed,
-the benchmark prepends a small wrapper to the translated block that points the
+`GuestContext` on its own stack frame, leaves the context's memory pointer
+null, stores `X0..=X5` and the guest stack pointer, and calls the translated
+block appended to the same executable mapping with the context address as the
+block's seventh argument and the fixture's array address in guest `X0` (the
+first System V argument); the block spills `X0..=X5` into its own frame and
+resolves each post-index `LDR` against the context's memory pointer. The
+benchmark prepends a small wrapper to the translated block that points the
 context's memory field at a caller-owned `GuestMemory` filled with the same
-ramp while the block runs and restores the stub's allocation before returning.
+ramp while the block runs and restores the stub's null pointer before
+returning.
 The native C reference implements the same array-sum algorithm in
 `crates/translation-core/benches/backend_comparison_reference.c`, compiled at
 benchmark start with the system C compiler (`-O2`) and called directly on the

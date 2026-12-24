@@ -12,19 +12,18 @@
 //! - **Translator**: `TranslatorBackend::translate` lowers the fixture to
 //!   x86_64, and the bridge's public `create_translated_trampoline` wraps it
 //!   in a callable trampoline. The stub builds a `GuestContext` on its own
-//!   stack frame, allocates a fresh zeroed `GuestMemory` for the invocation,
-//!   stores that pointer in the context, and calls the translated block
-//!   appended to the same executable mapping with the context address as the
-//!   block's seventh argument. Because that allocation is zeroed on every
-//!   call, the benchmark prepends a small wrapper to the translated block
-//!   that points the context's memory field at a caller-owned `GuestMemory`
-//!   filled with the same ramp as the interpreter while the block runs, then
-//!   restores the stub's allocation before returning to the stub. The
-//!   fixture's array address is guest `X0`, passed in the first System V
-//!   argument; the stub saves `X0..=X5` in the stack context and reloads them
-//!   into the argument registers before calling the block, which spills them
-//!   into its frame and resolves each post-index `LDR` against the context's
-//!   memory pointer.
+//!   stack frame, leaves the context's memory pointer null, stores `X0..=X5`
+//!   and the guest stack pointer, and calls the translated block appended to
+//!   the same executable mapping with the context address as the block's
+//!   seventh argument. The benchmark prepends a small wrapper to the
+//!   translated block that points the context's memory field at a
+//!   caller-owned `GuestMemory` filled with the same ramp as the interpreter
+//!   while the block runs, then restores the stub's null pointer before
+//!   returning to the stub. The fixture's array address is guest `X0`, passed
+//!   in the first System V argument; the stub saves `X0..=X5` in the stack
+//!   context and reloads them into the argument registers before calling the
+//!   block, which spills them into its frame and resolves each post-index
+//!   `LDR` against the context's memory pointer.
 //! - **Native C reference**: `backend_comparison_reference.c` implements the
 //!   same array-sum algorithm. It is compiled at benchmark start into a
 //!   temporary directory with the system C compiler and loaded with
@@ -156,11 +155,10 @@ fn fill_guest_array(memory: &mut GuestMemory, array_address: u64, values: &[u64]
 /// Point the translated block's `GuestContext` at `memory` for one call.
 ///
 /// `create_translated_trampoline` appends the supplied block to the stub and
-/// calls it with a stack-built `GuestContext` whose `memory` field points at a
-/// fresh zeroed allocation. The wrapper preserves the block's System V
-/// arguments and return value in `rax`, substitutes `memory` only while the
-/// translated block runs, and restores the stub's allocation before returning
-/// so the stub still frees exactly the allocation it made.
+/// calls it with a stack-built `GuestContext` whose `memory` field is null.
+/// The wrapper preserves the block's System V arguments and return value in
+/// `rax`, substitutes `memory` only while the translated block runs, and
+/// restores the stub's null pointer before returning.
 fn wrap_translated_block_with_guest_memory(block: &[u8], memory: *mut GuestMemory) -> Vec<u8> {
     let memory_offset = i32::try_from(std::mem::offset_of!(GuestContext, memory))
         .expect("GuestContext's memory field offset fits in an x86_64 displacement");
