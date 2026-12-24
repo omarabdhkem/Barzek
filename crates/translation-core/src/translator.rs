@@ -634,6 +634,52 @@ mod tests {
     }
 
     #[test]
+    fn preserves_guest_registers_across_memory_helper_calls() {
+        let function: [u32; 3] = [0xf900_0401, 0xf940_0402, 0xd65f_03c0]; // str x1, [x0, #8]; ldr x2, [x0, #8]; ret
+        let bytes: Vec<u8> = function
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect();
+        let block = translate(&bytes).expect("translate");
+        let executable = ExecutableCode::from_code(&block).expect("seal translated block");
+        let mut memory = GuestMemory::new().expect("guest memory");
+        memory.map_zeroed(0x1000, 16).expect("map guest memory");
+        let mut context = GuestContext {
+            registers: [0; GUEST_REGISTERS],
+            sp: memory.stack_pointer(),
+            flags: 0,
+            fault: 0,
+            memory: &mut memory,
+        };
+        let entry: extern "C" fn(u64, u64, u64, u64, u64, u64, *mut GuestContext) -> u64 = unsafe {
+            // SAFETY: the block follows the ABI documented on `translate`.
+            std::mem::transmute(executable.as_ptr())
+        };
+
+        let value = 0x0123_4567_89ab_cdef;
+        let arguments = [0x1000, value, 0x2222, 0x3333, 0x4444, 0x5555];
+        let result = entry(
+            arguments[0],
+            arguments[1],
+            arguments[2],
+            arguments[3],
+            arguments[4],
+            arguments[5],
+            &mut context,
+        );
+
+        assert_eq!(result, arguments[0]);
+        assert_eq!(context.registers[0], arguments[0]);
+        assert_eq!(context.registers[1], arguments[1]);
+        assert_eq!(context.registers[2], value);
+        assert_eq!(context.registers[3], arguments[3]);
+        assert_eq!(context.registers[4], arguments[4]);
+        assert_eq!(context.registers[5], arguments[5]);
+        assert_eq!(memory.read_u64(0x1008), Ok(value));
+        assert_eq!(context.fault, 0);
+    }
+
+    #[test]
     fn rejects_an_instruction_outside_the_subset() {
         // MUL X0, X0, X1
         let bytes: Vec<u8> = [0x9b01_7c00u32, 0xd65f_03c0]
