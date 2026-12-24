@@ -111,6 +111,10 @@ const GUEST_CONTEXT_SIZE: usize = GUEST_REGISTERS * 8 + 32;
 
 /// Create a W^X trampoline for one translated x86_64 block.
 ///
+/// Callers must check `getError` after every invocation: a guest execution
+/// fault sets the error string and returns `u64::MAX`, rather than a result
+/// that could be mistaken for a successful zero.
+///
 /// A translated block takes the guest `X0..=X5` in the System V argument
 /// registers and a `*mut GuestContext` as its seventh argument, because it
 /// keeps the guest register file in its own frame and writes it back through
@@ -169,6 +173,15 @@ pub fn create_translated_trampoline(
     emit_store_rsp32(&mut code, 0, 0); // mov [rsp], rax
     let call_offset = code.len();
     code.extend_from_slice(&[0xe8, 0, 0, 0, 0]); // call rel32, patched below
+    emit_store_rsp32(&mut code, 0, (GUEST_CONTEXT_SIZE + 8) as i32);
+    emit_load_rsp32(&mut code, 7, (GUEST_CONTEXT_SIZE + 8) as i32);
+    emit_load_rsp32(&mut code, 6, (8 + GUEST_REGISTERS * 8 + 16) as i32);
+    emit_mov_imm64(
+        &mut code,
+        0,
+        translated_execution_result as *const () as usize as u64,
+    );
+    code.extend_from_slice(&[0xff, 0xd0]); // call rax
     emit_add_rsp32(&mut code, frame);
     code.push(0xc3); // ret
 
@@ -279,13 +292,26 @@ extern "C" fn translated_guest_memory(fallback: *mut GuestMemory) -> *mut GuestM
 }
 
 #[cfg(target_arch = "x86_64")]
+extern "C" fn translated_execution_result(result: u64, fault: u64) -> u64 {
+    if fault != 0 {
+        set_last_error(format!(
+            "translated execution fault {fault}: guest memory access failed"
+        ));
+        u64::MAX
+    } else {
+        set_last_error("no error");
+        result
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
 unsafe extern "C" fn dispatch(
     plan: *const ReferenceInterpreter,
     arguments: *const [u64; 6],
 ) -> u64 {
     if plan.is_null() || arguments.is_null() {
-        set_last_error("execution trampoline received a null internal argument");
-        return 0;
+        set_last_error("execution fault: trampoline received a null internal argument");
+        return u64::MAX;
     }
     // SAFETY: the generated stub embeds an Arc-owned plan pointer and passes
     // a pointer to its live 48-byte stack argument array for this call.
@@ -311,8 +337,8 @@ unsafe extern "C" fn dispatch(
             value
         }
         Err(error) => {
-            set_last_error(format!("execution: {error}"));
-            0
+            set_last_error(format!("execution fault: {error}"));
+            u64::MAX
         }
     }
 }
