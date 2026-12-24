@@ -33,6 +33,11 @@ Verified in this Codespace on 2026-12-24:
   `-one-insn-per-tb` makes that one dump per instruction, which is exactly the
   post-instruction state the differential harness already compares.
 
+- The `-d cpu` log format is not a stable interface. `qemu-aarch64-static
+  --version` here reports `qemu-aarch64 version 7.2.22 (Debian 1:7.2+dfsg-7+deb12u18+b3)`; any harness that parses the log
+  must pin that version, because a silent format change would read as a
+  register mismatch.
+
 So route 1 can compare full register state after a fixture body. It can compare
 memory only if the fixture prints it: the guest's memory is the process's own,
 and qemu's `-d` options do not dump it. A fixture harness that writes its
