@@ -180,11 +180,7 @@ impl ReferenceInterpreter {
                 } => {
                     let mask = 0xffffu64 << shift;
                     let value = read_register(&registers, rd);
-                    write_register(
-                        &mut registers,
-                        rd,
-                        (value & !mask) | (immediate << shift),
-                    );
+                    write_register(&mut registers, rd, (value & !mask) | (immediate << shift));
                     next_pc
                 }
                 I::And {
