@@ -671,7 +671,7 @@ fn check_registers(registers: &[u8], offset: usize) -> Result<(), TranslationErr
 }
 
 fn supported_gpr(register: u8) -> bool {
-    register < 8 || matches!(register, 29 | 30)
+    register < 31
 }
 
 #[cfg(test)]
