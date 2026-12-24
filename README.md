@@ -28,9 +28,9 @@ checks:
 
 - Every capability listed under [What is implemented](#what-is-implemented)
   is covered by a test in this repository.
-- No speed, memory, or compatibility number appears here until it has been
-  measured on this code and committed next to the claim (see milestone M6 of
-  [the v0.5 plan](https://github.com/omarabdhkem/android-oem-bridge/issues/18)).
+- The only speed numbers in this README are the measured medians in
+  [Measured performance](#measured-performance), recorded next to the
+  workload and hardware they came from (milestone M6 of the v0.5 plan).
 - The NativeBridge path lowers what the translator supports and falls back to
   the bounded reference interpreter for unsupported instructions. Input that
   neither backend can execute is reported explicitly, with no partial
@@ -44,7 +44,53 @@ from the milestone label (`v0.5.0-alpha`).
 This milestone includes straight-line x86-64 lowering for integer arithmetic,
 logical and shift instructions, loads and stores through the host memory
 helper, `MOVZ`, `MOVK`, flags, conditional branches, and the persistent code
-cache in the trampoline path; performance measurement is milestone M6.
+cache in the trampoline path; the M6 interpreter-versus-translator-versus-C
+measurement is in [Measured performance](#measured-performance).
+
+### Measured performance
+
+`cargo bench -p translation-core --bench backend_comparison` runs the
+`ARRAY_SUM` fixture from
+`crates/translation-core/tests/fixtures/arm64_algorithms.rs`: a loop with
+`CBZ`/`CBNZ` conditionals and post-index `LDR` memory accesses that sums a
+1024-element `u64` guest array (8 KiB) with wrapping 64-bit `ADD`. All three
+paths receive the same input, a deterministic non-zero ramp `1, 2, ..., 1024`
+written into the array before Criterion starts timing. The interpreter
+executes the `InterpreterBackend` plan through `ReferenceInterpreter::execute`
+over a `GuestMemory` holding the ramp; the translator lowers the fixture once
+with `TranslatorBackend` and runs the generated x86_64 code through the
+bridge's public `create_translated_trampoline`. That stub builds a
+`GuestContext` on its own stack frame, leaves the context's memory pointer
+null, stores `X0..=X5` and the guest stack pointer, and calls the translated
+block appended to the same executable mapping with the context address as the
+block's seventh argument and the fixture's array address in guest `X0` (the
+first System V argument); the block spills `X0..=X5` into its own frame and
+resolves each post-index `LDR` against the context's memory pointer. The
+benchmark prepends a small wrapper to the translated block that points the
+context's memory field at a caller-owned `GuestMemory` filled with the same
+ramp while the block runs and restores the stub's null pointer before
+returning.
+The native C reference implements the same array-sum algorithm in
+`crates/translation-core/benches/backend_comparison_reference.c`, compiled at
+benchmark start with the system C compiler (`-O2`) and called directly on the
+same ramp. Translation and C compilation happen before Criterion starts timing,
+and setup asserts that all three paths return the same non-zero result.
+
+Medians are the `median.point_estimate` values from Criterion's
+`estimates.json` for this run; slowdown is relative to the native C
+reference.
+
+| Path | Median time | Slowdown vs native C |
+| --- | --- | --- |
+| Interpreter (`ReferenceInterpreter`) | 12.810015 µs (12810.014515455305 ns) | 34.12× |
+| Translator (`TranslatorBackend` + bridge trampoline) | 6.320022 µs (6320.022472089903 ns) | 16.83× |
+| Native C reference (`array_sum_c`) | 0.375460 µs (375.459792279903 ns) | 1.00× |
+
+Measured on `x86_64` with CPU `AMD EPYC 7763 64-Core Processor` (from
+`/proc/cpuinfo`) and `rustc 1.100.0 (0ef1bc386 2026-11-09)`. The translator
+path is about 2.03× faster than the interpreter on this fixture, and still
+16.83× slower than native C. These are synthetic fixture measurements on this
+machine, not Android application numbers.
 
 A release is cut by `.github/workflows/release-artifacts.yml`. It runs the
 same gate as CI, then builds two bundles and checks them before anything is
@@ -179,7 +225,10 @@ These are explicit non-goals of this release, not hidden gaps:
   concept, not a sandbox between guest and host.
 - **No external backend integration.** The adapter ABI is a seam; the real
   Berberis and Digitalis projects do not export it.
-- **No performance claims.** See [Project status](#project-status).
+- **No Android application performance claims.** The measured numbers in
+  [Measured performance](#measured-performance) cover one synthetic fixture
+  on the recorded `x86_64` machine, not throughput or latency of an Android
+  app, a real OEM library, or ARM64 code outside the documented subset.
 
 ## Architecture
 
@@ -269,9 +318,11 @@ The detailed test inventory and artifact comparison steps are documented in
 [`docs/TESTING.md`](https://github.com/omarabdhkem/android-oem-bridge/blob/main/docs/TESTING.md).
 
 **What the benchmarks measure today:** the AVX2/SSE4.2 copy and CRC-32C
-helpers, and persistent-cache lookup latency. There is no translation
-throughput benchmark yet; adding one, with an interpreter-vs-translator-vs-
-native comparison, is milestone M6 of the v0.5 plan.
+helpers, persistent-cache lookup latency, decoder/decode workloads, NativeBridge
+cold-start translation, and the M6 `backend_comparison` benchmark that compares
+the interpreter, the translator through the bridge trampoline, and a native C
+reference on the same array-sum fixture (results in
+[Measured performance](#measured-performance)).
 
 ## Repository layout
 
@@ -347,7 +398,9 @@ under [Apache-2.0](LICENSE).
 
 **ما لا تعمله النسخة الحالية:** ليست محاكيًا كاملًا ولا مترجمًا JIT كاملًا
 لمعمارية ARMv8/v9، ولا يوجد تكامل مع ART، ولا دعم لـNEON/SVE أو
-relocations أو TLS أو JNI، ولا عزل مساحات أسماء، ولا أرقام أداء منشورة.
+relocations أو TLS أو JNI، ولا عزل مساحات أسماء. الأرقام المنشورة في قسم
+Measured performance هي قياسات لاختبار اصطناعي واحد على معالج `x86_64`
+المذكور، وليست أرقام أداء لتطبيق Android.
 التسلسل المستقيم من التعليمات، بدون فروع يُخفض إلى `x86-64`، وكل ما عدا ذلك يعمل عبر المفسّر المرجعي المحدود،
 والعائلات التي يخفضها المترجم هي العمليات الحسابية الصحيحة والمنطق والإزاحات،
 والتحميل والتخزين، و`MOVZ` و`MOVK` و`RET`.
