@@ -333,6 +333,28 @@ pub enum Arm64Instruction {
         /// Signed byte offset from the base register.
         offset: i64,
     },
+    /// `LDRB`/`LDRH`/`LDR Wt` unsigned-offset load of a byte, halfword, or word.
+    LoadSized {
+        /// Destination register (`Wt`).
+        rt: u8,
+        /// Base address register (`Xn`).
+        rn: u8,
+        /// Unsigned byte offset from the base register.
+        offset: i64,
+        /// Access width in bytes (1, 2, or 4).
+        width: u8,
+    },
+    /// `STRB`/`STRH`/`STR Wt` unsigned-offset store of a byte, halfword, or word.
+    StoreSized {
+        /// Source register (`Wt`).
+        rt: u8,
+        /// Base address register (`Xn`).
+        rn: u8,
+        /// Unsigned byte offset from the base register.
+        offset: i64,
+        /// Access width in bytes (1, 2, or 4).
+        width: u8,
+    },
     /// Unscaled or indexed single-register load/store.
     LoadStoreIndexed {
         /// Data register (`Xt`).
@@ -638,6 +660,36 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
                 rd,
                 rn,
                 amount: immr,
+            });
+        }
+    }
+
+    // Unsigned-offset byte, halfword, and word LDR/STR.
+    if word & 0x3f00_0000 == 0x3900_0000 {
+        let size = (word >> 30) & 0x3;
+        let opc = (word >> 22) & 0x3;
+        if size < 3 {
+            if opc > 1 {
+                return Err(TranslationError::UnsupportedInstruction { word, offset });
+            }
+            check_gpr_or_zero(rd, offset)?;
+            check_gpr_or_sp(rn, offset)?;
+            let width = 1u8 << size;
+            let byte_offset = i64::from((word >> 10) & 0xfff) * i64::from(width);
+            return Ok(if opc == 1 {
+                Arm64Instruction::LoadSized {
+                    rt: rd,
+                    rn,
+                    offset: byte_offset,
+                    width,
+                }
+            } else {
+                Arm64Instruction::StoreSized {
+                    rt: rd,
+                    rn,
+                    offset: byte_offset,
+                    width,
+                }
             });
         }
     }

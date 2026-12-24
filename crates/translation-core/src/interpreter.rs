@@ -335,6 +335,28 @@ impl ReferenceInterpreter {
                     memory.write_u64(address, read_zero_register(&registers, rt))?;
                     next_pc
                 }
+                I::LoadSized {
+                    rt,
+                    rn,
+                    offset,
+                    width,
+                } => {
+                    let address = effective_address(&registers, sp, rn, offset)?;
+                    let value = memory.read_width(address, u64::from(width))?;
+                    write_register(&mut registers, rt, value);
+                    next_pc
+                }
+                I::StoreSized {
+                    rt,
+                    rn,
+                    offset,
+                    width,
+                } => {
+                    let address = effective_address(&registers, sp, rn, offset)?;
+                    let value = read_zero_register(&registers, rt);
+                    memory.write_width(address, u64::from(width), value)?;
+                    next_pc
+                }
                 I::LoadStoreIndexed {
                     rt,
                     rn,

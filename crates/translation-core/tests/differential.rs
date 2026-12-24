@@ -212,7 +212,28 @@ struct ObservedRun {
 }
 
 fn fixtures() -> Vec<Fixture> {
+    let mut sized_memory = GuestMemory::new().unwrap();
+    sized_memory.map_region(0x1000, vec![0xff; 16]).unwrap();
     Vec::from([
+        Fixture {
+            name: "sized-memory",
+            code: &[
+                0xf9000020, // str x0, [x1]
+                0x39400422, // ldrb w2, [x1, #1]
+                0x79400423, // ldrh w3, [x1, #2]
+                0xb9400424, // ldr w4, [x1, #4]
+                0x39002020, // strb w0, [x1, #8]
+                0x79001420, // strh w0, [x1, #10]
+                0xf9400420, // ldr x0, [x1, #8]
+                0xd65f03c0, // ret
+            ],
+            cases: vec![FixtureCase {
+                label: "byte, halfword and word accesses".to_string(),
+                arguments: [0x1234_5678_9abc_def1, 0x1000, 0, 0, 0, 0],
+                memory: sized_memory.clone(),
+                expected: 0xffff_ffff_def1_fff1,
+            }],
+        },
         Fixture {
             name: "fibonacci",
             code: FIBONACCI,
