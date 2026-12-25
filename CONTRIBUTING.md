@@ -68,11 +68,19 @@ fixture's comment must assemble to the same word.
 Bit fields are decoded by a tool, never by eye. Read a ModRM byte through
 `objdump -D -b binary -m i386:x86-64 -M intel` and an ARM word through
 `llvm-mc -triple=aarch64 -show-encoding`, and trust the tool over a hand count
-of bit positions. A hand-decoded field has produced a confident wrong answer
-three times in this project (the CTR_EL0 op1 split, NZCV read from bits 3..0
-instead of 31..28, and ModRM reg versus r/m). Every encoder helper also gets at
-least one test that disassembles its own output: an encoder that swaps two
-operand fields still emits valid bytes, so only the disassembly shows the bug.
+of bit positions.
+
+The failure mode is not "someone made a mistake", it is that the test and the
+code were derived from the same misreading, so the test cannot see the bug. It
+has happened four times in this project: CTR_EL0's op1 split (table and fixture
+both wrong), NZCV read from bits 3..0 instead of 31..28, ModRM reg versus r/m in
+the CMOVcc encoder, and the CSINV/CSNEG op2 field with fixture words that were
+wrong in the same direction, so a decoder bug and a fixture bug cancelled and
+the suite went green on an instruction that did not exist.
+
+Every encoder helper therefore gets at least one test that disassembles its own
+output: an encoder that swaps two operand fields still emits valid bytes, and
+only the disassembly shows it.
 
 
 ```sh
