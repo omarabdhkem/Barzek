@@ -39,6 +39,7 @@ const SHT_DYNSYM: u32 = 11;
 const SHN_UNDEF: u16 = 0;
 
 const DT_NULL: i64 = 0;
+const DT_NEEDED: i64 = 1;
 const DT_PLTRELSZ: i64 = 2;
 const DT_HASH: i64 = 4;
 const DT_STRTAB: i64 = 5;
@@ -53,6 +54,14 @@ const DT_JMPREL: i64 = 23;
 const DT_RELRSZ: i64 = 35;
 const DT_RELR: i64 = 36;
 const DT_RELRENT: i64 = 37;
+const DT_VERSYM: i64 = 0x6fff_fff0;
+const DT_VERNEED: i64 = 0x6fff_fffe;
+const DT_VERNEEDNUM: i64 = 0x6fff_ffff;
+
+/// Size of one `Elf64_Verneed` entry.
+const VERNEED_ENTRY_LEN: usize = 16;
+/// Size of one `Elf64_Vernaux` entry.
+const VERNAUX_ENTRY_LEN: usize = 16;
 
 /// Size of one `Elf64_Rela` entry.
 const RELA_ENTRY_LEN: usize = 24;
@@ -343,6 +352,13 @@ impl LoadedLibrary {
             ));
         }
 
+        let version_sources =
+            version_need_sources(&image, &dynamic_entries, string_table, string_table_size)?;
+        let version_symbols = dynamic_entries
+            .version_symbols
+            .map(|address| guest_address_to_offset(address, &image))
+            .transpose()?;
+
         apply_relocations(
             &mut image,
             base,
@@ -352,6 +368,8 @@ impl LoadedLibrary {
                 symbol_count,
                 string_table,
                 string_table_size,
+                version_symbols,
+                version_sources: &version_sources,
             },
         )?;
 
@@ -532,6 +550,10 @@ struct DynamicEntries {
     plt_relocation_kind: Option<u64>,
     relr_table: Option<u64>,
     relr_size: Option<usize>,
+    version_symbols: Option<u64>,
+    version_needs: Option<u64>,
+    version_need_count: Option<usize>,
+    needed: Vec<usize>,
 }
 
 impl DynamicEntries {
@@ -591,6 +613,18 @@ impl DynamicEntries {
                         ElfError::Malformed("DT_RELRSZ does not fit in usize".into())
                     })?)
                 }
+                DT_VERSYM => entries.version_symbols = Some(value),
+                DT_VERNEED => entries.version_needs = Some(value),
+                DT_VERNEEDNUM => {
+                    entries.version_need_count = Some(usize::try_from(value).map_err(|_| {
+                        ElfError::Malformed("DT_VERNEEDNUM does not fit in usize".into())
+                    })?)
+                }
+                DT_NEEDED => {
+                    entries.needed.push(usize::try_from(value).map_err(|_| {
+                        ElfError::Malformed("DT_NEEDED does not fit in usize".into())
+                    })?)
+                }
                 DT_RELRENT if value != 8 => {
                     return Err(ElfError::Unsupported(format!(
                         "DT_RELRENT of {value} is not 8"
@@ -607,11 +641,28 @@ impl DynamicEntries {
 
 /// The symbol table facts a relocation needs, gathered once.
 #[derive(Clone, Copy)]
-struct RelocationTables {
+struct RelocationTables<'a> {
     symbol_table: usize,
     symbol_count: usize,
     string_table: usize,
     string_table_size: usize,
+    /// Offset of `.gnu.version` in the image, one `u16` per dynamic symbol.
+    version_symbols: Option<usize>,
+    /// `(version index, soname)` pairs from `.gnu.version_r`.
+    version_sources: &'a [(u16, String)],
+}
+
+impl RelocationTables<'_> {
+    /// The object an imported symbol was expected from, when the version-need
+    /// table names one.
+    fn import_source(&self, image: &[u8], symbol_index: usize) -> Option<&str> {
+        let symbols = self.version_symbols?;
+        let version = u16_at(image, symbols.checked_add(symbol_index * 2)?).ok()? & 0x7fff;
+        self.version_sources
+            .iter()
+            .find(|(index, _)| *index == version)
+            .map(|(_, soname)| soname.as_str())
+    }
 }
 
 /// Apply every relocation table the object carries, or refuse.
@@ -643,6 +694,64 @@ fn apply_relocations(
         apply_relr_table(image, base, table, size)?;
     }
     Ok(())
+}
+
+/// Read `.gnu.version_r` and return `(version index, soname)` for every
+/// imported version.
+///
+/// This is what lets a refusal say which object a symbol was expected from.
+/// The versions themselves are not enforced: two objects exporting the same
+/// name at different versions are not distinguished here.
+fn version_need_sources(
+    image: &[u8],
+    dynamic: &DynamicEntries,
+    string_table: usize,
+    string_table_size: usize,
+) -> Result<Vec<(u16, String)>, ElfError> {
+    let mut sources = Vec::new();
+    let (Some(table), Some(count)) = (dynamic.version_needs, dynamic.version_need_count) else {
+        return Ok(sources);
+    };
+    let mut entry = guest_address_to_offset(table, image)?;
+    for _ in 0..count {
+        if entry + VERNEED_ENTRY_LEN > image.len() {
+            return Err(ElfError::Malformed(
+                "version-need entry is outside the loaded image".into(),
+            ));
+        }
+        let file = u32_at(image, entry + 4)? as usize;
+        let aux_offset = u32_at(image, entry + 8)? as usize;
+        let next = u32_at(image, entry + 12)? as usize;
+        let soname =
+            String::from_utf8_lossy(c_string_at(image, string_table, string_table_size, file)?)
+                .into_owned();
+        let mut aux = entry
+            .checked_add(aux_offset)
+            .ok_or_else(|| ElfError::Malformed("version-need aux offset overflow".into()))?;
+        loop {
+            if aux + VERNAUX_ENTRY_LEN > image.len() {
+                return Err(ElfError::Malformed(
+                    "version-need aux entry is outside the loaded image".into(),
+                ));
+            }
+            let other = u16_at(image, aux + 6)?;
+            sources.push((other & 0x7fff, soname.clone()));
+            let aux_next = u32_at(image, aux + 12)? as usize;
+            if aux_next == 0 {
+                break;
+            }
+            aux = aux
+                .checked_add(aux_next)
+                .ok_or_else(|| ElfError::Malformed("version-need aux chain overflow".into()))?;
+        }
+        if next == 0 {
+            break;
+        }
+        entry = entry
+            .checked_add(next)
+            .ok_or_else(|| ElfError::Malformed("version-need chain overflow".into()))?;
+    }
+    Ok(sources)
 }
 
 /// Apply one `Elf64_Rela` table: `.rela.dyn` or `.rela.plt`.
@@ -817,9 +926,13 @@ fn relocation_symbol_address(
     )?;
     let section = u16_at(image, entry + 6)?;
     if section == SHN_UNDEF {
+        let name = String::from_utf8_lossy(name);
+        let wanted = tables
+            .import_source(image, index)
+            .map(|soname| format!(", needed from {soname}"))
+            .unwrap_or_default();
         return Err(ElfError::Unsupported(format!(
-            "relocation at offset 0x{offset:x} needs undefined symbol `{}`, and this loader resolves no other object",
-            String::from_utf8_lossy(name)
+            "undefined symbol `{name}`{wanted}, at relocation offset 0x{offset:x}"
         )));
     }
     let value = u64_at(image, entry + 8)?;
@@ -1053,10 +1166,11 @@ mod tests {
         }
 
         // .dynstr: "\0add\0data\0missing\0"
-        let strings = b"\0add\0data\0missing\0";
+        let strings = b"\0add\0data\0missing\0libprov.so.1\0";
         bytes[DYNSTR..DYNSTR + strings.len()].copy_from_slice(strings);
         let name_add = 1u32;
         let name_missing = 10u32;
+        let name_provider = 18u32;
 
         // .dynsym: null, `add` (defined at 0x200, 8 bytes), `missing` (undefined).
         // (name, info, section index, value, size). Section index 0 is
@@ -1097,6 +1211,28 @@ mod tests {
         bytes[DATA + 16..DATA + 24].copy_from_slice(&0x50u64.to_le_bytes());
         bytes[DATA + 24..DATA + 32].copy_from_slice(&0x58u64.to_le_bytes());
 
+        // .gnu.version: one u16 per symbol; symbol 2 carries version 2, which
+        // the version-need table below says comes from libprov.so.1.
+        const VERSYM: usize = 0x200;
+        const VERNEED: usize = 0x220;
+        for (index, version) in [1u16, 1, 2].iter().enumerate() {
+            let at = VERSYM + index * 2;
+            bytes[at..at + 2].copy_from_slice(&version.to_le_bytes());
+        }
+        // Elf64_Verneed { version, cnt, file, aux, next }
+        bytes[VERNEED..VERNEED + 2].copy_from_slice(&1u16.to_le_bytes());
+        bytes[VERNEED + 2..VERNEED + 4].copy_from_slice(&1u16.to_le_bytes());
+        bytes[VERNEED + 4..VERNEED + 8].copy_from_slice(&name_provider.to_le_bytes());
+        bytes[VERNEED + 8..VERNEED + 12].copy_from_slice(&(VERNEED_ENTRY_LEN as u32).to_le_bytes());
+        bytes[VERNEED + 12..VERNEED + 16].copy_from_slice(&0u32.to_le_bytes());
+        // Elf64_Vernaux { hash, flags, other, name, next }
+        let aux = VERNEED + VERNEED_ENTRY_LEN;
+        bytes[aux..aux + 2].copy_from_slice(&0u16.to_le_bytes());
+        bytes[aux + 4..aux + 6].copy_from_slice(&2u16.to_le_bytes());
+        bytes[aux + 6..aux + 8].copy_from_slice(&2u16.to_le_bytes());
+        bytes[aux + 8..aux + 12].copy_from_slice(&name_provider.to_le_bytes());
+        bytes[aux + 12..aux + 16].copy_from_slice(&0u32.to_le_bytes());
+
         // PT_DYNAMIC
         let mut at = DYNAMIC;
         let push = |tag: i64, value: u64, at: &mut usize, bytes: &mut Vec<u8>| {
@@ -1109,6 +1245,9 @@ mod tests {
         push(DT_SYMTAB, DYNSYM as u64, &mut at, &mut bytes);
         push(DT_STRSZ, strings.len() as u64, &mut at, &mut bytes);
         push(DT_SYMENT, SYMBOL_ENTRY_LEN as u64, &mut at, &mut bytes);
+        push(DT_VERSYM, VERSYM as u64, &mut at, &mut bytes);
+        push(DT_VERNEED, VERNEED as u64, &mut at, &mut bytes);
+        push(DT_VERNEEDNUM, 1, &mut at, &mut bytes);
         if !rela.is_empty() {
             push(DT_RELA, RELA as u64, &mut at, &mut bytes);
             push(
@@ -1214,8 +1353,12 @@ mod tests {
         let bytes = build_elf(&[(0x400, R_AARCH64_GLOB_DAT, 2, 0)], &[]);
         let message = LoadedLibrary::from_bytes(&bytes).unwrap_err().to_string();
         assert!(
-            message.contains("missing"),
+            message.contains("`missing`"),
             "the error must name the symbol, got `{message}`"
+        );
+        assert!(
+            message.contains("needed from libprov.so.1"),
+            "the error must name the object the import was expected from, got `{message}`"
         );
     }
 
