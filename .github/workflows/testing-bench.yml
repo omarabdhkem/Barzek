@@ -52,6 +52,19 @@ jobs:
       - name: Run benchmarks
         run: cargo bench --workspace
 
+      - name: Print the medians a release quotes
+        run: |
+          python3 - <<'PY'
+          import json
+          import pathlib
+          for path in sorted(pathlib.Path("target/criterion").glob("**/new/estimates.json")):
+              estimate = json.loads(path.read_text()).get("median", {}).get("point_estimate")
+              if estimate is None:
+                  continue
+              name = path.parent.parent.relative_to("target/criterion")
+              print("median %s: %r ns" % (name, estimate))
+          PY
+
       - name: Collect run metadata
         run: |
           {
