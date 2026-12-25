@@ -622,6 +622,61 @@ fn fixtures() -> Vec<Fixture> {
             ],
         },
         Fixture {
+            // The other flag-setting form of a compare: compilers emit ADDS
+            // with the zero register as often as SUBS. Carry means the opposite
+            // thing in the two, so a folded operation branches the wrong way.
+            name: "cmp-immediate-add-32",
+            code: &[
+                0x3100_041f, // adds wzr, w0, #1
+                0x5400_0042, // b.hs +8
+                0xd65f_03c0, // ret
+                0x1100_0800, // add w0, w0, #2
+                0xd65f_03c0, // ret
+            ],
+            cases: vec![
+                FixtureCase {
+                    label: "adding one to the top word carries".to_owned(),
+                    arguments: [0xffff_ffff, 0, 0, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 1,
+                    result_register: 0,
+                },
+                FixtureCase {
+                    label: "adding one below the top does not carry".to_owned(),
+                    arguments: [0x8000_0000, 0, 0, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 0x8000_0000,
+                    result_register: 0,
+                },
+            ],
+        },
+        Fixture {
+            name: "cmp-immediate-add-64",
+            code: &[
+                0xb100_041f, // adds xzr, x0, #1
+                0x5400_0042, // b.hs +8
+                0xd65f_03c0, // ret
+                0x9100_0800, // add x0, x0, #2
+                0xd65f_03c0, // ret
+            ],
+            cases: vec![
+                FixtureCase {
+                    label: "wide add carries out".to_owned(),
+                    arguments: [u64::MAX, 0, 0, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 1,
+                    result_register: 0,
+                },
+                FixtureCase {
+                    label: "wide add stays inside the word".to_owned(),
+                    arguments: [0x8000_0000_0000_0000, 0, 0, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 0x8000_0000_0000_0000,
+                    result_register: 0,
+                },
+            ],
+        },
+        Fixture {
             name: "adrp-page",
             code: &[
                 0xb000_0001, // adrp x1, #0x1000
