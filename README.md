@@ -205,6 +205,7 @@ columns, the method and the host caveats are in
 | [Testing](docs/TESTING.md) | Test inventory and how to run it |
 | [Coverage](docs/COVERAGE.md) | Real-code coverage measurement |
 | [Relocations](docs/RELOCATIONS.md) | The v1.1 M1 problem statement and the types applied or refused |
+| [Symbol binding](docs/SYMBOLS.md) | The v1.1 M2 problem statement: imports, resolution, refusals |
 | [Benchmarks](docs/BENCHMARKS.md) | Benchmark method, hosts and full results |
 | [Roadmap](docs/ROADMAP.md) | Milestones and the tags that shipped them |
 | [Changelog](CHANGELOG.md) | Every tagged release with its pull requests |
