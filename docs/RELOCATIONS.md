@@ -1,0 +1,101 @@
+# Relocations
+
+This is the problem statement for v1.1 M1, written before the code. It says what
+the loader does today, what a relocation has to produce, which types are
+implemented, which are refused by name, and how each is proved.
+
+## The problem
+
+The loader copies a library's `PT_LOAD` segments into a private image and reads
+the dynamic symbol table. It ignores the relocation tables entirely, so every
+word in that image is the file's bytes, unchanged.
+
+For a shared object that is wrong. `ET_DYN` objects are linked as if they load at
+address zero, and the relocation tables are what turn that into addresses in the
+image the loader actually produced. A `.got` slot holding `0` is not a slot
+holding the wrong value: it is a slot holding no address at all. The first
+indirect call through it jumps to zero.
+
+Today that is silent. Nothing in the loader looks at the relocation tables, so
+nothing can report that a library needed them. That is the failure this milestone
+removes: after M1, a library whose relocations the loader cannot apply fails at
+`loadLibrary` with the type, the offset and the symbol named.
+
+## What the numbers are
+
+Measured on Debian trixie `libc6 2.41-12+deb13u6` arm64 (`libc.so.6`), the same
+object the coverage harness uses:
+
+| Section | Entries | Types |
+| --- | --- | --- |
+| `.rela.dyn` | 81 | `R_AARCH64_GLOB_DAT` 59, `R_AARCH64_TLS_TPREL64` 14, `R_AARCH64_ABS64` 8 |
+| `.rela.plt` | 20 | `R_AARCH64_JUMP_SLOT` 18, `R_AARCH64_IRELATIVE` 2 |
+| `.relr.dyn` | 34 | 1094 `R_AARCH64_RELATIVE` fixups, packed |
+
+1195 fixups in total. The type set is small and stable across glibc versions;
+what varies is the count. A small library typically has only `RELATIVE` and
+`JUMP_SLOT`.
+
+## The four terms
+
+- `B`: the load base, the address the image was actually placed at.
+- `P`: the place, the offset inside the image where the result is written.
+- `S`: the symbol's address in this image, `B + st_value`.
+- `A`: the addend, from the relocation entry or the place itself.
+
+## Implemented
+
+| Type | Number | What it writes | Why |
+| --- | --- | --- | --- |
+| `R_AARCH64_RELATIVE` | 1027 | `B + A` | The most common fixup by far, and the only one `.relr.dyn` encodes |
+| `R_AARCH64_ABS64` | 257 | `S + A` | Absolute 64-bit data pointer to a symbol in this object |
+| `R_AARCH64_GLOB_DAT` | 1025 | `S` | A `.got` slot for a symbol in this object |
+| `R_AARCH64_JUMP_SLOT` | 1026 | `S` | A `.got.plt` slot, bound eagerly rather than lazily |
+
+`.relr.dyn` is decoded and applied as `RELATIVE`: its entries are a bitmap over
+consecutive places, and treating each one as anything else would write the wrong
+word. It is not optional, because it is where 1094 of the 1195 fixups above live.
+
+Every applied fixup is checked before it is written: the place must lie inside
+the image and be 8-byte aligned, the symbol index must be inside the dynamic
+symbol table, and the symbol must be defined in this object. A fixup that fails a
+check is an error, not a skip.
+
+## Refused, by name
+
+| Type | Number | Why it is refused rather than approximated |
+| --- | --- | --- |
+| `R_AARCH64_TLS_TPREL64` | 1031 | Needs a thread pointer and a TLS block, which is v1.1 M3. Writing `B + A` here would produce a plausible-looking offset into nothing |
+| `R_AARCH64_IRELATIVE` | 1032 | The addend is the address of a resolver function in the guest, and the fixup is the result of calling it. Applying it means running guest code during load, which is a different milestone and a different safety argument |
+| anything else | | Unknown is not "no fixup": it is an error that names the type, the offset and the symbol |
+
+The error is `ElfError::Unsupported`, and it reads, for example:
+
+```
+unsupported relocation R_AARCH64_TLS_TPREL64 (1031) at offset 0x1afd58
+```
+
+## What this milestone does not do
+
+- **No symbol binding across objects.** `DT_NEEDED` is still ignored, so an
+  undefined symbol has no address to take. A `GLOB_DAT` or `JUMP_SLOT` for an
+  undefined symbol is refused, not resolved to zero.
+- **No lazy binding.** `JUMP_SLOT` is resolved at load time or refused.
+- **No RELRO.** The image is writable private memory either way, and it is never
+  executable.
+- **No copy relocations, no TLS, no `DT_TEXTREL` handling.**
+
+## How it is proved
+
+1. **A unit test per type** on a synthetic ELF built in memory: the fixup is
+   applied, and the word at the place equals the formula above, computed
+   independently in the test rather than by the same helper the loader uses.
+2. **A refusal test per refused type**, asserting the error names the type and
+   the offset. A test that only asserts "an error happened" would pass on a
+   loader that refused everything.
+3. **A real object.** `libc.so.6` from the corpus loads, and its `.got` slots
+   that were zero in the file are non-zero after loading and equal `B + st_value`
+   for the symbol the relocation names.
+4. **No regression.** The differential suite passes unchanged, and the real-code
+   coverage numbers from `docs/COVERAGE.md` do not move down: relocations change
+   what a loaded image contains, not which instructions lower.
