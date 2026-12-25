@@ -1,0 +1,6 @@
+# Decoder coverage baseline for the committed fixture binary.
+# Update only after a deliberate measurement of a changed fixture;
+# python3 scripts/check-coverage.py reports the same numbers.
+sha256=a79bafb4ecd86e6896edbaa0d251e0f7046b08053802f11aea8f428ff4ef1f12
+decoded=23
+total=30

@@ -77,6 +77,10 @@ fn run(d: &[u8], all: bool) -> Option<()> {
     println!(
         "excluded: {zeros} all-zero words (padding inside executable sections, not instructions)"
     );
+    println!(
+        "COVERAGE decoded={ok} total={total} percent={:.1} excluded={zeros}",
+        pct(ok)
+    );
     let mut top: Vec<_> = missing.into_values().collect();
     top.sort_unstable_by(|a, b| b.cmp(a));
     println!("top missing classes (count, sample word):");

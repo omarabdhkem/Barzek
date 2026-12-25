@@ -39,6 +39,8 @@ jobs:
         run: cargo test --workspace --release --locked
       - name: Build benchmarks without running
         run: cargo bench --no-run --locked
+      - name: Check decoder coverage
+        run: python3 scripts/check-coverage.py
 
   differential:
     name: Differential interpreter vs translator
