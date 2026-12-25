@@ -213,6 +213,13 @@ struct ObservedRun {
     memory: GuestMemory,
 }
 
+fn register_offset_memory() -> GuestMemory {
+    let mut memory = GuestMemory::new().unwrap();
+    let bytes: Vec<u8> = (0..64u16).map(|index| (0x80 + index) as u8).collect();
+    memory.map_region(0x1000, bytes).unwrap();
+    memory
+}
+
 fn fixtures() -> Vec<Fixture> {
     let mut sized_memory = GuestMemory::new().unwrap();
     sized_memory.map_region(0x1000, vec![0xff; 16]).unwrap();
@@ -479,6 +486,74 @@ fn fixtures() -> Vec<Fixture> {
                 expected: 0xffff_ffff_def1_fff1,
                 result_register: 0,
             }],
+        },
+        Fixture {
+            name: "register-offset-memory",
+            code: &[
+                0xf861_7806, // ldr x6, [x0, x1, lsl #3]
+                0xf821_7802, // str x2, [x0, x1, lsl #3]
+                0xf861_7806, // ldr x6, [x0, x1, lsl #3]
+                0x3861_6807, // ldrb w7, [x0, x1]
+                0xca07_00c0, // eor x0, x6, x7
+                0xd65f_03c0, // ret
+            ],
+            cases: vec![
+                FixtureCase {
+                    label: "load, store and byte load share one index register".to_string(),
+                    arguments: [0x1000, 1, 0x1122_3344_5566_7788, 0, 0, 0],
+                    memory: register_offset_memory(),
+                    expected: 0x1122_3344_5566_7709,
+                    result_register: 0,
+                },
+                FixtureCase {
+                    label: "zero index overwrites the loaded word".to_string(),
+                    arguments: [0x1000, 0, 0xdead_beef_cafe_babe, 0, 0, 0],
+                    memory: register_offset_memory(),
+                    expected: 0xdead_beef_cafe_ba00,
+                    result_register: 0,
+                },
+                FixtureCase {
+                    label: "large index stays inside the mapped region".to_string(),
+                    arguments: [0x1000, 7, 0, 0, 0, 0],
+                    memory: register_offset_memory(),
+                    expected: 0x87,
+                    result_register: 0,
+                },
+            ],
+        },
+        Fixture {
+            name: "register-offset-extend",
+            code: &[
+                0xaa04_03e9, // mov x9, x4
+                0xaa01_03ea, // mov x10, x1
+                0xaa01_03eb, // mov x11, x1
+                0xaa02_03ec, // mov x12, x2
+                0xaa03_03ed, // mov x13, x3
+                0xaa05_03f1, // mov x17, x5
+                0xf869_6806, // ldr x6, [x0, x9]
+                0xf82d_580c, // str x12, [x0, w13, uxtw #3]
+                0xb8ab_d80a, // ldrsw x10, [x0, w11, sxtw #2]
+                0x7871_6810, // ldrh w16, [x0, x17]
+                0xca0a_00c0, // eor x0, x6, x10
+                0xca10_0000, // eor x0, x0, x16
+                0xd65f_03c0, // ret
+            ],
+            cases: vec![
+                FixtureCase {
+                    label: "uxtw store and sxtw load share a base".to_string(),
+                    arguments: [0x1000, 0, 0x0102_0304_0506_0708, 1, 8, 4],
+                    memory: register_offset_memory(),
+                    expected: 0x7071_7273_0808_8d8c,
+                    result_register: 0,
+                },
+                FixtureCase {
+                    label: "negative sxtw index reaches below the base".to_string(),
+                    arguments: [0x1008, 0xffff_ffff_ffff_fffe, 0, 0, 0, 0],
+                    memory: register_offset_memory(),
+                    expected: 0x7071_7273_0808_0808,
+                    result_register: 0,
+                },
+            ],
         },
         Fixture {
             name: "add-sub-immediate-32",

@@ -83,6 +83,34 @@ an error.
 **Done when:** the Fibonacci and nested-call fixtures pass the differential
 suite through the translator.
 
+### M4b: Randomized differential oracle (RISU)
+
+Add a randomized instruction-sequence oracle before any performance work.
+Generate ARM64 sequences, run them through the interpreter and through an
+independent oracle (qemu-aarch64, the same one `scripts/oracle-harness.py`
+already uses), then run the same sequences through the translator.
+
+**Why it sits here:** hand-written fixtures catch wrong-instruction bugs by
+luck. Both decoder bugs found on the night of v0.8 (an `EXTR` emitted in the
+wrong instruction form, which desynchronised the block and segfaulted, and a
+`LDRSW` decoded as a store because the load bit was taken as `opc & 1`) were
+found only because a fixture happened to name that case. Random sequences find
+that class systematically, and they need nothing the engine does not already
+have: the decoder, the interpreter, and an oracle.
+
+**Provenance:** proposed by an outside technical review in Discussions (#53).
+The same review proposed going straight to running a real aarch64 C library
+(zlib, lz4) and then CoreMark; that ordering was not adopted, because a real
+library cannot run before relocations, syscalls and TLS exist, and those stay
+out of scope in the Non-goal section above. The randomized oracle does not
+depend on them, so it is adopted here and the rest is deferred to whenever that
+non-goal is revisited.
+
+**Done when:** a generator produces a bounded number of sequences per run, every
+sequence the translator claims to support agrees with the interpreter and with
+the oracle on the return value, the full register file, `SP`, `NZCV` and the
+final guest memory image, and the run is part of the differential CI job.
+
 ### M5: Wire the persistent cache into the trampoline path
 
 `getTrampoline` looks up the SHA-256 code cache before translating. Cache key:

@@ -22,7 +22,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 6;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 7;
 
 /// Offset of guest `Xn` inside the frame.
 const fn register_offset(index: usize) -> usize {
@@ -191,6 +191,7 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::MovKeep32 { .. }
             | Arm64Instruction::LoadSized { .. }
             | Arm64Instruction::StoreSized { .. }
+            | Arm64Instruction::LoadStoreRegisterOffset { .. }
             | Arm64Instruction::And { .. }
             | Arm64Instruction::Orr { .. }
             | Arm64Instruction::Eor { .. }
@@ -1263,6 +1264,18 @@ impl Encoder {
             } => {
                 self.lower_memory(false, rt, rn, offset, u64::from(width));
             }
+            Arm64Instruction::LoadStoreRegisterOffset {
+                rt,
+                rn,
+                rm,
+                width,
+                extend,
+                scale,
+                load,
+                signed,
+            } => {
+                self.lower_register_offset_memory(rt, rn, rm, width, extend, scale, load, signed);
+            }
             Arm64Instruction::Return => {
                 let rel32 = self.jmp_rel32();
                 fixups.push(Fixup {
@@ -1298,6 +1311,60 @@ impl Encoder {
         self.call_memory_helper(load, width);
 
         if load && rt != 31 {
+            self.store_frame(register_offset(rt as usize), RAX);
+        }
+    }
+
+    /// Lower a register-offset load or store: the address is the base plus
+    /// the index register, extended and optionally scaled by the access size.
+    #[allow(clippy::too_many_arguments)] // one parameter per decoded field
+    fn lower_register_offset_memory(
+        &mut self,
+        rt: u8,
+        rn: u8,
+        rm: u8,
+        width: u8,
+        extend: arm64::IndexExtend,
+        scale: bool,
+        load: bool,
+        signed: bool,
+    ) {
+        let base_offset = if rn == 31 {
+            SP_OFFSET
+        } else {
+            register_offset(rn as usize)
+        };
+        self.load_frame(R11, base_offset);
+        if rm == 31 {
+            self.code.extend_from_slice(&[0x31, 0xc0]); // xor eax, eax
+        } else {
+            self.load_frame(RAX, register_offset(rm as usize));
+        }
+        match extend {
+            arm64::IndexExtend::Uxtw => self.code.extend_from_slice(&[0x89, 0xc0]), // mov eax, eax
+            arm64::IndexExtend::Sxtw => self.code.extend_from_slice(&[0x48, 0x63, 0xc0]), // movsxd rax, eax
+            arm64::IndexExtend::Lsl | arm64::IndexExtend::Sxtx => {}
+        }
+        if scale {
+            self.shift_immediate(RAX, arm64::Shift::Lsl, width.trailing_zeros() as u8);
+        }
+        self.alu_register(0x03, R11, RAX); // add r11, rax
+        self.store_frame(HELPER_ADDRESS_SLOT, R11);
+        if !load {
+            if rt == 31 {
+                self.code.extend_from_slice(&[0x31, 0xc0]);
+            } else {
+                self.load_frame(RAX, register_offset(rt as usize));
+            }
+            self.store_frame(HELPER_VALUE_SLOT, RAX);
+        }
+        self.call_memory_helper(load, u64::from(width));
+        if load && rt != 31 {
+            if signed {
+                let bits = width * 8;
+                self.shift_immediate(RAX, arm64::Shift::Lsl, 64 - bits);
+                self.shift_immediate(RAX, arm64::Shift::Asr, 64 - bits);
+            }
             self.store_frame(register_offset(rt as usize), RAX);
         }
     }
@@ -2195,6 +2262,30 @@ mod tests {
 
         let (eor_result, _) = run(&[0xca02_0c20, 0xd65f_03c0], [0, 0x55, 0x13, 0, 0, 0]);
         assert_eq!(eor_result, 0x55 ^ (0x13 << 3));
+    }
+
+    #[test]
+    #[allow(clippy::assertions_on_constants)] // the point is that these constants agree
+    fn frame_slots_match_the_guest_context_layout() {
+        use std::mem::{offset_of, size_of};
+        // The block spills X0..=X30 into the frame at register_offset and
+        // copies them back through GuestContext at the struct's own offsets.
+        // If either side moves without the other, the block writes over the
+        // wrong slot: a fault or silent corruption, never a failed assertion.
+        for index in 0..GUEST_REGISTERS {
+            assert_eq!(
+                register_offset(index),
+                offset_of!(GuestContext, registers) + index * 8,
+                "guest register x{index} moved"
+            );
+        }
+        assert_eq!(SP_OFFSET, offset_of!(GuestContext, sp));
+        assert_eq!(NZCV_OFFSET, offset_of!(GuestContext, flags));
+        // The frame has to hold every slot it defines and keep rsp aligned for
+        // the host calls the block makes.
+        assert_eq!(FRAME_SIZE % 16, 0, "frame size must keep rsp aligned");
+        assert!(HELPER_WIDTH_SLOT + 8 <= FRAME_SIZE);
+        assert!(FRAME_SIZE >= size_of::<GuestContext>());
     }
 
     #[test]
