@@ -56,6 +56,19 @@ reasoning.
 
 Note: CI pins clippy to the stable toolchain it runs, so a newer local toolchain may report lints the gate does not.
 
+
+### Numbers state what they count
+
+Every number this project reports states, in the same line where it is printed,
+what it counts, what it excludes, and its denominator. A metric that cannot be
+stated that way is not ready to be quoted. Three numbers have already misled
+readers here because the name did not match what was measured: a coverage
+percentage quoted over two different denominators, a gate check using
+`grep -v ' 0 failed'` that exits 1 when everything passes and so failed open,
+and a `checked` count that counted fixture words rather than verified encodings,
+so a skipped comment could inflate it. When a number hides a gap, prove the fix
+by making the number move: break one case and show the count change.
+
 ## Encoding fixtures
 
 Fixture encodings are hand-typed, and a wrong constant is invisible to the test

@@ -128,11 +128,11 @@ def decode_words(path: str) -> list[tuple[int, int]]:
 
 def main() -> int:
     failures = 0
-    skipped = 0
-    checked = 0
+    unverified = 0
+    total = 0
 
     for number, word, offset, comment in fixture_words(FIXTURES):
-        checked += 1
+        total += 1
         where = f"{FIXTURES}:{number}"
         instruction = disassemble(word)
         if instruction is None:
@@ -151,7 +151,7 @@ def main() -> int:
             continue
         claim = assemble(strip_prose(comment))
         if claim is None:
-            skipped += 1
+            unverified += 1
             print(f"skip {where}: comment is not an instruction: {comment!r}")
             continue
         if claim != word.to_bytes(4, "little"):
@@ -164,9 +164,9 @@ def main() -> int:
     for number, word in decode_words(UNIT_TESTS):
         instruction = disassemble(word)
         if instruction is None:
-            skipped += 1
+            unverified += 1
             continue
-        checked += 1
+        total += 1
         round_trip = assemble(instruction)
         if round_trip != word.to_bytes(4, "little"):
             print(
@@ -175,7 +175,14 @@ def main() -> int:
             )
             failures += 1
 
-    print(f"{checked} encodings checked, {skipped} skipped, {failures} failed")
+    verified = total - unverified - failures
+    print(
+        f"{verified} verified of {total} words, {unverified} unverified, {failures} failed"
+    )
+    print(
+        "a word is verified only when its comment assembles to the same bytes it is"
+        " coded as; unverified words are counted in the total and never as verified"
+    )
     return 1 if failures else 0
 
 
