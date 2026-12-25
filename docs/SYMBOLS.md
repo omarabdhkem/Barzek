@@ -26,6 +26,11 @@ M1 refuses every one of them, which is the right answer for M1 and a dead end
 for a real library. A loader that cannot bind an import cannot load anything
 that was built the normal way.
 
+Binding is also not the end of it. On AArch64 a call to an imported function goes
+through a PLT stub (`adrp`, `ldr`, `br x16`), so the bound address is only useful
+once `BR` and a `BL` that leaves the body are allowed. That is v1.1 M3, and this
+milestone deliberately stops short of it.
+
 ## What a library says it needs
 
 Two tables, both in `PT_DYNAMIC`:
