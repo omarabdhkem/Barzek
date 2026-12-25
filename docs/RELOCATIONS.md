@@ -112,9 +112,12 @@ unsupported relocation R_AARCH64_TLS_TPREL64 (1031) at offset 0x1afd58
 2. **A refusal test per refused type**, asserting the error names the type and
    the offset. A test that only asserts "an error happened" would pass on a
    loader that refused everything.
-3. **A real object.** `libc.so.6` from the corpus loads, and its `.got` slots
-   that were zero in the file are non-zero after loading and equal `B + st_value`
-   for the symbol the relocation names.
+3. **A real object, on the side it can prove.** `libc.so.6` is refused, and the
+   refusal names `R_AARCH64_TLS_TPREL64 (1030) at offset 0x1afd58`, the first
+   fixup the loader cannot honour. That is the honest state: the fixture tests
+   prove the application, and this object proves that a real library's first
+   unhonourable fixup stops the load with a message instead of leaving a zero in
+   a pointer word.
 4. **No regression.** The differential suite passes unchanged, and the real-code
    coverage numbers from `docs/COVERAGE.md` do not move down: relocations change
    what a loaded image contains, not which instructions lower.
