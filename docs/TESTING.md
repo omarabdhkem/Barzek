@@ -108,8 +108,12 @@ Integration tests:
   image, comparing the returned `u64`, final `X0..=X30`, `SP`, `NZCV`, and
   guest memory. Translator rejections must be explicit
   `UnsupportedInstruction` errors naming an instruction in the fixture.
-- `tests/differential_arm64.rs` compares a reference oracle (instruction
-  semantics and CPU-state transitions) against the local decoder.
+- `tests/differential_arm64.rs` decodes a hand-written oracle table through
+  the crate's `arm64::decode` and checks every word against the variant and
+  register fields the table names, so a decoder change that stops decoding a
+  supported word, or decodes it into a different variant, fails here. It does
+  not execute anything; instruction semantics and CPU state are the other
+  tests' business.
 - `tests/elf_safety_stress.rs` builds well-formed and malformed AArch64 ELF
   fixtures, exercises every cache corruption check, and stress-tests the
   cache from eight concurrent threads.
