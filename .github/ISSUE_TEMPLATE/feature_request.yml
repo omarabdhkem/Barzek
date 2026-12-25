@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        The roadmap is [issue #18, the v0.5 plan](https://github.com/omarabdhkem/Barzek/issues/18).
+        The roadmap is [issue #18, the v0.5 plan](https://github.com/omarabdhkem/Barzek/blob/main/docs/ROADMAP.md).
         A proposal that fits a milestone is much easier to accept than one that
         adds scope the plan deliberately excludes.
 
