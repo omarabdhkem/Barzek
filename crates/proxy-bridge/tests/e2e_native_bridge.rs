@@ -72,11 +72,15 @@ fn loads_translates_and_executes_an_aarch64_function() {
     let is_supported = itf.is_supported.unwrap();
     // SAFETY: `path_c` is a valid NUL-terminated path.
     assert!(unsafe { is_supported(path_c.as_ptr()) });
+    println!("initialize(\"arm64\") -> true");
+    println!("isCompatibleWith(3) -> true, isCompatibleWith(6) -> false");
+    println!("isSupported(libsynthetic_arm64.so) -> true");
 
     let load_library = itf.load_library.unwrap();
     // SAFETY: `path_c` is a valid NUL-terminated path; flags are ignored.
     let handle = unsafe { load_library(path_c.as_ptr(), 0) };
     assert!(!handle.is_null(), "loadLibrary failed: {}", error_text());
+    println!("loadLibrary(libsynthetic_arm64.so) -> {handle:p}");
 
     let get_trampoline = itf.get_trampoline.unwrap();
     let add_name = CString::new("add").unwrap();
@@ -95,8 +99,11 @@ fn loads_translates_and_executes_an_aarch64_function() {
         // for `add x0, x0, x1; ret`, which matches this signature.
         std::mem::transmute(trampoline)
     };
+    println!("getTrampoline(handle, \"add\", \"JJJ\") -> {trampoline:p}");
     // SAFETY: the generated code only performs an integer addition.
-    assert_eq!(unsafe { add(20, 22) }, 42);
+    let sum = unsafe { add(20, 22) };
+    println!("add(20, 22) -> {sum}");
+    assert_eq!(sum, 42);
     // SAFETY: same call with edge values.
     assert_eq!(unsafe { add(0, 0) }, 0);
     assert_eq!(unsafe { add(u64::MAX, 1) }, 0, "wrapping 64-bit addition");
@@ -116,6 +123,7 @@ fn loads_translates_and_executes_an_aarch64_function() {
     let unsupported = unsafe { get_trampoline(handle, div_name.as_ptr(), shorty.as_ptr(), 3) };
     assert!(unsupported.is_null());
     let error = error_text();
+    println!("getTrampoline(handle, \"div\", \"JJJ\") -> refused: {error}");
     assert!(
         error.contains("unsupported ARM64 instruction"),
         "unexpected error: {error}"
@@ -131,6 +139,7 @@ fn loads_translates_and_executes_an_aarch64_function() {
     assert_eq!(unsafe { unload_library(handle) }, 0);
     // SAFETY: a second unload of the same (now stale) handle must fail.
     assert_eq!(unsafe { unload_library(handle) }, -1);
+    println!("unloadLibrary(handle) -> 0, then -1 for the stale handle");
 }
 
 #[test]
