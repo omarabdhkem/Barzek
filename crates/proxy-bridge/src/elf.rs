@@ -2,9 +2,11 @@
 //!
 //! Supported input: little-endian ELF64, `ET_DYN`, `EM_AARCH64`, with at
 //! least one `PT_LOAD` segment and a dynamic symbol table (`.dynsym` /
-//! `.dynstr`, located through `PT_DYNAMIC` or section headers). Relocations,
-//! TLS, constructors, and dependency resolution are not implemented: the
-//! guest image is treated as data and never executed directly.
+//! `.dynstr`, located through `PT_DYNAMIC` or section headers). Relocations are
+//! applied for the types listed in [`apply_rela_table`]; every other type is
+//! refused by name. TLS, constructors, and dependency resolution are not
+//! implemented: the guest image is treated as data and never executed
+//! directly.
 //!
 //! The loaded image lives in ordinary anonymous Rust memory (read/write,
 //! never executable), preserving W^X. Translated code is the only executable
@@ -37,11 +39,38 @@ const SHT_DYNSYM: u32 = 11;
 const SHN_UNDEF: u16 = 0;
 
 const DT_NULL: i64 = 0;
+const DT_PLTRELSZ: i64 = 2;
 const DT_HASH: i64 = 4;
 const DT_STRTAB: i64 = 5;
 const DT_SYMTAB: i64 = 6;
+const DT_RELA: i64 = 7;
+const DT_RELASZ: i64 = 8;
+const DT_RELAENT: i64 = 9;
 const DT_STRSZ: i64 = 10;
 const DT_SYMENT: i64 = 11;
+const DT_PLTREL: i64 = 20;
+const DT_JMPREL: i64 = 23;
+const DT_RELRSZ: i64 = 35;
+const DT_RELR: i64 = 36;
+const DT_RELRENT: i64 = 37;
+
+/// Size of one `Elf64_Rela` entry.
+const RELA_ENTRY_LEN: usize = 24;
+/// `DT_PLTREL` value meaning the PLT relocations are `Elf64_Rela`.
+const DT_RELA_KIND: u64 = 7;
+
+/// `S + A`, an absolute 64-bit pointer to a symbol in this object.
+const R_AARCH64_ABS64: u32 = 257;
+/// `S`, a `.got` slot for a symbol in this object.
+const R_AARCH64_GLOB_DAT: u32 = 1025;
+/// `S`, a `.got.plt` slot, bound at load time.
+const R_AARCH64_JUMP_SLOT: u32 = 1026;
+/// `B + A`, the load base plus the addend.
+const R_AARCH64_RELATIVE: u32 = 1027;
+/// Refused: needs a thread pointer, which is v1.1 M3.
+const R_AARCH64_TLS_TPREL64: u32 = 1030;
+/// Refused: the addend is a guest resolver function.
+const R_AARCH64_IRELATIVE: u32 = 1032;
 
 /// Upper bound for a mapped guest image. Loaded libraries are untrusted input.
 const MAX_IMAGE_SIZE: usize = 256 * 1024 * 1024;
@@ -314,6 +343,18 @@ impl LoadedLibrary {
             ));
         }
 
+        apply_relocations(
+            &mut image,
+            base,
+            &dynamic_entries,
+            RelocationTables {
+                symbol_table,
+                symbol_count,
+                string_table,
+                string_table_size,
+            },
+        )?;
+
         Ok(Self {
             elf_digest,
             image: image.into_boxed_slice(),
@@ -484,6 +525,13 @@ struct DynamicEntries {
     string_table: Option<u64>,
     string_table_size: Option<usize>,
     hash_table: Option<u64>,
+    rela_table: Option<u64>,
+    rela_size: Option<usize>,
+    jump_table: Option<u64>,
+    jump_size: Option<usize>,
+    plt_relocation_kind: Option<u64>,
+    relr_table: Option<u64>,
+    relr_size: Option<usize>,
 }
 
 impl DynamicEntries {
@@ -517,12 +565,266 @@ impl DynamicEntries {
                     }
                 }
                 DT_HASH => entries.hash_table = Some(value),
+                DT_RELA => entries.rela_table = Some(value),
+                DT_RELASZ => {
+                    entries.rela_size = Some(usize::try_from(value).map_err(|_| {
+                        ElfError::Malformed("DT_RELASZ does not fit in usize".into())
+                    })?)
+                }
+                DT_RELAENT => {
+                    if value as usize != RELA_ENTRY_LEN {
+                        return Err(ElfError::Unsupported(format!(
+                            "DT_RELAENT of {value} is not {RELA_ENTRY_LEN}"
+                        )));
+                    }
+                }
+                DT_JMPREL => entries.jump_table = Some(value),
+                DT_PLTRELSZ => {
+                    entries.jump_size = Some(usize::try_from(value).map_err(|_| {
+                        ElfError::Malformed("DT_PLTRELSZ does not fit in usize".into())
+                    })?)
+                }
+                DT_PLTREL => entries.plt_relocation_kind = Some(value),
+                DT_RELR => entries.relr_table = Some(value),
+                DT_RELRSZ => {
+                    entries.relr_size = Some(usize::try_from(value).map_err(|_| {
+                        ElfError::Malformed("DT_RELRSZ does not fit in usize".into())
+                    })?)
+                }
+                DT_RELRENT if value != 8 => {
+                    return Err(ElfError::Unsupported(format!(
+                        "DT_RELRENT of {value} is not 8"
+                    )));
+                }
+                DT_RELRENT => {}
                 _ => {}
             }
             offset += DYNAMIC_ENTRY_LEN;
         }
         Ok(entries)
     }
+}
+
+/// The symbol table facts a relocation needs, gathered once.
+#[derive(Clone, Copy)]
+struct RelocationTables {
+    symbol_table: usize,
+    symbol_count: usize,
+    string_table: usize,
+    string_table_size: usize,
+}
+
+/// Apply every relocation table the object carries, or refuse.
+///
+/// The loader copies `PT_LOAD` segments verbatim, so a shared object's pointer
+/// words are still the file's zeros until this runs. Skipping a fixup is never
+/// safe: a zero `.got` slot is an address that jumps nowhere, so an unknown
+/// type is an error that names the type, the offset and the symbol.
+fn apply_relocations(
+    image: &mut [u8],
+    base: u64,
+    dynamic: &DynamicEntries,
+    tables: RelocationTables,
+) -> Result<(), ElfError> {
+    if let (Some(table), Some(size)) = (dynamic.rela_table, dynamic.rela_size) {
+        apply_rela_table(image, base, table, size, tables)?;
+    }
+    if let (Some(table), Some(size)) = (dynamic.jump_table, dynamic.jump_size) {
+        match dynamic.plt_relocation_kind {
+            Some(DT_RELA_KIND) | None => apply_rela_table(image, base, table, size, tables)?,
+            Some(other) => {
+                return Err(ElfError::Unsupported(format!(
+                    "DT_PLTREL of {other} is not Elf64_Rela ({DT_RELA_KIND})"
+                )));
+            }
+        }
+    }
+    if let (Some(table), Some(size)) = (dynamic.relr_table, dynamic.relr_size) {
+        apply_relr_table(image, base, table, size)?;
+    }
+    Ok(())
+}
+
+/// Apply one `Elf64_Rela` table: `.rela.dyn` or `.rela.plt`.
+fn apply_rela_table(
+    image: &mut [u8],
+    base: u64,
+    table: u64,
+    size: usize,
+    tables: RelocationTables,
+) -> Result<(), ElfError> {
+    if !size.is_multiple_of(RELA_ENTRY_LEN) {
+        return Err(ElfError::Malformed(format!(
+            "relocation table size {size} is not a multiple of {RELA_ENTRY_LEN}"
+        )));
+    }
+    let start = guest_address_to_offset(table, image)?;
+    let end = start
+        .checked_add(size)
+        .ok_or_else(|| ElfError::Malformed("relocation table range overflow".into()))?;
+    if end > image.len() {
+        return Err(ElfError::Malformed(
+            "relocation table is outside the loaded image".into(),
+        ));
+    }
+
+    for index in 0..size / RELA_ENTRY_LEN {
+        let entry = start + index * RELA_ENTRY_LEN;
+        let offset = u64_at(image, entry)?;
+        let info = u64_at(image, entry + 8)?;
+        let addend = u64_at(image, entry + 16)?;
+        let kind = (info & 0xffff_ffff) as u32;
+        let symbol_index = (info >> 32) as u32;
+        let place = relocation_place(image, offset, kind)?;
+
+        let value = match kind {
+            R_AARCH64_RELATIVE => base.checked_add(addend).ok_or_else(|| {
+                ElfError::Malformed("relative relocation overflows the address space".into())
+            })?,
+            R_AARCH64_ABS64 => {
+                let symbol = relocation_symbol_address(image, base, tables, symbol_index, offset)?;
+                symbol.checked_add(addend).ok_or_else(|| {
+                    ElfError::Malformed("absolute relocation overflows the address space".into())
+                })?
+            }
+            R_AARCH64_GLOB_DAT | R_AARCH64_JUMP_SLOT => {
+                relocation_symbol_address(image, base, tables, symbol_index, offset)?
+            }
+            R_AARCH64_TLS_TPREL64 => {
+                return Err(ElfError::Unsupported(format!(
+                    "unsupported relocation R_AARCH64_TLS_TPREL64 ({kind}) at offset 0x{offset:x}"
+                )));
+            }
+            R_AARCH64_IRELATIVE => {
+                return Err(ElfError::Unsupported(format!(
+                    "unsupported relocation R_AARCH64_IRELATIVE ({kind}) at offset 0x{offset:x}"
+                )));
+            }
+            other => {
+                return Err(ElfError::Unsupported(format!(
+                    "unsupported relocation type {other} at offset 0x{offset:x}"
+                )));
+            }
+        };
+        image[place..place + 8].copy_from_slice(&value.to_le_bytes());
+    }
+    Ok(())
+}
+
+/// Apply a `.relr.dyn` table, whose entries are packed `R_AARCH64_RELATIVE`
+/// fixups: a plain word is one place, a word with the low bit set is a bitmap
+/// over the 63 places that follow the previous one.
+fn apply_relr_table(image: &mut [u8], base: u64, table: u64, size: usize) -> Result<(), ElfError> {
+    if !size.is_multiple_of(8) {
+        return Err(ElfError::Malformed(format!(
+            "RELR table size {size} is not a multiple of 8"
+        )));
+    }
+    let start = guest_address_to_offset(table, image)?;
+    let end = start
+        .checked_add(size)
+        .ok_or_else(|| ElfError::Malformed("RELR table range overflow".into()))?;
+    if end > image.len() {
+        return Err(ElfError::Malformed(
+            "RELR table is outside the loaded image".into(),
+        ));
+    }
+
+    let mut next_place: u64 = 0;
+    for index in 0..size / 8 {
+        let entry = u64_at(image, start + index * 8)?;
+        if entry & 1 == 0 {
+            write_relative(image, base, entry)?;
+            next_place = entry
+                .checked_add(8)
+                .ok_or_else(|| ElfError::Malformed("RELR place overflow".into()))?;
+            continue;
+        }
+        let mut bits = entry >> 1;
+        let mut place = next_place;
+        while bits != 0 {
+            if bits & 1 == 1 {
+                write_relative(image, base, place)?;
+            }
+            bits >>= 1;
+            place = place
+                .checked_add(8)
+                .ok_or_else(|| ElfError::Malformed("RELR place overflow".into()))?;
+        }
+        next_place = place;
+    }
+    Ok(())
+}
+
+/// Write `base + word at place` into place, which is what a RELATIVE fixup is.
+fn write_relative(image: &mut [u8], base: u64, offset: u64) -> Result<(), ElfError> {
+    let place = relocation_place(image, offset, R_AARCH64_RELATIVE)?;
+    let addend = u64_at(image, place)?;
+    let value = base.checked_add(addend).ok_or_else(|| {
+        ElfError::Malformed("relative relocation overflows the address space".into())
+    })?;
+    image[place..place + 8].copy_from_slice(&value.to_le_bytes());
+    Ok(())
+}
+
+/// Validate the place a fixup writes to and return its offset in the image.
+fn relocation_place(image: &[u8], offset: u64, kind: u32) -> Result<usize, ElfError> {
+    if !offset.is_multiple_of(8) {
+        return Err(ElfError::Malformed(format!(
+            "relocation type {kind} at offset 0x{offset:x} is not 8-byte aligned"
+        )));
+    }
+    let place = guest_address_to_offset(offset, image)?;
+    let end = place
+        .checked_add(8)
+        .ok_or_else(|| ElfError::Malformed("relocation place overflow".into()))?;
+    if end > image.len() {
+        return Err(ElfError::Malformed(format!(
+            "relocation type {kind} at offset 0x{offset:x} writes outside the loaded image"
+        )));
+    }
+    Ok(place)
+}
+
+/// Resolve a relocation's symbol to an address in this image.
+///
+/// A symbol this object does not define has no address: `DT_NEEDED` is not
+/// resolved, so binding it to zero would be the silent wrong answer this
+/// milestone exists to remove.
+fn relocation_symbol_address(
+    image: &[u8],
+    base: u64,
+    tables: RelocationTables,
+    symbol_index: u32,
+    offset: u64,
+) -> Result<u64, ElfError> {
+    if symbol_index == 0 {
+        return Ok(0);
+    }
+    let index = symbol_index as usize;
+    if index >= tables.symbol_count {
+        return Err(ElfError::Malformed(format!(
+            "relocation at offset 0x{offset:x} names symbol {index}, outside the dynamic symbol table"
+        )));
+    }
+    let entry = tables.symbol_table + index * SYMBOL_ENTRY_LEN;
+    let name_offset = u32_at(image, entry)? as usize;
+    let name = c_string_at(
+        image,
+        tables.string_table,
+        tables.string_table_size,
+        name_offset,
+    )?;
+    let section = u16_at(image, entry + 6)?;
+    if section == SHN_UNDEF {
+        return Err(ElfError::Unsupported(format!(
+            "relocation at offset 0x{offset:x} needs undefined symbol `{}`, and this loader resolves no other object",
+            String::from_utf8_lossy(name)
+        )));
+    }
+    let value = u64_at(image, entry + 8)?;
+    base.checked_add(value)
+        .ok_or_else(|| ElfError::Malformed("symbol address overflows the address space".into()))
 }
 
 #[derive(Default)]
@@ -702,6 +1004,229 @@ mod tests {
         header[54..56].copy_from_slice(&(PROGRAM_HEADER_LEN as u16).to_le_bytes());
         let error = LoadedLibrary::from_bytes(&header).unwrap_err();
         assert!(matches!(error, ElfError::Unsupported(_)));
+    }
+
+    /// Build a minimal ARM64 shared object with relocation tables.
+    ///
+    /// `rela` entries are `(place, type, symbol index, addend)`; `relr` is the
+    /// raw `.relr.dyn` words. Everything is at virtual address equal to its
+    /// file offset, and one `PT_LOAD` covers the whole image.
+    fn build_elf(rela: &[(u64, u32, u32, u64)], relr: &[u64]) -> Vec<u8> {
+        const IMAGE: usize = 0x600;
+        const DYNSTR: usize = 0x0b0;
+        const DYNSYM: usize = 0x100;
+        const HASH: usize = 0x150;
+        const RELA: usize = 0x180;
+        const RELR: usize = 0x380;
+        const DATA: usize = 0x400;
+        const DYNAMIC: usize = 0x500;
+
+        let mut bytes = vec![0u8; IMAGE];
+        // ELF header.
+        bytes[..4].copy_from_slice(&ELF_MAGIC);
+        bytes[4] = ELFCLASS64;
+        bytes[5] = ELFDATA2LSB;
+        bytes[6] = 1; // EV_CURRENT
+        bytes[16..18].copy_from_slice(&ET_DYN.to_le_bytes());
+        bytes[18..20].copy_from_slice(&EM_AARCH64.to_le_bytes());
+        bytes[20..24].copy_from_slice(&1u32.to_le_bytes());
+        bytes[32..40].copy_from_slice(&(ELF_HEADER_LEN as u64).to_le_bytes());
+        bytes[52..54].copy_from_slice(&(ELF_HEADER_LEN as u16).to_le_bytes());
+        bytes[54..56].copy_from_slice(&(PROGRAM_HEADER_LEN as u16).to_le_bytes());
+        bytes[56..58].copy_from_slice(&2u16.to_le_bytes());
+
+        // Program headers: one PT_LOAD, one PT_DYNAMIC.
+        let ph = ELF_HEADER_LEN;
+        for (index, kind) in [(0usize, PT_LOAD), (1usize, PT_DYNAMIC)] {
+            let at = ph + index * PROGRAM_HEADER_LEN;
+            bytes[at..at + 4].copy_from_slice(&kind.to_le_bytes());
+            let (offset, size) = if kind == PT_LOAD {
+                (0u64, IMAGE as u64)
+            } else {
+                (DYNAMIC as u64, (IMAGE - DYNAMIC) as u64)
+            };
+            bytes[at + 8..at + 16].copy_from_slice(&offset.to_le_bytes());
+            bytes[at + 16..at + 24].copy_from_slice(&offset.to_le_bytes());
+            bytes[at + 32..at + 40].copy_from_slice(&size.to_le_bytes());
+            bytes[at + 40..at + 48].copy_from_slice(&size.to_le_bytes());
+            bytes[at + 48..at + 56].copy_from_slice(&1u64.to_le_bytes());
+        }
+
+        // .dynstr: "\0add\0data\0missing\0"
+        let strings = b"\0add\0data\0missing\0";
+        bytes[DYNSTR..DYNSTR + strings.len()].copy_from_slice(strings);
+        let name_add = 1u32;
+        let name_missing = 10u32;
+
+        // .dynsym: null, `add` (defined at 0x200, 8 bytes), `missing` (undefined).
+        // (name, info, section index, value, size). Section index 0 is
+        // SHN_UNDEF, which is how an unresolved symbol looks.
+        let symbols = [
+            (0u32, 0u16, 0u16, 0u64, 0u64),
+            (name_add, 0x12, 1u16, 0x200, 8),
+            (name_missing, 0x10, 0u16, 0, 0),
+        ];
+        for (index, (name, info, section, value, size)) in symbols.iter().enumerate() {
+            let at = DYNSYM + index * SYMBOL_ENTRY_LEN;
+            bytes[at..at + 4].copy_from_slice(&name.to_le_bytes());
+            bytes[at + 4..at + 6].copy_from_slice(&info.to_le_bytes());
+            bytes[at + 6..at + 8].copy_from_slice(&section.to_le_bytes());
+            bytes[at + 8..at + 16].copy_from_slice(&value.to_le_bytes());
+            bytes[at + 16..at + 24].copy_from_slice(&size.to_le_bytes());
+        }
+
+        // SysV hash: one bucket, one chain entry per symbol.
+        bytes[HASH..HASH + 4].copy_from_slice(&1u32.to_le_bytes());
+        bytes[HASH + 4..HASH + 8].copy_from_slice(&(symbols.len() as u32).to_le_bytes());
+
+        // .rela.dyn
+        for (index, (place, kind, symbol, addend)) in rela.iter().enumerate() {
+            let at = RELA + index * RELA_ENTRY_LEN;
+            bytes[at..at + 8].copy_from_slice(&place.to_le_bytes());
+            let info = ((*symbol as u64) << 32) | u64::from(*kind);
+            bytes[at + 8..at + 16].copy_from_slice(&info.to_le_bytes());
+            bytes[at + 16..at + 24].copy_from_slice(&addend.to_le_bytes());
+        }
+        for (index, word) in relr.iter().enumerate() {
+            let at = RELR + index * 8;
+            bytes[at..at + 8].copy_from_slice(&word.to_le_bytes());
+        }
+        // Addends that a RELR fixup reads from the place itself.
+        bytes[DATA..DATA + 8].copy_from_slice(&0x40u64.to_le_bytes());
+        bytes[DATA + 8..DATA + 16].copy_from_slice(&0x48u64.to_le_bytes());
+        bytes[DATA + 16..DATA + 24].copy_from_slice(&0x50u64.to_le_bytes());
+        bytes[DATA + 24..DATA + 32].copy_from_slice(&0x58u64.to_le_bytes());
+
+        // PT_DYNAMIC
+        let mut at = DYNAMIC;
+        let push = |tag: i64, value: u64, at: &mut usize, bytes: &mut Vec<u8>| {
+            bytes[*at..*at + 8].copy_from_slice(&tag.to_le_bytes());
+            bytes[*at + 8..*at + 16].copy_from_slice(&value.to_le_bytes());
+            *at += DYNAMIC_ENTRY_LEN;
+        };
+        push(DT_HASH, HASH as u64, &mut at, &mut bytes);
+        push(DT_STRTAB, DYNSTR as u64, &mut at, &mut bytes);
+        push(DT_SYMTAB, DYNSYM as u64, &mut at, &mut bytes);
+        push(DT_STRSZ, strings.len() as u64, &mut at, &mut bytes);
+        push(DT_SYMENT, SYMBOL_ENTRY_LEN as u64, &mut at, &mut bytes);
+        if !rela.is_empty() {
+            push(DT_RELA, RELA as u64, &mut at, &mut bytes);
+            push(
+                DT_RELASZ,
+                (rela.len() * RELA_ENTRY_LEN) as u64,
+                &mut at,
+                &mut bytes,
+            );
+            push(DT_RELAENT, RELA_ENTRY_LEN as u64, &mut at, &mut bytes);
+        }
+        if !relr.is_empty() {
+            push(DT_RELR, RELR as u64, &mut at, &mut bytes);
+            push(DT_RELRSZ, (relr.len() * 8) as u64, &mut at, &mut bytes);
+            push(DT_RELRENT, 8, &mut at, &mut bytes);
+        }
+        push(DT_NULL, 0, &mut at, &mut bytes);
+        bytes
+    }
+
+    /// Read a word at an image-relative offset. The fixture maps virtual
+    /// addresses equal to file offsets, so a place is its own image index.
+    fn word_at_offset(library: &LoadedLibrary, offset: usize) -> u64 {
+        u64::from_le_bytes(library.image[offset..offset + 8].try_into().unwrap())
+    }
+
+    #[test]
+    fn applies_the_four_supported_relocation_types() {
+        const DATA: u64 = 0x400;
+        let bytes = build_elf(
+            &[
+                (DATA, R_AARCH64_RELATIVE, 0, 0x40),
+                (DATA + 8, R_AARCH64_ABS64, 1, 0x10),
+                (DATA + 16, R_AARCH64_GLOB_DAT, 1, 0),
+                (DATA + 24, R_AARCH64_JUMP_SLOT, 1, 0),
+            ],
+            &[],
+        );
+        let library = LoadedLibrary::from_bytes(&bytes).expect("the object must load");
+        let base = library.base();
+        assert_eq!(
+            word_at_offset(&library, DATA as usize),
+            base + 0x40,
+            "RELATIVE writes the base plus its addend"
+        );
+        assert_eq!(
+            word_at_offset(&library, DATA as usize + 8),
+            base + 0x200 + 0x10,
+            "ABS64 writes the symbol address plus its addend"
+        );
+        assert_eq!(
+            word_at_offset(&library, DATA as usize + 16),
+            base + 0x200,
+            "GLOB_DAT writes the symbol address"
+        );
+        assert_eq!(
+            word_at_offset(&library, DATA as usize + 24),
+            base + 0x200,
+            "JUMP_SLOT writes the symbol address"
+        );
+    }
+
+    #[test]
+    fn applies_a_relr_bitmap() {
+        const DATA: u64 = 0x400;
+        // First word: one place at DATA with its addend stored in the place.
+        // Second word: bitmap setting bits 0 and 2, which are DATA+8 and DATA+24.
+        let bitmap = 1u64 | (1 << 1) | (1 << 3);
+        let bytes = build_elf(&[], &[DATA, bitmap]);
+        let library = LoadedLibrary::from_bytes(&bytes).expect("the object must load");
+        let base = library.base();
+        assert_eq!(word_at_offset(&library, DATA as usize), base + 0x40);
+        assert_eq!(word_at_offset(&library, DATA as usize + 8), base + 0x48);
+        assert_eq!(
+            word_at_offset(&library, DATA as usize + 16),
+            0x50,
+            "bit 1 is clear"
+        );
+        assert_eq!(word_at_offset(&library, DATA as usize + 24), base + 0x58);
+    }
+
+    #[test]
+    fn refuses_tls_relocations_by_name() {
+        let bytes = build_elf(&[(0x400, R_AARCH64_TLS_TPREL64, 0, 0)], &[]);
+        let message = LoadedLibrary::from_bytes(&bytes).unwrap_err().to_string();
+        assert!(
+            message.contains("R_AARCH64_TLS_TPREL64 (1030)") && message.contains("0x400"),
+            "the error must name the type and the offset, got `{message}`"
+        );
+    }
+
+    #[test]
+    fn refuses_irelative_by_name() {
+        let bytes = build_elf(&[(0x400, R_AARCH64_IRELATIVE, 0, 0x200)], &[]);
+        let message = LoadedLibrary::from_bytes(&bytes).unwrap_err().to_string();
+        assert!(
+            message.contains("R_AARCH64_IRELATIVE (1032)") && message.contains("0x400"),
+            "the error must name the type and the offset, got `{message}`"
+        );
+    }
+
+    #[test]
+    fn refuses_an_undefined_symbol_rather_than_binding_zero() {
+        let bytes = build_elf(&[(0x400, R_AARCH64_GLOB_DAT, 2, 0)], &[]);
+        let message = LoadedLibrary::from_bytes(&bytes).unwrap_err().to_string();
+        assert!(
+            message.contains("missing"),
+            "the error must name the symbol, got `{message}`"
+        );
+    }
+
+    #[test]
+    fn refuses_an_unknown_relocation_type() {
+        let bytes = build_elf(&[(0x400, 9999, 0, 0)], &[]);
+        let message = LoadedLibrary::from_bytes(&bytes).unwrap_err().to_string();
+        assert!(
+            message.contains("9999") && message.contains("0x400"),
+            "the error must name the type and the offset, got `{message}`"
+        );
     }
 
     #[test]

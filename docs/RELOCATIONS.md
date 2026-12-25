@@ -61,6 +61,25 @@ the image and be 8-byte aligned, the symbol index must be inside the dynamic
 symbol table, and the symbol must be defined in this object. A fixup that fails a
 check is an error, not a skip.
 
+### What that means for `libc.so.6`
+
+Classifying all 1195 fixups in that object against these rules:
+
+| Outcome | Count |
+| --- | --- |
+| applied | 1179 |
+| refused: `TLS_TPREL64`, needs M3 | 14 |
+| refused: `IRELATIVE`, needs guest code at load | 2 |
+| refused: undefined symbol, imported from the dynamic linker | 23 |
+
+The last row is the one worth knowing before M5. `libc.so.6` takes the addresses
+of `_dl_argv`, `__rseq_offset`, `__pointer_chk_guard`, `__libc_enable_secure`
+and `__stack_chk_guard` from `ld-linux-aarch64.so.1`. A loader that resolves no
+other object cannot bind them, so a standalone `libc.so.6` does not load after
+M1 even though every fixup it applies is correct. That is not a defect in the
+relocation code; it is the boundary this milestone draws, and M5 has to name a
+library that sits inside it, or the plan needs a symbol-binding milestone.
+
 ## Refused, by name
 
 | Type | Number | Why it is refused rather than approximated |
@@ -93,9 +112,12 @@ unsupported relocation R_AARCH64_TLS_TPREL64 (1031) at offset 0x1afd58
 2. **A refusal test per refused type**, asserting the error names the type and
    the offset. A test that only asserts "an error happened" would pass on a
    loader that refused everything.
-3. **A real object.** `libc.so.6` from the corpus loads, and its `.got` slots
-   that were zero in the file are non-zero after loading and equal `B + st_value`
-   for the symbol the relocation names.
+3. **A real object, on the side it can prove.** `libc.so.6` is refused, and the
+   refusal names `R_AARCH64_TLS_TPREL64 (1030) at offset 0x1afd58`, the first
+   fixup the loader cannot honour. That is the honest state: the fixture tests
+   prove the application, and this object proves that a real library's first
+   unhonourable fixup stops the load with a message instead of leaving a zero in
+   a pointer word.
 4. **No regression.** The differential suite passes unchanged, and the real-code
    coverage numbers from `docs/COVERAGE.md` do not move down: relocations change
    what a loaded image contains, not which instructions lower.
