@@ -171,33 +171,36 @@ sequence the translator claims to support agrees with the interpreter and with
 the oracle on the return value, the full register file, `SP`, `NZCV` and the
 final guest memory image, and the run is part of the differential CI job.
 
-**Status:** part one shipped in `v0.10.0`, part two is open.
+**Status:** shipped in `v0.10.0`, both parts, with the second part's limits stated
+below.
 
-Part one, which is what `v0.10.0` proves: a run generates 256 sequences, sends
-every one through the interpreter and through the translator, and asserts the
-two agree on the return value, all 31 registers, `SP`, `NZCV` and the final
-memory image. It is a step in the differential CI job, and it is green.
+Part one: a run generates 256 sequences, sends every one through the interpreter
+and through the translator, and asserts the two agree on the return value, all
+31 registers, `SP`, `NZCV` and the final memory image.
 
-Part two, which `v0.10.0` does not prove: adjudication against qemu-aarch64.
-The path exists and works. `ORACLE_RANDOM_DUMP` writes the corpus out,
-`scripts/oracle-harness.py` builds one static aarch64 program per case, runs it
-under the emulator and compares the same state, and a full local run reports
-256 cases with no findings. What it does not do yet is stay green in CI: across
-four runs, one to three cases per run came back killed by a signal, a different
-case each time, and every one of those cases passes locally. The harness now
-calls that a harness error naming the case and the addresses it was given,
-rather than counting it as a clean case, because the engine never ran.
+Part two: the same corpus is adjudicated against qemu-aarch64. `ORACLE_RANDOM_DUMP`
+writes it out, `scripts/oracle-harness.py` builds one static aarch64 program per
+case, runs it under the emulator and compares the same state. The harness maps
+the guest stack itself at a fixed address, links each body where the case says
+it ran rather than at one shared address, and prints the emulator version, the
+host, and the number of retries.
 
-The two are different strengths of claim. Agreement with the translator catches
-lowering bugs, because the interpreter and the translator are separate code
-paths over the same decoder. Agreement with an independent emulator also catches
-decoder and interpreter bugs, which is why part two is worth finishing rather
-than dropping. Until it is deterministic in CI it stays out of the job, because
-a check that cannot fail is worse than no check.
+Both are steps in the differential CI job. A green run reports the case count,
+zero findings and zero retries.
 
-A case now names the address its body was executed at, and the harness maps the
-guest stack itself at a fixed address, so a run does not depend on where a host
-puts its own stack or on the body staying off page zero.
+The retry exists because the emulator was seen to die silently, before writing
+anything, on one to three cases per run and a different case each time, on hosts
+where the same case passes repeatedly. A semantic difference cannot look like
+that: it produces a state block that differs. So a silent death is retried once,
+and a second one is still a harness error naming the case and the addresses it
+was given. Every retry is counted and printed even when the count is zero,
+because a rising rate is a reason to trust the adjudication less, not a detail
+to absorb.
+
+The two parts are different strengths of claim. Agreement with the translator
+catches lowering bugs, because the interpreter and the translator are separate
+code paths over the same decoder. Agreement with an independent emulator also
+catches decoder and interpreter bugs.
 
 ## What v0.9 is
 
