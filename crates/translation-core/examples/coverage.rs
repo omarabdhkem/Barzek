@@ -14,7 +14,6 @@ fn le(d: &[u8], off: usize, n: usize) -> Option<u64> {
 ///   libc6 2.44-1ubuntu3 arm64, from
 ///   https://ports.ubuntu.com/ubuntu-ports/pool/main/g/glibc/
 ///   extracted to /tmp/arm/usr/lib/aarch64-linux-gnu/libc.so.6
-const BASELINE_SHA256: &str = "4538bd33c0639f7856bf3f1db06f389761eb53e5af02c650ff860208aa07e618";
 
 /// `sha256sum` is used rather than a hash crate: this is a developer tool, and
 /// the point is an independent check of the file, not a new dependency.
@@ -128,15 +127,26 @@ fn main() {
     let all = std::env::args().nth(2).as_deref() == Some("--all");
     let data = std::fs::read(&path).expect("cannot read file");
     println!("file: {path}");
+    // One recorded hash, in scripts/coverage-baseline.txt. A copy in this file
+    // drifted from it and made every run warn about a file that had not changed.
+    let baseline_sha = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/coverage-baseline.txt"),
+    )
+    .ok()
+    .and_then(|text| {
+        text.lines().find_map(|line| {
+            line.strip_prefix("sha256=").map(|value| value.trim().to_string())
+        })
+    });
     match sha256(&path) {
-        Some(hash) if hash == BASELINE_SHA256 => {
+        Some(hash) if baseline_sha.as_deref() == Some(hash.as_str()) => {
             println!("sha256: {hash} (recorded baseline)");
         }
         Some(hash) => {
             println!("sha256: {hash}");
-            println!(
-                "WARNING: different file from the recorded baseline, so this is a separate measurement"
-            );
+            if let Some(expected) = baseline_sha {
+                println!("WARNING: {hash} is not the recorded baseline {expected}, so this is a separate measurement");
+            }
         }
         None => println!("sha256: unavailable (sha256sum not found)"),
     }
