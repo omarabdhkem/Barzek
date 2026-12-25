@@ -89,13 +89,17 @@ def body_words(case):
 def plan(case):
     body = body_words(case)
     size = (len(body) + 4) * 4
+    # A case may name the address its body was executed at: the randomized
+    # corpus does, because its recorded state only means anything there. A
+    # fixture without one keeps the shared GUEST_ADDRESS.
+    base = case.get("code_base", GUEST_ADDRESS)
     relocated = False
     for region in placed_regions(case):
         start = region["base"]
         end = start + len(region["hex"]) // 2
-        if start < GUEST_ADDRESS + size and end > GUEST_ADDRESS:
+        if start < base + size and end > base:
             relocated = True
-    code_base = RELOCATED_ADDRESS if relocated else GUEST_ADDRESS
+    code_base = RELOCATED_ADDRESS if relocated else base
     return body, code_base, relocated and is_pc_relative(body)
 
 
@@ -275,4 +279,3 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
-
