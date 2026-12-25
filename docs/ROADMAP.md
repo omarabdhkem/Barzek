@@ -66,7 +66,10 @@ Rename the executor to `interpreter.rs` and export `ReferenceInterpreter`
 with the same public surface. Add `InterpreterBackend` and
 `TranslatorBackend` implementations of `TranslationBackend`. `getTrampoline`
 selects `TranslatorBackend`; a function the translator cannot lower returns
-`UnsupportedInstruction`, with no fallback to the interpreter.
+`UnsupportedInstruction`, with no fallback to the interpreter. (Later than this
+milestone the trampoline path selects `TranslatorInterpreterBackend`, and since
+v0.9 every instruction the decoder produces is lowered, so the fallback is
+reachable only for a word the decoder refuses.)
 
 **Done when:** the existing end-to-end tests pass through an explicit backend
 choice, and a test asserts that an unsupported function returns an error

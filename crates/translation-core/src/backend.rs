@@ -205,7 +205,9 @@ impl TranslationBackend for TranslatorBackend {
 }
 
 /// Uses the translator first and falls back to the bounded interpreter only
-/// when the translator reports an unsupported instruction.
+/// when the translator reports an unsupported instruction. Every instruction
+/// the decoder produces is lowered today, so the fallback is reached only for a
+/// word the decoder itself refuses, which the interpreter then refuses too.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct TranslatorInterpreterBackend;
 
