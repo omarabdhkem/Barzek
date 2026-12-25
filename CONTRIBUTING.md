@@ -144,6 +144,17 @@ translation or execution:
    or a doc comment is checked against code that actually exists. Models invent
    function names, allocation behaviour and call paths; this is the defect class
    that reaches `main` most often.
+6. **Bump the cache version with the lowering.** `TRANSLATOR_CACHE_VERSION` in
+   `crates/translation-core/src/translator.rs` is part of the persistent
+   code-cache key. Any change to the emitted x86_64, or to the set of lowered
+   instructions, bumps it in the same commit. If you forget, the tree is correct
+   and the tests pass, but a block cached under the old lowering keeps answering
+   with the old result, so the fix appears to do nothing. The symptom - "I fixed
+   it and the number did not move" - is the cache, not the fix.
+7. **A pipeline hides the failure.** `cargo test | tee log | grep ...` returns
+   the exit status of `grep`, not of `cargo`, so a failing test can still be
+   followed by a commit. Capture the test exit status explicitly, or run the
+   pipeline under `set -o pipefail`.
 
 ## Pull requests
 
