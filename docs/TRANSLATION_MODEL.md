@@ -104,3 +104,25 @@ the interpreter, which is what the seam is for. As of v0.9 the window is empty:
 every variant the decoder produces is lowered, so the fallback is reachable
 only for a word the decoder itself rejects, and both backends refuse that one.
 The seam stays for the next family.
+
+## Families the engine does not support
+
+The decoder is not a complete AArch64 decoder, and a gap that is only implied by
+what the fixture corpus happens to contain is a gap nobody can see. These are
+the families a compiler emits that the decoder refuses today, named here so the
+list is visible and so the randomized oracle's generator can be checked against
+it. A generated word from any of these families is a generator bug, not an
+engine finding.
+
+- **`ASRV`** (arithmetic shift right, register). `LSLV` and `LSRV` decode; the
+  signed counterpart does not, so a right shift of a signed value is refused.
+- **The bitfield extends** (`SXTB`, `SXTH`, `SXTW`, `UXTB`, `UXTH`). The plain
+  shifted-register forms decode; the sign- and zero-extending bitfield forms do
+  not, so a conversion that narrows or widens an integer is refused.
+- **`LDRSW` with an unsigned offset.** The register-offset form decodes; the
+  unsigned-offset form does not, so a 32-bit sign-extending load through a
+  constant offset is refused.
+
+One refusal is not a gap: a `B.cond` with condition `1111`. That encoding is
+reserved in the architecture, so no compiler emits it, and the decoder is right
+to refuse it.
