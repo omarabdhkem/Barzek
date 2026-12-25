@@ -22,6 +22,13 @@ runtime.
   archives the Criterion output plus the CPU fingerprint as a GitHub Actions
   artifact. It never commits results back to Git.
 
+Running `cargo test --workspace` locally skips the real-fixture tests when clang or
+an AArch64 linker is missing, printing `skipping cross-compiled AArch64 fixture
+test`. CI sets `OEM_REQUIRE_CROSS_TOOLCHAIN=1` on both the debug and the release
+test run, which turns that skip into a failure. The local skip is deliberate, but
+it means a missing toolchain passes on a laptop and fails in the one place the
+fixture matters, so read the skip line rather than the green summary.
+
 Work lands on `main` through pull requests, and benchmark runs are archived
 from `main` the same way every other CI run is.
 

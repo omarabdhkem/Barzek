@@ -30,7 +30,7 @@ name = "translation_bench"
 harness = false
 
 [[bench]]
-name = "baseline_arm64_decode"
+name = "decode_throughput"
 harness = false
 
 [[bench]]
