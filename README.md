@@ -200,9 +200,9 @@ documented integration seam (see [External backend](#external-backend-seam)).
   headers). The guest image is treated as data and is never executable.
 - Handles, trampolines, and error strings with documented ownership and
   thread-safety rules; `getError` is thread-local.
-- `getTrampoline` consults the persistent code cache before translating and
-  caches trampolines in memory per `(handle, symbol)` for the lifetime of the
-  loaded library.
+- `getTrampoline` consults the persistent code cache before translating, when
+  the host names a cache directory, and caches trampolines in memory per
+  `(handle, symbol)` for the lifetime of the loaded library either way.
 
 The exact ABI table, lifecycle, ownership, and non-goals are specified in
 [`docs/NATIVE_BRIDGE_CONTRACT.md`](docs/NATIVE_BRIDGE_CONTRACT.md).
@@ -230,7 +230,10 @@ The exact ABI table, lifecycle, ownership, and non-goals are specified in
 - A persistent code cache keyed by a SHA-256 ELF digest, with the symbol, its
   ELF offset and size, backend identity, and lowering-subset version bound
   into each entry and payload checksums validated on every `getTrampoline`
-  lookup.
+  lookup. It is used only when the host names a directory for it; there is no
+  default under the shared temporary directory, because an entry's checksum
+  lives in the entry and a shared writable root is what another user would
+  need to plant one.
 - x86_64 copy and CRC-32C helpers with runtime-dispatched AVX2 and SSE4.2
   fast paths and portable fallbacks. These accelerate memory copies and
   checksums for the cache; they do not translate instructions faster.
