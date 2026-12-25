@@ -1,8 +1,8 @@
 blank_issues_enabled: false
 contact_links:
-  - name: The v0.5 plan (issue #18)
-    url: https://github.com/omarabdhkem/Barzek/issues/18
-    about: What is in scope for the next milestone, and the rules every change follows.
+  - name: The roadmap
+    url: https://github.com/omarabdhkem/Barzek/blob/main/docs/ROADMAP.md
+    about: What shipped, and what each of the next five milestones has to prove.
   - name: NativeBridge contract and its limits
     url: https://github.com/omarabdhkem/Barzek/blob/main/docs/NATIVE_BRIDGE_CONTRACT.md
     about: The exact ABI table, lifecycle, ownership, and non-goals.
