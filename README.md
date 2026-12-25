@@ -21,16 +21,17 @@ Real output, not a mock-up. The end-to-end test loads a synthetic AArch64 shared
 object through the exported `NativeBridgeItf` callbacks, asks for a trampoline,
 calls it, then asks for one the subset cannot carry. Reproduce it with
 `cargo test -p proxy-bridge --test e2e_native_bridge -- --nocapture`; this is
-that command's output on commit `28314f1`, Rust 1.90.0, x86_64 Linux:
+that command's output on commit `79a9755`, Rust 1.90.0, x86_64 Linux:
 
 ```text
 initialize("arm64") -> true
 isCompatibleWith(3) -> true, isCompatibleWith(6) -> false
 isSupported(libsynthetic_arm64.so) -> true
 loadLibrary(libsynthetic_arm64.so) -> 0x1
-getTrampoline(handle, "add", "JJJ") -> 0x7f275fb7f000
+getTrampoline(handle, "add", "JJJ") -> 0x7fecc7748000
 add(20, 22) -> 42
-getTrampoline(handle, "div", "JJJ") -> refused: getTrampoline: unsupported ARM64 instruction 0x9ac10c00 at code offset 0
+getTrampoline(handle, "div", "JJJ") -> refused:
+  getTrampoline: unsupported ARM64 instruction 0x9ac10c00 at code offset 0
 unloadLibrary(handle) -> 0, then -1 for the stale handle
 ```
 
