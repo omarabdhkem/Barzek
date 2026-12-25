@@ -7,7 +7,7 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue?style=for-the-badge)](LICENSE)
 [![Rust 1.90+](https://img.shields.io/badge/Rust-1.90%2B%20%C2%B7%20edition%202024-orange?style=for-the-badge&logo=rust)](https://www.rust-lang.org/)
 [![Status: alpha proof of concept](https://img.shields.io/badge/status-alpha%20proof%20of%20concept-yellow?style=for-the-badge)](#project-status)
-[![Milestone: v0.8.0](https://img.shields.io/badge/milestone-v0.9.0-blue?style=for-the-badge)](#v090)
+[![Milestone: v1.0.0](https://img.shields.io/badge/milestone-v1.0.0-blue?style=for-the-badge)](#v100)
 
 [Overview](#overview) · [Implemented](#what-is-implemented) · [Not implemented](#what-is-not-implemented) · [Architecture](#architecture) · [Quick start](#quick-start) · [Testing](#testing-and-benchmarks) · [Roadmap](#roadmap) · [Credits](#credits--upstream) · [بالعربية](#نظرة-عامة-بالعربية)
 
@@ -36,12 +36,30 @@ checks:
   before any guest code runs. An instruction neither can execute is reported
   explicitly, with no partial translation.
 
-Crate versions in `Cargo.toml` are `0.6.0` for this release; they are
-tracked separately from the milestone label (`v0.6.0-alpha`).
+Crate versions in `Cargo.toml` are `0.6.0`, which is behind the milestone
+label. They are tracked separately from it, and the gap is noted again under
+v0.8.0 rather than hidden here.
 
-## v0.9.0
+## v1.0.0
 
-The latest release. It lowers the register forms of `LSL` and `LSR`
+The latest release, and the first complete one: every milestone in the plan has
+shipped. It adds M4b, the randomized differential oracle, in both parts. A
+seeded generator emits 256 ARM64 instruction sequences per run and every one
+runs through the interpreter and through the translator, which must agree on the
+return value, all 31 registers, `SP`, `NZCV` and the final guest memory image.
+The same corpus is adjudicated against qemu-aarch64 by
+`scripts/oracle-harness.py`, which builds one static aarch64 program per case,
+runs it under the emulator and compares the same state. Both are steps in the
+differential CI job. The measured table below was re-measured on this engine and
+every row is labelled with the host it came from.
+
+That is a statement about the roadmap's specification, not about running
+Android applications: the non-goals below still hold, and the status badge at
+the top still says alpha proof of concept.
+
+### v0.9.0
+
+The previous release. It lowers the register forms of `LSL` and `LSR`
 (`lsl Xd, Xn, Xm` and `lsr Xd, Xn, Xm`), which until now fell back to the
 interpreter. The lowering loads the two register operands into `RAX` and
 `RCX`, emits `shl rax, cl` or `shr rax, cl` as raw bytes because the `x86`
@@ -396,9 +414,11 @@ Every milestone in [issue #18, "v0.5 plan: from interpreter to
 translator"](https://github.com/omarabdhkem/android-oem-bridge/issues/18) has
 shipped. `M1` through `M6` all landed before the first tag, `v0.5.0-alpha`
 (`e232c2c`); `v0.6`, `v0.7` and `v0.8` were decoder and lowering coverage
-after it. v0.9 adds the register forms of `LSL` and `LSR`, the last
-instructions the differential suite still rejects by name, and the one open
-milestone, M4b (a randomized differential oracle), is v0.10.0.
+after it. v0.9 added the register forms of `LSL` and `LSR`, the last
+instructions the differential suite rejected by name. M4b, the randomized
+differential oracle, closed in two parts: the corpus against the interpreter and
+the translator in `v0.10.0`, and its adjudication against qemu-aarch64 in
+`v1.0.0`, the first complete release.
 
 [`docs/ROADMAP.md`](docs/ROADMAP.md) carries the milestone to tag to merge
 commit mapping and is the source of truth here.
@@ -411,7 +431,7 @@ commit mapping and is the source of truth here.
 | M4 | NZCV flags and control flow | `v0.5.0-alpha` |
 | M5 | Wire the persistent cache into the trampoline path | `v0.5.0-alpha` |
 | M6 | Measure honestly, then publish the numbers in this README | `v0.5.0-alpha` |
-| M4b | Randomized differential oracle | planned, `v0.10.0` |
+| M4b | Randomized differential oracle | `v0.10.0`, `v1.0.0` |
 
 Nothing in that plan makes a full Android app boot. NEON/SVE, atomics,
 signals, TLS, relocations, ART, and JNI stay out of scope.
