@@ -1488,9 +1488,15 @@ fn backends_agree_on_every_fixture_case() {
         compared > 0,
         "no fixture case exercised translated code; the translator path is missing"
     );
-    assert!(
-        rejected > 0,
-        "expected the translator to explicitly reject fixtures outside its current subset"
+    // v0.9 lowered the variable shifts, which were the last instructions
+    // the decoder could produce that this translator refused, so nothing in
+    // the fixture list is rejected any more. The counter stays asserted in
+    // the other direction: a future fixture the translator cannot lower fails
+    // here rather than being skipped, and whoever added it has to either lower
+    // it or accept the interpreter fallback in writing.
+    assert_eq!(
+        rejected, 0,
+        "no fixture may be rejected by the translator; one that is needs a decision, not a silent skip"
     );
     assert!(
         failures.is_empty(),
@@ -1555,27 +1561,21 @@ fn body_falling_off_the_end_reports_invalid_branch_target() {
 }
 
 #[test]
-fn unsupported_fixtures_fail_with_explicit_unsupported_instruction() {
+fn every_fixture_is_translated() {
+    // v0.9 lowered the variable shifts, which were the last instructions
+    // the decoder could produce that the translator refused. No fixture is
+    // rejected any more, and this test is what keeps that true: a fixture
+    // that needs a new lowering fails here instead of quietly running in
+    // the interpreter, which is how a gap stays invisible for a milestone.
     let translator = TranslatorBackend::new();
-    let expected = [
-        // Hash-mix uses variable shifts, which remain outside the translator
-        // subset even after flags, branches, and indexed memory are lowered.
-        ("hash-mix", HASH_MIX, 12usize),
-    ];
-    for (name, words, offset) in expected {
-        let code = instruction_bytes(words);
-        let error = translator
-            .translate(&TranslationRequest {
-                code: &code,
-                guest_address: GUEST_ADDRESS,
-            })
-            .expect_err("fixture must not silently fall back to the interpreter");
-        let word = u32::from_le_bytes(code[offset..offset + 4].try_into().unwrap());
-        assert_eq!(
-            error,
-            TranslationError::UnsupportedInstruction { word, offset },
-            "{name} must reject the first unsupported instruction explicitly"
-        );
+    for fixture in fixtures() {
+        let code = instruction_bytes(fixture.code);
+        if let Err(error) = translator.translate(&TranslationRequest {
+            code: &code,
+            guest_address: GUEST_ADDRESS,
+        }) {
+            panic!("fixture {} must translate, got {error:?}", fixture.name);
+        }
     }
 }
 

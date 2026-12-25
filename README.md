@@ -7,7 +7,7 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue?style=for-the-badge)](LICENSE)
 [![Rust 1.90+](https://img.shields.io/badge/Rust-1.90%2B%20%C2%B7%20edition%202024-orange?style=for-the-badge&logo=rust)](https://www.rust-lang.org/)
 [![Status: alpha proof of concept](https://img.shields.io/badge/status-alpha%20proof%20of%20concept-yellow?style=for-the-badge)](#project-status)
-[![Milestone: v0.6.0-alpha](https://img.shields.io/badge/milestone-v0.6.0--alpha-blue?style=for-the-badge)](#v060-alpha)
+[![Milestone: v0.8.0](https://img.shields.io/badge/milestone-v0.8.0-blue?style=for-the-badge)](#v080)
 
 [Overview](#overview) · [Implemented](#what-is-implemented) · [Not implemented](#what-is-not-implemented) · [Architecture](#architecture) · [Quick start](#quick-start) · [Testing](#testing-and-benchmarks) · [Roadmap](#roadmap) · [Credits](#credits--upstream) · [بالعربية](#نظرة-عامة-بالعربية)
 
@@ -38,6 +38,16 @@ checks:
 
 Crate versions in `Cargo.toml` are `0.6.0` for this release; they are
 tracked separately from the milestone label (`v0.6.0-alpha`).
+
+### v0.8.0
+
+The latest release. It lowers the register-offset forms of the sized loads
+and stores, so `LDR` and `STR` with a shifted index register no longer fall
+back to the interpreter. `v0.7.0` before it fixed `EXTR`, which had been
+emitted in the wrong instruction form and desynchronised the block, and added
+`ADRP`. Crate versions in `Cargo.toml` are still `0.6.0`: they are bumped
+separately from the milestone label, and that is a gap this page should not
+hide.
 
 ### v0.6.0-alpha
 
@@ -71,10 +81,11 @@ and setup asserts that all three paths return the same non-zero result.
 
 Medians are the `median.point_estimate` values from Criterion's
 `estimates.json` for this run; slowdown is relative to the native C
-reference. They were measured for v0.5.0-alpha and have not been re-measured
-for v0.6.0-alpha.
+reference. They were measured on tag `v0.5.0-alpha` (`e232c2c`), and they have not been
+re-measured since: v0.6, v0.7 and v0.8 all changed lowering. Read them as a
+measurement of that tag, not as the current speed of the engine.
 
-| Path | Median time | Slowdown vs native C |
+| Path (measured on tag `v0.5.0-alpha`) | Median time | Slowdown vs native C |
 | --- | --- | --- |
 | Interpreter (`ReferenceInterpreter`) | 12.810015 µs (12810.014515455305 ns) | 34.12× |
 | Translator (`TranslatorBackend` + bridge trampoline) | 6.320022 µs (6320.022472089903 ns) | 16.83× |
@@ -346,17 +357,26 @@ reference on the same array-sum fixture (results in
 
 ## Roadmap
 
-The active plan is [issue #18, "v0.5 plan: from interpreter to
-translator"](https://github.com/omarabdhkem/android-oem-bridge/issues/18):
+Every milestone in [issue #18, "v0.5 plan: from interpreter to
+translator"](https://github.com/omarabdhkem/android-oem-bridge/issues/18) has
+shipped. `M1` through `M6` all landed before the first tag, `v0.5.0-alpha`
+(`e232c2c`); `v0.6`, `v0.7` and `v0.8` were decoder and lowering coverage
+after it. v0.9 adds the register forms of `LSL` and `LSR`, the last
+instructions the differential suite still rejects by name, and the one open
+milestone, M4b (a randomized differential oracle), is v0.10.0.
 
-| Milestone | Scope |
-| --- | --- |
-| M1 | Separate the interpreter from the translator behind explicit backends |
-| M2 | Differential harness: translator output must match the interpreter |
-| M3 | Translator v1: straight-line code, no flags |
-| M4 | NZCV flags and control flow |
-| M5 | Wire the persistent cache into the trampoline path |
-| M6 | Measure honestly, then publish the numbers in this README |
+[`docs/ROADMAP.md`](docs/ROADMAP.md) carries the milestone to tag to merge
+commit mapping and is the source of truth here.
+
+| Milestone | Scope | Shipped in |
+| --- | --- | --- |
+| M1 | Separate the interpreter from the translator behind explicit backends | `v0.5.0-alpha` |
+| M2 | Differential harness: translator output must match the interpreter | `v0.5.0-alpha` |
+| M3 | Translator v1: straight-line code, no flags | `v0.5.0-alpha` |
+| M4 | NZCV flags and control flow | `v0.5.0-alpha` |
+| M5 | Wire the persistent cache into the trampoline path | `v0.5.0-alpha` |
+| M6 | Measure honestly, then publish the numbers in this README | `v0.5.0-alpha` |
+| M4b | Randomized differential oracle | planned, `v0.10.0` |
 
 Nothing in that plan makes a full Android app boot. NEON/SVE, atomics,
 signals, TLS, relocations, ART, and JNI stay out of scope.

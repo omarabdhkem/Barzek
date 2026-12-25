@@ -22,7 +22,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 7;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 8;
 
 /// Offset of guest `Xn` inside the frame.
 const fn register_offset(index: usize) -> usize {
@@ -198,6 +198,8 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::Lsl { .. }
             | Arm64Instruction::Lsr { .. }
             | Arm64Instruction::Asr { .. }
+            | Arm64Instruction::LslVariable { .. }
+            | Arm64Instruction::LsrVariable { .. }
             | Arm64Instruction::MovRegister { .. }
             | Arm64Instruction::MovImmediate { .. }
             | Arm64Instruction::MovKeep { .. }
@@ -1065,6 +1067,21 @@ impl Encoder {
                 self.shift_immediate(RAX, arm64::Shift::Lsr, amount);
                 self.store_frame(register_offset(rd as usize), RAX);
             }
+            Arm64Instruction::LslVariable { rd, rn, rm } => {
+                self.load_frame(RAX, register_offset(rn as usize));
+                self.load_frame(RCX, register_offset(rm as usize));
+                // `shl rax, cl`: x86_64 masks the count to 6 bits, the same
+                // `Xm & 63` the interpreter applies, so no mask is needed here.
+                self.code.extend_from_slice(&[0x48, 0xd3, 0xe0]);
+                self.store_frame(register_offset(rd as usize), RAX);
+            }
+            Arm64Instruction::LsrVariable { rd, rn, rm } => {
+                self.load_frame(RAX, register_offset(rn as usize));
+                self.load_frame(RCX, register_offset(rm as usize));
+                // `shr rax, cl`, masked to 6 bits by the encoding itself.
+                self.code.extend_from_slice(&[0x48, 0xd3, 0xe8]);
+                self.store_frame(register_offset(rd as usize), RAX);
+            }
             Arm64Instruction::Asr { rd, rn, amount } => {
                 self.load_frame(RAX, register_offset(rn as usize));
                 self.shift_immediate(RAX, arm64::Shift::Asr, amount);
@@ -1283,7 +1300,6 @@ impl Encoder {
                     target: FixupTarget::RetDispatch,
                 });
             }
-            _ => {}
         }
     }
 

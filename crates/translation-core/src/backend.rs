@@ -643,7 +643,7 @@ mod tests {
     }
 
     #[test]
-    fn translator_interpreter_backend_falls_back_only_for_unsupported_instructions() {
+    fn translator_interpreter_backend_lowers_a_supported_body() {
         let backend = TranslatorInterpreterBackend::new();
         let translated = backend
             .translate(&TranslationRequest {
@@ -654,21 +654,34 @@ mod tests {
             .unwrap();
         assert!(translated.code().is_some());
         assert!(translated.execution_plan().is_none());
+        assert_eq!(backend.name(), "translator-interpreter");
+    }
 
-        let interpreted = backend
+    #[test]
+    fn translator_interpreter_backend_reports_a_word_neither_backend_can_decode() {
+        // A word the decoder rejects is not a fallback case. The backend does
+        // fall back, the interpreter cannot decode it either, and the error has
+        // to reach the caller instead of a block that cannot run. This is the
+        // one refusal a caller can still see now that every decoded variant is
+        // lowered; see the comment on the impl for why the other case, a
+        // decoded instruction the translator refuses, has no instance today.
+        let backend = TranslatorInterpreterBackend::new();
+        let error = backend
             .translate(&TranslationRequest {
-                // Variable shifts are interpreted but not lowered by the
-                // translator, so this function forces the fallback path.
-                code: &[
-                    0x00, 0x20, 0xc1, 0x9a, // lsl x0, x0, x1
-                    0xc0, 0x03, 0x5f, 0xd6, // ret
-                ],
+                code: &[0x00, 0x00, 0x1f, 0xd6], // br x0
                 guest_address: 0,
             })
-            .unwrap();
-        assert!(interpreted.code().is_none());
-        assert!(interpreted.execution_plan().is_some());
-        assert_eq!(backend.name(), "translator-interpreter");
+            .expect_err("an undecodable word must not produce a block");
+        assert!(
+            matches!(
+                error,
+                TranslationError::UnsupportedInstruction {
+                    word: 0xd61f_0000,
+                    offset: 0
+                }
+            ),
+            "unexpected error: {error:?}"
+        );
     }
 
     #[test]
