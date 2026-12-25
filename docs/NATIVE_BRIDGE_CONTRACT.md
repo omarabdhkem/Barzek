@@ -105,10 +105,14 @@ the C object only holds the interface table.
     callers explicitly through `InterpreterBackend`, but the NativeBridge
     trampoline path never falls back to it.
   - `private_dir`, when non-`NULL` and non-empty, selects the root directory of
-    the persistent code cache (created on first insertion). A `NULL` or empty
-    private directory falls back to `OEM_TRANSLATION_CACHE_DIR` when set,
-    otherwise to a deterministic directory under the system temporary
-    directory. `runtime_callbacks` may be `NULL` and is ignored.
+    the persistent code cache (created on first insertion, and refused if group
+    or others can write to it). A `NULL` or empty private directory falls back
+    to `OEM_TRANSLATION_CACHE_DIR` when that is set, and otherwise the bridge
+    keeps no persistent cache at all: it never invents a directory under the
+    shared temporary directory, because a cache entry's integrity digest lives
+    in the entry itself and a shared writable root is exactly what another user
+    would need to plant one. The in-process trampoline map still applies.
+    `runtime_callbacks` may be `NULL` and is ignored.
 - **`loadLibrary(libpath, flag)`** parses the guest ELF and returns an opaque
   handle, or `NULL` with `getError` set. `flag` (RTLD options) is ignored:
   the guest image is loaded by this bridge, not by the host dynamic linker.
