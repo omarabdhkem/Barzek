@@ -23,7 +23,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 9;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 10;
 
 /// Offset of guest `Xn` inside the frame.
 const fn register_offset(index: usize) -> usize {
@@ -1238,17 +1238,41 @@ impl Encoder {
                 self.alu_register(0x3b, RAX, R11); // cmp rax, r11
                 self.materialize_nzcv();
             }
-            Arm64Instruction::CompareImmediate { rn, immediate } => {
+            Arm64Instruction::CompareImmediate {
+                rn,
+                immediate,
+                operation,
+            } => {
                 self.load_frame(RAX, register_offset(rn as usize));
                 self.mov_imm64(R11, immediate);
-                self.alu_register(0x3b, RAX, R11); // cmp rax, r11
-                self.materialize_nzcv();
+                match operation {
+                    arm64::CompareOperation::Subtract => {
+                        self.alu_register(0x3b, RAX, R11); // cmp rax, r11
+                        self.materialize_nzcv();
+                    }
+                    arm64::CompareOperation::Add => {
+                        self.alu_register(0x03, RAX, R11); // add rax, r11
+                        self.materialize_nzcv_add();
+                    }
+                }
             }
-            Arm64Instruction::CompareImmediate32 { rn, immediate } => {
+            Arm64Instruction::CompareImmediate32 {
+                rn,
+                immediate,
+                operation,
+            } => {
                 self.load_frame32(RAX, register_offset(rn as usize));
                 self.mov_imm32(R11, immediate as u32);
-                self.alu_register32(0x3b, RAX, R11); // cmp eax, r11d
-                self.materialize_nzcv();
+                match operation {
+                    arm64::CompareOperation::Subtract => {
+                        self.alu_register32(0x3b, RAX, R11); // cmp eax, r11d
+                        self.materialize_nzcv();
+                    }
+                    arm64::CompareOperation::Add => {
+                        self.alu_register32(0x03, RAX, R11); // add eax, r11d
+                        self.materialize_nzcv_add();
+                    }
+                }
             }
             Arm64Instruction::Branch { displacement } => {
                 let target = branch_target(offset, displacement);
@@ -2345,6 +2369,44 @@ mod tests {
 
         let (eor_result, _) = run(&[0xca02_0c20, 0xd65f_03c0], [0, 0x55, 0x13, 0, 0, 0]);
         assert_eq!(eor_result, 0x55 ^ (0x13 << 3));
+    }
+
+    #[test]
+    fn compare_immediate_keeps_the_operation_that_sets_carry() {
+        // W0 = 0x8000_0000 is the case where the two encodings disagree: adding
+        // one does not carry out, subtracting one does not borrow. Both
+        // programs below branch on carry, so a folded operation shows up as the
+        // wrong branch rather than as a wrong result.
+        let adds = [
+            0x3100_041f,
+            0x5400_0062,
+            0xd280_0000,
+            0xd65f_03c0,
+            0xd280_0020,
+            0xd65f_03c0,
+        ];
+        let subs = [
+            0x7100_041f,
+            0x5400_0062,
+            0xd280_0000,
+            0xd65f_03c0,
+            0xd280_0020,
+            0xd65f_03c0,
+        ];
+        let (adds_result, adds_context) = run(&adds, [0x8000_0000, 0, 0, 0, 0, 0]);
+        let (subs_result, subs_context) = run(&subs, [0x8000_0000, 0, 0, 0, 0, 0]);
+        assert_eq!(adds_result, 0, "ADDS WZR, W0, #1 must not set carry here");
+        assert_eq!(subs_result, 1, "SUBS WZR, W0, #1 must set carry here");
+        assert_eq!(
+            adds_context.flags & 0b10,
+            0,
+            "carry must be clear after ADDS"
+        );
+        assert_eq!(
+            subs_context.flags & 0b10,
+            0b10,
+            "carry must be set after SUBS"
+        );
     }
 
     #[test]
