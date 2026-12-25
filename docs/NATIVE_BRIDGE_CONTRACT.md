@@ -128,9 +128,13 @@ the C object only holds the interface table.
   library's lifetime; repeated calls return the same pointer. `shorty` is
   Java's method shorty (`len` must match its length):
   the first character is the return type and the rest are parameter types,
-  restricted to value types `V Z B C S I J F D`, with `V` only allowed as
-  the return type. Reference (`L`) and array (`[`) types are refused because
-  they are pointers into the runtime's heap that this bridge cannot marshal.
+  restricted to the integer value types `V Z B C S I J`, with `V` only allowed
+  as the return type, and at most six parameters. Reference (`L`) and array
+  (`[`) types are refused because they are pointers into the runtime's heap
+  that this bridge cannot marshal; `F` and `D` are refused because the
+  trampoline does not marshal floating-point registers; a seventh parameter is
+  refused because the trampoline carries six argument registers, and would
+  otherwise reach the guest as zero.
   Ordinary JNI native methods receive the implicit `JNIEnv*` and the
   `jobject` or `jclass` ahead of the declared parameters while
   `@CriticalNative` methods receive neither; the trampoline passes the

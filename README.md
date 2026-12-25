@@ -276,13 +276,17 @@ These are explicit non-goals of this release, not hidden gaps:
   [supported instructions](#supported-instructions) run. There is no floating
   point arithmetic, NEON/SVE, atomics, system calls or exception handling, and
   32-bit (W-register) support is partial.
-- **Only six integer arguments are passed.** The trampoline forwards the six
-  System V argument registers to `X0..=X5`. A seventh or later argument reads
-  as zero without an error. `getTrampoline` rejects reference and array types,
-  but accepts `F` and `D` in a shorty although floating-point registers are
-  not marshalled.
-- **No step limit in translated code.** The 1,000,000-step budget applies to
-  the interpreter only, so a translated loop that never ends will hang.
+- **Only six integer arguments are carried.** The trampoline forwards the six
+  System V argument registers to `X0..=X5`. `getTrampoline` refuses a shorty
+  that declares a seventh parameter, and refuses `F` and `D` parameters and
+  returns, because floating-point registers are not marshalled; none of them
+  can reach the guest as a silent zero.
+- **The step budget is charged per basic block.** A translated block charges
+  every executed guest instruction against the same 1,000,000-step budget the
+  interpreter uses, and leaves with the interpreter's own error when it is
+  spent. The charge happens at block entry, so the budget is exact for a
+  straight-line block but the two paths can trip at points up to one block
+  length apart.
 - **No host pointers and no calls back into the host.** Guest memory is a
   private virtual image.
 - **No ART integration.** Nothing here boots an app, loads a real OEM

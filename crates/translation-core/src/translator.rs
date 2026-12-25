@@ -13,6 +13,7 @@
 
 use crate::arm64::{self, Arm64Instruction};
 use crate::error::TranslationError;
+use crate::interpreter::MAX_EXECUTION_STEPS;
 use crate::memory::GuestMemory;
 
 /// Guest general-purpose registers, `X0..=X30`.
@@ -22,7 +23,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 8;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 9;
 
 /// Offset of guest `Xn` inside the frame.
 const fn register_offset(index: usize) -> usize {
@@ -48,6 +49,9 @@ const HELPER_WIDTH_SLOT: usize = HELPER_VALUE_SLOT + 8;
 const TEMP_SLOT: usize = HELPER_WIDTH_SLOT + 8;
 const TEMP2_SLOT: usize = TEMP_SLOT + 8;
 
+/// Frame slot holding the guest steps this call may still execute.
+const STEPS_SLOT: usize = TEMP2_SLOT + 8;
+
 /// Bytes the translated function reserves on the host stack.
 ///
 /// The frame holds the register file, stack pointer, flags, context pointer,
@@ -55,7 +59,18 @@ const TEMP2_SLOT: usize = TEMP_SLOT + 8;
 /// 16-byte aligned inside the block: the caller's `call` leaves it eight bytes
 /// off, and the frame moves it back before anything in the block can call into
 /// the host.
-const FRAME_SIZE: usize = TEMP2_SLOT + 8;
+/// The steps slot keeps `rsp` 16-byte aligned, so the frame ends with eight
+/// unused bytes rather than breaking that alignment for the host calls the
+/// block makes.
+const FRAME_SIZE: usize = STEPS_SLOT + 16;
+
+/// Fault code the block stores when it runs out of guest steps.
+///
+/// The block charges every executed instruction against
+/// [`MAX_EXECUTION_STEPS`](crate::MAX_EXECUTION_STEPS) and leaves through the
+/// same fault epilogue a memory fault uses, so the caller reports exhaustion
+/// the way the interpreter does instead of running forever.
+pub const STEP_BUDGET_FAULT: u64 = 2;
 
 /// Guest state the translated block reads on entry and writes on return.
 ///
@@ -71,7 +86,8 @@ pub struct GuestContext {
     /// Guest condition flags in the low byte: `N=bit 3`, `Z=bit 2`, `C=bit 1`,
     /// `V=bit 0`. The remaining bits are written as zero on return.
     pub flags: u64,
-    /// Non-zero once a helper the translated code called has failed.
+    /// Non-zero once the block has to leave early: `1` for a guest memory or
+    /// branch-target fault, [`STEP_BUDGET_FAULT`] for an exhausted step budget.
     pub fault: u64,
     /// Guest memory the block reads and writes through.
     pub memory: *mut GuestMemory,
@@ -112,8 +128,14 @@ pub(crate) fn translate(code: &[u8], guest_address: u64) -> Result<Vec<u8>, Tran
     let mut labels = vec![usize::MAX; instructions.len()];
     encoder.enter();
     for block in &blocks {
+        // Every entry into a block lands on the charge below: the leader is
+        // where branches target, and the block above falls through into it.
+        labels[block.start] = encoder.code.len();
+        encoder.charge_steps(block.end - block.start, &mut fixups);
         for index in block.start..block.end {
-            labels[index] = encoder.code.len();
+            if index != block.start {
+                labels[index] = encoder.code.len();
+            }
             encoder.lower(instructions[index], index * 4, &mut fixups);
         }
     }
@@ -132,6 +154,9 @@ pub(crate) fn translate(code: &[u8], guest_address: u64) -> Result<Vec<u8>, Tran
     let invalid_offset = encoder.code.len();
     encoder.emit_invalid_branch_fault();
 
+    let step_budget_offset = encoder.code.len();
+    encoder.emit_step_budget_fault();
+
     let leave_offset = encoder.code.len();
     encoder.leave();
 
@@ -141,6 +166,7 @@ pub(crate) fn translate(code: &[u8], guest_address: u64) -> Result<Vec<u8>, Tran
         &labels,
         ret_dispatch_offset,
         invalid_offset,
+        step_budget_offset,
         leave_offset,
     )?;
     Ok(encoder.code)
@@ -377,6 +403,7 @@ enum FixupTarget {
     Instruction(usize),
     RetDispatch,
     Invalid,
+    StepBudget,
     Leave,
 }
 
@@ -392,6 +419,7 @@ fn patch_fixups(
     labels: &[usize],
     ret_dispatch: usize,
     invalid: usize,
+    step_budget: usize,
     leave: usize,
 ) -> Result<(), TranslationError> {
     for fixup in fixups {
@@ -405,6 +433,7 @@ fn patch_fixups(
                 })?,
             FixupTarget::RetDispatch => ret_dispatch,
             FixupTarget::Invalid => invalid,
+            FixupTarget::StepBudget => step_budget,
             FixupTarget::Leave => leave,
         };
         let displacement = i64::try_from(target)
@@ -742,6 +771,39 @@ impl Encoder {
         self.load_base(R11, NZCV_OFFSET as i32);
         self.and_immediate(RAX, 0xff);
         self.store_byte_frame(NZCV_OFFSET, RAX);
+        // The budget is per call, like the interpreter's: the block is entered
+        // once per call, so the charge starts from the full allowance here.
+        self.mov_imm64(RAX, MAX_EXECUTION_STEPS as u64);
+        self.store_frame(STEPS_SLOT, RAX);
+    }
+
+    /// Charge `steps` guest instructions against the call's budget.
+    ///
+    /// Charging a whole basic block at its entry counts every executed
+    /// instruction exactly once, and costs two host instructions per block
+    /// rather than two per guest instruction. The block leaves when the
+    /// subtraction borrows, which allows exactly `MAX_EXECUTION_STEPS`
+    /// instructions before the next entry trips: the same allowance the
+    /// interpreter gives, though the interpreter checks before each step and so
+    /// can trip up to one block earlier.
+    fn charge_steps(&mut self, steps: usize, fixups: &mut Vec<Fixup>) {
+        // sub qword [rsp + STEPS_SLOT], steps
+        self.code.extend_from_slice(&[0x48, 0x81, 0xac, 0x24]);
+        self.code
+            .extend_from_slice(&(STEPS_SLOT as u32).to_le_bytes());
+        self.code.extend_from_slice(&(steps as u32).to_le_bytes());
+        // jb step_budget: the subtraction borrowed, so the budget is spent.
+        let rel32 = self.jcc_rel32(0x2);
+        fixups.push(Fixup {
+            rel32_offset: rel32,
+            target: FixupTarget::StepBudget,
+        });
+    }
+
+    fn emit_step_budget_fault(&mut self) {
+        self.load_frame(R11, CONTEXT_SLOT);
+        self.mov_imm64(RAX, STEP_BUDGET_FAULT);
+        self.store_base(R11, std::mem::offset_of!(GuestContext, fault) as i32, RAX);
     }
 
     /// Copy the register file back out through the context and return `X0`.

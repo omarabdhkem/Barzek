@@ -203,3 +203,65 @@ fn void_parameter_shorty_is_refused() {
         );
     });
 }
+
+#[test]
+fn float_parameter_shorty_is_refused() {
+    with_loaded_library(|itf, handle| {
+        let name = CString::new("add").unwrap();
+        let shorty = CString::new("JF").unwrap();
+        assert_refused(itf, handle, &name, shorty.as_ptr(), 2, &["F", "float"]);
+    });
+}
+
+#[test]
+fn double_parameter_shorty_is_refused() {
+    with_loaded_library(|itf, handle| {
+        let name = CString::new("add").unwrap();
+        let shorty = CString::new("JD").unwrap();
+        assert_refused(itf, handle, &name, shorty.as_ptr(), 2, &["D", "double"]);
+    });
+}
+
+#[test]
+fn float_return_shorty_is_refused() {
+    with_loaded_library(|itf, handle| {
+        let name = CString::new("add").unwrap();
+        let shorty = CString::new("FJ").unwrap();
+        assert_refused(itf, handle, &name, shorty.as_ptr(), 2, &["F", "float"]);
+    });
+}
+
+#[test]
+fn seventh_parameter_shorty_is_refused() {
+    with_loaded_library(|itf, handle| {
+        let name = CString::new("add").unwrap();
+        let shorty = CString::new("JJJJJJJJ").unwrap();
+        assert_refused(
+            itf,
+            handle,
+            &name,
+            shorty.as_ptr(),
+            8,
+            &["7 parameters", "at most 6", "zero"],
+        );
+    });
+}
+
+#[test]
+fn six_parameter_shorty_is_accepted() {
+    with_loaded_library(|itf, handle| {
+        let get_trampoline = itf.get_trampoline.expect("getTrampoline is part of v1");
+        let name = CString::new("add").unwrap();
+        // Return type plus six parameters: the widest signature the trampoline
+        // can carry, and the boundary the refusal above sits on.
+        let shorty = CString::new("JJJJJJJ").unwrap();
+        // SAFETY: the handle came from loadLibrary and the strings are valid
+        // NUL-terminated C strings that outlive the call.
+        let trampoline = unsafe { get_trampoline(handle, name.as_ptr(), shorty.as_ptr(), 7) };
+        assert!(
+            !trampoline.is_null(),
+            "getTrampoline refused a six-parameter shorty: {}",
+            common::last_error(itf)
+        );
+    });
+}

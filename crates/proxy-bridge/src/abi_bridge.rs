@@ -3,7 +3,10 @@
 use std::io;
 use std::sync::Arc;
 
-use translation_core::{ExecutableCode, GuestMemory, MAX_EXECUTION_STEPS, ReferenceInterpreter};
+use translation_core::{
+    ExecutableCode, GuestMemory, MAX_EXECUTION_STEPS, ReferenceInterpreter, STEP_BUDGET_FAULT,
+    TranslationError,
+};
 
 use crate::native_bridge::set_last_error;
 
@@ -18,10 +21,15 @@ pub struct Aapcs64Registers(pub [u64; 8]);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SystemVArguments(pub [u64; 6]);
 
+/// The most arguments the trampoline can carry: one per System V argument
+/// register. `getTrampoline` refuses a shorty that declares more, because a
+/// later argument would reach the guest as zero with no error.
+pub const MAX_MARSHALLED_ARGUMENTS: usize = 6;
+
 impl From<SystemVArguments> for Aapcs64Registers {
     fn from(arguments: SystemVArguments) -> Self {
         let mut registers = [0; 8];
-        registers[..6].copy_from_slice(&arguments.0);
+        registers[..MAX_MARSHALLED_ARGUMENTS].copy_from_slice(&arguments.0);
         Self(registers)
     }
 }
@@ -283,7 +291,17 @@ extern "C" fn free_translated_guest_memory(memory: *mut GuestMemory) {
 
 #[cfg(target_arch = "x86_64")]
 extern "C" fn translated_execution_result(result: u64, fault: u64) -> u64 {
-    if fault != 0 {
+    if fault == STEP_BUDGET_FAULT {
+        // The same wording the interpreter path produces, so a caller cannot
+        // tell which backend ran out of steps.
+        set_last_error(format!(
+            "execution fault: {}",
+            TranslationError::StepBudgetExceeded {
+                max_steps: MAX_EXECUTION_STEPS
+            }
+        ));
+        u64::MAX
+    } else if fault != 0 {
         set_last_error(format!(
             "translated execution fault {fault}: guest memory access failed"
         ));

@@ -50,6 +50,11 @@ What each leaving instruction becomes:
   its caller from the translated set.
 - Flags are materialised into the frame byte rather than kept in host flags
   across instructions, which is correct first and fast later.
+- The step budget is charged once per basic block, by that block's instruction
+  count, at the block entry. Every executed instruction is charged exactly
+  once, but a block can spend the last of the budget before it is checked, so
+  the translated path can trip up to one block length after the interpreter
+  would. Both paths then report the same error and return `u64::MAX`.
 
 ## Consequences that follow from it
 
