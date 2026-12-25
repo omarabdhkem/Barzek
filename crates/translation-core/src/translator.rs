@@ -171,6 +171,8 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::Subs { .. }
             | Arm64Instruction::AddsImmediate32 { .. }
             | Arm64Instruction::SubsImmediate32 { .. }
+            | Arm64Instruction::AddsImmediate { .. }
+            | Arm64Instruction::SubsImmediate { .. }
             | Arm64Instruction::AndImmediate { .. }
             | Arm64Instruction::OrrImmediate { .. }
             | Arm64Instruction::EorImmediate { .. }
@@ -839,6 +841,21 @@ impl Encoder {
                 self.load_frame(R11, register_offset(rm as usize));
                 self.shift_immediate(R11, shift, amount);
                 self.alu_register(0x2b, RAX, R11);
+                self.store_frame(register_offset(rd as usize), RAX);
+                self.materialize_nzcv();
+            }
+            Arm64Instruction::AddsImmediate { rd, rn, immediate } => {
+                self.load_frame(RAX, register_offset(rn as usize));
+                // The operation runs even for a zero immediate: the flags
+                // are the point of this form, and skipping it would leave
+                // the previous instruction's flags in place.
+                self.alu_immediate(0, RAX, immediate as i32);
+                self.store_frame(register_offset(rd as usize), RAX);
+                self.materialize_nzcv_add();
+            }
+            Arm64Instruction::SubsImmediate { rd, rn, immediate } => {
+                self.load_frame(RAX, register_offset(rn as usize));
+                self.alu_immediate(5, RAX, immediate as i32);
                 self.store_frame(register_offset(rd as usize), RAX);
                 self.materialize_nzcv();
             }
