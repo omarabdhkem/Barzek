@@ -71,6 +71,17 @@ pub enum CacheError {
     /// A concurrent writer created an entry that could not be observed afterward.
     #[error("translation cache entry disappeared during concurrent insertion")]
     EntryDisappeared,
+    /// The cache directory is writable by a user other than its owner.
+    #[error(
+        "translation cache directory {path} is writable by group or others (mode {mode:#o}); an \
+         entry planted there would pass every integrity check, so the cache is refused"
+    )]
+    InsecureRoot {
+        /// Path of the cache directory.
+        path: PathBuf,
+        /// The directory's permission bits.
+        mode: u32,
+    },
 }
 
 /// A persistent cache for translated code blobs.
@@ -92,6 +103,34 @@ impl CodeCache {
             root: root.into(),
             backend_digest: Sha256::digest(backend_id.as_bytes()).into(),
         }
+    }
+
+    /// Refuse a cache root that anyone other than its owner can write to.
+    ///
+    /// The payload checksum is stored in the same file as the payload, so an
+    /// entry planted by another user passes every check in [`Self::lookup`].
+    /// Refusing a group- or world-writable directory is the cheap half of that
+    /// problem: it removes the case where the poisoner is a different user.
+    pub fn check_root(&self) -> Result<(), CacheError> {
+        use std::os::unix::fs::PermissionsExt;
+        // The directory is created here rather than lazily on insert, so the
+        // check sees the permissions the cache will actually be written with.
+        std::fs::create_dir_all(&self.root).map_err(|source| CacheError::Io {
+            path: self.root.clone(),
+            source,
+        })?;
+        let metadata = std::fs::metadata(&self.root).map_err(|source| CacheError::Io {
+            path: self.root.clone(),
+            source,
+        })?;
+        let mode = metadata.permissions().mode() & 0o777;
+        if mode & 0o022 != 0 {
+            return Err(CacheError::InsecureRoot {
+                path: self.root.clone(),
+                mode,
+            });
+        }
+        Ok(())
     }
 
     /// Create a cache for one translated function of a backend.
@@ -309,6 +348,22 @@ mod tests {
 
     fn cache_file_path(cache: &CodeCache, digest: ElfDigest) -> PathBuf {
         cache.entry_path(digest)
+    }
+
+    #[test]
+    fn refuses_a_cache_root_other_users_can_write() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let cache = CodeCache::new(directory.path(), "backend");
+        // A fresh temp directory is private, so it is accepted.
+        cache.check_root().expect("a private root must be accepted");
+        std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
+        let error = cache
+            .check_root()
+            .expect_err("a world-writable root must be refused");
+        let message = error.to_string();
+        assert!(message.contains("writable by group or others"), "{message}");
+        assert!(message.contains("refused"), "{message}");
     }
 
     #[test]
