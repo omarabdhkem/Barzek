@@ -137,6 +137,20 @@ Integration tests:
   isolation, `r-x` (never writable) trampoline mappings, `rw-` (never
   executable) guest images, and correct execution under contention.
 
+Each trampoline call starts from freshly zeroed guest memory, so a value
+stored by one call is not visible to the next, and a round-trip test has to do
+its load and its store inside a single call. The guest stack is
+`[STACK_TOP - DEFAULT_STACK_SIZE, STACK_TOP)`, with `STACK_TOP = 0x7fff_0000_0000`
+and `DEFAULT_STACK_SIZE = 64 * 1024` in
+`crates/translation-core/src/memory.rs`, so `STACK_TOP - 8` is the last aligned
+word inside the mapping: a test may use it, and a test that steps past it is
+measuring its own arithmetic rather than the bridge.
+
+A fixture whose arithmetic is wrong fails the same way a broken bridge does, so
+a fixture test asserts a value the body cannot reach by accident, and every word
+in a hand-built body is confirmed through
+`llvm-mc -triple=aarch64 -show-encoding` before it is used.
+
 ### Cross-compiled fixtures
 
 The harness in `crates/proxy-bridge/tests/common/mod.rs` looks for `clang`
