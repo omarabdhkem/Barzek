@@ -9,7 +9,9 @@ translator. The interpreter built in v0.4 stays, but only as the correctness
 oracle that every translated instruction is checked against.
 
 **Non-goal:** nothing here makes a full Android app boot. NEON/SVE, atomics,
-signals, TLS, relocations, ART, and JNI stay out of scope.
+signals, ART and JNI stay out of scope. Relocations and thread-local storage
+were out of scope through v1.0.0 and are the first two milestones of v1.1,
+because a real library does not load without them.
 
 ## Ground rules
 
@@ -31,10 +33,11 @@ independent emulator in `v1.0.0`. The releases after `v0.5.0-alpha` were decoder
 and lowering coverage, not plan milestones: they came from what the libc survey
 and the differential fixtures showed missing.
 
-The differential suite has exactly one fixture it still rejects explicitly,
-`hash-mix`, because it uses the register forms of `LSL` and `LSR`. Closing that
-is what v0.9 is, and it is the first milestone in a while that a reader can
-check by running one test.
+The differential suite no longer rejects a fixture by name: the register forms
+of `LSL` and `LSR` landed in `v0.9.0`, and the test that used to name `hash-mix`
+now asserts the rejection list is empty. What the suite still cannot reach is
+the thing no amount of lowering covers: a real library that needs relocations,
+system calls and thread-local storage before its first instruction runs.
 
 ## Release map
 
@@ -46,7 +49,7 @@ check by running one test.
 | `v0.8.0` | `f0b0c4d` | register-offset loads and stores (PR #55) |
 | `v0.9.0` | `5ae0651` | variable shifts; the last explicit rejection goes green (PR #56) |
 | `v0.10.0` | `8d4929b` | M4b part one: the randomized corpus against the interpreter and the translator, in the differential CI job (PR #57) |
-| `v1.0.0` | pending | M4b part two: the same corpus adjudicated against qemu-aarch64 in CI (PR #58); the first complete release, measurements re-taken and host-labelled |
+| `v1.0.0` | `343a3ef` | M4b part two: the same corpus adjudicated against qemu-aarch64 in CI (PR #58); the first complete release, measurements re-taken and host-labelled |
 
 Two facts this table exists to correct:
 
@@ -57,6 +60,57 @@ Two facts this table exists to correct:
   four milestones behind where it actually is.
 - **v0.6, v0.7 and v0.8 are not plan milestones.** They are coverage work.
   Nothing in the plan named them, and nothing in them changed the plan.
+
+## v1.1: from a subset to a real library
+
+Five milestones, in this order, with no release until all five are done. The
+owner asked for a sequence rather than a trail of small tags, so there is no
+`v1.1.0-alpha` halfway through: the version appears when the last criterion is
+met.
+
+### v1.1 M1: relocations
+
+The loader applies relocations, so a real library's data resolves before any
+code runs.
+
+**Pass criterion:** an `ET_DYN` object whose `.rela.dyn` uses the supported
+types loads through `loadLibrary`, and every relocated word points at the guest
+address the type says it should. The applied types are listed in
+`docs/NATIVE_BRIDGE_CONTRACT.md`; every other type is refused with an error that
+names the type, the offset and the symbol. A synthetic fixture per applied type,
+and a real object from the corpus, both run under the differential suite.
+
+### v1.1 M2: a syscall surface
+
+Small, and only what a library actually calls: `mmap`, `write`, `exit`, plus
+whatever the first real library turns out to need.
+
+**Pass criterion:** a guest that calls each supported number returns what the
+host call returns, through the same trap path the translated code uses. An
+unsupported number returns an explicit error naming it; it never reaches the
+host as an accidental call. The supported set is listed in the contract.
+
+### v1.1 M3: thread-local storage, initial-exec only
+
+**Pass criterion:** a guest that reads and writes a thread-local variable
+through the initial-exec model observes its own value, and the value survives a
+call boundary. Local-exec and general-dynamic are refused by name rather than
+mislowered.
+
+### v1.1 M4: register allocation
+
+**Pass criterion:** the `backend_comparison` translator row improves by a
+measured margin on the same host and the same fixture, with the differential
+suite unchanged and the real-code coverage numbers not lower. If the
+measurement says allocation is not where the gap is, that finding replaces the
+milestone and this page records it.
+
+### v1.1 M5: a real aarch64 library runs unmodified, and everything is re-measured
+
+**Pass criterion:** a named library from the Debian corpus loads unmodified and
+a named function returns the same result as the same function under
+`qemu-aarch64`. The coverage harness, the benchmark table and the contract are
+re-measured and published together, each labelled with its host.
 
 ## Milestones
 
