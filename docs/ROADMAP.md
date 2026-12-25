@@ -42,7 +42,7 @@ check by running one test.
 | `v0.6.0-alpha` | `f1e3d0a` | decoder coverage to 84.9% of an aarch64 libc (PR #44), translated blocks stop at the first memory fault (PR #45), README matches the code (PR #46) |
 | `v0.7.0` | `063f756` | `EXTR` encoded with the `SHRD` immediate form, `ADRP` lowered (PR #54) |
 | `v0.8.0` | `f0b0c4d` | register-offset loads and stores (PR #55) |
-| `v0.9.0` | planned | variable shifts; the last explicit rejection goes green |
+| `v0.9.0` | `5ae0651` | variable shifts; the last explicit rejection goes green (PR #56) |
 | `v0.10.0` | planned | M4b, the randomized differential oracle |
 | `v1.0.0` | planned | first complete release |
 
@@ -171,7 +171,12 @@ sequence the translator claims to support agrees with the interpreter and with
 the oracle on the return value, the full register file, `SP`, `NZCV` and the
 final guest memory image, and the run is part of the differential CI job.
 
-**Status:** planned for `v0.10.0`. It is the last open milestone.
+**Status:** shipped in `v0.10.0`. A run generates 256 sequences, sends every one
+through the interpreter and through the translator, and asserts the two agree
+on the return value, all 31 registers, `SP`, `NZCV` and the final memory image;
+the run is part of the differential CI job. The same corpus is adjudicated
+against qemu-aarch64 through `ORACLE_RANDOM_DUMP` and `scripts/oracle-harness.py`,
+which is not wired into CI yet.
 
 ## What v0.9 is
 
