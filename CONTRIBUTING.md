@@ -12,7 +12,7 @@ issues through [`SECURITY.md`](SECURITY.md), never in a public issue.
 
 Requirements:
 
-- Rust 1.85 or newer (edition 2024).
+- Rust 1.90 or newer (edition 2024).
 - A C compiler (`cc`) for the C11 ABI shim in `crates/proxy-bridge`.
 - A Unix-like host (Linux or Android); `mmap`/`mprotect` are used.
 
@@ -56,6 +56,61 @@ reasoning.
 
 Note: CI pins clippy to the stable toolchain it runs, so a newer local toolchain may report lints the gate does not.
 
+
+### Numbers state what they count
+
+Every number this project reports states, in the same line where it is printed,
+what it counts, what it excludes, and its denominator. A metric that cannot be
+stated that way is not ready to be quoted. Three numbers have already misled
+readers here because the name did not match what was measured: a coverage
+percentage quoted over two different denominators, a gate check using
+`grep -v ' 0 failed'` that exits 1 when everything passes and so failed open,
+and a `checked` count that counted fixture words rather than verified encodings,
+so a skipped comment could inflate it. When a number hides a gap, prove the fix
+by making the number move: break one case and show the count change.
+
+## Encoding fixtures
+
+Fixture encodings are hand-typed, and a wrong constant is invisible to the test
+suite: the interpreter and the translator both decode whatever constant they are
+given, so they agree with each other and with the mistake. Every word in a
+fixture body is checked against `llvm-mc` instead: it must disassemble to a real
+instruction, that disassembly must assemble back to the same word, and the
+fixture's comment must assemble to the same word.
+
+Bit fields are decoded by a tool, never by eye. Read a ModRM byte through
+`objdump -D -b binary -m i386:x86-64 -M intel` and an ARM word through
+`llvm-mc -triple=aarch64 -show-encoding`, and trust the tool over a hand count
+of bit positions.
+
+The failure mode is not "someone made a mistake", it is that the test and the
+code were derived from the same misreading, so the test cannot see the bug. It
+has happened four times in this project: CTR_EL0's op1 split (table and fixture
+both wrong), NZCV read from bits 3..0 instead of 31..28, ModRM reg versus r/m in
+the CMOVcc encoder, and the CSINV/CSNEG op2 field with fixture words that were
+wrong in the same direction, so a decoder bug and a fixture bug cancelled and
+the suite went green on an instruction that did not exist.
+
+Every encoder helper therefore gets at least one test that disassembles its own
+output: an encoder that swaps two operand fields still emits valid bytes, and
+only the disassembly shows it.
+
+
+```sh
+make fixtures-check
+```
+
+It needs `llvm-mc` on `PATH` (LLVM 15 or newer). CI does not install `llvm-mc`,
+so this is a local check: run it whenever you change fixtures and say in the
+pull request that you did.
+
+The assembler and the disassembler disagree on some system register names:
+`ctr_el0` assembles to the `S3_0` form while `CTR_EL0` assembles to `S3_3`,
+and the disassembler reads `0xd53b0020` as `CTR_EL0`. One direction is not a
+check. When they disagree, trust the disassembly and the architecture manual,
+and make the fixture comment match the encoding you actually use.
+
+
 ## What belongs here
 
 The workspace is limited to `crates/translation-core` and
@@ -89,6 +144,17 @@ translation or execution:
    or a doc comment is checked against code that actually exists. Models invent
    function names, allocation behaviour and call paths; this is the defect class
    that reaches `main` most often.
+6. **Bump the cache version with the lowering.** `TRANSLATOR_CACHE_VERSION` in
+   `crates/translation-core/src/translator.rs` is part of the persistent
+   code-cache key. Any change to the emitted x86_64, or to the set of lowered
+   instructions, bumps it in the same commit. If you forget, the tree is correct
+   and the tests pass, but a block cached under the old lowering keeps answering
+   with the old result, so the fix appears to do nothing. The symptom - "I fixed
+   it and the number did not move" - is the cache, not the fix.
+7. **A pipeline hides the failure.** `cargo test | tee log | grep ...` returns
+   the exit status of `grep`, not of `cargo`, so a failing test can still be
+   followed by a commit. Capture the test exit status explicitly, or run the
+   pipeline under `set -o pipefail`.
 
 ## Pull requests
 
@@ -125,3 +191,18 @@ One maintainer reviews and merges. Expect a response within a week; a polite
 ping on the pull request after that is fine. Reviews focus on correctness,
 explicit failure paths, tests, and whether the documentation still matches
 the code.
+
+### Oracle check
+
+`make oracle-check` runs every differential fixture under `qemu-aarch64-static` and compares the guest's full final state with the interpreter's: X0..X30, SP, NZCV and every mapped result region, byte for byte. It needs `clang`, `lld`, `binutils-aarch64-linux-gnu` and `qemu-user-static`, plus the dump that the dump test in `crates/translation-core/tests/differential.rs` writes (the Makefile passes its path as `ORACLE_DUMP`).
+
+Each case gets one ELF: fixture regions become writable sections at their fixture addresses, the body links at 0x1000, and a generated `_start` clears the registers and NZCV, branches into the body, then writes the final register file, SP, NZCV and the mapped regions to stdout as a hex block.
+
+What is not compared, and why the output names it:
+
+- SP is compared as a delta (`entry_sp - final_sp`), because qemu-user supplies its own stack.
+- The two `read-system-register` cases are excluded by name. The oracle cannot adjudicate a synthetic constant: the model's CTR_EL0 and DCZID_EL0 are values we chose, qemu reports the host's, so a disagreement is not evidence about the translation. Those cases stay in the differential harness, where they prove the translator and the interpreter agree on the constant we picked.
+- A body with more than one `ret` is entered with X30 pointing at a trampoline that branches to the state dump, and its final `ret` is kept, so the body's own return and a callee's return both land where they would in place. A single-`ret` body has its trailing `ret` replaced by that branch instead, because its X30 is zero.
+- A case whose body must be relocated because a fixture region occupies its page is reported NOT-COMPARABLE when the body is PC-relative.
+
+A finding is a difference between the interpreter and qemu. Check the generated `.s` under `/tmp/oracle/` before believing one: the first nine findings, and two later ones, were harness defects.

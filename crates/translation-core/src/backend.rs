@@ -141,7 +141,7 @@ impl TranslationBackend for ReferenceBackend {
         }
 
         Ok(TranslatedBlock::interpreted(Arc::new(
-            ReferenceInterpreter::compile(request.code)?,
+            ReferenceInterpreter::compile_at(request.code, request.guest_address)?,
         )))
     }
 }
@@ -168,7 +168,7 @@ impl TranslationBackend for InterpreterBackend {
         request: &TranslationRequest<'_>,
     ) -> Result<TranslatedBlock, TranslationError> {
         Ok(TranslatedBlock::interpreted(Arc::new(
-            ReferenceInterpreter::compile(request.code)?,
+            ReferenceInterpreter::compile_at(request.code, request.guest_address)?,
         )))
     }
 }
@@ -199,6 +199,7 @@ impl TranslationBackend for TranslatorBackend {
     ) -> Result<TranslatedBlock, TranslationError> {
         Ok(TranslatedBlock::new(crate::translator::translate(
             request.code,
+            request.guest_address,
         )?))
     }
 }
@@ -542,10 +543,10 @@ mod tests {
     #[test]
     fn reference_backend_reports_unsupported_instructions() {
         let backend = ReferenceBackend::new();
-        // mul x0, x0, x1; ret
+        // sdiv x0, x0, x1; ret
         let error = backend
             .translate(&TranslationRequest {
-                code: &[0x00, 0x7c, 0x01, 0x9b, 0xc0, 0x03, 0x5f, 0xd6],
+                code: &[0x00, 0x0c, 0xc1, 0x9a, 0xc0, 0x03, 0x5f, 0xd6],
                 guest_address: 0,
             })
             .unwrap_err();
@@ -703,7 +704,7 @@ mod tests {
         let block = backend
             .translate(&TranslationRequest {
                 code: &[
-                    0x00, 0x7c, 0x01, 0x9b, // mul x0, x0, x1
+                    0x00, 0x0c, 0xc1, 0x9a, // sdiv x0, x0, x1
                     0xc0, 0x03, 0x5f, 0xd6, // ret
                 ],
                 guest_address: 0,
@@ -722,7 +723,7 @@ mod tests {
         let error = backend
             .translate(&TranslationRequest {
                 code: &[
-                    0x00, 0x7c, 0x01, 0x9b, // mul x0, x0, x1
+                    0x00, 0x0c, 0xc1, 0x9a, // sdiv x0, x0, x1
                     0xc0, 0x03, 0x5f, 0xd6, // ret
                 ],
                 guest_address: 0,
@@ -731,7 +732,7 @@ mod tests {
         assert!(matches!(
             error,
             TranslationError::UnsupportedInstruction {
-                word: 0x9b01_7c00,
+                word: 0x9ac1_0c00,
                 offset: 0
             }
         ));

@@ -1,6 +1,6 @@
 //! Safe, bounded interpreter for the reference ARM64 instruction subset.
 
-use crate::arm64::{AddressMode, Arm64Instruction as I, Condition, Shift, decode};
+use crate::arm64::{AddressMode, Arm64Instruction as I, Condition, SelectOp, Shift, decode};
 use crate::{GuestMemory, TranslationError};
 
 /// Hard ceiling applied even if a caller supplies a larger execution budget.
@@ -10,6 +10,7 @@ pub const MAX_EXECUTION_STEPS: usize = 1_000_000;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReferenceInterpreter {
     instructions: Vec<I>,
+    guest_address: u64,
 }
 
 /// Backwards-compatible alias for [`ReferenceInterpreter`].
@@ -44,6 +45,13 @@ pub struct ExecutionState {
 impl ReferenceInterpreter {
     /// Decode one function and reject branches that leave its instruction body.
     pub fn compile(code: &[u8]) -> Result<Self, TranslationError> {
+        Self::compile_at(code, 0)
+    }
+
+    /// Decode one function loaded at `guest_address`.
+    ///
+    /// PC-relative instructions resolve against this address.
+    pub fn compile_at(code: &[u8], guest_address: u64) -> Result<Self, TranslationError> {
         if code.is_empty() {
             return Err(TranslationError::EmptyInput);
         }
@@ -67,7 +75,10 @@ impl ReferenceInterpreter {
                 validate_target(index, displacement, instructions.len())?;
             }
         }
-        Ok(Self { instructions })
+        Ok(Self {
+            instructions,
+            guest_address,
+        })
     }
 
     /// Execute with six System V integer arguments and an explicit step budget.
@@ -117,6 +128,12 @@ impl ReferenceInterpreter {
             pc = match instruction {
                 // Hints and BTI landing pads retire without changing state.
                 I::Hint { .. } => next_pc,
+                I::Adrp { rd, immediate } => {
+                    let address = self.guest_address.wrapping_add((pc as u64) * 4);
+                    let page = address & !0xfff;
+                    write_register(&mut registers, rd, page.wrapping_add(immediate as u64));
+                    next_pc
+                }
                 I::Add { rd, rn, rm } => {
                     let left = read_register(&registers, rn);
                     let right = read_register(&registers, rm);
@@ -153,6 +170,64 @@ impl ReferenceInterpreter {
                     write_register(&mut registers, rd, left.wrapping_sub(right));
                     next_pc
                 }
+                I::Adds {
+                    rd,
+                    rn,
+                    rm,
+                    shift,
+                    amount,
+                } => {
+                    let left = read_register(&registers, rn);
+                    let right = shift_value(read_register(&registers, rm), shift, amount);
+                    let (result, flags) = add_flags(left, right);
+                    nzcv = flags;
+                    write_register(&mut registers, rd, result);
+                    next_pc
+                }
+                I::Subs {
+                    rd,
+                    rn,
+                    rm,
+                    shift,
+                    amount,
+                } => {
+                    let left = read_register(&registers, rn);
+                    let right = shift_value(read_register(&registers, rm), shift, amount);
+                    nzcv = compare(left, right);
+                    write_register(&mut registers, rd, left.wrapping_sub(right));
+                    next_pc
+                }
+                I::AndImmediate { rd, rn, immediate } => {
+                    let left = read_register(&registers, rn);
+                    write_register(&mut registers, rd, left & immediate);
+                    next_pc
+                }
+                I::OrrImmediate { rd, rn, immediate } => {
+                    let left = read_register(&registers, rn);
+                    write_register(&mut registers, rd, left | immediate);
+                    next_pc
+                }
+                I::EorImmediate { rd, rn, immediate } => {
+                    let left = read_register(&registers, rn);
+                    write_register(&mut registers, rd, left ^ immediate);
+                    next_pc
+                }
+                I::AndImmediate32 { rd, rn, immediate } => {
+                    let left = read_register(&registers, rn) as u32;
+                    write_register(&mut registers, rd, u64::from(left & immediate));
+                    next_pc
+                }
+                I::OrrImmediate32 { rd, rn, immediate } => {
+                    let left = read_register(&registers, rn) as u32;
+                    write_register(&mut registers, rd, u64::from(left | immediate));
+                    next_pc
+                }
+                I::EorImmediate32 { rd, rn, immediate } => {
+                    let left = read_register(&registers, rn) as u32;
+                    write_register(&mut registers, rd, u64::from(left ^ immediate));
+                    next_pc
+                }
+
                 I::AddImmediate { rd, rn, immediate } => {
                     let left = read_sp_register(&registers, sp, rn);
                     write_sp_register(&mut registers, &mut sp, rd, left.wrapping_add(immediate));
@@ -169,15 +244,112 @@ impl ReferenceInterpreter {
                     write_register(&mut registers, rd, sum);
                     next_pc
                 }
+                I::AddsImmediate32 { rd, rn, immediate } => {
+                    let left = read_zero_register(&registers, rn) as u32;
+                    let (result, flags) = add_flags32(left, immediate as u32);
+                    nzcv = flags;
+                    write_register(&mut registers, rd, u64::from(result));
+                    next_pc
+                }
+                I::SubsImmediate32 { rd, rn, immediate } => {
+                    let left = read_zero_register(&registers, rn);
+                    nzcv = compare32(left, immediate);
+                    write_register(
+                        &mut registers,
+                        rd,
+                        left.wrapping_sub(immediate) & 0xffff_ffff,
+                    );
+                    next_pc
+                }
+
                 I::SubImmediate32 { rd, rn, immediate } => {
                     let left = read_zero_register(&registers, rn);
                     let difference = left.wrapping_sub(immediate) & 0xffff_ffff;
                     write_register(&mut registers, rd, difference);
                     next_pc
                 }
+                I::AddsImmediate { rd, rn, immediate } => {
+                    let left = read_register(&registers, rn);
+                    let (result, flags) = add_flags(left, immediate);
+                    nzcv = flags;
+                    write_register(&mut registers, rd, result);
+                    next_pc
+                }
+                I::SubsImmediate { rd, rn, immediate } => {
+                    let left = read_register(&registers, rn);
+                    nzcv = compare(left, immediate);
+                    write_register(&mut registers, rd, left.wrapping_sub(immediate));
+                    next_pc
+                }
+                I::MultiplyAdd { rd, rn, rm, ra } => {
+                    let addend = read_zero_register(&registers, ra);
+                    let product =
+                        read_register(&registers, rn).wrapping_mul(read_register(&registers, rm));
+                    write_register(&mut registers, rd, addend.wrapping_add(product));
+                    next_pc
+                }
+                I::MultiplyAdd32 { rd, rn, rm, ra } => {
+                    let addend = read_zero_register(&registers, ra) as u32;
+                    let product = (read_register(&registers, rn) as u32)
+                        .wrapping_mul(read_register(&registers, rm) as u32);
+                    write_register(&mut registers, rd, u64::from(addend.wrapping_add(product)));
+                    next_pc
+                }
+                I::MultiplySub { rd, rn, rm, ra } => {
+                    let addend = read_zero_register(&registers, ra);
+                    let product =
+                        read_register(&registers, rn).wrapping_mul(read_register(&registers, rm));
+                    write_register(&mut registers, rd, addend.wrapping_sub(product));
+                    next_pc
+                }
+                I::MultiplySub32 { rd, rn, rm, ra } => {
+                    let addend = read_zero_register(&registers, ra) as u32;
+                    let product = (read_register(&registers, rn) as u32)
+                        .wrapping_mul(read_register(&registers, rm) as u32);
+                    write_register(&mut registers, rd, u64::from(addend.wrapping_sub(product)));
+                    next_pc
+                }
+                I::MultiplyHighUnsigned { rd, rn, rm } => {
+                    let product = u128::from(read_register(&registers, rn))
+                        * u128::from(read_register(&registers, rm));
+                    write_register(&mut registers, rd, (product >> 64) as u64);
+                    next_pc
+                }
+                I::Extract { rd, rn, rm, lsb } => {
+                    let low = read_register(&registers, rn);
+                    let high = read_register(&registers, rm);
+                    // A shift of 64 is not a shift, so the zero case is its
+                    // own branch rather than a wrapping shift.
+                    let value = if lsb == 0 {
+                        low
+                    } else {
+                        (low >> lsb) | (high << (64 - lsb))
+                    };
+                    write_register(&mut registers, rd, value);
+                    next_pc
+                }
+                I::Extract32 { rd, rn, rm, lsb } => {
+                    let low = read_register(&registers, rn) as u32;
+                    let high = read_register(&registers, rm) as u32;
+                    let value = if lsb == 0 {
+                        low
+                    } else {
+                        (low >> lsb) | (high << (32 - lsb))
+                    };
+                    write_register(&mut registers, rd, u64::from(value));
+                    next_pc
+                }
+                I::MovZero { rd } => {
+                    write_register(&mut registers, rd, 0);
+                    next_pc
+                }
                 I::MovRegister { rd, rm } => {
                     let value = read_register(&registers, rm);
                     write_register(&mut registers, rd, value);
+                    next_pc
+                }
+                I::ReadSystemRegister { rd, register } => {
+                    write_register(&mut registers, rd, register.value());
                     next_pc
                 }
                 I::MovImmediate { rd, immediate } => {
@@ -307,6 +479,33 @@ impl ReferenceInterpreter {
                 I::MovRegister32 { rd, rm } => {
                     let value = read_zero_register(&registers, rm) & 0xffff_ffff;
                     write_register(&mut registers, rd, value);
+                    next_pc
+                }
+
+                I::ConditionalSelect {
+                    rd,
+                    rn,
+                    rm,
+                    condition,
+                    op,
+                } => {
+                    let left = read_zero_register(&registers, rn);
+                    let right = read_zero_register(&registers, rm);
+                    let value = select_value(op, left, right, condition_holds(nzcv, condition));
+                    write_register(&mut registers, rd, value);
+                    next_pc
+                }
+                I::ConditionalSelect32 {
+                    rd,
+                    rn,
+                    rm,
+                    condition,
+                    op,
+                } => {
+                    let left = read_zero_register(&registers, rn) & 0xffff_ffff;
+                    let right = read_zero_register(&registers, rm) & 0xffff_ffff;
+                    let value = select_value(op, left, right, condition_holds(nzcv, condition));
+                    write_register(&mut registers, rd, value & 0xffff_ffff);
                     next_pc
                 }
                 I::CompareRegister32 {
@@ -649,6 +848,44 @@ fn compare32(left: u64, right: u64) -> Nzcv {
     }
 }
 
+fn add_flags32(left: u32, right: u32) -> (u32, Nzcv) {
+    let result = left.wrapping_add(right);
+    let sign = 1u32 << 31;
+    let flags = Nzcv {
+        n: result & sign != 0,
+        z: result == 0,
+        c: u64::from(result) < u64::from(left),
+        v: !(left ^ right) & (left ^ result) & sign != 0,
+    };
+    (result, flags)
+}
+
+fn add_flags(left: u64, right: u64) -> (u64, Nzcv) {
+    let result = left.wrapping_add(right);
+    let sign = 1u64 << 63;
+    let flags = Nzcv {
+        n: result & sign != 0,
+        z: result == 0,
+        c: result < left,
+        v: !(left ^ right) & (left ^ result) & sign != 0,
+    };
+    (result, flags)
+}
+
+/// The value a conditional select writes: `left` when the condition holds,
+/// otherwise `right` transformed by the operation.
+fn select_value(op: SelectOp, left: u64, right: u64, taken: bool) -> u64 {
+    if taken {
+        return left;
+    }
+    match op {
+        SelectOp::Csel => right,
+        SelectOp::Csinc => right.wrapping_add(1),
+        SelectOp::Csinv => !right,
+        SelectOp::Csneg => right.wrapping_neg(),
+    }
+}
+
 fn condition_holds(flags: Nzcv, condition: Condition) -> bool {
     match condition {
         Condition::Eq => flags.z,
@@ -821,6 +1058,64 @@ mod tests {
                 10
             ),
             Ok((-4i64) as u64)
+        );
+    }
+
+    #[test]
+    fn executes_flag_setting_immediate_sub_and_add() {
+        // subs x0, x0, #1; ret
+        let sub = plan(&[0xf1000400, 0xd65f03c0]);
+        assert_eq!(
+            sub.execute([5, 0, 0, 0, 0, 0], &mut GuestMemory::new().unwrap(), 10),
+            Ok(4)
+        );
+        // adds x0, x1, #4096; ret
+        let add = plan(&[0xb1400420, 0xd65f03c0]);
+        assert_eq!(
+            add.execute([0, 1, 0, 0, 0, 0], &mut GuestMemory::new().unwrap(), 10),
+            Ok(4097)
+        );
+    }
+
+    #[test]
+    fn executes_multiply_add_subtract_high_and_extract() {
+        // mul x0, x1, x2: the MADD alias with a zero addend.
+        let mul = plan(&[0x9b027c20, 0xd65f03c0]);
+        assert_eq!(
+            mul.execute([0, 3, 5, 0, 0, 0], &mut GuestMemory::new().unwrap(), 10),
+            Ok(15)
+        );
+        // madd x0, x1, x2, x3: the addend has to be part of the result.
+        let madd = plan(&[0x9b020c20, 0xd65f03c0]);
+        assert_eq!(
+            madd.execute([0, 3, 5, 7, 0, 0], &mut GuestMemory::new().unwrap(), 10),
+            Ok(22)
+        );
+        // msub x0, x1, x2, x3
+        let msub = plan(&[0x9b028c20, 0xd65f03c0]);
+        assert_eq!(
+            msub.execute([0, 3, 5, 100, 0, 0], &mut GuestMemory::new().unwrap(), 10),
+            Ok(85)
+        );
+        // umulh x0, x1, x2: 2^63 * 4 needs the high half, which is 2.
+        let umulh = plan(&[0x9bc27c20, 0xd65f03c0]);
+        assert_eq!(
+            umulh.execute(
+                [0, 1 << 63, 4, 0, 0, 0],
+                &mut GuestMemory::new().unwrap(),
+                10
+            ),
+            Ok(2)
+        );
+        // extr x0, x1, x2, #4 over 0xab:f0.
+        let extr = plan(&[0x93c21020, 0xd65f03c0]);
+        assert_eq!(
+            extr.execute(
+                [0, 0xf0, 0xab, 0, 0, 0],
+                &mut GuestMemory::new().unwrap(),
+                10
+            ),
+            Ok(0xb000_0000_0000_000f)
         );
     }
 

@@ -112,6 +112,14 @@ impl GuestMemory {
         self.stack_pointer
     }
 
+    /// Read-only view of the mapped regions as `(base, bytes)` pairs, for
+    /// tooling that needs the exact initial guest image.
+    pub fn regions(&self) -> impl Iterator<Item = (u64, &[u8])> {
+        self.regions
+            .iter()
+            .map(|region| (region.base, region.bytes.as_slice()))
+    }
+
     /// Read one little-endian 64-bit guest value.
     pub fn read_u64(&self, address: u64) -> Result<u64, TranslationError> {
         let (region, offset) = self.resolve(address, 8)?;

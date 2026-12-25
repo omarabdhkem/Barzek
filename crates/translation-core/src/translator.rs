@@ -22,7 +22,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 3;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 6;
 
 /// Offset of guest `Xn` inside the frame.
 const fn register_offset(index: usize) -> usize {
@@ -82,7 +82,7 @@ pub struct GuestContext {
 /// The block takes the guest `X0..=X5` in the System V argument registers and
 /// a [`GuestContext`] pointer as its seventh argument, and returns the guest
 /// `X0` in `rax`.
-pub(crate) fn translate(code: &[u8]) -> Result<Vec<u8>, TranslationError> {
+pub(crate) fn translate(code: &[u8], guest_address: u64) -> Result<Vec<u8>, TranslationError> {
     if code.is_empty() {
         return Err(TranslationError::EmptyInput);
     }
@@ -107,7 +107,7 @@ pub(crate) fn translate(code: &[u8]) -> Result<Vec<u8>, TranslationError> {
     validate_branch_targets(&instructions)?;
     let blocks = discover_basic_blocks(&instructions)?;
 
-    let mut encoder = Encoder::new();
+    let mut encoder = Encoder::new(guest_address);
     let mut fixups = Vec::new();
     let mut labels = vec![usize::MAX; instructions.len()];
     encoder.enter();
@@ -167,6 +167,26 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::CompareRegister32 { .. }
             | Arm64Instruction::AddShifted { .. }
             | Arm64Instruction::SubShifted { .. }
+            | Arm64Instruction::Adds { .. }
+            | Arm64Instruction::Subs { .. }
+            | Arm64Instruction::AddsImmediate32 { .. }
+            | Arm64Instruction::SubsImmediate32 { .. }
+            | Arm64Instruction::AddsImmediate { .. }
+            | Arm64Instruction::SubsImmediate { .. }
+            | Arm64Instruction::MovZero { .. }
+            | Arm64Instruction::MultiplyAdd { .. }
+            | Arm64Instruction::MultiplyAdd32 { .. }
+            | Arm64Instruction::MultiplySub { .. }
+            | Arm64Instruction::MultiplySub32 { .. }
+            | Arm64Instruction::MultiplyHighUnsigned { .. }
+            | Arm64Instruction::Extract { .. }
+            | Arm64Instruction::Extract32 { .. }
+            | Arm64Instruction::AndImmediate { .. }
+            | Arm64Instruction::OrrImmediate { .. }
+            | Arm64Instruction::EorImmediate { .. }
+            | Arm64Instruction::AndImmediate32 { .. }
+            | Arm64Instruction::OrrImmediate32 { .. }
+            | Arm64Instruction::EorImmediate32 { .. }
             | Arm64Instruction::MovImmediate32 { .. }
             | Arm64Instruction::MovKeep32 { .. }
             | Arm64Instruction::LoadSized { .. }
@@ -189,9 +209,13 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::BranchCondition { .. }
             | Arm64Instruction::CompareBranch { .. }
             | Arm64Instruction::CompareBranch32 { .. }
+            | Arm64Instruction::ConditionalSelect { .. }
+            | Arm64Instruction::ConditionalSelect32 { .. }
             | Arm64Instruction::TestBitBranch { .. }
             | Arm64Instruction::BranchLink { .. }
             | Arm64Instruction::LoadStorePair { .. }
+            | Arm64Instruction::ReadSystemRegister { .. }
+            | Arm64Instruction::Adrp { .. }
             | Arm64Instruction::Return
     )
 }
@@ -399,6 +423,10 @@ fn patch_fixups(
 const RAX: u8 = 0;
 const RSP: u8 = 4;
 const R11: u8 = 11;
+
+const RCX: u8 = 1;
+
+const RDX: u8 = 2;
 
 unsafe extern "C" {
     fn translation_core_read_memory_bridge();
@@ -680,11 +708,15 @@ const ARGUMENT_REGISTERS: [u8; 6] = [7, 6, 2, 1, 8, 9];
 /// live across a helper call.
 struct Encoder {
     code: Vec<u8>,
+    guest_address: u64,
 }
 
 impl Encoder {
-    fn new() -> Self {
-        Self { code: Vec::new() }
+    fn new(guest_address: u64) -> Self {
+        Self {
+            code: Vec::new(),
+            guest_address,
+        }
     }
 
     /// Reserve the frame, spill the argument registers and pick up the
@@ -728,6 +760,29 @@ impl Encoder {
     fn lower(&mut self, instruction: Arm64Instruction, offset: usize, fixups: &mut Vec<Fixup>) {
         match instruction {
             Arm64Instruction::Hint { .. } => {}
+            Arm64Instruction::ConditionalSelect {
+                rd,
+                rn,
+                rm,
+                condition,
+                op,
+            } => self.lower_conditional_select(rd, rn, rm, condition, op, true),
+            Arm64Instruction::ConditionalSelect32 {
+                rd,
+                rn,
+                rm,
+                condition,
+                op,
+            } => self.lower_conditional_select(rd, rn, rm, condition, op, false),
+
+            Arm64Instruction::Adrp { rd, immediate } => {
+                let address = self.guest_address.wrapping_add(offset as u64);
+                let page = address & !0xfff;
+                self.mov_imm64(RAX, page.wrapping_add(immediate as u64));
+                if rd != 31 {
+                    self.store_frame(register_offset(rd as usize), RAX);
+                }
+            }
             Arm64Instruction::Add { rd, rn, rm } => {
                 self.load_frame(RAX, register_offset(rn as usize));
                 self.alu_frame(0x03, RAX, register_offset(rm as usize));
@@ -764,6 +819,91 @@ impl Encoder {
                 self.alu_register(0x2b, RAX, R11);
                 self.store_frame(register_offset(rd as usize), RAX);
             }
+            // `add`/`sub` leave host SF, ZF, CF and OF in exactly the guest
+            // N, C, Z and V positions, so the result doubles as the flag
+            // source: store the result, then pack the flags from it.
+            Arm64Instruction::Adds {
+                rd,
+                rn,
+                rm,
+                shift,
+                amount,
+            } => {
+                self.load_frame(RAX, register_offset(rn as usize));
+                self.load_frame(R11, register_offset(rm as usize));
+                self.shift_immediate(R11, shift, amount);
+                self.alu_register(0x03, RAX, R11);
+                // The result is stored before the flags are packed: packing
+                // writes AL, CL and DL, which would otherwise destroy RAX.
+                self.store_frame(register_offset(rd as usize), RAX);
+                self.materialize_nzcv_add();
+            }
+            Arm64Instruction::Subs {
+                rd,
+                rn,
+                rm,
+                shift,
+                amount,
+            } => {
+                self.load_frame(RAX, register_offset(rn as usize));
+                self.load_frame(R11, register_offset(rm as usize));
+                self.shift_immediate(R11, shift, amount);
+                self.alu_register(0x2b, RAX, R11);
+                self.store_frame(register_offset(rd as usize), RAX);
+                self.materialize_nzcv();
+            }
+            Arm64Instruction::AddsImmediate { rd, rn, immediate } => {
+                self.load_frame(RAX, register_offset(rn as usize));
+                // The operation runs even for a zero immediate: the flags
+                // are the point of this form, and skipping it would leave
+                // the previous instruction's flags in place.
+                self.alu_immediate(0, RAX, immediate as i32);
+                self.store_frame(register_offset(rd as usize), RAX);
+                self.materialize_nzcv_add();
+            }
+            Arm64Instruction::SubsImmediate { rd, rn, immediate } => {
+                self.load_frame(RAX, register_offset(rn as usize));
+                self.alu_immediate(5, RAX, immediate as i32);
+                self.store_frame(register_offset(rd as usize), RAX);
+                self.materialize_nzcv();
+            }
+            Arm64Instruction::MovZero { rd } => {
+                self.mov_imm64(RAX, 0);
+                self.store_frame(register_offset(rd as usize), RAX);
+            }
+            Arm64Instruction::MultiplyAdd { rd, rn, rm, ra } => {
+                self.lower_multiply_add(rd, rn, rm, ra, true, false);
+            }
+            Arm64Instruction::MultiplyAdd32 { rd, rn, rm, ra } => {
+                self.lower_multiply_add(rd, rn, rm, ra, false, false);
+            }
+            Arm64Instruction::MultiplySub { rd, rn, rm, ra } => {
+                self.lower_multiply_add(rd, rn, rm, ra, true, true);
+            }
+            Arm64Instruction::MultiplySub32 { rd, rn, rm, ra } => {
+                self.lower_multiply_add(rd, rn, rm, ra, false, true);
+            }
+            Arm64Instruction::MultiplyHighUnsigned { rd, rn, rm } => {
+                // `mul` reads RAX and leaves the high half in RDX. Both
+                // are scratch between guest instructions, so the guest
+                // register file in the frame is untouched.
+                self.load_frame(RAX, register_offset(rn as usize));
+                self.load_frame(R11, register_offset(rm as usize));
+                self.mul_register(R11);
+                self.store_frame(register_offset(rd as usize), RDX);
+            }
+            Arm64Instruction::Extract { rd, rn, rm, lsb } => {
+                self.load_frame(RAX, register_offset(rn as usize));
+                self.load_frame(R11, register_offset(rm as usize));
+                self.shrd_immediate(true, RAX, R11, lsb);
+                self.store_frame(register_offset(rd as usize), RAX);
+            }
+            Arm64Instruction::Extract32 { rd, rn, rm, lsb } => {
+                self.load_frame32(RAX, register_offset(rn as usize));
+                self.load_frame32(R11, register_offset(rm as usize));
+                self.shrd_immediate(false, RAX, R11, lsb);
+                self.store_frame(register_offset(rd as usize), RAX);
+            }
             Arm64Instruction::AddImmediate { rd, rn, immediate } => {
                 self.load_frame(RAX, register_offset(rn as usize));
                 if immediate != 0 {
@@ -771,6 +911,30 @@ impl Encoder {
                 }
                 self.store_frame(register_offset(rd as usize), RAX);
             }
+            Arm64Instruction::AddsImmediate32 { rd, rn, immediate } => {
+                if rn == 31 {
+                    self.mov_imm32(RAX, 0);
+                } else {
+                    self.load_frame32(RAX, register_offset(rn as usize));
+                }
+                // The operation runs even for a zero immediate: the flags are
+                // the point of this form, and skipping it would leave the
+                // previous instruction's flags in place.
+                self.alu_immediate32(0, RAX, immediate as i32);
+                self.store_frame(register_offset(rd as usize), RAX);
+                self.materialize_nzcv_add();
+            }
+            Arm64Instruction::SubsImmediate32 { rd, rn, immediate } => {
+                if rn == 31 {
+                    self.mov_imm32(RAX, 0);
+                } else {
+                    self.load_frame32(RAX, register_offset(rn as usize));
+                }
+                self.alu_immediate32(5, RAX, immediate as i32);
+                self.store_frame(register_offset(rd as usize), RAX);
+                self.materialize_nzcv();
+            }
+
             Arm64Instruction::AddImmediate32 { rd, rn, immediate } => {
                 if rn == 31 {
                     self.mov_imm32(RAX, 0);
@@ -908,6 +1072,31 @@ impl Encoder {
             Arm64Instruction::MovRegister { rd, rm } => {
                 self.load_frame(RAX, register_offset(rm as usize));
                 self.store_frame(register_offset(rd as usize), RAX);
+            }
+            Arm64Instruction::AndImmediate { rd, rn, immediate } => {
+                self.lower_logical_immediate(0x23, rd, rn, immediate, true);
+            }
+            Arm64Instruction::OrrImmediate { rd, rn, immediate } => {
+                self.lower_logical_immediate(0x0b, rd, rn, immediate, true);
+            }
+            Arm64Instruction::EorImmediate { rd, rn, immediate } => {
+                self.lower_logical_immediate(0x33, rd, rn, immediate, true);
+            }
+            Arm64Instruction::AndImmediate32 { rd, rn, immediate } => {
+                self.lower_logical_immediate(0x23, rd, rn, u64::from(immediate), false);
+            }
+            Arm64Instruction::OrrImmediate32 { rd, rn, immediate } => {
+                self.lower_logical_immediate(0x0b, rd, rn, u64::from(immediate), false);
+            }
+            Arm64Instruction::EorImmediate32 { rd, rn, immediate } => {
+                self.lower_logical_immediate(0x33, rd, rn, u64::from(immediate), false);
+            }
+
+            Arm64Instruction::ReadSystemRegister { rd, register } => {
+                self.mov_imm64(RAX, register.value());
+                if rd != 31 {
+                    self.store_frame(register_offset(rd as usize), RAX);
+                }
             }
             Arm64Instruction::MovImmediate { rd, immediate } => {
                 self.mov_imm64(RAX, immediate);
@@ -1318,6 +1507,77 @@ impl Encoder {
         }
     }
 
+    /// Logical immediate: one expanded mask, applied to `X` or `W` operands.
+    /// The mask is materialised in `r11` because x86 has no wide immediate
+    /// form for `and`/`or`/`xor`, and a 32-bit operation zero-extends the
+    /// result before it is stored back into the guest register file.
+    fn lower_logical_immediate(&mut self, opcode: u8, rd: u8, rn: u8, immediate: u64, wide: bool) {
+        if wide {
+            self.load_guest_value(rn);
+            self.mov_imm64(R11, immediate);
+            self.alu_register(opcode, RAX, R11);
+        } else {
+            if rn == 31 {
+                self.mov_imm32(RAX, 0);
+            } else {
+                self.load_frame32(RAX, register_offset(rn as usize));
+            }
+            self.mov_imm32(R11, immediate as u32);
+            self.alu_register32(opcode, RAX, R11);
+        }
+        self.store_frame(register_offset(rd as usize), RAX);
+    }
+
+    /// `CSEL` and friends: evaluate the condition into `rax`, build the true
+    /// side in `rcx` and the false side in `rdx`, then pick with `cmovne`.
+    fn lower_conditional_select(
+        &mut self,
+        rd: u8,
+        rn: u8,
+        rm: u8,
+        condition: arm64::Condition,
+        op: arm64::SelectOp,
+        wide: bool,
+    ) {
+        self.emit_condition(condition);
+        self.load_select_source(RCX, rn, wide);
+        self.load_select_source(RDX, rm, wide);
+        match op {
+            arm64::SelectOp::Csel => {}
+            arm64::SelectOp::Csinc => {
+                if wide {
+                    self.alu_immediate(0x00, RDX, 1);
+                } else {
+                    self.alu_immediate32(0x00, RDX, 1);
+                }
+            }
+            arm64::SelectOp::Csinv => self.not_register(RDX, wide),
+            arm64::SelectOp::Csneg => self.neg_register(RDX, wide),
+        }
+        self.test_register(RAX, RAX);
+        let __before = self.code.len();
+        self.cmovne(RDX, RCX);
+        if rd != 31 {
+            self.store_frame(register_offset(rd as usize), RDX);
+        }
+    }
+
+    /// Load a select operand, treating register 31 as the zero register and
+    /// zero-extending the 32-bit form.
+    fn load_select_source(&mut self, host: u8, guest: u8, wide: bool) {
+        if guest == 31 {
+            if wide {
+                self.mov_imm64(host, 0);
+            } else {
+                self.mov_imm32(host, 0);
+            }
+        } else if wide {
+            self.load_frame(host, register_offset(guest as usize));
+        } else {
+            self.load_frame32(host, register_offset(guest as usize));
+        }
+    }
+
     fn load_guest_value(&mut self, register: u8) {
         if register == 31 {
             self.mov_imm64(RAX, 0);
@@ -1332,6 +1592,23 @@ impl Encoder {
         self.code.extend_from_slice(&[0x0f, 0x98, 0xc0]); // sets al (N)
         self.code.extend_from_slice(&[0x0f, 0x94, 0xc1]); // setz cl (Z)
         self.code.extend_from_slice(&[0x0f, 0x93, 0xc2]); // setae dl (C)
+        self.code.extend_from_slice(&[0x41, 0x0f, 0x90, 0xc3]); // seto r11b (V)
+        self.code.extend_from_slice(&[0xc0, 0xe0, 0x03]); // shl al, 3
+        self.code.extend_from_slice(&[0xc0, 0xe1, 0x02]); // shl cl, 2
+        self.code.extend_from_slice(&[0xc0, 0xe2, 0x01]); // shl dl, 1
+        self.code.extend_from_slice(&[0x08, 0xc8]); // or al, cl
+        self.code.extend_from_slice(&[0x08, 0xd0]); // or al, dl
+        self.code.extend_from_slice(&[0x44, 0x08, 0xd8]); // or al, r11b
+        self.store_byte_frame(NZCV_OFFSET, RAX);
+    }
+
+    /// Like [`Self::materialize_nzcv`], but for addition: after `add` the host
+    /// carry flag is the guest carry itself, while the subtraction form has to
+    /// read it inverted (guest `C` is "no borrow").
+    fn materialize_nzcv_add(&mut self) {
+        self.code.extend_from_slice(&[0x0f, 0x98, 0xc0]); // sets al (N)
+        self.code.extend_from_slice(&[0x0f, 0x94, 0xc1]); // setz cl (Z)
+        self.code.extend_from_slice(&[0x0f, 0x92, 0xc2]); // setb dl (C)
         self.code.extend_from_slice(&[0x41, 0x0f, 0x90, 0xc3]); // seto r11b (V)
         self.code.extend_from_slice(&[0xc0, 0xe0, 0x03]); // shl al, 3
         self.code.extend_from_slice(&[0xc0, 0xe1, 0x02]); // shl cl, 2
@@ -1469,6 +1746,73 @@ impl Encoder {
         self.store_base(R11, std::mem::offset_of!(GuestContext, fault) as i32, RAX);
     }
 
+    /// `imul dst, src` (`0f af /r`) at the operand width the guest uses.
+    fn imul_register(&mut self, wide: bool, destination: u8, source: u8) {
+        self.emit_rex(wide, destination, 0, source);
+        self.code.push(0x0f);
+        self.code.push(0xaf);
+        self.code
+            .push(0xc0 | ((destination & 7) << 3) | (source & 7));
+    }
+
+    /// `mul src`: an unsigned `RDX:RAX = RAX * src`.
+    fn mul_register(&mut self, source: u8) {
+        self.rex(0, 0, source);
+        self.code.push(0xf7);
+        self.code.push(0xc0 | (4 << 3) | (source & 7));
+    }
+
+    /// `shrd dst, src, imm8`: `dst = dst >> imm | src << (width - imm)`, the
+    /// funnel shift `EXTR` performs across the register pair.
+    fn shrd_immediate(&mut self, wide: bool, destination: u8, source: u8, amount: u8) {
+        // SHRD with an immediate is `0F AC /r ib`; `0F AD` is the CL form and
+        // leaves the amount byte to be decoded as the next instruction. The
+        // ModRM reg field is the register shifted in and r/m is the
+        // destination, the reverse of how these arguments read.
+        self.emit_rex(wide, source, 0, destination);
+        self.code.push(0x0f);
+        self.code.push(0xac);
+        self.code
+            .push(0xc0 | ((source & 7) << 3) | (destination & 7));
+        self.code.push(amount);
+    }
+
+    /// Lower `MADD`/`MSUB` at either width: `rd = ra +- rn * rm`, where
+    /// register 31 as the addend reads zero, which is `mul` and `mneg`.
+    fn lower_multiply_add(&mut self, rd: u8, rn: u8, rm: u8, ra: u8, wide: bool, subtract: bool) {
+        if ra == 31 {
+            if wide {
+                self.mov_imm64(RAX, 0);
+            } else {
+                self.mov_imm32(RAX, 0);
+            }
+        } else if wide {
+            self.load_frame(RAX, register_offset(ra as usize));
+        } else {
+            self.load_frame32(RAX, register_offset(ra as usize));
+        }
+        if wide {
+            self.load_frame(R11, register_offset(rn as usize));
+        } else {
+            self.load_frame32(R11, register_offset(rn as usize));
+        }
+        if wide {
+            self.load_frame(RCX, register_offset(rm as usize));
+        } else {
+            self.load_frame32(RCX, register_offset(rm as usize));
+        }
+        self.imul_register(wide, R11, RCX);
+        // The addend in RAX is the base the product is added to or taken
+        // from, never another factor.
+        let opcode = if subtract { 0x2b } else { 0x03 };
+        if wide {
+            self.alu_register(opcode, RAX, R11);
+        } else {
+            self.alu_register32(opcode, RAX, R11);
+        }
+        self.store_frame(register_offset(rd as usize), RAX);
+    }
+
     fn alu_register(&mut self, opcode: u8, reg: u8, rm: u8) {
         self.rex(reg, 0, rm);
         self.code.push(opcode);
@@ -1480,6 +1824,30 @@ impl Encoder {
         self.code.push(0x89); // mov r/m64, r64
         self.code
             .push(0xc0 | ((source & 7) << 3) | (destination & 7));
+    }
+
+    /// `cmovne r/m, r`: copy the source when ZF is clear, which is how a guest
+    /// condition that evaluated to 1 selects the true side.
+    fn cmovne(&mut self, destination: u8, source: u8) {
+        self.emit_rex(true, destination, 0, source);
+        self.code.push(0x0f);
+        self.code.push(0x45);
+        self.code
+            .push(0xc0 | ((destination & 7) << 3) | (source & 7));
+    }
+
+    /// `not r/m` at the operand width the guest instruction uses.
+    fn not_register(&mut self, reg: u8, wide: bool) {
+        self.emit_rex(wide, 0, 0, reg);
+        self.code.push(0xf7);
+        self.code.push(0xc0 | (2 << 3) | (reg & 7));
+    }
+
+    /// `neg r/m` at the operand width the guest instruction uses.
+    fn neg_register(&mut self, reg: u8, wide: bool) {
+        self.emit_rex(wide, 0, 0, reg);
+        self.code.push(0xf7);
+        self.code.push(0xc0 | (3 << 3) | (reg & 7));
     }
 
     fn test_register(&mut self, reg: u8, other: u8) {
@@ -1695,7 +2063,7 @@ mod tests {
             .iter()
             .flat_map(|word| word.to_le_bytes())
             .collect();
-        let block = translate(&bytes).expect("translate");
+        let block = translate(&bytes, 0).expect("translate");
         let executable = ExecutableCode::from_code(&block).expect("seal translated block");
         let mut memory = GuestMemory::new().expect("guest memory");
         let mut context = GuestContext {
@@ -1726,7 +2094,7 @@ mod tests {
             .iter()
             .flat_map(|word| word.to_le_bytes())
             .collect();
-        translate(&bytes)
+        translate(&bytes, 0)
     }
 
     #[test]
@@ -1736,7 +2104,7 @@ mod tests {
             .iter()
             .flat_map(|word| word.to_le_bytes())
             .collect();
-        let block = translate(&bytes).expect("translate");
+        let block = translate(&bytes, 0).expect("translate");
         let executable = ExecutableCode::from_code(&block).expect("seal translated block");
         let mut memory = GuestMemory::new().expect("guest memory");
         memory
@@ -1830,6 +2198,31 @@ mod tests {
     }
 
     #[test]
+    fn lowers_extract_as_a_funnel_shift() {
+        // EXTR X0, X0, X1, #8 shifts Xn down and brings Xm up into the
+        // vacated high bits.
+        let (result, _) = run(
+            &[0x93c1_2000, 0xd65f_03c0],
+            [0x1122_3344_5566_7788, 0xab, 0, 0, 0, 0],
+        );
+        assert_eq!(result, 0xab11_2233_4455_6677);
+
+        // LSB 0 is a plain move of Xn.
+        let (result, _) = run(
+            &[0x93c1_0000, 0xd65f_03c0],
+            [0x1122_3344_5566_7788, 0xab, 0, 0, 0, 0],
+        );
+        assert_eq!(result, 0x1122_3344_5566_7788);
+
+        // ROR is EXTR with the same register in both halves.
+        let (result, _) = run(
+            &[0x93c2_4440, 0xd65f_03c0],
+            [0x1122_3344_5566_7788, 0xab, 0x1122_3344_5566_7788, 0, 0, 0],
+        );
+        assert_eq!(result, 0x1122_3344_5566_7788u64.rotate_right(17));
+    }
+
+    #[test]
     fn lowers_immediate_shift_instructions() {
         let (_, context) = run(
             &[
@@ -1859,7 +2252,7 @@ mod tests {
             .iter()
             .flat_map(|word| word.to_le_bytes())
             .collect();
-        let block = translate(&bytes).expect("translate");
+        let block = translate(&bytes, 0).expect("translate");
         let executable = ExecutableCode::from_code(&block).expect("seal translated block");
         let mut memory = GuestMemory::new().expect("guest memory");
         memory.map_zeroed(0x1000, 16).expect("map guest memory");
@@ -1891,7 +2284,7 @@ mod tests {
             .iter()
             .flat_map(|word| word.to_le_bytes())
             .collect();
-        let block = translate(&bytes).expect("translate");
+        let block = translate(&bytes, 0).expect("translate");
         let executable = ExecutableCode::from_code(&block).expect("seal translated block");
         let mut memory = GuestMemory::new().expect("guest memory");
         memory.map_zeroed(0x1000, 16).expect("map guest memory");
@@ -1932,13 +2325,13 @@ mod tests {
 
     #[test]
     fn rejects_an_instruction_outside_the_subset() {
-        // MUL X0, X0, X1
-        let bytes: Vec<u8> = [0x9b01_7c00u32, 0xd65f_03c0]
+        // SDIV X0, X0, X1
+        let bytes: Vec<u8> = [0x9ac1_0c00u32, 0xd65f_03c0]
             .iter()
             .flat_map(|word| word.to_le_bytes())
             .collect();
         assert!(matches!(
-            translate(&bytes),
+            translate(&bytes, 0),
             Err(TranslationError::UnsupportedInstruction { offset: 0, .. })
         ));
     }

@@ -30,7 +30,7 @@ fn compiled_fixture_is_a_real_aarch64_shared_object() {
     assert_eq!(u16::from_le_bytes([bytes[18], bytes[19]]), EM_AARCH64);
 
     let library = LoadedLibrary::load(&fixture.path).expect("fixture must load");
-    for name in ["add", "sub", "second", "identity", "mul"] {
+    for name in ["add", "sub", "second", "identity", "mul", "div"] {
         let symbol = library.symbol(name).unwrap_or_else(|error| {
             panic!("fixture must export {name}: {error}");
         });
@@ -75,6 +75,7 @@ fn native_bridge_loads_translates_and_executes_a_real_clang_aarch64_library() {
         ("sub", 50, 8, 42),
         ("second", 1, 35, 35),
         ("identity", 7, 0, 7),
+        ("mul", 6, 7, 42),
     ];
     for (name, left, right, expected) in cases {
         let name_c = CString::new(name).unwrap();
@@ -99,9 +100,9 @@ fn native_bridge_loads_translates_and_executes_a_real_clang_aarch64_library() {
         assert_eq!(again, trampoline, "{name} must be cached");
     }
 
-    let mul = CString::new("mul").unwrap();
+    let div = CString::new("div").unwrap();
     // SAFETY: same valid arguments as above.
-    let unsupported = unsafe { get_trampoline(handle, mul.as_ptr(), shorty.as_ptr(), 3) };
+    let unsupported = unsafe { get_trampoline(handle, div.as_ptr(), shorty.as_ptr(), 3) };
     assert!(unsupported.is_null());
     let error = common::last_error(itf);
     assert!(

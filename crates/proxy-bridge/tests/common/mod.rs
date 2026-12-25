@@ -39,6 +39,7 @@ __attribute__((visibility("default"))) u64 sub(u64 a, u64 b) { return a - b; }
 __attribute__((visibility("default"))) u64 second(u64 a, u64 b) { return b; }
 __attribute__((visibility("default"))) u64 identity(u64 a) { return a; }
 __attribute__((visibility("default"))) u64 mul(u64 a, u64 b) { return a * b; }
+__attribute__((visibility("default"))) u64 div(u64 a, u64 b) { return a / b; }
 "#;
 
 static FIXTURE: OnceLock<Result<CompiledFixture, String>> = OnceLock::new();

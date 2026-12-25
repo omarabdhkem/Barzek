@@ -301,8 +301,10 @@ cargo test --workspace
 cargo bench --no-run
 ```
 
-Android cross-builds are optional and need the NDK; `make cross-compile`
-skips them when the NDK is not installed.
+The workspace builds on an x86_64 host. `translation-core` translates guest
+AArch64 into x86_64 and executes it, and `translator.rs` assembles x86_64 helper
+stubs at build time, so an Android aarch64 cross-build cannot work; the old
+`make cross-compile` target was removed for that reason.
 
 ## Testing and benchmarks
 

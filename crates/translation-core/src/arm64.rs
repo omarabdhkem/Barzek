@@ -48,6 +48,20 @@ pub enum Shift {
     Asr,
 }
 
+/// Conditional select operations. They share one encoding and differ only in
+/// the value written when the condition does not hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelectOp {
+    /// `CSEL`: write `Xn` when the condition holds, else `Xm`.
+    Csel,
+    /// `CSINC`: write `Xn` when the condition holds, else `Xm + 1`.
+    Csinc,
+    /// `CSINV`: write `Xn` when the condition holds, else `!Xm`.
+    Csinv,
+    /// `CSNEG`: write `Xn` when the condition holds, else `-Xm`.
+    Csneg,
+}
+
 /// Addressing mode for indexed load/store instructions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AddressMode {
@@ -114,6 +128,106 @@ pub enum Arm64Instruction {
         /// Shift amount in bits.
         amount: u8,
     },
+    /// `ADDS Xd, Xn, Xm, shift #amount` (64-bit, shifted register, sets flags).
+    Adds {
+        /// Destination register (`Xd`).
+        rd: u8,
+        /// First source register (`Xn`).
+        rn: u8,
+        /// Second source register (`Xm`).
+        rm: u8,
+        /// Shift applied to `Xm`.
+        shift: Shift,
+        /// Shift amount in bits.
+        amount: u8,
+    },
+    /// `SUBS Xd, Xn, Xm, shift #amount` (64-bit, shifted register, sets flags).
+    Subs {
+        /// Destination register (`Xd`).
+        rd: u8,
+        /// First source register (`Xn`).
+        rn: u8,
+        /// Second source register (`Xm`).
+        rm: u8,
+        /// Shift applied to `Xm`.
+        shift: Shift,
+        /// Shift amount in bits.
+        amount: u8,
+    },
+    /// `AND Xd, Xn, #immediate` (64-bit logical immediate, no flags).
+    AndImmediate {
+        /// Destination register (`Xd`).
+        rd: u8,
+        /// First source register (`Xn`).
+        rn: u8,
+        /// Expanded bitmask.
+        immediate: u64,
+    },
+    /// `ORR Xd, Xn, #immediate` (64-bit logical immediate, no flags).
+    OrrImmediate {
+        /// Destination register (`Xd`).
+        rd: u8,
+        /// First source register (`Xn`).
+        rn: u8,
+        /// Expanded bitmask.
+        immediate: u64,
+    },
+    /// `EOR Xd, Xn, #immediate` (64-bit logical immediate, no flags).
+    EorImmediate {
+        /// Destination register (`Xd`).
+        rd: u8,
+        /// First source register (`Xn`).
+        rn: u8,
+        /// Expanded bitmask.
+        immediate: u64,
+    },
+    /// `AND Wd, Wn, #immediate` (32-bit logical immediate, no flags).
+    AndImmediate32 {
+        /// Destination register (`Wd`).
+        rd: u8,
+        /// First source register (`Wn`).
+        rn: u8,
+        /// Expanded bitmask, in the low 32 bits.
+        immediate: u32,
+    },
+    /// `ORR Wd, Wn, #immediate` (32-bit logical immediate, no flags).
+    OrrImmediate32 {
+        /// Destination register (`Wd`).
+        rd: u8,
+        /// First source register (`Wn`).
+        rn: u8,
+        /// Expanded bitmask, in the low 32 bits.
+        immediate: u32,
+    },
+    /// `EOR Wd, Wn, #immediate` (32-bit logical immediate, no flags).
+    EorImmediate32 {
+        /// Destination register (`Wd`).
+        rd: u8,
+        /// First source register (`Wn`).
+        rn: u8,
+        /// Expanded bitmask, in the low 32 bits.
+        immediate: u32,
+    },
+
+    /// `ADDS Wd, Wn, #immediate` (32-bit immediate, sets flags).
+    AddsImmediate32 {
+        /// Destination register (`Wd`).
+        rd: u8,
+        /// First source register (`Wn`).
+        rn: u8,
+        /// Unshifted immediate, already scaled by `LSL #12` when encoded.
+        immediate: u64,
+    },
+    /// `SUBS Wd, Wn, #immediate` (32-bit immediate, sets flags).
+    SubsImmediate32 {
+        /// Destination register (`Wd`).
+        rd: u8,
+        /// First source register (`Wn`).
+        rn: u8,
+        /// Unshifted immediate, already scaled by `LSL #12` when encoded.
+        immediate: u64,
+    },
+
     /// `ADD Xd, Xn, #immediate` (64-bit immediate, no flags).
     AddImmediate {
         /// Destination register (`Xd`).
@@ -150,6 +264,110 @@ pub enum Arm64Instruction {
         rn: u8,
         /// Unsigned immediate (optionally shifted left by 12).
         immediate: u64,
+    },
+    /// `ADDS Xd, Xn, #immediate` (64-bit immediate, sets flags). Register 31
+    /// in either place is the SP or XZR encoding, which stays unsupported
+    /// rather than being guessed at.
+    AddsImmediate {
+        /// Destination register (`Xd`).
+        rd: u8,
+        /// Source register (`Xn`).
+        rn: u8,
+        /// Unsigned immediate (optionally shifted left by 12).
+        immediate: u64,
+    },
+    /// `SUBS Xd, Xn, #immediate` (64-bit immediate, sets flags).
+    SubsImmediate {
+        /// Destination register (`Xd`).
+        rd: u8,
+        /// Source register (`Xn`).
+        rn: u8,
+        /// Unsigned immediate (optionally shifted left by 12).
+        immediate: u64,
+    },
+    /// `MADD Xd, Xn, Xm, Xa` (64-bit multiply-add). An `Xa` of 31 is the
+    /// zero register, which is the `MUL Xd, Xn, Xm` alias.
+    MultiplyAdd {
+        /// Destination register (`Xd`).
+        rd: u8,
+        /// First multiplicand (`Xn`).
+        rn: u8,
+        /// Second multiplicand (`Xm`).
+        rm: u8,
+        /// Addend (`Xa`), or 31 for the `MUL` alias.
+        ra: u8,
+    },
+    /// `MADD Wd, Wn, Wm, Wa` (32-bit multiply-add). The product and the sum
+    /// are 32-bit and the result is zero-extended.
+    MultiplyAdd32 {
+        /// Destination register (`Wd`).
+        rd: u8,
+        /// First multiplicand (`Wn`).
+        rn: u8,
+        /// Second multiplicand (`Wm`).
+        rm: u8,
+        /// Addend (`Wa`), or 31 for the `MUL` alias.
+        ra: u8,
+    },
+    /// `MSUB Xd, Xn, Xm, Xa` (64-bit multiply-subtract), whose `MNEG`
+    /// alias has 31 as the subtrahend base.
+    MultiplySub {
+        /// Destination register (`Xd`).
+        rd: u8,
+        /// First multiplicand (`Xn`).
+        rn: u8,
+        /// Second multiplicand (`Xm`).
+        rm: u8,
+        /// Subtrahend base (`Xa`), or 31 for the `MNEG` alias.
+        ra: u8,
+    },
+    /// `MSUB Wd, Wn, Wm, Wa` (32-bit multiply-subtract).
+    MultiplySub32 {
+        /// Destination register (`Wd`).
+        rd: u8,
+        /// First multiplicand (`Wn`).
+        rn: u8,
+        /// Second multiplicand (`Wm`).
+        rm: u8,
+        /// Subtrahend base (`Wa`), or 31 for the `MNEG` alias.
+        ra: u8,
+    },
+    /// `UMULH Xd, Xn, Xm`: the high 64 bits of the unsigned 128-bit product.
+    MultiplyHighUnsigned {
+        /// Destination register (`Xd`).
+        rd: u8,
+        /// First multiplicand (`Xn`).
+        rn: u8,
+        /// Second multiplicand (`Xm`).
+        rm: u8,
+    },
+    /// `EXTR Xd, Xn, Xm, #lsb`: a funnel shift across the register pair,
+    /// which is the `ROR Xd, Xm, #lsb` alias when `Xn` and `Xm` are equal.
+    Extract {
+        /// Destination register (`Xd`).
+        rd: u8,
+        /// Register supplying the low half of the shifted pair (`Xn`).
+        rn: u8,
+        /// Register supplying the high half of the shifted pair (`Xm`).
+        rm: u8,
+        /// Bit position the pair is shifted right by, in `0..=63`.
+        lsb: u8,
+    },
+    /// `EXTR Wd, Wn, Wm, #lsb` (32-bit funnel shift), zero-extended.
+    Extract32 {
+        /// Destination register (`Wd`).
+        rd: u8,
+        /// Register supplying the low half of the shifted pair (`Wn`).
+        rn: u8,
+        /// Register supplying the high half of the shifted pair (`Wm`).
+        rm: u8,
+        /// Bit position the pair is shifted right by, in `0..=31`.
+        lsb: u8,
+    },
+    /// `MOV Xd, XZR` alias (`ORR Xd, XZR, XZR`), which clears the register.
+    MovZero {
+        /// Destination register (`Xd`).
+        rd: u8,
     },
     /// `MOV Xd, Xm` alias (`ORR Xd, XZR, Xm`).
     MovRegister {
@@ -494,6 +712,117 @@ pub enum Arm64Instruction {
     },
     /// `RET X30`.
     Return,
+    /// `ADRP Xd, label`: load the 4 KiB page address of a PC-relative label.
+    Adrp {
+        /// Destination register (`Xd`).
+        rd: u8,
+        /// Signed page offset in bytes, already shifted left by 12.
+        immediate: i64,
+    },
+    /// `MRS Xt, <systemreg>`: read a system register into a general-purpose
+    /// register.
+    ReadSystemRegister {
+        /// Destination register (`Xt`).
+        rd: u8,
+        /// Register read.
+        register: SystemRegister,
+    },
+    /// `CSEL Xd, Xn, Xm, cond` and its `CSINC`/`CSINV`/`CSNEG` variants
+    /// (64-bit conditional select, no flags).
+    ConditionalSelect {
+        /// Destination register (`Xd`).
+        rd: u8,
+        /// Register written when the condition holds (`Xn`).
+        rn: u8,
+        /// Register the false-side value is derived from (`Xm`).
+        rm: u8,
+        /// Condition that selects the true side.
+        condition: Condition,
+        /// Which conditional select this is.
+        op: SelectOp,
+    },
+    /// `CSEL Wd, Wn, Wm, cond` and its `CSINC`/`CSINV`/`CSNEG` variants
+    /// (32-bit conditional select; the result is zero-extended).
+    ConditionalSelect32 {
+        /// Destination register (`Wd`).
+        rd: u8,
+        /// Register written when the condition holds (`Wn`).
+        rn: u8,
+        /// Register the false-side value is derived from (`Wm`).
+        rm: u8,
+        /// Condition that selects the true side.
+        condition: Condition,
+        /// Which conditional select this is.
+        op: SelectOp,
+    },
+}
+/// System registers the reference subset models with a defined value.
+///
+/// Each register listed here is read-only in the architecture or
+/// software-defined, so a constant is a faithful model of what a guest can
+/// observe while no operating system writes the register. The `libc.so.6`
+/// census also contains `MRS` reads of `S3_3_C2_C5_1` and `S3_3_C10_C2_4`.
+/// Neither has a value the architecture pins down for a guest: the
+/// disassembler names them only by their encoding, not as readable system
+/// registers. Both stay unsupported instead of being modelled with a guess.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SystemRegister {
+    /// `TPIDR_EL0` (`S3_3_C13_C0_2`): thread pointer, software-defined.
+    ThreadPointerEl0,
+    /// `TPIDR2_EL0` (`S3_3_C13_C0_5`): second thread pointer, software-defined.
+    ThreadPointer2El0,
+    /// `CTR_EL0` (`S3_3_C0_C0_1`): cache type register.
+    CacheTypeEl0,
+    /// `DCZID_EL0` (`S3_3_C0_C0_7`): data cache zero ID register.
+    DataCacheZeroIdEl0,
+    /// `FPCR` (`S3_3_C4_C4_0`): floating-point control register.
+    FloatingPointControl,
+    /// `FPSR` (`S3_3_C4_C4_1`): floating-point status register.
+    FloatingPointStatus,
+}
+
+impl SystemRegister {
+    /// The value this register reads as.
+    ///
+    /// The thread pointers are software-defined and nothing in the subset
+    /// writes them, so they read as zero. `CTR_EL0` reports 64-byte minimum
+    /// cache lines with PIPT instruction caching, which is what cache-sizing
+    /// code in the guest expects. `DCZID_EL0` sets `DZ`, telling the guest
+    /// that `DC ZVA` is prohibited: the subset does not implement it, and a
+    /// guest told otherwise would zero cache lines we cannot model. The
+    /// floating-point registers read as zero because no floating-point
+    /// instruction is in the subset.
+    pub const fn value(self) -> u64 {
+        match self {
+            Self::ThreadPointerEl0 | Self::ThreadPointer2El0 => 0,
+            Self::CacheTypeEl0 => 0x8444_c004,
+            Self::DataCacheZeroIdEl0 => 0x10,
+            Self::FloatingPointControl | Self::FloatingPointStatus => 0,
+        }
+    }
+}
+
+/// Map the four-bit condition field to a [`Condition`]. Codes 1110 and 1111
+/// are the AL/NV pair; `B.cond` treats 1111 as always taken, while the
+/// conditional-select encodings leave both undefined.
+fn condition_code(bits: u32) -> Option<Condition> {
+    Some(match bits {
+        0 => Condition::Eq,
+        1 => Condition::Ne,
+        2 => Condition::Cs,
+        3 => Condition::Cc,
+        4 => Condition::Mi,
+        5 => Condition::Pl,
+        6 => Condition::Vs,
+        7 => Condition::Vc,
+        8 => Condition::Hi,
+        9 => Condition::Ls,
+        10 => Condition::Ge,
+        11 => Condition::Lt,
+        12 => Condition::Gt,
+        13 => Condition::Le,
+        _ => return None,
+    })
 }
 
 /// Decode one 32-bit A64 instruction word.
@@ -529,24 +858,7 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
 
     // B.cond.
     if word & 0xff00_0010 == 0x5400_0000 {
-        let condition = match word & 0xf {
-            0 => Condition::Eq,
-            1 => Condition::Ne,
-            2 => Condition::Cs,
-            3 => Condition::Cc,
-            4 => Condition::Mi,
-            5 => Condition::Pl,
-            6 => Condition::Vs,
-            7 => Condition::Vc,
-            8 => Condition::Hi,
-            9 => Condition::Ls,
-            10 => Condition::Ge,
-            11 => Condition::Lt,
-            12 => Condition::Gt,
-            13 => Condition::Le,
-            // A64 encodes 1111 as NV, which B.cond treats as always taken.
-            _ => Condition::Al,
-        };
+        let condition = condition_code(word & 0xf).unwrap_or(Condition::Al);
         let immediate = sign_extend(u64::from((word >> 5) & 0x7ffff), 19) << 2;
         return Ok(Arm64Instruction::BranchCondition {
             condition,
@@ -647,7 +959,70 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         });
     }
 
+    // Flag-setting ADD/SUB (shifted register) with a real destination. The
+    // XZR-destination CMP form is decoded above; CMN and shifted CMP stay
+    // unsupported rather than being guessed at.
+    if sf == 1 && set_flags == 1 && arithmetic_group == 0b0_1011 && shift_bits <= 2 && bit_21 == 0 {
+        if rd == 31 {
+            return Err(TranslationError::UnsupportedInstruction { word, offset });
+        }
+        check_registers(&[rd, rn, rm], offset)?;
+        let shift = decode_shift(shift_bits);
+        return Ok(if op == 0 {
+            Arm64Instruction::Adds {
+                rd,
+                rn,
+                rm,
+                shift,
+                amount: imm6 as u8,
+            }
+        } else {
+            Arm64Instruction::Subs {
+                rd,
+                rn,
+                rm,
+                shift,
+                amount: imm6 as u8,
+            }
+        });
+    }
+
     let opc = (word >> 29) & 0x3;
+    // MADD/MSUB, both widths, with `Ra` 31 as the zero register for the
+    // `mul` and `mneg` aliases. The rest of the 3-source group (the widening
+    // multiplies and the signed high multiply) stays unsupported.
+    let op54 = (word >> 29) & 0x3;
+    let multiply_group = (word >> 24) & 0x1f;
+    let op31 = (word >> 21) & 0x7;
+    let multiply_subtract = (word >> 15) & 1;
+    let ra = ((word >> 10) & 0x1f) as u8;
+    if op54 == 0 && multiply_group == 0b1_1011 && op31 == 0 {
+        check_registers(&[rd, rn, rm], offset)?;
+        if ra != 31 {
+            check_gpr(ra, offset)?;
+        }
+        return Ok(match (sf, multiply_subtract) {
+            (1, 0) => Arm64Instruction::MultiplyAdd { rd, rn, rm, ra },
+            (1, _) => Arm64Instruction::MultiplySub { rd, rn, rm, ra },
+            (0, 0) => Arm64Instruction::MultiplyAdd32 { rd, rn, rm, ra },
+            _ => Arm64Instruction::MultiplySub32 { rd, rn, rm, ra },
+        });
+    }
+
+    // UMULH Xd, Xn, Xm: the high half of the unsigned 128-bit product. The
+    // signed form and the 32-bit encodings do not share this shape and stay
+    // unsupported.
+    if sf == 1
+        && op54 == 0
+        && multiply_group == 0b1_1011
+        && op31 == 0b110
+        && multiply_subtract == 0
+        && ra == 31
+    {
+        check_registers(&[rd, rn, rm], offset)?;
+        return Ok(Arm64Instruction::MultiplyHighUnsigned { rd, rn, rm });
+    }
+
     let logical_group = (word >> 24) & 0x1f;
     let variable_shift = word & 0xffe0_fc00;
     if variable_shift == 0x9ac0_2000 || variable_shift == 0x9ac0_2400 {
@@ -659,13 +1034,57 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         });
     }
 
+    // Logical (immediate), both widths: AND/ORR/EOR against one expanded
+    // bitmask. ANDS (opc 3) stays unsupported, as its shifted form already is,
+    // and a reserved mask field falls through to the unsupported tail.
+    if word & 0x1f80_0000 == 0x1200_0000 && (sf == 1 || (word >> 22) & 1 == 0) {
+        let datasize = if sf == 1 { 64 } else { 32 };
+        let n = (word >> 22) & 1;
+        let immr = (word >> 16) & 0x3f;
+        let imms = (word >> 10) & 0x3f;
+        if let Some(immediate) = decode_logical_immediate(n, immr, imms, datasize) {
+            check_gpr(rd, offset)?;
+            check_gpr_or_zero(rn, offset)?;
+            return Ok(match (sf, opc) {
+                (1, 0) => Arm64Instruction::AndImmediate { rd, rn, immediate },
+                (1, 1) => Arm64Instruction::OrrImmediate { rd, rn, immediate },
+                (1, 2) => Arm64Instruction::EorImmediate { rd, rn, immediate },
+                (0, 0) => Arm64Instruction::AndImmediate32 {
+                    rd,
+                    rn,
+                    immediate: immediate as u32,
+                },
+                (0, 1) => Arm64Instruction::OrrImmediate32 {
+                    rd,
+                    rn,
+                    immediate: immediate as u32,
+                },
+                (0, 2) => Arm64Instruction::EorImmediate32 {
+                    rd,
+                    rn,
+                    immediate: immediate as u32,
+                },
+                _ => return Err(TranslationError::UnsupportedInstruction { word, offset }),
+            });
+        }
+    }
+
     // Logical (shifted-register), 64-bit, with LSL/LSR/ASR.
     if sf == 1 && logical_group == 0b0_1010 && shift_bits <= 2 && bit_21 == 0 {
-        check_registers(&[rd, rm], offset)?;
         let shift = decode_shift(shift_bits);
+        // ORR with the zero register as its first source is the `mov` alias,
+        // and with both sources it clears the destination. Register 31 in this
+        // form is the zero register and never the stack pointer, so neither
+        // alias has to answer the stack-pointer question.
         if opc == 1 && rn == 31 && shift == Shift::Lsl && imm6 == 0 {
+            if rm == 31 {
+                check_gpr(rd, offset)?;
+                return Ok(Arm64Instruction::MovZero { rd });
+            }
+            check_registers(&[rd, rm], offset)?;
             return Ok(Arm64Instruction::MovRegister { rd, rm });
         }
+        check_registers(&[rd, rm], offset)?;
         check_gpr_or_zero(rn, offset)?;
         return match opc {
             0 => Ok(Arm64Instruction::And {
@@ -779,17 +1198,25 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         };
     }
 
-    // MOVZ / MOVK Xd, #imm16, LSL #shift.
+    // MOVN / MOVZ / MOVK Xd, #imm16, LSL #shift.
     let move_group = (word >> 23) & 0x3f;
     let hw = (word >> 21) & 0x3;
     // sf = 1 is the 64-bit form; sf = 0 is the 32-bit form, whose result is
     // zero-extended into the 64-bit destination register.
-    if (opc == 0b10 || opc == 0b11) && move_group == 0b100101 && (sf == 1 || hw < 2) {
+    if (opc == 0b00 || opc == 0b10 || opc == 0b11) && move_group == 0b100101 && (sf == 1 || hw < 2)
+    {
         check_registers(&[rd], offset)?;
         let shift = (hw * 16) as u8;
         let immediate = u64::from((word >> 5) & 0xffff);
         let shifted = immediate << shift;
+        // MOVN writes the inverted field, which the plain immediate moves
+        // already represent: the architectural effect is one register write.
+        let inverted = !shifted;
         return Ok(match (sf, opc) {
+            (1, 0b00) => Arm64Instruction::MovImmediate {
+                rd,
+                immediate: inverted,
+            },
             (1, 0b10) => Arm64Instruction::MovImmediate {
                 rd,
                 immediate: shifted,
@@ -798,6 +1225,10 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
                 rd,
                 immediate,
                 shift,
+            },
+            (0, 0b00) => Arm64Instruction::MovImmediate32 {
+                rd,
+                immediate: inverted & 0xffff_ffff,
             },
             (_, 0b10) => Arm64Instruction::MovImmediate32 {
                 rd,
@@ -832,6 +1263,19 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         return Ok(Arm64Instruction::CompareImmediate { rn, immediate });
     }
 
+    // ADDS/SUBS Xd, Xn, #imm{, LSL #12} with a real destination register.
+    // Register 31 in either place is the SP or XZR encoding, which stays
+    // unsupported here rather than being guessed at.
+    if sf == 1 && word & 0x1f00_0000 == 0x1100_0000 && set_flags == 1 && rd != 31 && rn != 31 {
+        let immediate =
+            u64::from((word >> 10) & 0xfff) << (if (word >> 22) & 1 == 0 { 0 } else { 12 });
+        return Ok(if op == 0 {
+            Arm64Instruction::AddsImmediate { rd, rn, immediate }
+        } else {
+            Arm64Instruction::SubsImmediate { rd, rn, immediate }
+        });
+    }
+
     // 32-bit ADD/SUB (immediate). Register 31 is WZR here, not SP.
     if sf == 0 && word & 0x1f00_0000 == 0x1100_0000 && set_flags == 0 {
         check_gpr_or_zero(rd, offset)?;
@@ -851,6 +1295,35 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         let immediate =
             u64::from((word >> 10) & 0xfff) << (if (word >> 22) & 1 == 0 { 0 } else { 12 });
         return Ok(Arm64Instruction::CompareImmediate32 { rn, immediate });
+    }
+
+    // ADDS/SUBS Wd, Wn, #imm12{, LSL #12}: the flag-setting 32-bit immediate
+    // forms with a real destination. Register 31 is WZR here, and the
+    // XZR-destination CMP form is decoded above.
+    if sf == 0 && word & 0x1f00_0000 == 0x1100_0000 && set_flags == 1 && rd != 31 {
+        check_gpr(rd, offset)?;
+        check_gpr_or_zero(rn, offset)?;
+        let immediate =
+            u64::from((word >> 10) & 0xfff) << (if (word >> 22) & 1 == 0 { 0 } else { 12 });
+        return Ok(if op == 0 {
+            Arm64Instruction::AddsImmediate32 { rd, rn, immediate }
+        } else {
+            Arm64Instruction::SubsImmediate32 { rd, rn, immediate }
+        });
+    }
+
+    // EXTR, both widths: a funnel shift across the register pair, with `N`
+    // matching the operand size and `lsb` inside it.
+    if word & 0x7fa0_0000 == 0x1380_0000 && ((word >> 22) & 1) == sf {
+        let lsb = ((word >> 10) & 0x3f) as u8;
+        if sf == 1 {
+            check_registers(&[rd, rn, rm], offset)?;
+            return Ok(Arm64Instruction::Extract { rd, rn, rm, lsb });
+        }
+        if lsb < 32 {
+            check_registers(&[rd, rn, rm], offset)?;
+            return Ok(Arm64Instruction::Extract32 { rd, rn, rm, lsb });
+        }
     }
 
     // LSR/LSL are UBFM aliases; ASR is an SBFM alias.
@@ -974,6 +1447,79 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         });
     }
 
+    // MRS Xt, <systemreg>: read a modelled system register.
+    if word & 0xffe0_0000 == 0xd520_0000 {
+        let register = match (
+            (word >> 19) & 0x3,
+            (word >> 16) & 0x7,
+            (word >> 12) & 0xf,
+            (word >> 8) & 0xf,
+            (word >> 5) & 0x7,
+        ) {
+            (3, 3, 13, 0, 2) => SystemRegister::ThreadPointerEl0,
+            (3, 3, 13, 0, 5) => SystemRegister::ThreadPointer2El0,
+            (3, 3, 0, 0, 1) => SystemRegister::CacheTypeEl0,
+            (3, 3, 0, 0, 7) => SystemRegister::DataCacheZeroIdEl0,
+            (3, 3, 4, 4, 0) => SystemRegister::FloatingPointControl,
+            (3, 3, 4, 4, 1) => SystemRegister::FloatingPointStatus,
+            _ => return Err(TranslationError::UnsupportedInstruction { word, offset }),
+        };
+        check_gpr_or_zero(rd, offset)?;
+        return Ok(Arm64Instruction::ReadSystemRegister { rd, register });
+    }
+
+    // CSEL/CSINC/CSINV/CSNEG, 32-bit and 64-bit. The condition field cannot be
+    // AL or NV here: the architecture leaves 1110 and 1111 undefined for this
+    // family, so those words stay unsupported rather than picking a side.
+    let select_family = word & 0x7fe0_0000;
+    if select_family == 0x1a80_0000 || select_family == 0x5a80_0000 {
+        let condition = match condition_code((word >> 12) & 0xf) {
+            Some(condition) => condition,
+            None => return Err(TranslationError::UnsupportedInstruction { word, offset }),
+        };
+        // Bit 30 chooses the half of the family: clear is CSEL/CSINC, set is
+        // CSINV/CSNEG. op2 (bits 11..10) only chooses within a half, and
+        // op2 = 10 or 11 with bit 30 clear are reserved encodings.
+        let op = match ((word >> 30) & 1, (word >> 10) & 0x3) {
+            (0, 0) => SelectOp::Csel,
+            (0, 1) => SelectOp::Csinc,
+            (1, 0) => SelectOp::Csinv,
+            (1, 1) => SelectOp::Csneg,
+            _ => return Err(TranslationError::UnsupportedInstruction { word, offset }),
+        };
+        check_gpr_or_zero(rd, offset)?;
+        check_gpr_or_zero(rn, offset)?;
+        check_gpr_or_zero(rm, offset)?;
+        if sf == 1 {
+            return Ok(Arm64Instruction::ConditionalSelect {
+                rd,
+                rn,
+                rm,
+                condition,
+                op,
+            });
+        }
+        return Ok(Arm64Instruction::ConditionalSelect32 {
+            rd,
+            rn,
+            rm,
+            condition,
+            op,
+        });
+    }
+
+    // ADRP: page address of a PC-relative label.
+    if word >> 31 == 1 && word & 0x1f00_0000 == 0x1000_0000 {
+        check_gpr(rd, offset)?;
+        let immlo = u64::from((word >> 29) & 0x3);
+        let immhi = u64::from((word >> 5) & 0x7ffff);
+        let pages = sign_extend((immhi << 2) | immlo, 21);
+        return Ok(Arm64Instruction::Adrp {
+            rd,
+            immediate: pages * 0x1000,
+        });
+    }
+
     // CBZ/CBNZ and branch patterns are intentionally accepted only above.
     Err(TranslationError::UnsupportedInstruction { word, offset })
 }
@@ -990,6 +1536,47 @@ fn decode_shift(bits: u32) -> Shift {
 fn sign_extend(value: u64, bits: u32) -> i64 {
     let shift = 64 - bits;
     ((value << shift) as i64) >> shift
+}
+
+/// Expand a logical-immediate field into its bitmask, or `None` when the
+/// encoding is reserved. This is the ARM `DecodeBitMasks` expansion for the
+/// immediate forms: the element size comes from `N:NOT(imms)`, the pattern is
+/// `S + 1` ones rotated right by `R`, and that element repeats to fill the
+/// register.
+fn decode_logical_immediate(n: u32, immr: u32, imms: u32, datasize: u32) -> Option<u64> {
+    let combined = (n << 6) | (!imms & 0x3f);
+    if combined == 0 {
+        return None;
+    }
+    let len = 31 - combined.leading_zeros();
+    let esize = 1u32 << len;
+    if datasize < esize {
+        return None;
+    }
+    let levels = esize - 1;
+    let s = imms & levels;
+    if s == levels {
+        return None;
+    }
+    let r = immr & levels;
+    let element_mask = if esize == 64 {
+        u64::MAX
+    } else {
+        (1u64 << esize) - 1
+    };
+    let welem = (1u64 << (s + 1)) - 1;
+    let rotated = if r == 0 {
+        welem
+    } else {
+        ((welem >> r) | (welem << (esize - r))) & element_mask
+    };
+    let mut mask = 0u64;
+    let mut shift = 0;
+    while shift < datasize {
+        mask |= rotated << shift;
+        shift += esize;
+    }
+    Some(mask)
 }
 
 fn check_gpr(register: u8, offset: usize) -> Result<(), TranslationError> {
@@ -1079,6 +1666,321 @@ mod tests {
     }
 
     #[test]
+    fn decodes_mov_not_immediate() {
+        // mov w1, #-116 is MOVN w1, #0x73
+        assert_eq!(
+            decode(0x1280_0e61, 0),
+            Ok(Arm64Instruction::MovImmediate32 {
+                rd: 1,
+                immediate: 0xffff_ff8c,
+            })
+        );
+        // movn x1, #0x73
+        assert_eq!(
+            decode(0x9280_0e61, 4),
+            Ok(Arm64Instruction::MovImmediate {
+                rd: 1,
+                immediate: 0xffff_ffff_ffff_ff8c,
+            })
+        );
+        // movn x2, #0x1, lsl #16
+        assert_eq!(
+            decode(0x92a0_0022, 8),
+            Ok(Arm64Instruction::MovImmediate {
+                rd: 2,
+                immediate: 0xffff_ffff_fffe_ffff,
+            })
+        );
+    }
+
+    #[test]
+    fn decodes_flag_setting_add_and_sub_immediate_32() {
+        // adds w2, w0, #1
+        assert_eq!(
+            decode(0x3100_0402, 0),
+            Ok(Arm64Instruction::AddsImmediate32 {
+                rd: 2,
+                rn: 0,
+                immediate: 1,
+            })
+        );
+        // subs w2, w0, #1
+        assert_eq!(
+            decode(0x7100_0402, 4),
+            Ok(Arm64Instruction::SubsImmediate32 {
+                rd: 2,
+                rn: 0,
+                immediate: 1,
+            })
+        );
+        // adds w2, w0, #0x1000, lsl #12
+        assert_eq!(
+            decode(0x3140_0402, 8),
+            Ok(Arm64Instruction::AddsImmediate32 {
+                rd: 2,
+                rn: 0,
+                immediate: 0x1000,
+            })
+        );
+        // subs w2, w0, #0xff
+        assert_eq!(
+            decode(0x7103_fc02, 12),
+            Ok(Arm64Instruction::SubsImmediate32 {
+                rd: 2,
+                rn: 0,
+                immediate: 0xff,
+            })
+        );
+    }
+
+    #[test]
+    fn decodes_logical_immediate() {
+        // and w0, w0, #0xf000
+        assert_eq!(
+            decode(0x1214_0c00, 0),
+            Ok(Arm64Instruction::AndImmediate32 {
+                rd: 0,
+                rn: 0,
+                immediate: 0xf000,
+            })
+        );
+        // and x2, x0, #0xff
+        assert_eq!(
+            decode(0x9240_1c02, 4),
+            Ok(Arm64Instruction::AndImmediate {
+                rd: 2,
+                rn: 0,
+                immediate: 0xff,
+            })
+        );
+        // orr x2, x0, #1
+        assert_eq!(
+            decode(0xb240_0002, 8),
+            Ok(Arm64Instruction::OrrImmediate {
+                rd: 2,
+                rn: 0,
+                immediate: 1,
+            })
+        );
+        // eor x2, x0, #0xffff
+        assert_eq!(
+            decode(0xd240_3c02, 12),
+            Ok(Arm64Instruction::EorImmediate {
+                rd: 2,
+                rn: 0,
+                immediate: 0xffff,
+            })
+        );
+        // orr w1, w1, #1
+        assert_eq!(
+            decode(0x3200_0021, 16),
+            Ok(Arm64Instruction::OrrImmediate32 {
+                rd: 1,
+                rn: 1,
+                immediate: 1,
+            })
+        );
+        // N = 0 with an all-ones imms field is a reserved encoding.
+        assert_eq!(
+            decode(0x9200_fc00, 20),
+            Err(TranslationError::UnsupportedInstruction {
+                word: 0x9200_fc00,
+                offset: 20,
+            })
+        );
+    }
+
+    #[test]
+    fn decodes_flag_setting_add_and_sub() {
+        assert_eq!(
+            decode(0xeb01_0002, 0),
+            Ok(Arm64Instruction::Subs {
+                rd: 2,
+                rn: 0,
+                rm: 1,
+                shift: Shift::Lsl,
+                amount: 0,
+            })
+        );
+        assert_eq!(
+            decode(0xab01_0802, 4),
+            Ok(Arm64Instruction::Adds {
+                rd: 2,
+                rn: 0,
+                rm: 1,
+                shift: Shift::Lsl,
+                amount: 2,
+            })
+        );
+        assert_eq!(
+            decode(0xeb81_1002, 8),
+            Ok(Arm64Instruction::Subs {
+                rd: 2,
+                rn: 0,
+                rm: 1,
+                shift: Shift::Asr,
+                amount: 4,
+            })
+        );
+    }
+
+    #[test]
+    fn decodes_flag_setting_immediate_add_and_sub() {
+        assert_eq!(
+            decode(0xf1000408, 0),
+            Ok(Arm64Instruction::SubsImmediate {
+                rd: 8,
+                rn: 0,
+                immediate: 1,
+            })
+        );
+        assert_eq!(
+            decode(0xb1000822, 0),
+            Ok(Arm64Instruction::AddsImmediate {
+                rd: 2,
+                rn: 1,
+                immediate: 2,
+            })
+        );
+        assert_eq!(
+            decode(0xb1400422, 0),
+            Ok(Arm64Instruction::AddsImmediate {
+                rd: 2,
+                rn: 1,
+                immediate: 4096,
+            })
+        );
+    }
+
+    #[test]
+    fn decodes_multiply_add_and_subtract_with_their_aliases() {
+        // mul x10, x8, x9: the MADD alias with the zero register as addend.
+        assert_eq!(
+            decode(0x9b097d0a, 0),
+            Ok(Arm64Instruction::MultiplyAdd {
+                rd: 10,
+                rn: 8,
+                rm: 9,
+                ra: 31,
+            })
+        );
+        // mul w0, w1, w0: the 32-bit alias.
+        assert_eq!(
+            decode(0x1b007c20, 0),
+            Ok(Arm64Instruction::MultiplyAdd32 {
+                rd: 0,
+                rn: 1,
+                rm: 0,
+                ra: 31,
+            })
+        );
+        // madd x2, x3, x4, x5: a real addend, which is not the alias.
+        assert_eq!(
+            decode(0x9b041462, 0),
+            Ok(Arm64Instruction::MultiplyAdd {
+                rd: 2,
+                rn: 3,
+                rm: 4,
+                ra: 5,
+            })
+        );
+        // madd w2, w3, w4, w5
+        assert_eq!(
+            decode(0x1b041462, 0),
+            Ok(Arm64Instruction::MultiplyAdd32 {
+                rd: 2,
+                rn: 3,
+                rm: 4,
+                ra: 5,
+            })
+        );
+        // msub x6, x7, x8, x9
+        assert_eq!(
+            decode(0x9b08a4e6, 0),
+            Ok(Arm64Instruction::MultiplySub {
+                rd: 6,
+                rn: 7,
+                rm: 8,
+                ra: 9,
+            })
+        );
+        // mneg x2, x3, x4: MSUB with the zero register as subtrahend base.
+        assert_eq!(
+            decode(0x9b04fc62, 0),
+            Ok(Arm64Instruction::MultiplySub {
+                rd: 2,
+                rn: 3,
+                rm: 4,
+                ra: 31,
+            })
+        );
+    }
+
+    #[test]
+    fn decodes_unsigned_multiply_high_and_rejects_the_signed_form() {
+        // umulh x8, x8, x9
+        assert_eq!(
+            decode(0x9bc97d08, 0),
+            Ok(Arm64Instruction::MultiplyHighUnsigned {
+                rd: 8,
+                rn: 8,
+                rm: 9,
+            })
+        );
+        // smulh x8, x8, x9 is the signed form, which stays unsupported.
+        assert!(matches!(
+            decode(0x9b497d08, 0),
+            Err(TranslationError::UnsupportedInstruction { .. })
+        ));
+    }
+
+    #[test]
+    fn decodes_extract_and_its_rotate_alias() {
+        // extr x8, x8, x10, #1
+        assert_eq!(
+            decode(0x93ca0508, 0),
+            Ok(Arm64Instruction::Extract {
+                rd: 8,
+                rn: 8,
+                rm: 10,
+                lsb: 1,
+            })
+        );
+        // ror x3, x3, #4 is EXTR with the same register in both halves.
+        assert_eq!(
+            decode(0x93c31063, 0),
+            Ok(Arm64Instruction::Extract {
+                rd: 3,
+                rn: 3,
+                rm: 3,
+                lsb: 4,
+            })
+        );
+        // extr w0, w1, w2, #4
+        assert_eq!(
+            decode(0x13821020, 0),
+            Ok(Arm64Instruction::Extract32 {
+                rd: 0,
+                rn: 1,
+                rm: 2,
+                lsb: 4,
+            })
+        );
+    }
+
+    #[test]
+    fn decodes_the_clear_alias() {
+        // mov x0, xzr is ORR X0, XZR, XZR, the canonical clear: a compiler
+        // emits it to return zero, so a decoder that refuses it fails every
+        // zero-returning function at once instead of looking wrong on one
+        // instruction.
+        assert_eq!(
+            decode(0xaa1f03e0, 0),
+            Ok(Arm64Instruction::MovZero { rd: 0 })
+        );
+    }
+
+    #[test]
     fn decodes_32_bit_wide_moves() {
         assert_eq!(
             decode(0x5280_0003, 0),
@@ -1153,11 +2055,11 @@ mod tests {
 
     #[test]
     fn rejects_instructions_outside_the_subset() {
-        // MUL X0, X0, X1
+        // SDIV X0, X0, X1
         assert_eq!(
-            decode(0x9b01_7c00, 0),
+            decode(0x9ac1_0c00, 0),
             Err(TranslationError::UnsupportedInstruction {
-                word: 0x9b01_7c00,
+                word: 0x9ac1_0c00,
                 offset: 0
             })
         );
@@ -1166,6 +2068,75 @@ mod tests {
             decode(0xd65f_0020, 0),
             Err(TranslationError::UnsupportedInstruction { .. })
         ));
+    }
+
+    #[test]
+    fn decodes_read_system_register() {
+        // mrs x1, TPIDR_EL0
+        assert_eq!(
+            decode(0xd53b_d041, 0),
+            Ok(Arm64Instruction::ReadSystemRegister {
+                rd: 1,
+                register: SystemRegister::ThreadPointerEl0,
+            })
+        );
+        // mrs x2, FPCR
+        assert_eq!(
+            decode(0xd53b_4402, 4),
+            Ok(Arm64Instruction::ReadSystemRegister {
+                rd: 2,
+                register: SystemRegister::FloatingPointControl,
+            })
+        );
+        // mrs x3, CTR_EL0
+        assert_eq!(
+            decode(0xd53b_0023, 8),
+            Ok(Arm64Instruction::ReadSystemRegister {
+                rd: 3,
+                register: SystemRegister::CacheTypeEl0,
+            })
+        );
+        // mrs x4, DCZID_EL0
+        assert_eq!(
+            decode(0xd53b_00e4, 12),
+            Ok(Arm64Instruction::ReadSystemRegister {
+                rd: 4,
+                register: SystemRegister::DataCacheZeroIdEl0,
+            })
+        );
+        // mrs x5, TPIDR2_EL0
+        assert_eq!(
+            decode(0xd53b_d0a5, 16),
+            Ok(Arm64Instruction::ReadSystemRegister {
+                rd: 5,
+                register: SystemRegister::ThreadPointer2El0,
+            })
+        );
+        // mrs x6, FPSR
+        assert_eq!(
+            decode(0xd53b_4426, 20),
+            Ok(Arm64Instruction::ReadSystemRegister {
+                rd: 6,
+                register: SystemRegister::FloatingPointStatus,
+            })
+        );
+        // mrs x0, S3_3_C2_C5_1 (debug breakpoint value register) has no
+        // architectural value, so it stays unsupported rather than guessed.
+        assert_eq!(
+            decode(0xd53b_2520, 24),
+            Err(TranslationError::UnsupportedInstruction {
+                word: 0xd53b_2520,
+                offset: 24
+            })
+        );
+        // mrs x0, S3_3_C10_C2_4 is implementation-defined for the same reason.
+        assert_eq!(
+            decode(0xd53b_a280, 28),
+            Err(TranslationError::UnsupportedInstruction {
+                word: 0xd53b_a280,
+                offset: 28
+            })
+        );
     }
 
     #[test]

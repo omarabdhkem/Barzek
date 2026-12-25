@@ -3,7 +3,7 @@
 # Targets mirror the repository validation gate and the release packaging
 # layout used by .github/workflows/release-artifacts.yml.
 
-.PHONY: build test lint bench fmt doc package-check cross-compile
+.PHONY: build test lint bench fmt doc fixtures-check package-check
 
 # Default target: build the workspace.
 build:
@@ -24,6 +24,10 @@ bench:
 # Check formatting for the whole workspace.
 fmt:
 	cargo fmt --all -- --check
+
+# Round-trip every fixture encoding through llvm-mc (local check; needs llvm-mc).
+fixtures-check:
+	python3 scripts/check-encodings.py
 
 # Build workspace API documentation without external dependencies.
 doc:
@@ -46,16 +50,14 @@ package-check:
 	printf '%s\n' .github/ .opencode/ .devcontainer/ AGENTS.md CLAUDE.md .gitattributes .gitignore; \
 	echo "ok"
 
-# Best-effort Android cross-compile for proxy-bridge when the NDK is installed.
-ANDROID_NDK_HOME ?= $(ANDROID_SDK_ROOT)/ndk/26.1.10909125
-ANDROID_NDK_BIN := $(ANDROID_NDK_HOME)/toolchains/llvm/prebuilt/linux-x86_64/bin
 
-cross-compile:
-	@if [ ! -x "$(ANDROID_NDK_BIN)/aarch64-linux-android21-clang" ] || [ ! -x "$(ANDROID_NDK_BIN)/x86_64-linux-android21-clang" ]; then \
-		echo "Android NDK not found at $(ANDROID_NDK_HOME); skipping Android cross-compile"; \
-	else \
-		CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$(ANDROID_NDK_BIN)/aarch64-linux-android21-clang \
-			cargo build -p proxy-bridge --target aarch64-linux-android; \
-		CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER=$(ANDROID_NDK_BIN)/x86_64-linux-android21-clang \
-			cargo build -p proxy-bridge --target x86_64-linux-android; \
-	fi
+
+# Run the differential fixtures on an independent aarch64 emulator.
+# Needs clang with an aarch64 target, lld and qemu-aarch64-static.
+ORACLE_DUMP ?= /tmp/oracle-fixtures.json
+
+oracle-check:
+	ORACLE_DUMP=$(ORACLE_DUMP) cargo test -p translation-core --test differential dump_fixtures_for_oracle_harness
+	python3 scripts/oracle-harness.py $(ORACLE_DUMP)
+
+.PHONY: oracle-check

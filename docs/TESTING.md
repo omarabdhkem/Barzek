@@ -22,6 +22,13 @@ runtime.
   archives the Criterion output plus the CPU fingerprint as a GitHub Actions
   artifact. It never commits results back to Git.
 
+Running `cargo test --workspace` locally skips the real-fixture tests when clang or
+an AArch64 linker is missing, printing `skipping cross-compiled AArch64 fixture
+test`. CI sets `OEM_REQUIRE_CROSS_TOOLCHAIN=1` on both the debug and the release
+test run, which turns that skip into a failure. The local skip is deliberate, but
+it means a missing toolchain passes on a laptop and fails in the one place the
+fixture matters, so read the skip line rather than the green summary.
+
 Work lands on `main` through pull requests, and benchmark runs are archived
 from `main` the same way every other CI run is.
 
@@ -108,8 +115,12 @@ Integration tests:
   image, comparing the returned `u64`, final `X0..=X30`, `SP`, `NZCV`, and
   guest memory. Translator rejections must be explicit
   `UnsupportedInstruction` errors naming an instruction in the fixture.
-- `tests/differential_arm64.rs` compares a reference oracle (instruction
-  semantics and CPU-state transitions) against the local decoder.
+- `tests/differential_arm64.rs` decodes a hand-written oracle table through
+  the crate's `arm64::decode` and checks every word against the variant and
+  register fields the table names, so a decoder change that stops decoding a
+  supported word, or decodes it into a different variant, fails here. It does
+  not execute anything; instruction semantics and CPU state are the other
+  tests' business.
 - `tests/elf_safety_stress.rs` builds well-formed and malformed AArch64 ELF
   fixtures, exercises every cache corruption check, and stress-tests the
   cache from eight concurrent threads.
@@ -136,6 +147,20 @@ Integration tests:
   handles, stable trampolines per `(handle, symbol)`, thread-local error
   isolation, `r-x` (never writable) trampoline mappings, `rw-` (never
   executable) guest images, and correct execution under contention.
+
+Each trampoline call starts from freshly zeroed guest memory, so a value
+stored by one call is not visible to the next, and a round-trip test has to do
+its load and its store inside a single call. The guest stack is
+`[STACK_TOP - DEFAULT_STACK_SIZE, STACK_TOP)`, with `STACK_TOP = 0x7fff_0000_0000`
+and `DEFAULT_STACK_SIZE = 64 * 1024` in
+`crates/translation-core/src/memory.rs`, so `STACK_TOP - 8` is the last aligned
+word inside the mapping: a test may use it, and a test that steps past it is
+measuring its own arithmetic rather than the bridge.
+
+A fixture whose arithmetic is wrong fails the same way a broken bridge does, so
+a fixture test asserts a value the body cannot reach by accident, and every word
+in a hand-built body is confirmed through
+`llvm-mc -triple=aarch64 -show-encoding` before it is used.
 
 ### Cross-compiled fixtures
 

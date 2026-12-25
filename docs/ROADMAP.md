@@ -1,9 +1,10 @@
 # Roadmap
 
-The active plan is [issue #18, "v0.5 plan: from interpreter to
-translator"](https://github.com/omarabdhkem/android-oem-bridge/issues/18).
-That issue is the source of truth; this page is a summary for people who
-arrive through the repository.
+The active plan is v0.7, the decoder milestone on branch `feat/v07-adrp`. v0.6
+is released (tag `v0.6.0-alpha`). v0.5 ([issue #18](https://github.com/omarabdhkem/android-oem-bridge/issues/18)) is done on `main` (PR
+#21, merge commit `f47ca10`, tag `v0.5.0-alpha`), and its plan issue is closed. This page is a
+summary for people who arrive through the repository; each milestone's plan
+issue is the source of truth.
 
 **Goal:** the core of this repository becomes an ARM64 → x86_64 binary
 translator. The interpreter built in v0.4 stays, but only as the correctness

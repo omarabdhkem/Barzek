@@ -198,6 +198,8 @@ struct FixtureCase {
     arguments: [u64; 6],
     memory: GuestMemory,
     expected: u64,
+    /// Which register the case asserts. Defaults to X0, the ABI return value.
+    result_register: u8,
 }
 
 struct Fixture {
@@ -216,6 +218,249 @@ fn fixtures() -> Vec<Fixture> {
     sized_memory.map_region(0x1000, vec![0xff; 16]).unwrap();
     Vec::from([
         Fixture {
+            name: "multiply-mix",
+            code: &[
+                0x9b01_7c06, // mul x6, x0, x1
+                0x9b03_1047, // madd x7, x2, x3, x4
+                0x9b02_9008, // msub x8, x0, x2, x4
+                0x9bc1_7c09, // umulh x9, x0, x1
+                0x93c1_200a, // extr x10, x0, x1, #8
+                0xca07_00c0, // eor x0, x6, x7
+                0xca08_0000, // eor x0, x0, x8
+                0xca09_0000, // eor x0, x0, x9
+                0xca0a_0000, // eor x0, x0, x10
+                0xd65f_03c0, // ret
+            ],
+            cases: vec![
+                // Worked out by hand, so a reference that is wrong the same way
+                // the engine is cannot make this case agree with itself.
+                FixtureCase {
+                    label: "small operands, no high half".to_string(),
+                    arguments: [3, 5, 7, 11, 100, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 0x0500_0000_0000_00f1,
+                    result_register: 0,
+                },
+                multiply_mix_case(
+                    u64::MAX,
+                    u64::MAX,
+                    0x1234_5678_9abc_def0,
+                    0x0fed_cba9_8765_4321,
+                    42,
+                ),
+                multiply_mix_case(1 << 63, 4, 3, 5, 7),
+                multiply_mix_case(0, 9, 8, 7, 6),
+            ],
+        },
+        Fixture {
+            name: "extract-edges",
+            code: &[
+                0x93c1_0006, // extr x6, x0, x1, #0
+                0x93c1_fc07, // extr x7, x0, x1, #63
+                0x93c2_4448, // ror x8, x2, #17
+                0xca07_00c0, // eor x0, x6, x7
+                0xca08_0000, // eor x0, x0, x8
+                0xd65f_03c0, // ret
+            ],
+            cases: vec![
+                extract_edges_case(u64::MAX, 1, 0x1234_5678_9abc_def0),
+                extract_edges_case(0, 0, 0),
+                extract_edges_case(0x8000_0000_0000_0000, u64::MAX, 1),
+            ],
+        },
+        Fixture {
+            name: "conditional-select",
+            code: &[
+                0x7100_0003, // subs w3, w0, #0
+                0x1a82_0020, // csel w0, w1, w2, eq
+                0xd65f_03c0, // ret
+            ],
+            cases: vec![
+                FixtureCase {
+                    label: "condition fails takes the second register".to_string(),
+                    arguments: [5, 0x11, 0x22, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 0x22,
+                    result_register: 0,
+                },
+                FixtureCase {
+                    label: "condition holds takes the first register".to_string(),
+                    arguments: [0, 0x11, 0x22, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 0x11,
+                    result_register: 0,
+                },
+            ],
+        },
+        Fixture {
+            name: "conditional-select-increment-distinct-destination",
+            code: &[
+                0x71000004,  // subs w4, w0, #0
+                0x1a820423,  // csinc w3, w1, w2, eq
+                0xd65f_03c0, // ret
+            ],
+            cases: vec![
+                FixtureCase {
+                    label: "condition holds writes the first register".to_string(),
+                    arguments: [0, 0x11, 0x22, 0x33, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 0x11,
+                    result_register: 3,
+                },
+                FixtureCase {
+                    label: "condition fails writes the second register plus one".to_string(),
+                    arguments: [5, 0x11, 0x22, 0x33, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 0x23,
+                    result_register: 3,
+                },
+            ],
+        },
+        Fixture {
+            name: "conditional-select-invert-distinct-destination",
+            code: &[
+                0x71000004,  // subs w4, w0, #0
+                0x5a820023,  // csinv w3, w1, w2, eq
+                0xd65f_03c0, // ret
+            ],
+            cases: vec![
+                FixtureCase {
+                    label: "condition holds writes the first register".to_string(),
+                    arguments: [0, 0x11, 0x22, 0x33, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 0x11,
+                    result_register: 3,
+                },
+                FixtureCase {
+                    label: "condition fails writes the inverted second register".to_string(),
+                    arguments: [5, 0x11, 0x22, 0x33, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 0xffffffdd,
+                    result_register: 3,
+                },
+            ],
+        },
+        Fixture {
+            name: "conditional-select-negate-distinct-destination",
+            code: &[
+                0x71000004,  // subs w4, w0, #0
+                0x5a820423,  // csneg w3, w1, w2, eq
+                0xd65f_03c0, // ret
+            ],
+            cases: vec![
+                FixtureCase {
+                    label: "condition holds writes the first register".to_string(),
+                    arguments: [0, 0x11, 0x22, 0x33, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 0x11,
+                    result_register: 3,
+                },
+                FixtureCase {
+                    label: "condition fails writes the negated second register".to_string(),
+                    arguments: [5, 0x11, 0x22, 0x33, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 0xffffffde,
+                    result_register: 3,
+                },
+            ],
+        },
+        Fixture {
+            name: "conditional-select-distinct-destination",
+            code: &[
+                0x7100_0004, // subs w4, w0, #0
+                0x1a82_0023, // csel w3, w1, w2, eq
+                0xd65f_03c0, // ret
+            ],
+            cases: vec![
+                FixtureCase {
+                    label: "condition holds writes the first register".to_string(),
+                    arguments: [0, 0x11, 0x22, 0x33, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 0x11,
+                    result_register: 3,
+                },
+                FixtureCase {
+                    label: "condition fails writes the second register".to_string(),
+                    arguments: [5, 0x11, 0x22, 0x33, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 0x22,
+                    result_register: 3,
+                },
+            ],
+        },
+        Fixture {
+            name: "conditional-select-increment",
+            code: &[
+                0x7100_0003, // subs w3, w0, #0
+                0x9a82_1420, // csinc x0, x1, x2, ne
+                0xd65f_03c0, // ret
+            ],
+            cases: vec![
+                FixtureCase {
+                    label: "condition holds takes the first register".to_string(),
+                    arguments: [5, 0x11, 0x22, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 0x11,
+                    result_register: 0,
+                },
+                FixtureCase {
+                    label: "condition fails increments the second register".to_string(),
+                    arguments: [0, 0x11, 0x22, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 0x23,
+                    result_register: 0,
+                },
+            ],
+        },
+        Fixture {
+            name: "conditional-select-invert",
+            code: &[
+                0x7100_0003, // subs w3, w0, #0
+                0xda821020,  // csinv x0, x1, x2, ne
+                0xd65f_03c0, // ret
+            ],
+            cases: vec![
+                FixtureCase {
+                    label: "condition holds takes the first register".to_string(),
+                    arguments: [5, 0x11, 0x22, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 0x11,
+                    result_register: 0,
+                },
+                FixtureCase {
+                    label: "condition fails inverts the second register".to_string(),
+                    arguments: [0, 0x11, 0x22, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 0xffff_ffff_ffff_ffdd,
+                    result_register: 0,
+                },
+            ],
+        },
+        Fixture {
+            name: "conditional-select-negate",
+            code: &[
+                0x7100_0003, // subs w3, w0, #0
+                0xda82_1420, // csneg x0, x1, x2, ne
+                0xd65f_03c0, // ret
+            ],
+            cases: vec![
+                FixtureCase {
+                    label: "condition holds takes the first register".to_string(),
+                    arguments: [5, 0x11, 0x22, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 0x11,
+                    result_register: 0,
+                },
+                FixtureCase {
+                    label: "condition fails negates the second register".to_string(),
+                    arguments: [0, 0x11, 0x22, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 0xffff_ffff_ffff_ffde,
+                    result_register: 0,
+                },
+            ],
+        },
+        Fixture {
             name: "sized-memory",
             code: &[
                 0xf9000020, // str x0, [x1]
@@ -232,6 +477,7 @@ fn fixtures() -> Vec<Fixture> {
                 arguments: [0x1234_5678_9abc_def1, 0x1000, 0, 0, 0, 0],
                 memory: sized_memory.clone(),
                 expected: 0xffff_ffff_def1_fff1,
+                result_register: 0,
             }],
         },
         Fixture {
@@ -249,18 +495,21 @@ fn fixtures() -> Vec<Fixture> {
                     arguments: [0xffff_ffff_ffff_fffe, 0, 0, 0, 0, 0],
                     memory: GuestMemory::new().unwrap(),
                     expected: 0x0ffd,
+                    result_register: 0,
                 },
                 FixtureCase {
                     label: "keeps the low word of a wide argument".to_owned(),
                     arguments: [0x1234_5678_9abc_def1, 0, 0, 0, 0, 0],
                     memory: GuestMemory::new().unwrap(),
                     expected: 0x9abc_eef0,
+                    result_register: 0,
                 },
                 FixtureCase {
                     label: "zero word still carries through the chain".to_owned(),
                     arguments: [0, 0, 0, 0, 0, 0],
                     memory: GuestMemory::new().unwrap(),
                     expected: 0x0fff,
+                    result_register: 0,
                 },
             ],
         },
@@ -279,18 +528,254 @@ fn fixtures() -> Vec<Fixture> {
                     arguments: [1, 0, 0, 0, 0, 0],
                     memory: GuestMemory::new().unwrap(),
                     expected: 3,
+                    result_register: 0,
                 },
                 FixtureCase {
                     label: "compares only the low word".to_owned(),
                     arguments: [0x1_0000_0001, 0, 0, 0, 0, 0],
                     memory: GuestMemory::new().unwrap(),
                     expected: 3,
+                    result_register: 0,
                 },
                 FixtureCase {
                     label: "not equal falls through".to_owned(),
                     arguments: [0, 0, 0, 0, 0, 0],
                     memory: GuestMemory::new().unwrap(),
                     expected: 0,
+                    result_register: 0,
+                },
+            ],
+        },
+        Fixture {
+            name: "adrp-page",
+            code: &[
+                0xb000_0001, // adrp x1, #0x1000
+                0xd000_0000, // adrp x0, #0x2000
+                0x8b01_0000, // add x0, x0, x1
+                0xd65f_03c0, // ret
+            ],
+            cases: vec![FixtureCase {
+                label: "page of the instruction address plus the page offset".to_owned(),
+                arguments: [0, 0, 0, 0, 0, 0],
+                memory: GuestMemory::new().unwrap(),
+                expected: 0x5000,
+                result_register: 0,
+            }],
+        },
+        Fixture {
+            name: "adrp-negative",
+            code: &[
+                0xf0ff_ffe0, // adrp x0, #-0x1000
+                0xd65f_03c0, // ret
+            ],
+            cases: vec![FixtureCase {
+                label: "negative page offset".to_owned(),
+                arguments: [0, 0, 0, 0, 0, 0],
+                memory: GuestMemory::new().unwrap(),
+                expected: 0,
+                result_register: 0,
+            }],
+        },
+        Fixture {
+            name: "subs-flags",
+            code: &[
+                0xeb01_0002, // subs x2, x0, x1
+                0xaa02_03e0, // mov x0, x2
+                0xd65f_03c0, // ret
+            ],
+            cases: vec![FixtureCase {
+                label: "borrow sets N and clears C".to_owned(),
+                arguments: [3, 5, 0, 0, 0, 0],
+                memory: GuestMemory::new().unwrap(),
+                expected: 0xffff_ffff_ffff_fffe,
+                result_register: 0,
+            }],
+        },
+        Fixture {
+            name: "adds-carry",
+            code: &[
+                0xab01_0002, // adds x2, x0, x1
+                0xaa02_03e0, // mov x0, x2
+                0xd65f_03c0, // ret
+            ],
+            cases: vec![FixtureCase {
+                label: "carry out sets C and wraps to one".to_owned(),
+                arguments: [u64::MAX, 2, 0, 0, 0, 0],
+                memory: GuestMemory::new().unwrap(),
+                expected: 1,
+                result_register: 0,
+            }],
+        },
+        Fixture {
+            name: "movn-immediate",
+            code: &[
+                0x1280_0e61, // mov w1, #-116 (MOVN w1, #0x73)
+                0x2a01_03e0, // mov w0, w1
+                0xd65f_03c0, // ret
+            ],
+            cases: vec![FixtureCase {
+                label: "the inverted field fills the low word".to_owned(),
+                arguments: [0, 0, 0, 0, 0, 0],
+                memory: GuestMemory::new().unwrap(),
+                expected: 0xffff_ff8c,
+                result_register: 0,
+            }],
+        },
+        Fixture {
+            name: "movn-immediate-64",
+            code: &[
+                0x9280_0e61, // movn x1, #0x73
+                0xaa01_03e0, // mov x0, x1
+                0xd65f_03c0, // ret
+            ],
+            cases: vec![FixtureCase {
+                label: "the inversion reaches bit 63".to_owned(),
+                arguments: [0, 0, 0, 0, 0, 0],
+                memory: GuestMemory::new().unwrap(),
+                expected: 0xffff_ffff_ffff_ff8c,
+                result_register: 0,
+            }],
+        },
+        Fixture {
+            name: "read-system-register",
+            code: &[
+                0xd53b_0023, // mrs x3, CTR_EL0
+                0xd53b_00e4, // mrs x4, DCZID_EL0
+                0x8b04_0060, // add x0, x3, x4
+                0xd65f_03c0, // ret
+            ],
+            cases: vec![FixtureCase {
+                label: "the cache registers read as constants".to_owned(),
+                arguments: [0, 0, 0, 0, 0, 0],
+                memory: GuestMemory::new().unwrap(),
+                expected: 0x8444_c014,
+                result_register: 0,
+            }],
+        },
+        Fixture {
+            name: "read-system-register-zero",
+            code: &[
+                0xd53b_d041, // mrs x1, TPIDR_EL0
+                0xd53b_4402, // mrs x2, FPCR
+                0x8b02_0020, // add x0, x1, x2
+                0xd65f_03c0, // ret
+            ],
+            cases: vec![FixtureCase {
+                label: "the thread pointer and FPCR read as zero".to_owned(),
+                arguments: [0, 0, 0, 0, 0, 0],
+                memory: GuestMemory::new().unwrap(),
+                expected: 0,
+                result_register: 0,
+            }],
+        },
+        Fixture {
+            name: "adds-immediate-32",
+            code: &[
+                0x3100_0402, // adds w2, w0, #1
+                0x2a02_03e0, // mov w0, w2
+                0xd65f_03c0, // ret
+            ],
+            cases: vec![
+                FixtureCase {
+                    label: "carry out wraps the low word to zero".to_owned(),
+                    arguments: [0xffff_ffff, 0, 0, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 0,
+                    result_register: 0,
+                },
+                FixtureCase {
+                    label: "no carry keeps the sum".to_owned(),
+                    arguments: [5, 0, 0, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 6,
+                    result_register: 0,
+                },
+            ],
+        },
+        Fixture {
+            name: "subs-immediate-32",
+            code: &[
+                0x7100_0402, // subs w2, w0, #1
+                0x2a02_03e0, // mov w0, w2
+                0xd65f_03c0, // ret
+            ],
+            cases: vec![
+                FixtureCase {
+                    label: "borrow under zero stays in the low word".to_owned(),
+                    arguments: [0, 0, 0, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 0xffff_ffff,
+                    result_register: 0,
+                },
+                FixtureCase {
+                    label: "the high half of the argument is ignored".to_owned(),
+                    arguments: [0x1_0000_0005, 0, 0, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 4,
+                    result_register: 0,
+                },
+            ],
+        },
+        Fixture {
+            name: "and-immediate-32",
+            code: &[
+                0x1214_0c00, // and w0, w0, #0xf000
+                0xd65f_03c0, // ret
+            ],
+            cases: vec![
+                FixtureCase {
+                    label: "all ones keeps only the mask, zero-extended".to_owned(),
+                    arguments: [u64::MAX, 0, 0, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 0xf000,
+                    result_register: 0,
+                },
+                FixtureCase {
+                    label: "one nibble out of the low word".to_owned(),
+                    arguments: [0x1234_5678, 0, 0, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 0x5000,
+                    result_register: 0,
+                },
+            ],
+        },
+        Fixture {
+            name: "logical-immediate-64",
+            code: &[
+                0x9240_1c02, // and x2, x0, #0xff
+                0xaa02_03e0, // mov x0, x2
+                0xd65f_03c0, // ret
+            ],
+            cases: vec![FixtureCase {
+                label: "keeps the low byte only".to_owned(),
+                arguments: [0x1234_5678_9abc_def0, 0, 0, 0, 0, 0],
+                memory: GuestMemory::new().unwrap(),
+                expected: 0xf0,
+                result_register: 0,
+            }],
+        },
+        Fixture {
+            name: "orr-eor-immediate",
+            code: &[
+                0xb240_0002, // orr x2, x0, #1
+                0xd240_3c42, // eor x2, x2, #0xffff
+                0xaa02_03e0, // mov x0, x2
+                0xd65f_03c0, // ret
+            ],
+            cases: vec![
+                FixtureCase {
+                    label: "set one bit then flip the low halfword".to_owned(),
+                    arguments: [0x1000, 0, 0, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 0xeffe,
+                    result_register: 0,
+                },
+                FixtureCase {
+                    label: "the high half of the register survives".to_owned(),
+                    arguments: [0xffff_ffff_ffff_0000, 0, 0, 0, 0, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 0xffff_ffff_ffff_fffe,
+                    result_register: 0,
                 },
             ],
         },
@@ -309,18 +794,21 @@ fn fixtures() -> Vec<Fixture> {
                     arguments: [0, 3, 1, 0, 0, 0],
                     memory: GuestMemory::new().unwrap(),
                     expected: 2,
+                    result_register: 0,
                 },
                 FixtureCase {
                     label: "all ones stays in the low word".to_owned(),
                     arguments: [0, 0xffff_ffff, 0xffff_ffff, 0, 0, 0],
                     memory: GuestMemory::new().unwrap(),
                     expected: 0xff00_0001,
+                    result_register: 0,
                 },
                 FixtureCase {
                     label: "ignores the high words of the arguments".to_owned(),
                     arguments: [0, 0x1_0000_0005, 0x2_0000_0002, 0, 0, 0],
                     memory: GuestMemory::new().unwrap(),
                     expected: 3,
+                    result_register: 0,
                 },
             ],
         },
@@ -339,18 +827,21 @@ fn fixtures() -> Vec<Fixture> {
                     arguments: [0, 0xffff_ffff, 0, 0, 0, 0],
                     memory: GuestMemory::new().unwrap(),
                     expected: 0xffff_fffe,
+                    result_register: 0,
                 },
                 FixtureCase {
                     label: "signed greater skips the subtract".to_owned(),
                     arguments: [0, 4, 1, 0, 0, 0],
                     memory: GuestMemory::new().unwrap(),
                     expected: 8,
+                    result_register: 0,
                 },
                 FixtureCase {
                     label: "high words ignored".to_owned(),
                     arguments: [0, 0x7_0000_0002, 0x9_0000_0003, 0, 0, 0],
                     memory: GuestMemory::new().unwrap(),
                     expected: 14,
+                    result_register: 0,
                 },
             ],
         },
@@ -364,6 +855,7 @@ fn fixtures() -> Vec<Fixture> {
                     arguments: [n, 0, 0, 0, 0, 0],
                     memory: GuestMemory::new().unwrap(),
                     expected: reference_fibonacci(n),
+                    result_register: 0,
                 })
                 .collect(),
         },
@@ -394,6 +886,7 @@ fn fixtures() -> Vec<Fixture> {
                     arguments: [value, 0, 0, 0, 0, 0],
                     memory: GuestMemory::new().unwrap(),
                     expected: reference_hash_mix(value),
+                    result_register: 0,
                 })
                 .collect(),
         },
@@ -405,6 +898,7 @@ fn fixtures() -> Vec<Fixture> {
                 arguments: [0; 6],
                 memory: GuestMemory::new().unwrap(),
                 expected: 42,
+                result_register: 0,
             }],
         },
         Fixture {
@@ -415,6 +909,7 @@ fn fixtures() -> Vec<Fixture> {
                 arguments: [0; 6],
                 memory: GuestMemory::new().unwrap(),
                 expected: 123,
+                result_register: 0,
             }],
         },
         Fixture {
@@ -432,6 +927,7 @@ fn fixtures() -> Vec<Fixture> {
                     arguments: [value, 0, 0, 0, 0, 0],
                     memory: GuestMemory::new().unwrap(),
                     expected: reference_bit_branches(value),
+                    result_register: 0,
                 })
                 .collect(),
         },
@@ -445,6 +941,7 @@ fn fixtures() -> Vec<Fixture> {
                     arguments: [value, 0, 0, 0, 0, 0],
                     memory: GuestMemory::new().unwrap(),
                     expected: reference_compare_immediate(value),
+                    result_register: 0,
                 })
                 .collect(),
         },
@@ -465,6 +962,7 @@ fn fixtures() -> Vec<Fixture> {
                 arguments: [left, right, 0, 0, 0, 0],
                 memory: GuestMemory::new().unwrap(),
                 expected: reference_condition_matrix(left, right),
+                result_register: 0,
             })
             .collect(),
         },
@@ -476,6 +974,7 @@ fn fixtures() -> Vec<Fixture> {
                 arguments: [0, 0, 0, 0, 0, 0],
                 memory: GuestMemory::new().unwrap(),
                 expected: 0x1_00aa_00ff,
+                result_register: 0,
             }],
         },
         Fixture {
@@ -493,12 +992,14 @@ fn fixtures() -> Vec<Fixture> {
                     arguments: [0, 0x1_0000_0000, 0, 0, 0, 0],
                     memory: GuestMemory::new().unwrap(),
                     expected: 0x1_0000_0000,
+                    result_register: 0,
                 },
                 FixtureCase {
                     label: "cbz w1 falls through when the low word is set".to_owned(),
                     arguments: [0, 1, 0, 0, 0, 0],
                     memory: GuestMemory::new().unwrap(),
                     expected: 7,
+                    result_register: 0,
                 },
             ],
         },
@@ -517,12 +1018,14 @@ fn fixtures() -> Vec<Fixture> {
                     arguments: [0, 0x1_0000_0000, 0, 0, 0, 0],
                     memory: GuestMemory::new().unwrap(),
                     expected: 7,
+                    result_register: 0,
                 },
                 FixtureCase {
                     label: "cbnz w1 branches when the low word is set".to_owned(),
                     arguments: [0, 1, 0, 0, 0, 0],
                     memory: GuestMemory::new().unwrap(),
                     expected: 1,
+                    result_register: 0,
                 },
             ],
         },
@@ -534,6 +1037,7 @@ fn fixtures() -> Vec<Fixture> {
                 arguments: [7, 0, 0, 0, 0, 0],
                 memory: GuestMemory::new().unwrap(),
                 expected: 8,
+                result_register: 0,
             }],
         },
         Fixture {
@@ -544,9 +1048,37 @@ fn fixtures() -> Vec<Fixture> {
                 arguments: [1, 2, 3, 4, 5, 6],
                 memory: GuestMemory::new().unwrap(),
                 expected: 21,
+                result_register: 0,
             }],
         },
     ])
+}
+
+fn extract_edges_case(a: u64, b: u64, c: u64) -> FixtureCase {
+    FixtureCase {
+        label: format!("a={a:#x} b={b:#x} c={c:#x}"),
+        arguments: [a, b, c, 0, 0, 0],
+        memory: GuestMemory::new().unwrap(),
+        expected: reference_extract_edges(a, b, c),
+        result_register: 0,
+    }
+}
+
+fn reference_extract_edges(a: u64, b: u64, c: u64) -> u64 {
+    let moved = a;
+    let top = (a >> 63) | (b << 1);
+    let rotated = c.rotate_right(17);
+    moved ^ top ^ rotated
+}
+
+fn multiply_mix_case(a: u64, b: u64, c: u64, d: u64, e: u64) -> FixtureCase {
+    FixtureCase {
+        label: format!("a={a:#x} b={b:#x} c={c:#x} d={d:#x} e={e:#x}"),
+        arguments: [a, b, c, d, e, 0],
+        memory: GuestMemory::new().unwrap(),
+        expected: reference_multiply_mix(a, b, c, d, e),
+        result_register: 0,
+    }
 }
 
 fn array_sum_case(values: &[u64]) -> FixtureCase {
@@ -563,6 +1095,7 @@ fn array_sum_case(values: &[u64]) -> FixtureCase {
         arguments: [ARRAY_ADDRESS, values.len() as u64, 0, 0, 0, 0],
         memory,
         expected: reference_array_sum(values),
+        result_register: 0,
     }
 }
 
@@ -575,6 +1108,7 @@ fn memory_copy_case() -> FixtureCase {
         arguments: [0, ARRAY_ADDRESS, 0, 0, 0, 0],
         memory,
         expected: 0xfeed_beef,
+        result_register: 0,
     }
 }
 
@@ -584,6 +1118,15 @@ fn reference_fibonacci(n: u64) -> u64 {
         (current, next) = (next, current.wrapping_add(next));
     }
     current
+}
+
+fn reference_multiply_mix(a: u64, b: u64, c: u64, d: u64, e: u64) -> u64 {
+    let mul = a.wrapping_mul(b);
+    let madd = c.wrapping_mul(d).wrapping_add(e);
+    let msub = e.wrapping_sub(a.wrapping_mul(c));
+    let umulh = ((u128::from(a) * u128::from(b)) >> 64) as u64;
+    let extr = (a >> 8) | (b << 56);
+    mul ^ madd ^ msub ^ umulh ^ extr
 }
 
 fn reference_array_sum(values: &[u64]) -> u64 {
@@ -792,38 +1335,45 @@ fn backends_agree_on_every_fixture_case() {
 
     let mut compared = 0usize;
     let mut rejected = 0usize;
+    let mut failures: Vec<String> = Vec::new();
     for fixture in fixtures() {
         let code = instruction_bytes(fixture.code);
         for case in &fixture.cases {
             let expected = interpreter_run(&interpreter, &code, case);
-            assert_eq!(
-                expected.state.result, case.expected,
-                "{} / {}: interpreter result",
-                fixture.name, case.label
-            );
-            assert_eq!(
-                expected.state.registers[0], expected.state.result,
-                "{} / {}: return value must equal X0",
-                fixture.name, case.label
-            );
+            let slot = case.result_register as usize;
+            if expected.state.registers[slot] != case.expected {
+                failures.push(format!(
+                    "{}/{}: interpreter result 0x{:x} != expected 0x{:x} (register x{slot})",
+                    fixture.name, case.label, expected.state.registers[slot], case.expected
+                ));
+            }
+            if slot == 0 && expected.state.registers[0] != expected.state.result {
+                failures.push(format!(
+                    "{}/{}: return value must equal X0",
+                    fixture.name, case.label
+                ));
+            }
 
             match translator_run(&translator, &code, case) {
                 Ok(translated) => {
-                    assert_eq!(
-                        translated.state.result, expected.state.result,
-                        "{} / {}: translated return value",
-                        fixture.name, case.label
-                    );
-                    assert_eq!(
-                        translated.state, expected.state,
-                        "{} / {}: final guest state (X0-X30, SP, NZCV)",
-                        fixture.name, case.label
-                    );
-                    assert_eq!(
-                        translated.memory, expected.memory,
-                        "{} / {}: final guest memory image",
-                        fixture.name, case.label
-                    );
+                    if translated.state.result != expected.state.result {
+                        failures.push(format!(
+                            "{}/{}: translated return value 0x{:x} != interpreter 0x{:x}",
+                            fixture.name, case.label, translated.state.result, expected.state.result
+                        ));
+                    }
+                    if translated.state != expected.state {
+                        failures.push(format!(
+                            "{}/{}: final guest state differs: translated {:?} != interpreter {:?}",
+                            fixture.name, case.label, translated.state, expected.state
+                        ));
+                    }
+                    if translated.memory != expected.memory {
+                        failures.push(format!(
+                            "{}/{}: final guest memory image differs",
+                            fixture.name, case.label
+                        ));
+                    }
                     compared += 1;
                 }
                 Err(TranslationError::UnsupportedInstruction { word, offset }) => {
@@ -851,10 +1401,10 @@ fn backends_agree_on_every_fixture_case() {
                     );
                     rejected += 1;
                 }
-                Err(error) => panic!(
+                Err(error) => failures.push(format!(
                     "{} / {}: TranslatorBackend returned an unexpected error instead of a block or UnsupportedInstruction: {error}",
                     fixture.name, case.label
-                ),
+                )),
             }
         }
     }
@@ -866,6 +1416,12 @@ fn backends_agree_on_every_fixture_case() {
     assert!(
         rejected > 0,
         "expected the translator to explicitly reject fixtures outside its current subset"
+    );
+    assert!(
+        failures.is_empty(),
+        "{} fixture case failure(s):\n{}",
+        failures.len(),
+        failures.join("\n")
     );
     eprintln!(
         "differential: {compared} translated case comparisons, {rejected} explicit UnsupportedInstruction rejections"
@@ -946,4 +1502,94 @@ fn unsupported_fixtures_fail_with_explicit_unsupported_instruction() {
             "{name} must reject the first unsupported instruction explicitly"
         );
     }
+}
+
+/// Serialize every fixture case as JSON for the external oracle harness
+/// (`scripts/oracle-harness.py`), which runs the same bodies on an aarch64
+/// emulator. Only runs when `ORACLE_DUMP` names an output path, so an ordinary
+/// `cargo test` is unchanged.
+#[test]
+fn dump_fixtures_for_oracle_harness() {
+    let Ok(path) = std::env::var("ORACLE_DUMP") else {
+        return;
+    };
+    let interpreter = InterpreterBackend::new();
+    let mut out = String::from("[\n");
+    let mut first = true;
+    for fixture in fixtures() {
+        let code = instruction_bytes(fixture.code);
+        let words: Vec<String> = fixture
+            .code
+            .iter()
+            .map(|word| format!("\"{word:#010x}\""))
+            .collect();
+        for case in &fixture.cases {
+            let observed = interpreter_run(&interpreter, &code, case);
+            let mut initial = String::new();
+            let mut final_memory = String::new();
+            for (position, (base, bytes)) in oracle_regions(&case.memory).iter().enumerate() {
+                if position > 0 {
+                    initial.push_str(", ");
+                    final_memory.push_str(", ");
+                }
+                let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+                initial.push_str(&format!("{{\"base\": {base}, \"hex\": \"{hex}\"}}"));
+                let mut after = String::new();
+                for offset in (0..bytes.len()).step_by(8) {
+                    let value = observed.memory.read_u64(base + offset as u64).unwrap_or(0);
+                    for byte in value.to_le_bytes() {
+                        after.push_str(&format!("{byte:02x}"));
+                    }
+                }
+                final_memory.push_str(&format!("{{\"base\": {base}, \"hex\": \"{after}\"}}"));
+            }
+            let registers: Vec<String> = observed
+                .state
+                .registers
+                .iter()
+                .map(|value| value.to_string())
+                .collect();
+            let flags = observed.state.flags;
+            let nzcv = (u8::from(flags.n) << 3)
+                | (u8::from(flags.z) << 2)
+                | (u8::from(flags.c) << 1)
+                | u8::from(flags.v);
+            if !first {
+                out.push_str(",\n");
+            }
+            first = false;
+            out.push_str(&format!(
+                "  {{\"fixture\": {:?}, \"label\": {:?}, \"words\": [{}], \"arguments\": [{}], \"memory\": [{}], \"expected\": {}, \"state\": {{\"registers\": [{}], \"sp\": {}, \"entry_sp\": {}, \"nzcv\": {}, \"memory\": [{}]}}}}",
+                fixture.name,
+                case.label,
+                words.join(", "),
+                case.arguments
+                    .iter()
+                    .map(|value| value.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                initial,
+                case.expected,
+                registers.join(", "),
+                observed.state.sp,
+                case.memory.stack_pointer(),
+                nzcv,
+                final_memory
+            ));
+        }
+    }
+    out.push_str("\n]\n");
+    std::fs::write(&path, out).expect("write oracle dump");
+    eprintln!("oracle dump written to {path}");
+}
+
+/// The memory regions the oracle harness reproduces, in order: everything the
+/// fixture maps except the interpreter's default stack, which the emulator
+/// supplies itself.
+fn oracle_regions(memory: &GuestMemory) -> Vec<(u64, Vec<u8>)> {
+    memory
+        .regions()
+        .filter(|(base, _)| *base < 0x7ff0_0000_0000)
+        .map(|(base, bytes)| (base, bytes.to_vec()))
+        .collect()
 }

@@ -12,9 +12,14 @@ official `NativeBridgeItf` entry points, that supported functions can be
 executed by the x86_64 reference path, and that the resulting trampoline
 returns the expected result.
 
-**v0.5 M1 contract note:** `getTrampoline` now selects `TranslatorBackend`
-exclusively and returns `UnsupportedInstruction` rather than falling back to
-the bounded `ReferenceInterpreter`.
+**v0.5 M1 contract note, corrected for v0.7:** `getTrampoline` selects
+`TranslatorInterpreterBackend` (`select_backend` in `native_bridge.rs`): it
+lowers the function with the translator first and falls back to the bounded
+`ReferenceInterpreter` only when the translator returns
+`UnsupportedInstruction`. The earlier text here claimed the translator was
+selected exclusively with no interpreter fallback; the code has not done
+that since the fallback backend was added, and the end-to-end tests below
+depend on the fallback.
 
 **v0.5 M5 contract note:** `getTrampoline` consults the persistent SHA-256
 code cache before translating; cache keys bind the ELF digest, symbol, the
@@ -115,8 +120,10 @@ the C object only holds the interface table.
   into a direct x86_64 block, seals the result in W^X memory, and returns its
   entry address. Cached payloads are still checksum-validated on lookup;
   missing or corrupt entries are treated as misses and never executed.
-  Functions containing instructions the translator cannot lower fail with
-  `UnsupportedInstruction`; there is no interpreter fallback on this path.
+  Functions the translator cannot lower are handed to the bounded
+  `ReferenceInterpreter` by `TranslatorInterpreterBackend`, and the
+  interpreter's plan is wrapped in the same W^X stub. A function fails only
+  when both refuse it; `getTrampoline` then returns null with `getError` set.
   Results are also cached in memory per `(handle, name)` for the loaded
   library's lifetime; repeated calls return the same pointer. `shorty` is
   Java's method shorty (`len` must match its length):
@@ -293,9 +300,13 @@ is an offset into a sandbox allocated for that call and freed when the call
 returns, so it cannot be dereferenced later. The NativeBridge ABI does not yet
 expose a general guest-memory mapping callback.
 
-The original direct x86_64 emitter remains limited to straight-line integer
-functions over X0-X5 so every incoming guest register has a corresponding
-System V argument register. X6/X7 are zero-initialized in interpreter mode.
+The direct x86_64 emitter is limited to straight-line integer functions. Its
+frame holds all 31 guest registers (`GUEST_REGISTERS = 31` in
+`translator.rs`), so the lowering addresses X0-X30. Only X0-X5 receive
+incoming arguments, from System V `RDI, RSI, RDX, RCX, R8, R9`; the rest
+start at zero, in both the translated and the interpreted path. The earlier
+text here described the emitter as limited to X0-X5, which was true of an
+eight-register frame, not of the current one.
 Unsupported instructions are delegated by
 `HybridBackend` to the optional external adapter. There are no unverified
 performance claims: the reference path is a correctness oracle, not an
@@ -381,9 +392,11 @@ loads them through `LoadedLibrary`, routes them explicitly through
 mixing, stack saves/restores, nested `BL`/`RET`, immediate `LDR`/`STR`, and
 six-argument calls against Rust results. Memory fixtures verify that unmapped
 guest addresses fail with `u64::MAX` and `getError` under per-call guest memory.
-A second test confirms that
-`NativeBridgeItf.getTrampoline` rejects an interpreter-only function with
-`UnsupportedInstruction` instead of running it interpreted.
+A second test, `native_bridge_trampoline_runs_fibonacci_with_interpreter_fallback`,
+loads a Fibonacci fixture and checks that `NativeBridgeItf.getTrampoline`
+returns a working trampoline whose results match the Rust reference, which
+is the fallback running rather than a rejection. The earlier text here
+claimed such a function was rejected with `UnsupportedInstruction`.
 
 ## 10. Explicit non-goals
 
