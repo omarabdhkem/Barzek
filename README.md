@@ -73,7 +73,7 @@ v0.5.0-alpha.
 
 ### v0.8.0
 
-The previous release. It lowers the register-offset forms of the sized loads
+Before that. It lowers the register-offset forms of the sized loads
 and stores, so `LDR` and `STR` with a shifted index register no longer fall
 back to the interpreter. `v0.7.0` before it fixed `EXTR`, which had been
 emitted in the wrong instruction form and desynchronised the block, and added
