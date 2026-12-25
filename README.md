@@ -2,6 +2,8 @@
 
 # Barzek
 
+*From برزخ, the barrier between two worlds, which is what a translator is.*
+
 **A proof-of-concept Android `NativeBridge` in Rust and C. It loads an AArch64 ELF library through the official `NativeBridgeItf` entry points and runs a documented subset of ARM64 integer and control-flow instructions on x86_64.**
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue?style=for-the-badge)](LICENSE)
@@ -9,21 +11,49 @@
 [![Status: alpha proof of concept](https://img.shields.io/badge/status-alpha%20proof%20of%20concept-yellow?style=for-the-badge)](#project-status)
 [![Milestone: v1.0.0](https://img.shields.io/badge/milestone-v1.0.0-blue?style=for-the-badge)](#v100)
 
-[Overview](#overview) · [Implemented](#what-is-implemented) · [Not implemented](#what-is-not-implemented) · [Architecture](#architecture) · [Quick start](#quick-start) · [Testing](#testing-and-benchmarks) · [Roadmap](#roadmap) · [Credits](#credits--upstream) · [بالعربية](#نظرة-عامة-بالعربية)
+[What a run looks like](#what-a-run-looks-like) · [Implemented](#what-is-implemented) · [Not implemented](#what-is-not-implemented) · [Architecture](#architecture) · [Quick start](#quick-start) · [Testing](#testing-and-benchmarks) · [Roadmap](#roadmap) · [Changelog](CHANGELOG.md) · [بالعربية](#نظرة-عامة-بالعربية)
 
 </div>
 
+## What a run looks like
+
+Real output, not a mock-up. The end-to-end test loads a synthetic AArch64 shared
+object through the exported `NativeBridgeItf` callbacks, asks for a trampoline,
+calls it, then asks for one the subset cannot carry. Reproduce it with
+`cargo test -p proxy-bridge --test e2e_native_bridge -- --nocapture`; this is
+that command's output on commit `28314f1`, Rust 1.90.0, x86_64 Linux:
+
+```text
+initialize("arm64") -> true
+isCompatibleWith(3) -> true, isCompatibleWith(6) -> false
+isSupported(libsynthetic_arm64.so) -> true
+loadLibrary(libsynthetic_arm64.so) -> 0x1
+getTrampoline(handle, "add", "JJJ") -> 0x7f275fb7f000
+add(20, 22) -> 42
+getTrampoline(handle, "div", "JJJ") -> refused: getTrampoline: unsupported ARM64 instruction 0x9ac10c00 at code offset 0
+unloadLibrary(handle) -> 0, then -1 for the stale handle
+```
+
+The handles and the trampoline address are addresses from that run and change
+between runs; the values after `->` that are not addresses are asserted by the
+test. Two lines are the project in miniature: `add(20, 22) -> 42` is guest
+ARM64 executed as generated x86_64, and the refused trampoline names the
+encoding it could not lower and where it sits, rather than returning a
+plausible wrong answer.
+
 ## Project status
 
-`Barzek` is an **alpha proof of concept**. It is not an emulator,
-not a complete ARMv8/v9 JIT, and not a drop-in `NativeBridge` for a shipping
-Android build. It exists to answer one narrow question with code: can an
-AArch64 shared object be loaded through the official `NativeBridgeItf`
-entry points, translated on the x86_64 host, and executed with the correct
-result? Today the translator lowers every instruction the decoder produces,
-including flags and control flow, to x86-64. A word the decoder refuses is
-reported as `UnsupportedInstruction` by both backends: there is no silent
-fallback and no partial translation.
+`Barzek` is an **alpha proof of concept**. It exists to answer one
+narrow question with code: can an AArch64 shared object be loaded through the
+official `NativeBridgeItf` entry points, translated on the x86_64 host, and
+executed with the correct result? Today the translator lowers every instruction
+the decoder produces, including flags and control flow, to x86-64. A word the
+decoder refuses is reported as `UnsupportedInstruction` by both backends: there
+is no silent fallback and no partial translation.
+
+What it is not is one list, in
+[What is not implemented](#what-is-not-implemented), so a reader meets the
+limits once and in the place a reviewer looks for them.
 
 A few rules this README follows, because they are the first thing a reviewer
 checks:
@@ -38,8 +68,8 @@ checks:
   explicitly, with no partial translation.
 
 Crate versions in `Cargo.toml` are `0.6.0`, which is behind the milestone
-label. They are tracked separately from it, and the gap is noted again under
-v0.8.0 rather than hidden here.
+label. They are tracked separately from it, and that gap is recorded here and in
+the changelog rather than hidden.
 
 ## v1.0.0
 
@@ -65,37 +95,13 @@ That is a statement about the roadmap's specification, not about running
 Android applications: the non-goals below still hold, and the status badge at
 the top still says alpha proof of concept.
 
-### v0.9.0
+### Before v1.0.0
 
-The previous release. It lowers the register forms of `LSL` and `LSR`
-(`lsl Xd, Xn, Xm` and `lsr Xd, Xn, Xm`), which until now fell back to the
-interpreter. The lowering loads the two register operands into `RAX` and
-`RCX`, emits `shl rax, cl` or `shr rax, cl` as raw bytes because the `x86`
-backend emits from a table and has no variable-shift row, and stores the
-result. `is_supported` and the `lower` match now name the same 70 variants, so
-the backend fallback is reachable only when the decoder refuses a word; the
-match is exhaustive, so a decoded variant with no arm is a compile error
-rather than a silent fallthrough. `TRANSLATOR_CACHE_VERSION` is 8. The
-measured table below was re-measured on this engine, not carried over from
-v0.5.0-alpha.
-
-### v0.8.0
-
-Before that. It lowers the register-offset forms of the sized loads
-and stores, so `LDR` and `STR` with a shifted index register no longer fall
-back to the interpreter. `v0.7.0` before it fixed `EXTR`, which had been
-emitted in the wrong instruction form and desynchronised the block, and added
-`ADRP`. Crate versions in `Cargo.toml` are still `0.6.0`: they are bumped
-separately from the milestone label, and that is a gap this page should not
-hide.
-
-### v0.6.0-alpha
-
-This release widens the decoder: every general-purpose register, the full
-`B.cond` condition set, hint instructions, several 32-bit (W-register) forms
-and byte, halfword and word loads and stores. v0.5.0-alpha before it added
-flags and control flow to the translator, wired the persistent code cache into
-the trampoline path and published the measurement below.
+`v0.9.0` (the register forms of `LSL` and `LSR`), `v0.8.0` (register-offset
+loads and stores), `v0.7.0` (`EXTR` and `ADRP`), `v0.6.0-alpha` (a wider
+decoder) and the v0.5 milestone are release history and live in
+[`CHANGELOG.md`](CHANGELOG.md), one entry per tag with the pull requests behind
+it.
 
 ### Measured performance
 
@@ -168,7 +174,8 @@ without uploading anything or touching the release page.
 
 ## Overview
 
-The project sits on one layer of the Android stack:
+The name comes from برزخ, the barrier between two worlds. The project sits on
+one layer of the Android stack:
 
 - **Android OEM**: the ARM64 native libraries shipped by device vendors
   (the *guest* code).
@@ -422,6 +429,8 @@ reference on the same array-sum fixture (results in
 - `.github/workflows/`: pull request CI, the benchmark workflow, and the
   release workflow.
 - `CONTRIBUTING.md`: the contribution workflow.
+- `CHANGELOG.md`: every tag, reconstructed from the tags and merged pull
+  requests.
 
 ## Roadmap
 
@@ -456,6 +465,7 @@ signals, TLS, relocations, ART, and JNI stay out of scope.
 Read [`CONTRIBUTING.md`](CONTRIBUTING.md) before opening a pull request, and
 [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) for community expectations.
 Security reports go through [`SECURITY.md`](SECURITY.md), not public issues.
+[`CHANGELOG.md`](CHANGELOG.md) lists every tag with the pull requests behind it.
 
 ## Credits & upstream
 
