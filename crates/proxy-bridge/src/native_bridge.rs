@@ -355,6 +355,13 @@ pub unsafe extern "C" fn oem_nb_get_trampoline(
         symbol.size,
         TRANSLATOR_CACHE_VERSION,
     );
+    // A cache directory another user can write to is refused outright: the
+    // payload checksum lives in the entry itself, so a planted entry would pass
+    // every check that follows.
+    if let Err(error) = cache.check_root() {
+        set_last_error(format!("getTrampoline: {error}"));
+        return std::ptr::null_mut();
+    }
     // Missing, corrupt, or checksum-mismatched entries are cache misses; the
     // validated bytes are never executed.
     let cached = cache.lookup(elf_digest).unwrap_or_default();
