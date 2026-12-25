@@ -1,6 +1,6 @@
 # Documentation Index
 
-This directory contains the project documentation for `android-oem-bridge`.
+This directory contains the project documentation for `Barzek`.
 
 ## Documents
 

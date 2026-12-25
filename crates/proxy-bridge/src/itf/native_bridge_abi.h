@@ -1,5 +1,5 @@
 /*
- * NativeBridgeItf ABI definitions for the android-oem-bridge proof of concept.
+ * NativeBridgeItf ABI definitions for the Barzek proof of concept.
  *
  * This header mirrors the layout of the AOSP ART definition in
  * libnativebridge/include/nativebridge/native_bridge.h. It intentionally does

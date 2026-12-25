@@ -77,7 +77,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          STAGE="dist/runtime/android-oem-bridge-${TAG}-x86_64-linux"
+          STAGE="dist/runtime/Barzek-${TAG}-x86_64-linux"
           mkdir -p "$STAGE"
           cp "target/${TARGET}/release/libproxy_bridge.so" "$STAGE/"
           cp README.md "$STAGE/"
@@ -99,17 +99,17 @@ jobs:
             sha256sum $sums > SHA256SUMS.txt
           )
           mkdir -p dist/out
-          tar -C dist/runtime -czf "dist/out/android-oem-bridge-${TAG}-x86_64-linux.tar.gz" "android-oem-bridge-${TAG}-x86_64-linux"
+          tar -C dist/runtime -czf "dist/out/Barzek-${TAG}-x86_64-linux.tar.gz" "Barzek-${TAG}-x86_64-linux"
           (
             cd dist/runtime
-            zip -qr "../out/android-oem-bridge-${TAG}-x86_64-linux.zip" "android-oem-bridge-${TAG}-x86_64-linux"
+            zip -qr "../out/Barzek-${TAG}-x86_64-linux.zip" "Barzek-${TAG}-x86_64-linux"
           )
 
       - name: Package clean source bundle
         shell: bash
         run: |
           set -euo pipefail
-          STAGE="dist/src/android-oem-bridge-${TAG}-src-clean"
+          STAGE="dist/src/Barzek-${TAG}-src-clean"
           mkdir -p "$STAGE"
           # Core contents: required. If one of these is missing from the tree
           # being packaged, the run stops here and says which one.
@@ -145,24 +145,24 @@ jobs:
             find . -type f ! -name SHA256SUMS.txt | sort | xargs sha256sum > SHA256SUMS.txt
           )
           mkdir -p dist/out
-          tar -C dist/src -czf "dist/out/android-oem-bridge-${TAG}-src-clean.tar.gz" "android-oem-bridge-${TAG}-src-clean"
+          tar -C dist/src -czf "dist/out/Barzek-${TAG}-src-clean.tar.gz" "Barzek-${TAG}-src-clean"
 
       - name: Verify bundle contents
         shell: bash
         run: |
           set -euo pipefail
           echo "== runtime tar =="
-          tar -tzf "dist/out/android-oem-bridge-${TAG}-x86_64-linux.tar.gz" | sort
+          tar -tzf "dist/out/Barzek-${TAG}-x86_64-linux.tar.gz" | sort
           echo "== runtime zip =="
-          unzip -Z1 "dist/out/android-oem-bridge-${TAG}-x86_64-linux.zip" | sort
+          unzip -Z1 "dist/out/Barzek-${TAG}-x86_64-linux.zip" | sort
           echo "== src tar =="
-          tar -tzf "dist/out/android-oem-bridge-${TAG}-src-clean.tar.gz" | sort
+          tar -tzf "dist/out/Barzek-${TAG}-src-clean.tar.gz" | sort
 
           # The runtime bundle contains exactly these four files.
           # tar lists the bundle directory itself as an entry. Drop directory
           # entries while they still end in a slash, then strip the prefix, so a
           # directory can never collapse into an empty line.
-          RT=$(tar -tzf "dist/out/android-oem-bridge-${TAG}-x86_64-linux.tar.gz" | grep -v '/$' | sed 's#^[^/]*/##' | sort)
+          RT=$(tar -tzf "dist/out/Barzek-${TAG}-x86_64-linux.tar.gz" | grep -v '/$' | sed 's#^[^/]*/##' | sort)
           printf '%s\n' "$RT" > /tmp/runtime.txt
           printf '%s\n' $RUNTIME_FILES | sort > /tmp/runtime.expected
           if ! diff -u /tmp/runtime.expected /tmp/runtime.txt; then
@@ -173,7 +173,7 @@ jobs:
           fi
 
           # The source bundle must not contain internal agent/dev files.
-          SRC=$(tar -tzf "dist/out/android-oem-bridge-${TAG}-src-clean.tar.gz" | grep -v '/$' | sed 's#^[^/]*/##')
+          SRC=$(tar -tzf "dist/out/Barzek-${TAG}-src-clean.tar.gz" | grep -v '/$' | sed 's#^[^/]*/##')
           echo "$SRC" | grep -v '/$' | sort > /tmp/src.txt
           for forbidden in ".github/" ".opencode/" ".devcontainer/" "target/" "AGENTS.md" "CLAUDE.md" ".gitattributes" ".gitignore"; do
             if grep -qF "$forbidden" /tmp/src.txt; then
@@ -260,7 +260,7 @@ jobs:
           set -euo pipefail
           gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "$TAG" --generate-notes
           gh release upload "$TAG" \
-            "dist/out/android-oem-bridge-${TAG}-x86_64-linux.tar.gz" \
-            "dist/out/android-oem-bridge-${TAG}-x86_64-linux.zip" \
-            "dist/out/android-oem-bridge-${TAG}-src-clean.tar.gz" \
+            "dist/out/Barzek-${TAG}-x86_64-linux.tar.gz" \
+            "dist/out/Barzek-${TAG}-x86_64-linux.zip" \
+            "dist/out/Barzek-${TAG}-src-clean.tar.gz" \
             --clobber

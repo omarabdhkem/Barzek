@@ -1,4 +1,4 @@
-# Contributing to android-oem-bridge
+# Contributing to Barzek
 
 Thanks for helping. This project is an alpha proof of concept: it translates
 a deliberately small ARM64 subset, and the most valuable contributions are
@@ -115,7 +115,7 @@ and make the fixture comment match the encoding you actually use.
 
 The workspace is limited to `crates/translation-core` and
 `crates/proxy-bridge`. The roadmap is
-[issue #18, the v0.5 plan](https://github.com/omarabdhkem/android-oem-bridge/issues/18);
+[issue #18, the v0.5 plan](https://github.com/omarabdhkem/Barzek/issues/18);
 work that belongs to a later milestone should be discussed in an issue before
 it becomes a pull request.
 

@@ -1,6 +1,6 @@
 <div align="center">
 
-# android-oem-bridge
+# Barzek
 
 **A proof-of-concept Android `NativeBridge` in Rust and C. It loads an AArch64 ELF library through the official `NativeBridgeItf` entry points and runs a documented subset of ARM64 integer and control-flow instructions on x86_64.**
 
@@ -15,7 +15,7 @@
 
 ## Project status
 
-`android-oem-bridge` is an **alpha proof of concept**. It is not an emulator,
+`Barzek` is an **alpha proof of concept**. It is not an emulator,
 not a complete ARMv8/v9 JIT, and not a drop-in `NativeBridge` for a shipping
 Android build. It exists to answer one narrow question with code: can an
 AArch64 shared object be loaded through the official `NativeBridgeItf`
@@ -168,7 +168,7 @@ without uploading anything or touching the release page.
 
 ## Overview
 
-`android-oem-bridge` is named for the layer it implements:
+The project sits on one layer of the Android stack:
 
 - **Android OEM**: the ARM64 native libraries shipped by device vendors
   (the *guest* code).
@@ -403,7 +403,7 @@ the Criterion reports with run metadata and a hardware fingerprint as an
 Actions artifact named for the CPU model.
 
 The detailed test inventory and artifact comparison steps are documented in
-[`docs/TESTING.md`](https://github.com/omarabdhkem/android-oem-bridge/blob/main/docs/TESTING.md).
+[`docs/TESTING.md`](https://github.com/omarabdhkem/Barzek/blob/main/docs/TESTING.md).
 
 **What the benchmarks measure today:** the AVX2/SSE4.2 copy and CRC-32C
 helpers, persistent-cache lookup latency, decoder/decode workloads, NativeBridge
@@ -426,7 +426,7 @@ reference on the same array-sum fixture (results in
 ## Roadmap
 
 Every milestone in [issue #18, "v0.5 plan: from interpreter to
-translator"](https://github.com/omarabdhkem/android-oem-bridge/issues/18) has
+translator"](https://github.com/omarabdhkem/Barzek/issues/18) has
 shipped. `M1` through `M6` all landed before the first tag, `v0.5.0-alpha`
 (`e232c2c`); `v0.6`, `v0.7` and `v0.8` were decoder and lowering coverage
 after it. v0.9 added the register forms of `LSL` and `LSR`, the last
@@ -473,7 +473,7 @@ under [Apache-2.0](LICENSE).
 
 ## نظرة عامة بالعربية
 
-`android-oem-bridge` نموذج أولي (proof of concept) لواجهة Android
+`Barzek` نموذج أولي (proof of concept) لواجهة Android
 `NativeBridge`: يحمّل مكتبة أصلية مبنية لمعمارية ARM64 (ملف ELF64 من نوع
 `ET_DYN` بمعمارية `EM_AARCH64`) عبر الواجهة الرسمية `NativeBridgeItf`، ثم
 يترجم مجموعة صغيرة من تعليمات ARM64 إلى `x86_64` وينفّذها على المضيف.

@@ -1,4 +1,4 @@
-# android-oem-bridge workspace Makefile
+# Barzek workspace Makefile
 #
 # Targets mirror the repository validation gate and the release packaging
 # layout used by .github/workflows/release-artifacts.yml.

@@ -1,11 +1,11 @@
 blank_issues_enabled: false
 contact_links:
   - name: The v0.5 plan (issue #18)
-    url: https://github.com/omarabdhkem/android-oem-bridge/issues/18
+    url: https://github.com/omarabdhkem/Barzek/issues/18
     about: What is in scope for the next milestone, and the rules every change follows.
   - name: NativeBridge contract and its limits
-    url: https://github.com/omarabdhkem/android-oem-bridge/blob/main/docs/NATIVE_BRIDGE_CONTRACT.md
+    url: https://github.com/omarabdhkem/Barzek/blob/main/docs/NATIVE_BRIDGE_CONTRACT.md
     about: The exact ABI table, lifecycle, ownership, and non-goals.
   - name: Security report
-    url: https://github.com/omarabdhkem/android-oem-bridge/security/policy
+    url: https://github.com/omarabdhkem/Barzek/security/policy
     about: Report a memory-safety or supply-chain issue privately, not in a public issue.
