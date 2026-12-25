@@ -218,6 +218,15 @@ fn validate_method_shorty(shorty: &str, len: u32) -> Result<(), String> {
             shorty.len()
         ));
     }
+    let parameters = shorty.len() - 1;
+    if parameters > crate::abi_bridge::MAX_MARSHALLED_ARGUMENTS {
+        return Err(format!(
+            "method shorty declares {parameters} parameters, but the trampoline marshals at most \
+             {} (the System V argument registers, carried as X0..=X5); a later argument would \
+             reach the guest as zero with no error",
+            crate::abi_bridge::MAX_MARSHALLED_ARGUMENTS
+        ));
+    }
     for (index, character) in shorty.chars().enumerate() {
         let is_return = index == 0;
         match character {
@@ -239,11 +248,25 @@ fn validate_method_shorty(shorty: &str, len: u32) -> Result<(), String> {
                     "method shorty type `V` at position {index} is only allowed as the return type"
                 ));
             }
-            'V' | 'Z' | 'B' | 'C' | 'S' | 'I' | 'J' | 'F' | 'D' => {}
+            'F' => {
+                return Err(format!(
+                    "method shorty type `F` at position {index} is a float, and the trampoline \
+                     does not marshal floating-point registers; the argument would reach the guest \
+                     as zero"
+                ));
+            }
+            'D' => {
+                return Err(format!(
+                    "method shorty type `D` at position {index} is a double, and the trampoline \
+                     does not marshal floating-point registers; the argument would reach the guest \
+                     as zero"
+                ));
+            }
+            'V' | 'Z' | 'B' | 'C' | 'S' | 'I' | 'J' => {}
             other => {
                 return Err(format!(
                     "method shorty type `{other}` at position {index} is unsupported; accepted \
-                     types are V Z B C S I J F D"
+                     types are V Z B C S I J"
                 ));
             }
         }
