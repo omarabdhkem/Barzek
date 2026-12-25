@@ -71,7 +71,8 @@ met.
 ### v1.1 M1: relocations
 
 The loader applies relocations, so a real library's data resolves before any
-code runs.
+code runs. The problem statement, the types applied, the types refused and how
+each is proved are in [`RELOCATIONS.md`](RELOCATIONS.md).
 
 **Pass criterion:** an `ET_DYN` object whose `.rela.dyn` uses the supported
 types loads through `loadLibrary`, and every relocated word points at the guest
