@@ -12,7 +12,7 @@ issues through [`SECURITY.md`](SECURITY.md), never in a public issue.
 
 Requirements:
 
-- Rust 1.85 or newer (edition 2024).
+- Rust 1.90 or newer (edition 2024).
 - A C compiler (`cc`) for the C11 ABI shim in `crates/proxy-bridge`.
 - A Unix-like host (Linux or Android); `mmap`/`mprotect` are used.
 
