@@ -2,7 +2,7 @@
 
 ## Scope
 
-`android-oem-bridge` is an alpha proof of concept. **It is not a security
+`Barzek` is an alpha proof of concept. **It is not a security
 boundary.** The bridge deliberately does not sandbox guest code from the host,
 does not validate memory ordering, and does not support the isolation features
 (relocations, TLS, namespaces, signal handling) that a production
