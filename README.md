@@ -20,9 +20,10 @@ not a complete ARMv8/v9 JIT, and not a drop-in `NativeBridge` for a shipping
 Android build. It exists to answer one narrow question with code: can an
 AArch64 shared object be loaded through the official `NativeBridgeItf`
 entry points, translated on the x86_64 host, and executed with the correct
-result? Today the translator lowers most of the decoded subset, including
-flags and control flow, to x86-64. A function containing an instruction it
-cannot lower runs in the bounded reference interpreter instead.
+result? Today the translator lowers every instruction the decoder produces,
+including flags and control flow, to x86-64. A word the decoder refuses is
+reported as `UnsupportedInstruction` by both backends: there is no silent
+fallback and no partial translation.
 
 A few rules this README follows, because they are the first thing a reviewer
 checks:
@@ -208,8 +209,8 @@ The exact ABI table, lifecycle, ownership, and non-goals are specified in
   rejects branches that leave the function body, and enforces a step budget
   capped at `MAX_EXECUTION_STEPS` (1,000,000).
 - `InterpreterBackend` and `TranslatorBackend`, both implementing
-  `TranslationBackend`. `TranslatorBackend` lowers the supported instructions,
-  except variable shifts, directly to x86_64 and never falls back by itself.
+  `TranslationBackend`. `TranslatorBackend` lowers every instruction the
+  decoder produces directly to x86_64 and never falls back by itself.
 - `DynamicBackend`, which delegates through `libloading` to an external
   backend when one is present. It probes `libberberis_arm64.so`,
   `libdigitalis_arm64.so`, and `libdigitalis.so` (or an explicit
@@ -233,12 +234,13 @@ The exact ABI table, lifecycle, ownership, and non-goals are specified in
 | --- | --- |
 | Arithmetic, 64-bit | `ADD`/`SUB` (register, shifted register, immediate) |
 | Arithmetic, 32-bit | `ADD`/`SUB` (shifted register, immediate) |
-| Logical and moves, 64 and 32-bit | `AND`/`ORR`/`EOR` (shifted register), `MOV`, `MOVZ`, `MOVK` |
-| Shifts, 64-bit | `LSL`/`LSR`/`ASR` (immediate); `LSL`/`LSR` (register, interpreter only) |
+| Logical and moves, 64 and 32-bit | `AND`/`ORR`/`EOR` (shifted register, immediate), `MOV`, `MOVZ`, `MOVK`, `CSEL` |
+| Shifts, 64-bit | `LSL`/`LSR`/`ASR` (immediate); `LSL`/`LSR` (register); `EXTR` |
+| Multiply | `MADD`/`MSUB`, `UMULH` |
 | Compare | `CMP` (register, immediate) |
 | Branches | `B`, `BL`, `B.cond` (all conditions), `CBZ`/`CBNZ`, `TBZ`/`TBNZ`, `RET X30` |
-| Memory | 64-bit `LDR`/`STR` (offset, pre-index, post-index) and `LDP`/`STP`; byte, halfword and word `LDR`/`STR` (unsigned offset) |
-| Other | hint instructions such as `NOP` and `BTI`, executed as no-ops |
+| Memory | 64-bit `LDR`/`STR` (offset, pre-index, post-index, register offset) and `LDP`/`STP`; byte, halfword and word `LDR`/`STR` (unsigned offset, register offset); `LDRSW` (register offset) |
+| Other | `ADRP`; hint instructions such as `NOP` and `BTI`, executed as no-ops |
 
 Operand restrictions apply to some forms. Anything else returns
 `UnsupportedInstruction` or `UnsupportedRegister`. Branches, including `BL`,
@@ -259,8 +261,7 @@ this repository claims otherwise.
   AArch64 shared object in memory, loads it through the exported
   `NativeBridgeItf`, translates `add(x0, x1)`, executes the x86_64
   trampoline, and asserts exact results (including `20 + 22 == 42`) with
-  translator lowering and interpreter fallback exercised by the NativeBridge
-  path.
+  the NativeBridge translator path exercised end to end.
 - Pull requests and pushes to `main` run the full gate in
   `.github/workflows/rust-ci.yml` (format, build, clippy, tests, bench
   compile). Pushes to `main` that touch `crates/` or the Cargo files also run
@@ -316,11 +317,11 @@ graph LR
 
 `InterpreterBackend` and `TranslatorBackend` implement `TranslationBackend`.
 `TranslatorInterpreterBackend` also implements `TranslationBackend`, uses the
-translator first, and falls back to the bounded reference interpreter only
-when the translator reports an unsupported instruction. The choice is made per
-function. The NativeBridge
-trampoline path selects this backend, so a function the translator cannot
-lower still runs through the interpreter.
+translator first, and falls back to the bounded reference interpreter only when
+the translator reports an unsupported instruction. The choice is made per
+function, and the NativeBridge trampoline path selects this backend. Today every
+decoded instruction is lowered, so the fallback is reached only when the decoder
+refuses a word, and the interpreter refuses that word as well.
 
 Solid arrows are the implemented proof-of-concept path, including persistent
 cache lookup before translation. The external adapter is a documented ABI
@@ -470,9 +471,9 @@ under [Apache-2.0](LICENSE).
   `libproxy_bridge.so`.
 - محمّل صغير لصور ELF64 (`ET_DYN` / `EM_AARCH64`) يعالج مقاطع `PT_LOAD`
   والرموز الديناميكية، مع معاملة الصورة الأصلية كبيانات غير قابلة للتنفيذ.
-- مترجم من ARM64 إلى `x86_64` يدعم الـflags والفروع والـloops. الدالة التي
-  فيها تعليمة لا يترجمها (مثل الإزاحة بقيمة من سجل) تعمل كلها عبر المفسّر
-  المرجعي المحدود الخطوات.
+- مترجم من ARM64 إلى `x86_64` يدعم الـflags والفروع والـloops، ويترجم كل
+  تعليمة يفكّها المُفكِّك. أي كلمة يرفضها المُفكِّك تُرفض بخطأ صريح من المسارين،
+  دون ترجمة جزئية ودون رجوع صامت.
 - التعليمات المدعومة: العمليات الحسابية والمنطقية، والإزاحات، والمقارنة،
   والفروع، والتحميل والتخزين، مع دعم جزئي لصيغ 32-bit. التفاصيل في
   [الجدول](#supported-instructions)، وأي تعليمة أخرى تُرفض بخطأ صريح.
@@ -490,8 +491,10 @@ relocations أو TLS أو JNI، ولا عزل مساحات أسماء.
 - الكود المترجم ليس له حد أقصى للخطوات، فالـloop الذي لا ينتهي سيعلّق.
 - لا دعم لمؤشرات المضيف (host pointers) ولا للاستدعاء الراجع إلى المضيف.
 
-الأرقام المنشورة في قسم Measured performance قياسات لاختبار اصطناعي واحد على
-الإصدار v0.5.0-alpha، وليست أرقام أداء لتطبيق Android.
+الأرقام المنشورة في قسم Measured performance قياسات لاختبار اصطناعي واحد،
+مسجّلة على الإصدارات v0.5.0-alpha وv0.9.0 وv1.0.0، وكل عمود يبيّن
+الجهاز الذي قيس عليه. وليست أرقام أداء لتطبيق Android، ولا تُقارن الأعمدة بين
+أجهزة مختلفة.
 
 ---
 
