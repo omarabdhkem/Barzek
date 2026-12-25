@@ -83,3 +83,24 @@ Every fixture case compares the returned value, the whole guest register file,
 cases that means comparing flags even when nothing reads them, and comparing
 them at every branch, not only at the return: a branch taken for the wrong
 reason can still return the right number.
+
+## Staging an instruction family
+
+Ground rule 1 of the roadmap is interpreter first: a family lands as a decoder
+arm plus an interpreter arm, checked against the oracle, and its lowering
+follows in a later commit. That window is a real state of the code, so it has a
+name here.
+
+A family is staged by leaving its variant out of `is_supported` while the
+decoder and the interpreter both handle it. `is_supported` is the explicit
+refusal list: it names every variant the translator will not lower, so nothing
+is refused by omission. The `lower` match names every variant in the enum, so
+the compiler rejects a decoder variant nobody has thought about. The two lists
+answer different questions, and the invariant between them is that everything
+in `is_supported` has a lowering arm.
+
+During a staged window `TranslatorInterpreterBackend` sends that function to
+the interpreter, which is what the seam is for. As of v0.9 the window is empty:
+every variant the decoder produces is lowered, so the fallback is reachable
+only for a word the decoder itself rejects, and both backends refuse that one.
+The seam stays for the next family.
