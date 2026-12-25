@@ -22,9 +22,9 @@ use translation_core::{
 };
 
 /// Where the body is linked. Must match the differential fixture harness.
-const GUEST_ADDRESS: u64 = 0x1000;
+const GUEST_ADDRESS: u64 = 0x100_000;
 /// Where the generated data region lives: 256 bytes, eight-byte aligned.
-const DATA_ADDRESS: u64 = 0x1000;
+const DATA_ADDRESS: u64 = 0x200_000;
 const DATA_SIZE: usize = 256;
 const MAX_STEPS: usize = 100_000;
 /// Sequences per run. Bounded so the CI job stays predictable.
@@ -366,7 +366,10 @@ fn generate(seed: u64) -> Sequence {
     }
 
     let mut words = Vec::with_capacity(body.len() + 2);
-    words.push(movz(DATA_BASE, DATA_ADDRESS as u16, 0));
+    words.push(movz(DATA_BASE, (DATA_ADDRESS >> 16) as u16, 16));
+    if DATA_ADDRESS & 0xFFFF != 0 {
+        words.push(movk(DATA_BASE, (DATA_ADDRESS & 0xFFFF) as u16, 0));
+    }
     words.push(movz(INDEX, rng.below((DATA_SIZE / 8) as u64) as u16, 0));
     words.extend(body);
     words.push(RET);
@@ -647,8 +650,9 @@ fn dump_generated_sequences_for_oracle_harness() {
             out.push_str(",\n");
         }
         out.push_str(&format!(
-            "  {{\"fixture\": \"random\", \"label\": {:?}, \"words\": [{}], \"arguments\": [{}], \"memory\": [{}], \"expected\": {}, \"state\": {{\"registers\": [{}], \"sp\": {}, \"entry_sp\": {}, \"nzcv\": {}, \"memory\": [{}]}}}}",
+            "  {{\"fixture\": \"random\", \"label\": {:?}, \"code_base\": {}, \"words\": [{}], \"arguments\": [{}], \"memory\": [{}], \"expected\": {}, \"state\": {{\"registers\": [{}], \"sp\": {}, \"entry_sp\": {}, \"nzcv\": {}, \"memory\": [{}]}}}}",
             case.label(),
+            GUEST_ADDRESS,
             words.join(", "),
             case.arguments
                 .iter()
