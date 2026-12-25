@@ -422,6 +422,8 @@ reference on the same array-sum fixture (results in
 - `.github/workflows/`: pull request CI, the benchmark workflow, and the
   release workflow.
 - `CONTRIBUTING.md`: the contribution workflow.
+- `CHANGELOG.md`: every tag, reconstructed from the tags and merged pull
+  requests.
 
 ## Roadmap
 
@@ -456,6 +458,7 @@ signals, TLS, relocations, ART, and JNI stay out of scope.
 Read [`CONTRIBUTING.md`](CONTRIBUTING.md) before opening a pull request, and
 [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) for community expectations.
 Security reports go through [`SECURITY.md`](SECURITY.md), not public issues.
+[`CHANGELOG.md`](CHANGELOG.md) lists every tag with the pull requests behind it.
 
 ## Credits & upstream
 
