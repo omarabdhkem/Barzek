@@ -2029,11 +2029,11 @@ mod tests {
 
     #[test]
     fn rejects_instructions_outside_the_subset() {
-        // MUL X0, X0, X1
+        // SDIV X0, X0, X1
         assert_eq!(
-            decode(0x9b01_7c00, 0),
+            decode(0x9ac1_0c00, 0),
             Err(TranslationError::UnsupportedInstruction {
-                word: 0x9b01_7c00,
+                word: 0x9ac1_0c00,
                 offset: 0
             })
         );

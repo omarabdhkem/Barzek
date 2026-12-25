@@ -22,7 +22,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 2;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 3;
 
 /// Offset of guest `Xn` inside the frame.
 const fn register_offset(index: usize) -> usize {
@@ -1769,26 +1769,19 @@ impl Encoder {
         } else {
             self.load_frame32(R11, register_offset(rn as usize));
         }
-        if subtract {
-            if wide {
-                self.load_frame(RCX, register_offset(rm as usize));
-            } else {
-                self.load_frame32(RCX, register_offset(rm as usize));
-            }
-            self.imul_register(wide, R11, RCX);
-            if wide {
-                self.alu_register(0x2b, RAX, R11);
-            } else {
-                self.alu_register32(0x2b, RAX, R11);
-            }
+        if wide {
+            self.load_frame(RCX, register_offset(rm as usize));
         } else {
-            self.imul_register(wide, RAX, R11);
-            if wide {
-                self.load_frame(R11, register_offset(rm as usize));
-            } else {
-                self.load_frame32(R11, register_offset(rm as usize));
-            }
-            self.imul_register(wide, RAX, R11);
+            self.load_frame32(RCX, register_offset(rm as usize));
+        }
+        self.imul_register(wide, R11, RCX);
+        // The addend in RAX is the base the product is added to or taken
+        // from, never another factor.
+        let opcode = if subtract { 0x2b } else { 0x03 };
+        if wide {
+            self.alu_register(opcode, RAX, R11);
+        } else {
+            self.alu_register32(opcode, RAX, R11);
         }
         self.store_frame(register_offset(rd as usize), RAX);
     }
@@ -2251,8 +2244,8 @@ mod tests {
 
     #[test]
     fn rejects_an_instruction_outside_the_subset() {
-        // MUL X0, X0, X1
-        let bytes: Vec<u8> = [0x9b01_7c00u32, 0xd65f_03c0]
+        // SDIV X0, X0, X1
+        let bytes: Vec<u8> = [0x9ac1_0c00u32, 0xd65f_03c0]
             .iter()
             .flat_map(|word| word.to_le_bytes())
             .collect();
