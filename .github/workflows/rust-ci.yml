@@ -37,6 +37,8 @@ jobs:
           OEM_REQUIRE_CROSS_TOOLCHAIN: "1"
       - name: Run tests in release mode
         run: cargo test --workspace --release --locked
+        env:
+          OEM_REQUIRE_CROSS_TOOLCHAIN: "1"
       - name: Build benchmarks without running
         run: cargo bench --no-run --locked
       - name: Check decoder coverage
