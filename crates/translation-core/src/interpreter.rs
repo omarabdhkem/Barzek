@@ -648,6 +648,38 @@ impl ReferenceInterpreter {
                     memory.write_width(address, u64::from(width), value)?;
                     next_pc
                 }
+                I::LoadStoreRegisterOffset {
+                    rt,
+                    rn,
+                    rm,
+                    width,
+                    extend,
+                    scale,
+                    load,
+                    signed,
+                } => {
+ let base = if rn == 31 { sp } else { registers[rn as usize] };
+                    let index = if rm == 31 { 0 } else { registers[rm as usize] };
+                    let index = match extend {
+                        crate::arm64::IndexExtend::Lsl | crate::arm64::IndexExtend::Sxtx => index,
+                        crate::arm64::IndexExtend::Uxtw => index & 0xffff_ffff,
+                        crate::arm64::IndexExtend::Sxtw => (index as u32 as i32 as i64) as u64,
+                    };
+                    let shift = if scale { width.trailing_zeros() } else { 0 };
+                    let address = base.wrapping_add(index.wrapping_shl(shift));
+                    if load {
+                        let mut value = memory.read_width(address, u64::from(width))?;
+                        if signed {
+                            let bits = u32::from(width) * 8;
+                            value = (((value << (64 - bits)) as i64) >> (64 - bits)) as u64;
+                        }
+write_register(&mut registers, rt, value);
+                    } else {
+                        let value = read_zero_register(&registers, rt);
+                        memory.write_width(address, u64::from(width), value)?;
+                    }
+                    next_pc
+                }
                 I::LoadStoreIndexed {
                     rt,
                     rn,

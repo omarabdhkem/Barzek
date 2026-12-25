@@ -336,6 +336,18 @@ unsafe extern "C" fn dispatch(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn guest_context_size_matches_the_guest_context_struct() {
+        // The trampoline reserves GUEST_CONTEXT_SIZE bytes on its stack for the
+        // context the translated block fills in. If GuestContext grows and this
+        // constant does not, the block writes past the stub's frame instead of
+        // failing a test.
+        assert_eq!(
+            GUEST_CONTEXT_SIZE,
+            std::mem::size_of::<translation_core::GuestContext>()
+        );
+    }
+
     use super::*;
 
     #[cfg(target_arch = "x86_64")]

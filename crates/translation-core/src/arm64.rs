@@ -48,6 +48,20 @@ pub enum Shift {
     Asr,
 }
 
+/// How the index register of a register-offset load or store is extended
+/// before it is added to the base.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IndexExtend {
+    /// `lsl`/`uxtx`: the index is used at its full width.
+    Lsl,
+    /// `uxtw`: the low 32 bits of the index, zero-extended.
+    Uxtw,
+    /// `sxtw`: the low 32 bits of the index, sign-extended.
+    Sxtw,
+    /// `sxtx`: the index at its full width.
+    Sxtx,
+}
+
 /// Conditional select operations. They share one encoding and differ only in
 /// the value written when the condition does not hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -681,6 +695,25 @@ pub enum Arm64Instruction {
         offset: i64,
         /// Access width in bytes (1, 2, or 4).
         width: u8,
+    },
+    /// `LDR`/`STR` with a register offset: `Rt, [Xn, Xm{, extend}{, lsl #s}]`.
+    LoadStoreRegisterOffset {
+        /// Data register (`Rt`).
+        rt: u8,
+        /// Base address register (`Xn`).
+        rn: u8,
+        /// Index register (`Xm`).
+        rm: u8,
+        /// Access width in bytes (1, 2, 4, or 8).
+        width: u8,
+        /// How the index register is extended.
+        extend: IndexExtend,
+        /// Shift the index left by the access size (`S` bit).
+        scale: bool,
+        /// `true` for a load, `false` for a store.
+        load: bool,
+        /// Sign-extend the loaded value from the access width.
+        signed: bool,
     },
     /// Unscaled or indexed single-register load/store.
     LoadStoreIndexed {
@@ -1444,6 +1477,40 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
             offset: pair_offset,
             load: (word >> 22) & 1 != 0,
             mode,
+        });
+    }
+
+    // Register-offset byte, halfword, word and doubleword LDR/STR: the
+    // address is the base plus an extended index register, optionally scaled
+    // by the access size.
+    if word & 0x3b20_0c00 == 0x3820_0800 && (word >> 26) & 1 == 0 {
+        let size = (word >> 30) & 0x3;
+        let opc = (word >> 22) & 0x3;
+        let rm = ((word >> 16) & 0x1f) as u8;
+        let extend = match (word >> 13) & 0x7 {
+            0b010 => IndexExtend::Uxtw,
+            0b011 => IndexExtend::Lsl,
+            0b110 => IndexExtend::Sxtw,
+            0b111 => IndexExtend::Sxtx,
+            _ => return Err(TranslationError::UnsupportedInstruction { word, offset }),
+        };
+        // opc 3 is the 32-bit-result signed load and opc 2 with size 3 is a
+        // prefetch, neither of which this subset models.
+        if opc == 3 || (opc == 2 && size == 3) {
+            return Err(TranslationError::UnsupportedInstruction { word, offset });
+        }
+        check_gpr_or_zero(rd, offset)?;
+        check_gpr_or_sp(rn, offset)?;
+        check_gpr_or_zero(rm, offset)?;
+        return Ok(Arm64Instruction::LoadStoreRegisterOffset {
+            rt: rd,
+            rn,
+            rm,
+            width: 1u8 << size,
+            extend,
+            scale: (word >> 12) & 1 == 1,
+            load: opc != 0, // opc 1 and 2 load; only 0 stores
+            signed: opc & 2 == 2,
         });
     }
 
