@@ -23,18 +23,18 @@ What each leaving instruction becomes:
   distance restriction.
 - `RET` is a return. It leaves the function and returns to its caller.
 - `BL` is a call to another function. The call is always emitted: it goes to a
-  dispatch stub that resolves the target through the bridge's existing
-  trampoline path at run time. A callee that cannot translate does not make the
-  caller unsupported; the call itself fails at run time with an error naming the
-  target address and the instruction that issued it.
+  dispatch stub that resolves the target through the existing trampoline path at
+  run time. A callee that cannot translate does not make the caller unsupported;
+  the call fails when it is made, with an error naming the target address and the
+  instruction that issued it.
 
   This is deliberate. The alternative, a translation-time rule that a caller is
   unsupported when its callee is, would make every function that calls libc,
   another object, or a PLT stub untranslatable, and the failure would show up as
   a collapsing translate rate rather than as one named instruction. The cost is
-  that a call can fail after a block has been emitted, so the bridge has to
-  carry that error back cleanly; that is cheaper than a call graph that
-  silently prunes itself.
+  that a call can fail after a block has been emitted, so the bridge has to carry
+  that error back cleanly; that is cheaper than a call graph that silently prunes
+  itself.
 - A branch whose target is **not** a leader inside the function, and every
   indirect branch (`BR`, `BLR`), is `UnsupportedInstruction` naming that word
   and offset. No fallback, no partial translation, and no guessing a target.
