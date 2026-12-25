@@ -269,19 +269,77 @@ impl ReferenceInterpreter {
                     next_pc
                 }
                 I::AddsImmediate { rd, rn, immediate } => {
-            let left = read_register(&registers, rn);
-            let (result, flags) = add_flags(left, immediate);
-            nzcv = flags;
-            write_register(&mut registers, rd, result);
-            next_pc
-        }
-        I::SubsImmediate { rd, rn, immediate } => {
-            let left = read_register(&registers, rn);
-            nzcv = compare(left, immediate);
-            write_register(&mut registers, rd, left.wrapping_sub(immediate));
-            next_pc
-        }
-        I::MovRegister { rd, rm } => {
+                    let left = read_register(&registers, rn);
+                    let (result, flags) = add_flags(left, immediate);
+                    nzcv = flags;
+                    write_register(&mut registers, rd, result);
+                    next_pc
+                }
+                I::SubsImmediate { rd, rn, immediate } => {
+                    let left = read_register(&registers, rn);
+                    nzcv = compare(left, immediate);
+                    write_register(&mut registers, rd, left.wrapping_sub(immediate));
+                    next_pc
+                }
+                I::MultiplyAdd { rd, rn, rm, ra } => {
+                    let addend = read_zero_register(&registers, ra);
+                    let product =
+                        read_register(&registers, rn).wrapping_mul(read_register(&registers, rm));
+                    write_register(&mut registers, rd, addend.wrapping_add(product));
+                    next_pc
+                }
+                I::MultiplyAdd32 { rd, rn, rm, ra } => {
+                    let addend = read_zero_register(&registers, ra) as u32;
+                    let product = (read_register(&registers, rn) as u32)
+                        .wrapping_mul(read_register(&registers, rm) as u32);
+                    write_register(&mut registers, rd, u64::from(addend.wrapping_add(product)));
+                    next_pc
+                }
+                I::MultiplySub { rd, rn, rm, ra } => {
+                    let addend = read_zero_register(&registers, ra);
+                    let product =
+                        read_register(&registers, rn).wrapping_mul(read_register(&registers, rm));
+                    write_register(&mut registers, rd, addend.wrapping_sub(product));
+                    next_pc
+                }
+                I::MultiplySub32 { rd, rn, rm, ra } => {
+                    let addend = read_zero_register(&registers, ra) as u32;
+                    let product = (read_register(&registers, rn) as u32)
+                        .wrapping_mul(read_register(&registers, rm) as u32);
+                    write_register(&mut registers, rd, u64::from(addend.wrapping_sub(product)));
+                    next_pc
+                }
+                I::MultiplyHighUnsigned { rd, rn, rm } => {
+                    let product = u128::from(read_register(&registers, rn))
+                        * u128::from(read_register(&registers, rm));
+                    write_register(&mut registers, rd, (product >> 64) as u64);
+                    next_pc
+                }
+                I::Extract { rd, rn, rm, lsb } => {
+                    let low = read_register(&registers, rn);
+                    let high = read_register(&registers, rm);
+                    // A shift of 64 is not a shift, so the zero case is its
+                    // own branch rather than a wrapping shift.
+                    let value = if lsb == 0 {
+                        low
+                    } else {
+                        (low >> lsb) | (high << (64 - lsb))
+                    };
+                    write_register(&mut registers, rd, value);
+                    next_pc
+                }
+                I::Extract32 { rd, rn, rm, lsb } => {
+                    let low = read_register(&registers, rn) as u32;
+                    let high = read_register(&registers, rm) as u32;
+                    let value = if lsb == 0 {
+                        low
+                    } else {
+                        (low >> lsb) | (high << (32 - lsb))
+                    };
+                    write_register(&mut registers, rd, u64::from(value));
+                    next_pc
+                }
+                I::MovRegister { rd, rm } => {
                     let value = read_register(&registers, rm);
                     write_register(&mut registers, rd, value);
                     next_pc
@@ -1012,6 +1070,48 @@ mod tests {
         assert_eq!(
             add.execute([0, 1, 0, 0, 0, 0], &mut GuestMemory::new().unwrap(), 10),
             Ok(4097)
+        );
+    }
+
+    #[test]
+    fn executes_multiply_add_subtract_high_and_extract() {
+        // mul x0, x1, x2: the MADD alias with a zero addend.
+        let mul = plan(&[0x9b027c20, 0xd65f03c0]);
+        assert_eq!(
+            mul.execute([0, 3, 5, 0, 0, 0], &mut GuestMemory::new().unwrap(), 10),
+            Ok(15)
+        );
+        // madd x0, x1, x2, x3: the addend has to be part of the result.
+        let madd = plan(&[0x9b020c20, 0xd65f03c0]);
+        assert_eq!(
+            madd.execute([0, 3, 5, 7, 0, 0], &mut GuestMemory::new().unwrap(), 10),
+            Ok(22)
+        );
+        // msub x0, x1, x2, x3
+        let msub = plan(&[0x9b028c20, 0xd65f03c0]);
+        assert_eq!(
+            msub.execute([0, 3, 5, 100, 0, 0], &mut GuestMemory::new().unwrap(), 10),
+            Ok(85)
+        );
+        // umulh x0, x1, x2: 2^63 * 4 needs the high half, which is 2.
+        let umulh = plan(&[0x9bc27c20, 0xd65f03c0]);
+        assert_eq!(
+            umulh.execute(
+                [0, 1 << 63, 4, 0, 0, 0],
+                &mut GuestMemory::new().unwrap(),
+                10
+            ),
+            Ok(2)
+        );
+        // extr x0, x1, x2, #4 over 0xab:f0.
+        let extr = plan(&[0x93c21020, 0xd65f03c0]);
+        assert_eq!(
+            extr.execute(
+                [0, 0xf0, 0xab, 0, 0, 0],
+                &mut GuestMemory::new().unwrap(),
+                10
+            ),
+            Ok(0xb000_0000_0000_000f)
         );
     }
 

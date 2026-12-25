@@ -173,6 +173,13 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::SubsImmediate32 { .. }
             | Arm64Instruction::AddsImmediate { .. }
             | Arm64Instruction::SubsImmediate { .. }
+            | Arm64Instruction::MultiplyAdd { .. }
+            | Arm64Instruction::MultiplyAdd32 { .. }
+            | Arm64Instruction::MultiplySub { .. }
+            | Arm64Instruction::MultiplySub32 { .. }
+            | Arm64Instruction::MultiplyHighUnsigned { .. }
+            | Arm64Instruction::Extract { .. }
+            | Arm64Instruction::Extract32 { .. }
             | Arm64Instruction::AndImmediate { .. }
             | Arm64Instruction::OrrImmediate { .. }
             | Arm64Instruction::EorImmediate { .. }
@@ -858,6 +865,39 @@ impl Encoder {
                 self.alu_immediate(5, RAX, immediate as i32);
                 self.store_frame(register_offset(rd as usize), RAX);
                 self.materialize_nzcv();
+            }
+            Arm64Instruction::MultiplyAdd { rd, rn, rm, ra } => {
+                self.lower_multiply_add(rd, rn, rm, ra, true, false);
+            }
+            Arm64Instruction::MultiplyAdd32 { rd, rn, rm, ra } => {
+                self.lower_multiply_add(rd, rn, rm, ra, false, false);
+            }
+            Arm64Instruction::MultiplySub { rd, rn, rm, ra } => {
+                self.lower_multiply_add(rd, rn, rm, ra, true, true);
+            }
+            Arm64Instruction::MultiplySub32 { rd, rn, rm, ra } => {
+                self.lower_multiply_add(rd, rn, rm, ra, false, true);
+            }
+            Arm64Instruction::MultiplyHighUnsigned { rd, rn, rm } => {
+                // `mul` reads RAX and leaves the high half in RDX. Both
+                // are scratch between guest instructions, so the guest
+                // register file in the frame is untouched.
+                self.load_frame(RAX, register_offset(rn as usize));
+                self.load_frame(R11, register_offset(rm as usize));
+                self.mul_register(R11);
+                self.store_frame(register_offset(rd as usize), RDX);
+            }
+            Arm64Instruction::Extract { rd, rn, rm, lsb } => {
+                self.load_frame(RAX, register_offset(rn as usize));
+                self.load_frame(R11, register_offset(rm as usize));
+                self.shrd_immediate(true, RAX, R11, lsb);
+                self.store_frame(register_offset(rd as usize), RAX);
+            }
+            Arm64Instruction::Extract32 { rd, rn, rm, lsb } => {
+                self.load_frame32(RAX, register_offset(rn as usize));
+                self.load_frame32(R11, register_offset(rm as usize));
+                self.shrd_immediate(false, RAX, R11, lsb);
+                self.store_frame(register_offset(rd as usize), RAX);
             }
             Arm64Instruction::AddImmediate { rd, rn, immediate } => {
                 self.load_frame(RAX, register_offset(rn as usize));
@@ -1681,6 +1721,76 @@ impl Encoder {
         self.load_frame(R11, CONTEXT_SLOT);
         self.mov_imm64(RAX, 1);
         self.store_base(R11, std::mem::offset_of!(GuestContext, fault) as i32, RAX);
+    }
+
+    /// `imul dst, src` (`0f af /r`) at the operand width the guest uses.
+    fn imul_register(&mut self, wide: bool, destination: u8, source: u8) {
+        self.emit_rex(wide, destination, 0, source);
+        self.code.push(0x0f);
+        self.code.push(0xaf);
+        self.code
+            .push(0xc0 | ((destination & 7) << 3) | (source & 7));
+    }
+
+    /// `mul src`: an unsigned `RDX:RAX = RAX * src`.
+    fn mul_register(&mut self, source: u8) {
+        self.rex(0, 0, source);
+        self.code.push(0xf7);
+        self.code.push(0xc0 | (4 << 3) | (source & 7));
+    }
+
+    /// `shrd dst, src, imm8`: `dst = dst >> imm | src << (width - imm)`, the
+    /// funnel shift `EXTR` performs across the register pair.
+    fn shrd_immediate(&mut self, wide: bool, destination: u8, source: u8, amount: u8) {
+        self.emit_rex(wide, destination, 0, source);
+        self.code.push(0x0f);
+        self.code.push(0xad);
+        self.code
+            .push(0xc0 | ((destination & 7) << 3) | (source & 7));
+        self.code.push(amount);
+    }
+
+    /// Lower `MADD`/`MSUB` at either width: `rd = ra +- rn * rm`, where
+    /// register 31 as the addend reads zero, which is `mul` and `mneg`.
+    fn lower_multiply_add(&mut self, rd: u8, rn: u8, rm: u8, ra: u8, wide: bool, subtract: bool) {
+        if ra == 31 {
+            if wide {
+                self.mov_imm64(RAX, 0);
+            } else {
+                self.mov_imm32(RAX, 0);
+            }
+        } else if wide {
+            self.load_frame(RAX, register_offset(ra as usize));
+        } else {
+            self.load_frame32(RAX, register_offset(ra as usize));
+        }
+        if wide {
+            self.load_frame(R11, register_offset(rn as usize));
+        } else {
+            self.load_frame32(R11, register_offset(rn as usize));
+        }
+        if subtract {
+            if wide {
+                self.load_frame(RCX, register_offset(rm as usize));
+            } else {
+                self.load_frame32(RCX, register_offset(rm as usize));
+            }
+            self.imul_register(wide, R11, RCX);
+            if wide {
+                self.alu_register(0x2b, RAX, R11);
+            } else {
+                self.alu_register32(0x2b, RAX, R11);
+            }
+        } else {
+            self.imul_register(wide, RAX, R11);
+            if wide {
+                self.load_frame(R11, register_offset(rm as usize));
+            } else {
+                self.load_frame32(R11, register_offset(rm as usize));
+            }
+            self.imul_register(wide, RAX, R11);
+        }
+        self.store_frame(register_offset(rd as usize), RAX);
     }
 
     fn alu_register(&mut self, opcode: u8, reg: u8, rm: u8) {

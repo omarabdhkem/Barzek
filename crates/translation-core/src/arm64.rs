@@ -285,6 +285,85 @@ pub enum Arm64Instruction {
         /// Unsigned immediate (optionally shifted left by 12).
         immediate: u64,
     },
+    /// `MADD Xd, Xn, Xm, Xa` (64-bit multiply-add). An `Xa` of 31 is the
+    /// zero register, which is the `MUL Xd, Xn, Xm` alias.
+    MultiplyAdd {
+        /// Destination register (`Xd`).
+        rd: u8,
+        /// First multiplicand (`Xn`).
+        rn: u8,
+        /// Second multiplicand (`Xm`).
+        rm: u8,
+        /// Addend (`Xa`), or 31 for the `MUL` alias.
+        ra: u8,
+    },
+    /// `MADD Wd, Wn, Wm, Wa` (32-bit multiply-add). The product and the sum
+    /// are 32-bit and the result is zero-extended.
+    MultiplyAdd32 {
+        /// Destination register (`Wd`).
+        rd: u8,
+        /// First multiplicand (`Wn`).
+        rn: u8,
+        /// Second multiplicand (`Wm`).
+        rm: u8,
+        /// Addend (`Wa`), or 31 for the `MUL` alias.
+        ra: u8,
+    },
+    /// `MSUB Xd, Xn, Xm, Xa` (64-bit multiply-subtract), whose `MNEG`
+    /// alias has 31 as the subtrahend base.
+    MultiplySub {
+        /// Destination register (`Xd`).
+        rd: u8,
+        /// First multiplicand (`Xn`).
+        rn: u8,
+        /// Second multiplicand (`Xm`).
+        rm: u8,
+        /// Subtrahend base (`Xa`), or 31 for the `MNEG` alias.
+        ra: u8,
+    },
+    /// `MSUB Wd, Wn, Wm, Wa` (32-bit multiply-subtract).
+    MultiplySub32 {
+        /// Destination register (`Wd`).
+        rd: u8,
+        /// First multiplicand (`Wn`).
+        rn: u8,
+        /// Second multiplicand (`Wm`).
+        rm: u8,
+        /// Subtrahend base (`Wa`), or 31 for the `MNEG` alias.
+        ra: u8,
+    },
+    /// `UMULH Xd, Xn, Xm`: the high 64 bits of the unsigned 128-bit product.
+    MultiplyHighUnsigned {
+        /// Destination register (`Xd`).
+        rd: u8,
+        /// First multiplicand (`Xn`).
+        rn: u8,
+        /// Second multiplicand (`Xm`).
+        rm: u8,
+    },
+    /// `EXTR Xd, Xn, Xm, #lsb`: a funnel shift across the register pair,
+    /// which is the `ROR Xd, Xm, #lsb` alias when `Xn` and `Xm` are equal.
+    Extract {
+        /// Destination register (`Xd`).
+        rd: u8,
+        /// Register supplying the low half of the shifted pair (`Xn`).
+        rn: u8,
+        /// Register supplying the high half of the shifted pair (`Xm`).
+        rm: u8,
+        /// Bit position the pair is shifted right by, in `0..=63`.
+        lsb: u8,
+    },
+    /// `EXTR Wd, Wn, Wm, #lsb` (32-bit funnel shift), zero-extended.
+    Extract32 {
+        /// Destination register (`Wd`).
+        rd: u8,
+        /// Register supplying the low half of the shifted pair (`Wn`).
+        rn: u8,
+        /// Register supplying the high half of the shifted pair (`Wm`).
+        rm: u8,
+        /// Bit position the pair is shifted right by, in `0..=31`.
+        lsb: u8,
+    },
     /// `MOV Xd, Xm` alias (`ORR Xd, XZR, Xm`).
     MovRegister {
         /// Destination register (`Xd`).
@@ -904,6 +983,41 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
     }
 
     let opc = (word >> 29) & 0x3;
+    // MADD/MSUB, both widths, with `Ra` 31 as the zero register for the
+    // `mul` and `mneg` aliases. The rest of the 3-source group (the widening
+    // multiplies and the signed high multiply) stays unsupported.
+    let op54 = (word >> 29) & 0x3;
+    let multiply_group = (word >> 24) & 0x1f;
+    let op31 = (word >> 21) & 0x7;
+    let multiply_subtract = (word >> 15) & 1;
+    let ra = ((word >> 10) & 0x1f) as u8;
+    if op54 == 0 && multiply_group == 0b1_1011 && op31 == 0 {
+        check_registers(&[rd, rn, rm], offset)?;
+        if ra != 31 {
+            check_gpr(ra, offset)?;
+        }
+        return Ok(match (sf, multiply_subtract) {
+            (1, 0) => Arm64Instruction::MultiplyAdd { rd, rn, rm, ra },
+            (1, _) => Arm64Instruction::MultiplySub { rd, rn, rm, ra },
+            (0, 0) => Arm64Instruction::MultiplyAdd32 { rd, rn, rm, ra },
+            _ => Arm64Instruction::MultiplySub32 { rd, rn, rm, ra },
+        });
+    }
+
+    // UMULH Xd, Xn, Xm: the high half of the unsigned 128-bit product. The
+    // signed form and the 32-bit encodings do not share this shape and stay
+    // unsupported.
+    if sf == 1
+        && op54 == 0
+        && multiply_group == 0b1_1011
+        && op31 == 0b110
+        && multiply_subtract == 0
+        && ra == 31
+    {
+        check_registers(&[rd, rn, rm], offset)?;
+        return Ok(Arm64Instruction::MultiplyHighUnsigned { rd, rn, rm });
+    }
+
     let logical_group = (word >> 24) & 0x1f;
     let variable_shift = word & 0xffe0_fc00;
     if variable_shift == 0x9ac0_2000 || variable_shift == 0x9ac0_2400 {
@@ -1138,12 +1252,7 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
     // ADDS/SUBS Xd, Xn, #imm{, LSL #12} with a real destination register.
     // Register 31 in either place is the SP or XZR encoding, which stays
     // unsupported here rather than being guessed at.
-    if sf == 1
-        && word & 0x1f00_0000 == 0x1100_0000
-        && set_flags == 1
-        && rd != 31
-        && rn != 31
-    {
+    if sf == 1 && word & 0x1f00_0000 == 0x1100_0000 && set_flags == 1 && rd != 31 && rn != 31 {
         let immediate =
             u64::from((word >> 10) & 0xfff) << (if (word >> 22) & 1 == 0 { 0 } else { 12 });
         return Ok(if op == 0 {
@@ -1187,6 +1296,20 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         } else {
             Arm64Instruction::SubsImmediate32 { rd, rn, immediate }
         });
+    }
+
+    // EXTR, both widths: a funnel shift across the register pair, with `N`
+    // matching the operand size and `lsb` inside it.
+    if word & 0x7fa0_0000 == 0x1380_0000 && ((word >> 22) & 1) == sf {
+        let lsb = ((word >> 10) & 0x3f) as u8;
+        if sf == 1 {
+            check_registers(&[rd, rn, rm], offset)?;
+            return Ok(Arm64Instruction::Extract { rd, rn, rm, lsb });
+        }
+        if lsb < 32 {
+            check_registers(&[rd, rn, rm], offset)?;
+            return Ok(Arm64Instruction::Extract32 { rd, rn, rm, lsb });
+        }
     }
 
     // LSR/LSL are UBFM aliases; ASR is an SBFM alias.
@@ -1711,6 +1834,122 @@ mod tests {
                 rd: 2,
                 rn: 1,
                 immediate: 4096,
+            })
+        );
+    }
+
+    #[test]
+    fn decodes_multiply_add_and_subtract_with_their_aliases() {
+        // mul x10, x8, x9: the MADD alias with the zero register as addend.
+        assert_eq!(
+            decode(0x9b097d0a, 0),
+            Ok(Arm64Instruction::MultiplyAdd {
+                rd: 10,
+                rn: 8,
+                rm: 9,
+                ra: 31,
+            })
+        );
+        // mul w0, w1, w0: the 32-bit alias.
+        assert_eq!(
+            decode(0x1b007c20, 0),
+            Ok(Arm64Instruction::MultiplyAdd32 {
+                rd: 0,
+                rn: 1,
+                rm: 0,
+                ra: 31,
+            })
+        );
+        // madd x2, x3, x4, x5: a real addend, which is not the alias.
+        assert_eq!(
+            decode(0x9b041462, 0),
+            Ok(Arm64Instruction::MultiplyAdd {
+                rd: 2,
+                rn: 3,
+                rm: 4,
+                ra: 5,
+            })
+        );
+        // madd w2, w3, w4, w5
+        assert_eq!(
+            decode(0x1b041462, 0),
+            Ok(Arm64Instruction::MultiplyAdd32 {
+                rd: 2,
+                rn: 3,
+                rm: 4,
+                ra: 5,
+            })
+        );
+        // msub x6, x7, x8, x9
+        assert_eq!(
+            decode(0x9b08a4e6, 0),
+            Ok(Arm64Instruction::MultiplySub {
+                rd: 6,
+                rn: 7,
+                rm: 8,
+                ra: 9,
+            })
+        );
+        // mneg x2, x3, x4: MSUB with the zero register as subtrahend base.
+        assert_eq!(
+            decode(0x9b04fc62, 0),
+            Ok(Arm64Instruction::MultiplySub {
+                rd: 2,
+                rn: 3,
+                rm: 4,
+                ra: 31,
+            })
+        );
+    }
+
+    #[test]
+    fn decodes_unsigned_multiply_high_and_rejects_the_signed_form() {
+        // umulh x8, x8, x9
+        assert_eq!(
+            decode(0x9bc97d08, 0),
+            Ok(Arm64Instruction::MultiplyHighUnsigned {
+                rd: 8,
+                rn: 8,
+                rm: 9,
+            })
+        );
+        // smulh x8, x8, x9 is the signed form, which stays unsupported.
+        assert!(matches!(
+            decode(0x9b497d08, 0),
+            Err(TranslationError::UnsupportedInstruction { .. })
+        ));
+    }
+
+    #[test]
+    fn decodes_extract_and_its_rotate_alias() {
+        // extr x8, x8, x10, #1
+        assert_eq!(
+            decode(0x93ca0508, 0),
+            Ok(Arm64Instruction::Extract {
+                rd: 8,
+                rn: 8,
+                rm: 10,
+                lsb: 1,
+            })
+        );
+        // ror x3, x3, #4 is EXTR with the same register in both halves.
+        assert_eq!(
+            decode(0x93c31063, 0),
+            Ok(Arm64Instruction::Extract {
+                rd: 3,
+                rn: 3,
+                rm: 3,
+                lsb: 4,
+            })
+        );
+        // extr w0, w1, w2, #4
+        assert_eq!(
+            decode(0x13821020, 0),
+            Ok(Arm64Instruction::Extract32 {
+                rd: 0,
+                rn: 1,
+                rm: 2,
+                lsb: 4,
             })
         );
     }

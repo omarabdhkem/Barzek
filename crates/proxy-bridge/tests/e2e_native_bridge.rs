@@ -15,7 +15,7 @@ use proxy_bridge::abi::{NativeBridgeCallbacks, native_bridge_itf};
 const FILE_LEN: usize = 0x700;
 const TEXT_OFF: usize = 0x200;
 const ADD_OFF: usize = 0x200;
-const MUL_OFF: usize = 0x208;
+const DIV_OFF: usize = 0x208;
 const STORE_OFF: usize = 0x210;
 const DYNSTR_OFF: usize = 0x300;
 const DYNSYM_OFF: usize = 0x310;
@@ -111,9 +111,9 @@ fn loads_translates_and_executes_an_aarch64_function() {
     assert_eq!(again, trampoline);
 
     // A function outside the documented subset fails cleanly and reports why.
-    let mul_name = CString::new("mul").unwrap();
+    let div_name = CString::new("div").unwrap();
     // SAFETY: same valid arguments as above.
-    let unsupported = unsafe { get_trampoline(handle, mul_name.as_ptr(), shorty.as_ptr(), 3) };
+    let unsupported = unsafe { get_trampoline(handle, div_name.as_ptr(), shorty.as_ptr(), 3) };
     assert!(unsupported.is_null());
     let error = error_text();
     assert!(
@@ -334,21 +334,21 @@ fn synthetic_aarch64_library() -> Vec<u8> {
     put_u64(&mut image, dynamic + 40, 96); // p_memsz
     put_u64(&mut image, dynamic + 48, 8); // p_align
 
-    // .text: add x0, x0, x1; ret; mul x0, x0, x1; ret; str x1, [x0]; ret
+    // .text: add x0, x0, x1; ret; sdiv x0, x0, x1; ret; str x1, [x0]; ret
     put_u32(&mut image, ADD_OFF, 0x8b01_0000);
     put_u32(&mut image, ADD_OFF + 4, 0xd65f_03c0);
-    put_u32(&mut image, MUL_OFF, 0x9b01_7c00);
-    put_u32(&mut image, MUL_OFF + 4, 0xd65f_03c0);
+    put_u32(&mut image, DIV_OFF, 0x9ac1_0c00);
+    put_u32(&mut image, DIV_OFF + 4, 0xd65f_03c0);
     put_u32(&mut image, STORE_OFF, 0xf900_0001);
     put_u32(&mut image, STORE_OFF + 4, 0xd65f_03c0);
 
-    // .dynstr: "\0add\0mul\0store\0"
-    image[DYNSTR_OFF..DYNSTR_OFF + 15].copy_from_slice(b"\0add\0mul\0store\0");
+    // .dynstr: "\0add\0div\0store\0"
+    image[DYNSTR_OFF..DYNSTR_OFF + 15].copy_from_slice(b"\0add\0div\0store\0");
 
-    // .dynsym: null entry, add, mul, store.
+    // .dynsym: null entry, add, div, store.
     write_symbol(&mut image, 0, 0, 0, 0, 0);
     write_symbol(&mut image, 1, 1, 1, ADD_OFF as u64, 8);
-    write_symbol(&mut image, 2, 5, 1, MUL_OFF as u64, 8);
+    write_symbol(&mut image, 2, 5, 1, DIV_OFF as u64, 8);
     write_symbol(&mut image, 3, 9, 1, STORE_OFF as u64, 8);
 
     // .hash: one bucket links the three exported symbols.

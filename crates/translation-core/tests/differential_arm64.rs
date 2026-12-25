@@ -116,12 +116,23 @@ const ORACLE: &[TestVector] = &[
             offset: 0,
         }),
     },
-    // MUL (unsupported)
+    // MUL X0, X0, X1 (MADD X0, X0, X1, XZR)
     TestVector {
         word: 0x9b01_7c00,
         offset: 0,
+        expected: Ok(Arm64Instruction::MultiplyAdd {
+            rd: 0,
+            rn: 0,
+            rm: 1,
+            ra: 31,
+        }),
+    },
+    // SMULH X0, X0, X1 (signed high multiply) - unsupported
+    TestVector {
+        word: 0x9b41_7c00,
+        offset: 0,
         expected: Err(TranslationError::UnsupportedInstruction {
-            word: 0x9b01_7c00,
+            word: 0x9b41_7c00,
             offset: 0,
         }),
     },
@@ -245,6 +256,25 @@ fn decoded_registers_are_within_supported_range() {
                 Arm64Instruction::And { rd, rn, rm, .. }
                 | Arm64Instruction::Orr { rd, rn, rm, .. }
                 | Arm64Instruction::Eor { rd, rn, rm, .. } => {
+                    assert!(*rd < SUPPORTED_REGISTER_COUNT);
+                    assert!(*rn < SUPPORTED_REGISTER_COUNT);
+                    assert!(*rm < SUPPORTED_REGISTER_COUNT);
+                }
+                Arm64Instruction::MultiplyAdd { rd, rn, rm, .. }
+                | Arm64Instruction::MultiplyAdd32 { rd, rn, rm, .. }
+                | Arm64Instruction::MultiplySub { rd, rn, rm, .. }
+                | Arm64Instruction::MultiplySub32 { rd, rn, rm, .. } => {
+                    assert!(*rd < SUPPORTED_REGISTER_COUNT);
+                    assert!(*rn < SUPPORTED_REGISTER_COUNT);
+                    assert!(*rm < SUPPORTED_REGISTER_COUNT);
+                }
+                Arm64Instruction::MultiplyHighUnsigned { rd, rn, rm } => {
+                    assert!(*rd < SUPPORTED_REGISTER_COUNT);
+                    assert!(*rn < SUPPORTED_REGISTER_COUNT);
+                    assert!(*rm < SUPPORTED_REGISTER_COUNT);
+                }
+                Arm64Instruction::Extract { rd, rn, rm, .. }
+                | Arm64Instruction::Extract32 { rd, rn, rm, .. } => {
                     assert!(*rd < SUPPORTED_REGISTER_COUNT);
                     assert!(*rn < SUPPORTED_REGISTER_COUNT);
                     assert!(*rm < SUPPORTED_REGISTER_COUNT);
