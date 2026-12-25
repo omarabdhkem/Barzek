@@ -63,20 +63,28 @@ Two facts this table exists to correct:
 
 ## v1.1: from a subset to a real library
 
-Six milestones, in this order, with no release until all six are done. The
+Seven milestones, in this order, with no release until all seven are done. The
 owner asked for a sequence rather than a trail of small tags, so there is no
 `v1.1.0-alpha` halfway through: the version appears when the last criterion is
 met. The loader work sits at the front, where a library's first instruction
 depends on it, and the release gate sits last.
 
+One milestone was added after a review of this plan, and the reason is worth
+keeping: binding a symbol is useless if nothing can call it. On AArch64 a call to
+an imported function goes through a PLT stub (`adrp`, `ldr`, `br x16`), which
+needs `BR`, and a `BL` to a sibling function leaves the body. The one-function
+contract refuses both, so M2 alone would bind a symbol and leave it unreachable,
+and a release gate that accepted a leaf function would prove very little.
+
 | Milestone | State | Evidence |
 | --- | --- | --- |
 | M1 relocations | **landed** in `d70652b` | 1179 of 1195 fixups in `libc.so.6` apply; 14 refused for TLS, 2 as `IRELATIVE`, 23 for undefined symbols, each naming its type and offset |
-| M2 symbol binding | not started | see [`SYMBOLS.md`](SYMBOLS.md) |
-| M3 syscall surface | not started | |
-| M4 TLS, initial-exec | not started | |
-| M5 register allocation | not started | |
-| M6 a real library runs unmodified | not started | |
+| M2 symbol binding | in progress: refusals name the expected object (`fc57f36`); binding not started | see [`SYMBOLS.md`](SYMBOLS.md) |
+| M3 inter-function calls | not started | |
+| M4 syscall surface | not started | |
+| M5 TLS, initial-exec | not started | |
+| M6 register allocation | not started | |
+| M7 a real library runs unmodified | not started | |
 
 ### v1.1 M1: relocations
 
@@ -104,7 +112,21 @@ import that no loaded object defines is refused with the symbol name and the
 soname it wanted, never bound to zero. The synthetic fixture covers both, and
 `libc.so.6`'s 22 imports are classified and reported.
 
-### v1.1 M3: a syscall surface
+### v1.1 M3: inter-function calls
+
+Code that calls other code. A `BL` whose target lies outside the translated body
+must be allowed and must land on the right function, and an indirect call through
+a resolved GOT slot (`BR`/`BLR`) must reach the address the relocation wrote,
+which is what a PLT stub does on this architecture.
+
+**Pass criterion:** a guest function that calls a second function in the same
+object returns the second function's result, and a guest function that calls an
+imported function through a PLT stub reaches the bound address. A call to an
+address outside the loaded image is refused by name rather than executed. The
+one-function contract is replaced by a documented call contract, and the
+differential suite covers a fixture where the callee is reached both ways.
+
+### v1.1 M4: a syscall surface
 
 Small, and only what a library actually calls: `mmap`, `write`, `exit`, plus
 whatever the first real library turns out to need.
@@ -114,14 +136,14 @@ host call returns, through the same trap path the translated code uses. An
 unsupported number returns an explicit error naming it; it never reaches the
 host as an accidental call. The supported set is listed in the contract.
 
-### v1.1 M4: thread-local storage, initial-exec only
+### v1.1 M5: thread-local storage, initial-exec only
 
 **Pass criterion:** a guest that reads and writes a thread-local variable
 through the initial-exec model observes its own value, and the value survives a
 call boundary. Local-exec and general-dynamic are refused by name rather than
 mislowered.
 
-### v1.1 M5: register allocation
+### v1.1 M6: register allocation
 
 **Pass criterion:** the `backend_comparison` translator row improves by a
 measured margin on the same host and the same fixture, with the differential
@@ -129,12 +151,21 @@ suite unchanged and the real-code coverage numbers not lower. If the
 measurement says allocation is not where the gap is, that finding replaces the
 milestone and this page records it.
 
-### v1.1 M6: a real aarch64 library runs unmodified, and everything is re-measured
+### v1.1 M7: a real aarch64 library runs unmodified, and everything is re-measured
 
-**Pass criterion:** a named library from the Debian corpus loads unmodified and
+**Pass criterion:** a named library from the Debian corpus loads unmodified, and
 a named function returns the same result as the same function under
-`qemu-aarch64`. The coverage harness, the benchmark table and the contract are
-re-measured and published together, each labelled with its host.
+`qemu-aarch64`. The function must **call at least one other function**, so the
+gate cannot be met with a leaf that calls nothing: the call path is the thing
+M2 and M3 exist to make work, and a leaf would prove neither.
+
+The share of functions that run end to end is part of the criterion, measured on
+the same corpus the coverage harness uses, with the same definition of "runs end
+to end" that `docs/COVERAGE.md` uses today. That number is what says whether v1.1
+moved the engine or only the demonstration.
+
+The coverage harness, the benchmark table and the contract are re-measured and
+published together, each labelled with its host.
 
 ## Milestones
 
