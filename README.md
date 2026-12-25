@@ -54,6 +54,13 @@ runs it under the emulator and compares the same state. Both are steps in the
 differential CI job. The measured table below was re-measured on this engine and
 every row is labelled with the host it came from.
 
+Three limits the list further down used to state stopped being true after this
+release and were fixed rather than deleted: a seventh argument reaching the guest
+as zero, `F` and `D` being accepted although floating-point registers are not
+marshalled, and translated code having no step limit. PR #63 refuses the first
+two at `getTrampoline` and charges the third against the same 1,000,000-step
+budget the interpreter uses.
+
 That is a statement about the roadmap's specification, not about running
 Android applications: the non-goals below still hold, and the status badge at
 the top still says alpha proof of concept.
@@ -490,9 +497,11 @@ relocations أو TLS أو JNI، ولا عزل مساحات أسماء.
 
 **قيود مهمة:**
 
-- يُمرَّر ستة معاملات صحيحة فقط؛ السابع وما بعده يصل صفرًا بدون خطأ.
-- معاملات الأعداد العشرية لا تُمرَّر، رغم قبول `F` و`D` في الـshorty.
-- الكود المترجم ليس له حد أقصى للخطوات، فالـloop الذي لا ينتهي سيعلّق.
+- يُمرَّر ستة معاملات صحيحة كحد أقصى؛ الـshorty الذي يعلن معاملًا سابعًا يُرفض
+  في `getTrampoline` بدلًا من أن يصل صفرًا.
+- معاملات `F` و`D` غير مدعومة، والـshorty الذي يستخدمها يُرفض صراحةً.
+- الكود المترجم يستهلك من نفس ميزانية الخطوات (1,000,000) ويخرج بخطأ المفسّر
+  نفسه عند نفادها.
 - لا دعم لمؤشرات المضيف (host pointers) ولا للاستدعاء الراجع إلى المضيف.
 
 الأرقام المنشورة في قسم Measured performance قياسات لاختبار اصطناعي واحد،
