@@ -31,7 +31,7 @@ const MAX_STEPS: usize = 100_000;
 const SEQUENCES: usize = 256;
 /// Base seed. Fixed, so the corpus is the same on every run and on every
 /// machine; the per-sequence seed is derived from it.
-const SEED: u64 = 0x5EED_0F_A64_0000;
+const SEED: u64 = 0x0005_EED0_FA64_0000;
 
 /// Register that holds the data base. Never written by generated code, so every
 /// memory access in a sequence addresses the mapped region.
@@ -94,7 +94,6 @@ const LSRV: u32 = 0x9AC0_2400;
 const MUL: u32 = 0x9B00_7C00;
 const MADD: u32 = 0x9B00_0000;
 const UMULH: u32 = 0x9BC0_7C00;
-const EXTR: u32 = 0x93C0_0000;
 const MOV_XZR: u32 = 0xAA1F_03E0;
 const LDR_X: u32 = 0xF940_0000;
 const STR_X: u32 = 0xF900_0000;
@@ -104,7 +103,6 @@ const LDRB: u32 = 0x3940_0000;
 const STRB: u32 = 0x3900_0000;
 const LDRH: u32 = 0x7940_0000;
 const STRH: u32 = 0x7900_0000;
-const LDRSW: u32 = 0xB980_0000;
 /// Register-offset forms: `op2` is 0b10 in bits 11..=10, `option` and `S` in
 /// bits 15..=12.
 const LDR_X_REGISTER: u32 = 0xF860_0800;
@@ -353,9 +351,12 @@ fn generate(seed: u64) -> Sequence {
 
     for patch in &patches {
         let delta = (patch.target as i64) - (patch.index as i64);
+        // `B` takes its displacement in the low 26 bits, in words; the
+        // conditional and compare-and-branch forms take it in bits 23..=5.
         let imm19 = ((delta as u32) & 0x7FFFF) << 5;
+        let imm26 = (delta as u32) & 0x03FF_FFFF;
         let word = match patch.kind {
-            BranchKind::Always => 0x1400_0000 | imm19,
+            BranchKind::Always => 0x1400_0000 | imm26,
             BranchKind::Condition(condition) => 0x5400_0000 | imm19 | condition,
             BranchKind::CompareAndBranchZero(register, zero) => {
                 (if zero { 0xB400_0000 } else { 0xB500_0000 }) | imm19 | register
@@ -429,8 +430,12 @@ fn translator_run(
         "{}: TranslatorBackend fell back to an interpreted plan",
         case.label()
     );
-    let executable = ExecutableCode::from_code(machine_code)
-        .unwrap_or_else(|error| panic!("failed to seal translated code for {}: {error}", case.label()));
+    let executable = ExecutableCode::from_code(machine_code).unwrap_or_else(|error| {
+        panic!(
+            "failed to seal translated code for {}: {error}",
+            case.label()
+        )
+    });
 
     let mut memory = case.memory.clone();
     let mut context = GuestContext {
@@ -495,7 +500,6 @@ fn generated_sequences_agree_between_the_backends() {
                 // A word the decoder refuses means the generator emitted an
                 // encoding the engine does not claim, so it is counted rather
                 // than compared, and asserted to be zero below.
-                eprintln!("REFUSED {word:#010x}");
                 failures.push(format!(
                     "{}: generated word {word:#010x} at offset {offset} is not decodable",
                     case.label()
@@ -504,7 +508,10 @@ fn generated_sequences_agree_between_the_backends() {
                 continue;
             }
             Err(RunError::Rejected(error)) => {
-                failures.push(format!("{}: interpreter rejected the body: {error}", case.label()));
+                failures.push(format!(
+                    "{}: interpreter rejected the body: {error}",
+                    case.label()
+                ));
                 continue;
             }
             Err(RunError::Runtime(error)) => {
@@ -564,7 +571,6 @@ fn generated_sequences_agree_between_the_backends() {
         "the generator emitted {} word(s) the decoder refuses; it must stay inside the decoded subset",
         refused
     );
-    eprintln!("FAILURES\n{}", failures.join("\n"));
     assert_eq!(
         compared, SEQUENCES,
         "only {compared} of {SEQUENCES} generated sequences were compared"
@@ -597,7 +603,10 @@ fn dump_generated_sequences_for_oracle_harness() {
                 panic!("{}: interpreter rejected the body: {error}", case.label())
             }
             Err(RunError::Runtime(error)) => {
-                panic!("{}: interpreter could not finish the body: {error}", case.label())
+                panic!(
+                    "{}: interpreter could not finish the body: {error}",
+                    case.label()
+                )
             }
         };
         let words: Vec<String> = case
