@@ -462,7 +462,7 @@ fn fixture_elf() -> Vec<u8> {
     image
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // one parameter per ELF section header field
 fn write_section(
     image: &mut [u8],
     index: usize,
