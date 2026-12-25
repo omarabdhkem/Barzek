@@ -87,6 +87,21 @@ pub enum AddressMode {
     PostIndex,
 }
 
+/// The operation behind a compare-immediate encoding.
+///
+/// `CMP` is a pseudo-instruction: assemblers emit it as `SUBS` with the zero
+/// register as destination, and compilers also emit the `ADDS` form. The two
+/// set `C` differently - carry out of the add versus no-borrow out of the
+/// subtract - so the decoder keeps which one it saw rather than folding both
+/// into a subtraction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompareOperation {
+    /// `ADDS`: the flags of `Xn + immediate`.
+    Add,
+    /// `SUBS`: the flags of `Xn - immediate`.
+    Subtract,
+}
+
 /// A decoded instruction from the reference subset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Arm64Instruction {
@@ -596,19 +611,23 @@ pub enum Arm64Instruction {
         /// Second source register (`Xm`).
         rm: u8,
     },
-    /// `CMP Xn, #immediate` (encoded as `SUBS XZR, Xn, #imm`).
+    /// `CMP Xn, #immediate`: `SUBS XZR, Xn, #imm` or `ADDS XZR, Xn, #imm`.
     CompareImmediate {
         /// Source register (`Xn`).
         rn: u8,
         /// Unsigned immediate (optionally shifted left by 12).
         immediate: u64,
+        /// Which flag-setting operation the encoding names.
+        operation: CompareOperation,
     },
-    /// `CMP Wn, #imm12{, LSL #12}`: `SUBS WZR, Wn, #imm`.
+    /// `CMP Wn, #imm12{, LSL #12}`: `SUBS WZR, Wn, #imm` or `ADDS WZR, Wn, #imm`.
     CompareImmediate32 {
         /// Source register (`Wn`).
         rn: u8,
         /// Unsigned immediate (optionally shifted left by 12).
         immediate: u64,
+        /// Which flag-setting operation the encoding names.
+        operation: CompareOperation,
     },
     /// `B` unconditional branch by a signed byte displacement.
     Branch {
@@ -1367,12 +1386,23 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         });
     }
 
-    // CMP Xn, #imm12{, LSL #12}: SUBS XZR, Xn, #imm.
-    if sf == 1 && word & 0x1f00_0000 == 0x1100_0000 && set_flags == 1 && rd == 31 && op == 1 {
+    // CMP Xn, #imm12{, LSL #12}: SUBS XZR, Xn, #imm, and the ADDS XZR form
+    // compilers also emit. The two set the carry flag differently, so the
+    // operation travels with the instruction.
+    if sf == 1 && word & 0x1f00_0000 == 0x1100_0000 && set_flags == 1 && rd == 31 {
         check_gpr(rn, offset)?;
         let immediate =
             u64::from((word >> 10) & 0xfff) << (if (word >> 22) & 1 == 0 { 0 } else { 12 });
-        return Ok(Arm64Instruction::CompareImmediate { rn, immediate });
+        let operation = if op == 0 {
+            CompareOperation::Add
+        } else {
+            CompareOperation::Subtract
+        };
+        return Ok(Arm64Instruction::CompareImmediate {
+            rn,
+            immediate,
+            operation,
+        });
     }
 
     // ADDS/SUBS Xd, Xn, #imm{, LSL #12} with a real destination register.
@@ -1401,12 +1431,21 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         });
     }
 
-    // CMP Wn, #imm12{, LSL #12}: SUBS WZR, Wn, #imm.
-    if sf == 0 && word & 0x1f00_0000 == 0x1100_0000 && set_flags == 1 && rd == 31 && op == 1 {
+    // CMP Wn, #imm12{, LSL #12}: SUBS WZR, Wn, #imm, and the ADDS WZR form.
+    if sf == 0 && word & 0x1f00_0000 == 0x1100_0000 && set_flags == 1 && rd == 31 {
         check_gpr(rn, offset)?;
         let immediate =
             u64::from((word >> 10) & 0xfff) << (if (word >> 22) & 1 == 0 { 0 } else { 12 });
-        return Ok(Arm64Instruction::CompareImmediate32 { rn, immediate });
+        let operation = if op == 0 {
+            CompareOperation::Add
+        } else {
+            CompareOperation::Subtract
+        };
+        return Ok(Arm64Instruction::CompareImmediate32 {
+            rn,
+            immediate,
+            operation,
+        });
     }
 
     // ADDS/SUBS Wd, Wn, #imm12{, LSL #12}: the flag-setting 32-bit immediate
@@ -1758,6 +1797,45 @@ fn supported_gpr(register: u8) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compare_immediate_decodes_both_flag_setting_encodings() {
+        // Real compiler output uses both: CMP as SUBS with the zero register,
+        // and CMP as ADDS with the zero register. The operation has to survive
+        // decoding because the two set carry differently.
+        assert!(matches!(
+            decode(0x3100_041f, 0).unwrap(),
+            Arm64Instruction::CompareImmediate32 {
+                rn: 0,
+                immediate: 1,
+                operation: CompareOperation::Add
+            }
+        ));
+        assert!(matches!(
+            decode(0x7100_041f, 0).unwrap(),
+            Arm64Instruction::CompareImmediate32 {
+                rn: 0,
+                immediate: 1,
+                operation: CompareOperation::Subtract
+            }
+        ));
+        assert!(matches!(
+            decode(0xb100_041f, 0).unwrap(),
+            Arm64Instruction::CompareImmediate {
+                rn: 0,
+                immediate: 1,
+                operation: CompareOperation::Add
+            }
+        ));
+        assert!(matches!(
+            decode(0xf100_041f, 0).unwrap(),
+            Arm64Instruction::CompareImmediate {
+                rn: 0,
+                immediate: 1,
+                operation: CompareOperation::Subtract
+            }
+        ));
+    }
 
     #[test]
     fn decodes_the_supported_subset() {
