@@ -28,6 +28,7 @@ Requires clang with an aarch64 target, lld and qemu-aarch64-static (7.2.2).
 
 import json
 import os
+import platform
 import subprocess
 import sys
 
@@ -36,6 +37,10 @@ WORK = os.environ.get("ORACLE_WORK", "/tmp/oracle")
 GUEST_ADDRESS = 0x1000
 RELOCATED_ADDRESS = 0x800000
 STACK_LIMIT = 0x7FF000000000
+# The harness maps the guest stack itself, at a fixed address, so that SP does
+# not depend on where an emulator decides to put its own stack.
+STACK_BASE = 0x300000
+STACK_SIZE = 0x10000
 FRAME = 768
 STATE_OFFSET = 256
 STATE_SIZE = 280
@@ -110,8 +115,10 @@ def ret_count(case):
 
 def build_source(case, body, code_base):
     regions = placed_regions(case)
-    lines = [".text", ".global _start", "_start:", "  mov x9, sp", "  sub sp, sp, #%d" % FRAME, "  msr nzcv, xzr",
-             "  str x9, [sp, #528]", ]
+    lines = [".text", ".global _start", "_start:"]
+    lines += load_imm(9, STACK_BASE + STACK_SIZE)
+    lines += ["  mov sp, x9", "  sub sp, sp, #%d" % FRAME, "  msr nzcv, xzr",
+              "  str x9, [sp, #528]", ]
     for register in range(6, 31):
         lines.append("  movz x%d, #0" % register)
     if ret_count(case) >= 2:
@@ -142,6 +149,8 @@ def build_source(case, body, code_base):
         lines.append('.section .mem%d, "aw"' % index)
         for offset in range(0, len(data), 16):
             lines.append("  .byte " + ", ".join(str(byte) for byte in data[offset:offset + 16]))
+    lines.append('.section .stack, "aw", %nobits')
+    lines.append("  .space %d" % STACK_SIZE)
     return "\n".join(lines) + "\n"
 
 
@@ -153,13 +162,14 @@ def run_case(index, case, body, code_base):
     script = os.path.join(WORK, "case%03d.ld" % index)
     with open(source, "w") as handle:
         handle.write(build_source(case, body, code_base))
-    places = [(code_base, ".body"), (0x400000, ".text")]
+    places = [(code_base, ".body"), (0x400000, ".text"), (STACK_BASE, ".stack")]
     for region_index, region in enumerate(regions):
         places.append((region["base"], ".mem%d" % region_index))
     places.sort()
     text = ["ENTRY(_start)", "PHDRS", "{"]
     for position, (address, name) in enumerate(places):
-        text.append("  seg%d PT_LOAD FLAGS(%d);" % (position, 6 if name.startswith(".mem") else 5))
+        writable = name.startswith(".mem") or name == ".stack"
+        text.append("  seg%d PT_LOAD FLAGS(%d);" % (position, 6 if writable else 5))
     text += ["}", "SECTIONS", "{"]
     for position, (address, name) in enumerate(places):
         text.append("  %s 0x%x : { *(%s) } :seg%d" % (name, address, name, position))
@@ -173,9 +183,17 @@ def run_case(index, case, body, code_base):
     result = subprocess.run([QEMU, binary], capture_output=True, timeout=60)
     memory_size = sum(len(region["hex"]) // 2 for region in regions)
     if len(result.stdout) < STATE_SIZE + memory_size:
-        return None, "no state block (exit %d, %d bytes): %s" % (
+        detail = "exit %d, %d bytes: %s" % (
             result.returncode, len(result.stdout),
             result.stderr.decode("utf-8", "replace")[:120])
+        if result.returncode < 0:
+            # The engine never ran: the harness could not execute its own case.
+            # That is a harness error, not a finding about the translator, and
+            # the addresses it was given are what a reader needs to see.
+            return None, "harness error: guest program killed by signal %d; body at 0x%x, stack 0x%x..0x%x, memory at %s (%s)" % (
+                -result.returncode, code_base, STACK_BASE, STACK_BASE + STACK_SIZE,
+                ", ".join("0x%x" % region["base"] for region in regions), detail)
+        return None, "no state block (%s)" % detail
     return result.stdout[:STATE_SIZE + memory_size], None
 
 
@@ -223,11 +241,14 @@ def compare(label, case, observed):
 
 
 def main():
+    print("emulator: %s" % subprocess.run([QEMU, "--version"], capture_output=True).stdout.decode("utf-8", "replace").splitlines()[0])
+    print("host: %s %s" % (platform.platform(), platform.machine()))
     path = sys.argv[1] if len(sys.argv) > 1 else "/tmp/oracle-fixtures.json"
     cases = json.load(open(path))
     picks = {int(value) for value in sys.argv[2:]}
     ran = 0
     findings = []
+    harness_errors = []
     uncomparable = []
     excluded = 0
     for index, case in enumerate(cases):
@@ -245,7 +266,10 @@ def main():
             findings.append((label, "timed out under %s" % QEMU))
             continue
         if error:
-            findings.append((label, error))
+            if error.startswith("harness error:"):
+                harness_errors.append((label, error))
+            else:
+                findings.append((label, error))
             continue
         skip_reason = None
         for prefix, reason in ORACLE_EXCLUDED.items():
@@ -266,15 +290,17 @@ def main():
             uncomparable.append((label, "body relocated to 0x%x: %s" % (code_base, detail)))
         else:
             findings.append((label, detail))
-    print("%d cases run, %d findings, %d not comparable, %d with one register excluded, %d excluded by name" % (
-        ran, len(findings), len(uncomparable), excluded, len(EXCLUDED_BY_NAME)))
+    print("%d cases run, %d findings, %d not comparable, %d with one register excluded, %d excluded by name, %d could not be executed" % (
+        ran, len(findings), len(uncomparable), excluded, len(EXCLUDED_BY_NAME), len(harness_errors)))
+    for label, detail in harness_errors:
+        print("HARNESS-ERROR %s: %s" % (label, detail))
     for label, detail in findings:
         print("FINDING %s: %s" % (label, detail))
     for label, detail in uncomparable:
         print("NOT-COMPARABLE %s: %s" % (label, detail))
     for label, reason in EXCLUDED_BY_NAME:
         print("EXCLUDED %s: %s" % (label, reason))
-    return 1 if findings else 0
+    return 1 if (findings or harness_errors) else 0
 
 
 if __name__ == "__main__":
