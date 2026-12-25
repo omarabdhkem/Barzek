@@ -41,7 +41,6 @@ static NEXT_HANDLE: AtomicUsize = AtomicUsize::new(1);
 static CACHE_HITS: AtomicU64 = AtomicU64::new(0);
 static CACHE_MISSES: AtomicU64 = AtomicU64::new(0);
 
-const DEFAULT_CACHE_DIR_NAME: &str = "oem-native-bridge-cache";
 const CACHE_DIR_ENV: &str = "OEM_TRANSLATION_CACHE_DIR";
 
 thread_local! {
@@ -86,16 +85,31 @@ pub fn code_cache_miss_count() -> u64 {
     CACHE_MISSES.load(Ordering::Relaxed)
 }
 
-fn cache_root(state: &BridgeState) -> PathBuf {
-    if let Some(root) = &state.cache_root {
-        return root.clone();
+/// Where the persistent code cache lives, when there is one.
+///
+/// The persistent cache is written to a directory the host names, or to one the
+/// `OEM_TRANSLATION_CACHE_DIR` environment variable names. There is deliberately
+/// no default: a shared temporary directory would be an artefact another user
+/// could write to, and a cache entry's integrity digest lives in the entry
+/// itself, so a planted entry would pass every check. Without a named directory
+/// the bridge keeps only its in-process trampoline map.
+fn cache_root(state: &BridgeState) -> Option<PathBuf> {
+    cache_root_from(state.cache_root.clone(), std::env::var_os(CACHE_DIR_ENV))
+}
+
+/// The decision itself, split out so it can be tested without touching the
+/// environment or the filesystem.
+fn cache_root_from(
+    configured: Option<PathBuf>,
+    environment: Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    if let Some(root) = configured {
+        return Some(root);
     }
-    if let Some(root) = std::env::var_os(CACHE_DIR_ENV).map(PathBuf::from)
-        && !root.as_os_str().is_empty()
-    {
-        return root;
+    match environment {
+        Some(value) if !value.is_empty() => Some(PathBuf::from(value)),
+        _ => None,
     }
-    std::env::temp_dir().join(DEFAULT_CACHE_DIR_NAME)
 }
 
 pub(crate) fn set_last_error(message: impl AsRef<str>) {
@@ -347,24 +361,30 @@ pub unsafe extern "C" fn oem_nb_get_trampoline(
             return std::ptr::null_mut();
         }
     };
-    let cache = CodeCache::for_translator(
-        cache_root,
-        backend.name(),
-        name,
-        symbol_offset,
-        symbol.size,
-        TRANSLATOR_CACHE_VERSION,
-    );
+    let cache = cache_root.map(|root| {
+        CodeCache::for_translator(
+            root,
+            backend.name(),
+            name,
+            symbol_offset,
+            symbol.size,
+            TRANSLATOR_CACHE_VERSION,
+        )
+    });
     // A cache directory another user can write to is refused outright: the
     // payload checksum lives in the entry itself, so a planted entry would pass
     // every check that follows.
-    if let Err(error) = cache.check_root() {
+    if let Some(cache) = &cache
+        && let Err(error) = cache.check_root()
+    {
         set_last_error(format!("getTrampoline: {error}"));
         return std::ptr::null_mut();
     }
     // Missing, corrupt, or checksum-mismatched entries are cache misses; the
     // validated bytes are never executed.
-    let cached = cache.lookup(elf_digest).unwrap_or_default();
+    let cached = cache
+        .as_ref()
+        .and_then(|cache| cache.lookup(elf_digest).unwrap_or_default());
     let (executable, execution_plan) = if let Some(mapped) = cached {
         CACHE_HITS.fetch_add(1, Ordering::Relaxed);
         match crate::abi_bridge::create_translated_trampoline(mapped.as_bytes()) {
@@ -411,8 +431,11 @@ pub unsafe extern "C" fn oem_nb_get_trampoline(
             match crate::abi_bridge::create_translated_trampoline(code) {
                 Ok(executable) => {
                     // The cache is an optimization: a write failure must not
-                    // prevent executing freshly translated code.
-                    let _ = cache.insert(elf_digest, code);
+                    // prevent executing freshly translated code, and with no
+                    // configured directory there is nothing to write to.
+                    if let Some(cache) = &cache {
+                        let _ = cache.insert(elf_digest, code);
+                    }
                     (executable, None)
                 }
                 Err(error) => {
@@ -578,6 +601,7 @@ pub unsafe extern "C" fn oem_nb_load_library_ext(
 mod tests {
     use super::*;
     use crate::abi::{SUPPORTED_NATIVE_BRIDGE_VERSION, native_bridge_itf};
+    use std::ffi::OsString;
 
     #[test]
     fn c_interface_advertises_the_supported_version() {
@@ -647,6 +671,34 @@ mod tests {
                 std::ptr::null()
             ));
         }
+    }
+
+    #[test]
+    fn a_configured_cache_directory_wins_over_the_environment() {
+        assert_eq!(
+            cache_root_from(
+                Some(PathBuf::from("/configured")),
+                Some(OsString::from("/from-environment"))
+            ),
+            Some(PathBuf::from("/configured"))
+        );
+    }
+
+    #[test]
+    fn the_environment_names_the_cache_directory_when_none_is_configured() {
+        assert_eq!(
+            cache_root_from(None, Some(OsString::from("/from-environment"))),
+            Some(PathBuf::from("/from-environment"))
+        );
+    }
+
+    #[test]
+    fn no_named_directory_means_no_persistent_cache() {
+        // A default under the shared temporary directory would be an artefact
+        // another user could write to, and an entry's integrity digest lives in
+        // the entry itself, so the bridge never invents one.
+        assert_eq!(cache_root_from(None, None), None);
+        assert_eq!(cache_root_from(None, Some(OsString::new())), None);
     }
 
     #[test]
