@@ -22,12 +22,34 @@ What each leaving instruction becomes:
   lowers to a host jump to that leader's label, forwards or backwards, with no
   distance restriction.
 - `RET` is a return. It leaves the function and returns to its caller.
-- `BL` is a call to another function. It lowers to a call into the target's own
-  trampoline; the target translates on its own terms, and if it cannot, this
-  function is unsupported too.
+- `BL` is a call to another function. The call is always emitted: it goes to a
+  dispatch stub that resolves the target through the bridge's existing
+  trampoline path at run time. A callee that cannot translate does not make the
+  caller unsupported; the call itself fails at run time with an error naming the
+  target address and the instruction that issued it.
+
+  This is deliberate. The alternative, a translation-time rule that a caller is
+  unsupported when its callee is, would make every function that calls libc,
+  another object, or a PLT stub untranslatable, and the failure would show up as
+  a collapsing translate rate rather than as one named instruction. The cost is
+  that a call can fail after a block has been emitted, so the bridge has to
+  carry that error back cleanly; that is cheaper than a call graph that
+  silently prunes itself.
 - A branch whose target is **not** a leader inside the function, and every
   indirect branch (`BR`, `BLR`), is `UnsupportedInstruction` naming that word
   and offset. No fallback, no partial translation, and no guessing a target.
+
+## Staged limitations, stated so they are not surprises
+
+- Indirect branches, `BR` and `BLR`, are unsupported and return an error. They
+  need a guest-address-to-host-address map that does not exist yet.
+- A direct branch to a target outside the function is unsupported: there is no
+  block there and no fallback.
+- `BL` is emitted and resolved at run time, so a call to a function that cannot
+  be translated fails when it is made, naming its target, rather than removing
+  its caller from the translated set.
+- Flags are materialised into the frame byte rather than kept in host flags
+  across instructions, which is correct first and fast later.
 
 ## Consequences that follow from it
 
