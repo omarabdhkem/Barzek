@@ -48,6 +48,20 @@ pub enum Shift {
     Asr,
 }
 
+/// Conditional select operations. They share one encoding and differ only in
+/// the value written when the condition does not hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelectOp {
+    /// `CSEL`: write `Xn` when the condition holds, else `Xm`.
+    Csel,
+    /// `CSINC`: write `Xn` when the condition holds, else `Xm + 1`.
+    Csinc,
+    /// `CSINV`: write `Xn` when the condition holds, else `!Xm`.
+    Csinv,
+    /// `CSNEG`: write `Xn` when the condition holds, else `-Xm`.
+    Csneg,
+}
+
 /// Addressing mode for indexed load/store instructions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AddressMode {
@@ -609,6 +623,34 @@ pub enum Arm64Instruction {
         /// Register read.
         register: SystemRegister,
     },
+    /// `CSEL Xd, Xn, Xm, cond` and its `CSINC`/`CSINV`/`CSNEG` variants
+    /// (64-bit conditional select, no flags).
+    ConditionalSelect {
+        /// Destination register (`Xd`).
+        rd: u8,
+        /// Register written when the condition holds (`Xn`).
+        rn: u8,
+        /// Register the false-side value is derived from (`Xm`).
+        rm: u8,
+        /// Condition that selects the true side.
+        condition: Condition,
+        /// Which conditional select this is.
+        op: SelectOp,
+    },
+    /// `CSEL Wd, Wn, Wm, cond` and its `CSINC`/`CSINV`/`CSNEG` variants
+    /// (32-bit conditional select; the result is zero-extended).
+    ConditionalSelect32 {
+        /// Destination register (`Wd`).
+        rd: u8,
+        /// Register written when the condition holds (`Wn`).
+        rn: u8,
+        /// Register the false-side value is derived from (`Wm`).
+        rm: u8,
+        /// Condition that selects the true side.
+        condition: Condition,
+        /// Which conditional select this is.
+        op: SelectOp,
+    },
 }
 /// System registers the reference subset models with a defined value.
 ///
@@ -656,6 +698,29 @@ impl SystemRegister {
     }
 }
 
+/// Map the four-bit condition field to a [`Condition`]. Codes 1110 and 1111
+/// are the AL/NV pair; `B.cond` treats 1111 as always taken, while the
+/// conditional-select encodings leave both undefined.
+fn condition_code(bits: u32) -> Option<Condition> {
+    Some(match bits {
+        0 => Condition::Eq,
+        1 => Condition::Ne,
+        2 => Condition::Cs,
+        3 => Condition::Cc,
+        4 => Condition::Mi,
+        5 => Condition::Pl,
+        6 => Condition::Vs,
+        7 => Condition::Vc,
+        8 => Condition::Hi,
+        9 => Condition::Ls,
+        10 => Condition::Ge,
+        11 => Condition::Lt,
+        12 => Condition::Gt,
+        13 => Condition::Le,
+        _ => return None,
+    })
+}
+
 /// Decode one 32-bit A64 instruction word.
 ///
 /// `offset` is the byte offset of the instruction inside the function, used
@@ -689,24 +754,7 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
 
     // B.cond.
     if word & 0xff00_0010 == 0x5400_0000 {
-        let condition = match word & 0xf {
-            0 => Condition::Eq,
-            1 => Condition::Ne,
-            2 => Condition::Cs,
-            3 => Condition::Cc,
-            4 => Condition::Mi,
-            5 => Condition::Pl,
-            6 => Condition::Vs,
-            7 => Condition::Vc,
-            8 => Condition::Hi,
-            9 => Condition::Ls,
-            10 => Condition::Ge,
-            11 => Condition::Lt,
-            12 => Condition::Gt,
-            13 => Condition::Le,
-            // A64 encodes 1111 as NV, which B.cond treats as always taken.
-            _ => Condition::Al,
-        };
+        let condition = condition_code(word & 0xf).unwrap_or(Condition::Al);
         let immediate = sign_extend(u64::from((word >> 5) & 0x7ffff), 19) << 2;
         return Ok(Arm64Instruction::BranchCondition {
             condition,
@@ -1243,6 +1291,46 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         };
         check_gpr_or_zero(rd, offset)?;
         return Ok(Arm64Instruction::ReadSystemRegister { rd, register });
+    }
+
+    // CSEL/CSINC/CSINV/CSNEG, 32-bit and 64-bit. The condition field cannot be
+    // AL or NV here: the architecture leaves 1110 and 1111 undefined for this
+    // family, so those words stay unsupported rather than picking a side.
+    let select_family = word & 0x7fe0_0000;
+    if select_family == 0x1a80_0000 || select_family == 0x5a80_0000 {
+        let condition = match condition_code((word >> 12) & 0xf) {
+            Some(condition) => condition,
+            None => return Err(TranslationError::UnsupportedInstruction { word, offset }),
+        };
+        // Bit 30 chooses the half of the family: clear is CSEL/CSINC, set is
+        // CSINV/CSNEG. op2 (bits 11..10) only chooses within a half, and
+        // op2 = 10 or 11 with bit 30 clear are reserved encodings.
+        let op = match ((word >> 30) & 1, (word >> 10) & 0x3) {
+            (0, 0) => SelectOp::Csel,
+            (0, 1) => SelectOp::Csinc,
+            (1, 0) => SelectOp::Csinv,
+            (1, 1) => SelectOp::Csneg,
+            _ => return Err(TranslationError::UnsupportedInstruction { word, offset }),
+        };
+        check_gpr_or_zero(rd, offset)?;
+        check_gpr_or_zero(rn, offset)?;
+        check_gpr_or_zero(rm, offset)?;
+        if sf == 1 {
+            return Ok(Arm64Instruction::ConditionalSelect {
+                rd,
+                rn,
+                rm,
+                condition,
+                op,
+            });
+        }
+        return Ok(Arm64Instruction::ConditionalSelect32 {
+            rd,
+            rn,
+            rm,
+            condition,
+            op,
+        });
     }
 
     // ADRP: page address of a PC-relative label.

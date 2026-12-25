@@ -1,6 +1,6 @@
 //! Safe, bounded interpreter for the reference ARM64 instruction subset.
 
-use crate::arm64::{AddressMode, Arm64Instruction as I, Condition, Shift, decode};
+use crate::arm64::{AddressMode, Arm64Instruction as I, Condition, SelectOp, Shift, decode};
 use crate::{GuestMemory, TranslationError};
 
 /// Hard ceiling applied even if a caller supplies a larger execution budget.
@@ -406,6 +406,33 @@ impl ReferenceInterpreter {
                     write_register(&mut registers, rd, value);
                     next_pc
                 }
+
+                I::ConditionalSelect {
+                    rd,
+                    rn,
+                    rm,
+                    condition,
+                    op,
+                } => {
+                    let left = read_zero_register(&registers, rn);
+                    let right = read_zero_register(&registers, rm);
+                    let value = select_value(op, left, right, condition_holds(nzcv, condition));
+                    write_register(&mut registers, rd, value);
+                    next_pc
+                }
+                I::ConditionalSelect32 {
+                    rd,
+                    rn,
+                    rm,
+                    condition,
+                    op,
+                } => {
+                    let left = read_zero_register(&registers, rn) & 0xffff_ffff;
+                    let right = read_zero_register(&registers, rm) & 0xffff_ffff;
+                    let value = select_value(op, left, right, condition_holds(nzcv, condition));
+                    write_register(&mut registers, rd, value & 0xffff_ffff);
+                    next_pc
+                }
                 I::CompareRegister32 {
                     rn,
                     rm,
@@ -768,6 +795,20 @@ fn add_flags(left: u64, right: u64) -> (u64, Nzcv) {
         v: !(left ^ right) & (left ^ result) & sign != 0,
     };
     (result, flags)
+}
+
+/// The value a conditional select writes: `left` when the condition holds,
+/// otherwise `right` transformed by the operation.
+fn select_value(op: SelectOp, left: u64, right: u64, taken: bool) -> u64 {
+    if taken {
+        return left;
+    }
+    match op {
+        SelectOp::Csel => right,
+        SelectOp::Csinc => right.wrapping_add(1),
+        SelectOp::Csinv => !right,
+        SelectOp::Csneg => right.wrapping_neg(),
+    }
 }
 
 fn condition_holds(flags: Nzcv, condition: Condition) -> bool {

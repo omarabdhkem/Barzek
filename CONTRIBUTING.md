@@ -65,6 +65,16 @@ fixture body is checked against `llvm-mc` instead: it must disassemble to a real
 instruction, that disassembly must assemble back to the same word, and the
 fixture's comment must assemble to the same word.
 
+Bit fields are decoded by a tool, never by eye. Read a ModRM byte through
+`objdump -D -b binary -m i386:x86-64 -M intel` and an ARM word through
+`llvm-mc -triple=aarch64 -show-encoding`, and trust the tool over a hand count
+of bit positions. A hand-decoded field has produced a confident wrong answer
+three times in this project (the CTR_EL0 op1 split, NZCV read from bits 3..0
+instead of 31..28, and ModRM reg versus r/m). Every encoder helper also gets at
+least one test that disassembles its own output: an encoder that swaps two
+operand fields still emits valid bytes, so only the disassembly shows the bug.
+
+
 ```sh
 make fixtures-check
 ```

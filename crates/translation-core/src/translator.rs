@@ -199,6 +199,8 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::BranchCondition { .. }
             | Arm64Instruction::CompareBranch { .. }
             | Arm64Instruction::CompareBranch32 { .. }
+            | Arm64Instruction::ConditionalSelect { .. }
+            | Arm64Instruction::ConditionalSelect32 { .. }
             | Arm64Instruction::TestBitBranch { .. }
             | Arm64Instruction::BranchLink { .. }
             | Arm64Instruction::LoadStorePair { .. }
@@ -411,6 +413,10 @@ fn patch_fixups(
 const RAX: u8 = 0;
 const RSP: u8 = 4;
 const R11: u8 = 11;
+
+const RCX: u8 = 1;
+
+const RDX: u8 = 2;
 
 unsafe extern "C" {
     fn translation_core_read_memory_bridge();
@@ -744,6 +750,21 @@ impl Encoder {
     fn lower(&mut self, instruction: Arm64Instruction, offset: usize, fixups: &mut Vec<Fixup>) {
         match instruction {
             Arm64Instruction::Hint { .. } => {}
+            Arm64Instruction::ConditionalSelect {
+                rd,
+                rn,
+                rm,
+                condition,
+                op,
+            } => self.lower_conditional_select(rd, rn, rm, condition, op, true),
+            Arm64Instruction::ConditionalSelect32 {
+                rd,
+                rn,
+                rm,
+                condition,
+                op,
+            } => self.lower_conditional_select(rd, rn, rm, condition, op, false),
+
             Arm64Instruction::Adrp { rd, immediate } => {
                 let address = self.guest_address.wrapping_add(offset as u64);
                 let page = address & !0xfff;
@@ -1427,6 +1448,56 @@ impl Encoder {
         self.store_frame(register_offset(rd as usize), RAX);
     }
 
+    /// `CSEL` and friends: evaluate the condition into `rax`, build the true
+    /// side in `rcx` and the false side in `rdx`, then pick with `cmovne`.
+    fn lower_conditional_select(
+        &mut self,
+        rd: u8,
+        rn: u8,
+        rm: u8,
+        condition: arm64::Condition,
+        op: arm64::SelectOp,
+        wide: bool,
+    ) {
+        self.emit_condition(condition);
+        self.load_select_source(RCX, rn, wide);
+        self.load_select_source(RDX, rm, wide);
+        match op {
+            arm64::SelectOp::Csel => {}
+            arm64::SelectOp::Csinc => {
+                if wide {
+                    self.alu_immediate(0x00, RDX, 1);
+                } else {
+                    self.alu_immediate32(0x00, RDX, 1);
+                }
+            }
+            arm64::SelectOp::Csinv => self.not_register(RDX, wide),
+            arm64::SelectOp::Csneg => self.neg_register(RDX, wide),
+        }
+        self.test_register(RAX, RAX);
+        let __before = self.code.len();
+        self.cmovne(RDX, RCX);
+        if rd != 31 {
+            self.store_frame(register_offset(rd as usize), RDX);
+        }
+    }
+
+    /// Load a select operand, treating register 31 as the zero register and
+    /// zero-extending the 32-bit form.
+    fn load_select_source(&mut self, host: u8, guest: u8, wide: bool) {
+        if guest == 31 {
+            if wide {
+                self.mov_imm64(host, 0);
+            } else {
+                self.mov_imm32(host, 0);
+            }
+        } else if wide {
+            self.load_frame(host, register_offset(guest as usize));
+        } else {
+            self.load_frame32(host, register_offset(guest as usize));
+        }
+    }
+
     fn load_guest_value(&mut self, register: u8) {
         if register == 31 {
             self.mov_imm64(RAX, 0);
@@ -1606,6 +1677,30 @@ impl Encoder {
         self.code.push(0x89); // mov r/m64, r64
         self.code
             .push(0xc0 | ((source & 7) << 3) | (destination & 7));
+    }
+
+    /// `cmovne r/m, r`: copy the source when ZF is clear, which is how a guest
+    /// condition that evaluated to 1 selects the true side.
+    fn cmovne(&mut self, destination: u8, source: u8) {
+        self.emit_rex(true, destination, 0, source);
+        self.code.push(0x0f);
+        self.code.push(0x45);
+        self.code
+            .push(0xc0 | ((destination & 7) << 3) | (source & 7));
+    }
+
+    /// `not r/m` at the operand width the guest instruction uses.
+    fn not_register(&mut self, reg: u8, wide: bool) {
+        self.emit_rex(wide, 0, 0, reg);
+        self.code.push(0xf7);
+        self.code.push(0xc0 | (2 << 3) | (reg & 7));
+    }
+
+    /// `neg r/m` at the operand width the guest instruction uses.
+    fn neg_register(&mut self, reg: u8, wide: bool) {
+        self.emit_rex(wide, 0, 0, reg);
+        self.code.push(0xf7);
+        self.code.push(0xc0 | (3 << 3) | (reg & 7));
     }
 
     fn test_register(&mut self, reg: u8, other: u8) {
