@@ -154,6 +154,9 @@ def build_source(case, body, code_base):
     return "\n".join(lines) + "\n"
 
 
+RETRIES = []
+
+
 def run_case(index, case, body, code_base):
     os.makedirs(WORK, exist_ok=True)
     regions = placed_regions(case)
@@ -187,6 +190,9 @@ def run_case(index, case, body, code_base):
         # each time, on a host where the same case passes repeatedly. A
         # semantic difference cannot look like this: it produces a state block
         # that differs. Retry once, and let a second death be a harness error.
+        # Every retry is counted and printed, because a rising retry rate is a
+        # reason to trust the adjudication less, not a detail to absorb.
+        RETRIES.append((index, " ".join([QEMU, binary])))
         result = subprocess.run([QEMU, binary], capture_output=True, timeout=60)
     memory_size = sum(len(region["hex"]) // 2 for region in regions)
     if len(result.stdout) < STATE_SIZE + memory_size:
@@ -301,6 +307,9 @@ def main():
         ran, len(findings), len(uncomparable), excluded, len(EXCLUDED_BY_NAME), len(harness_errors)))
     for label, detail in harness_errors:
         print("HARNESS-ERROR %s: %s" % (label, detail))
+    print("%d retries of cases whose emulator process died before writing anything" % len(RETRIES))
+    for index, argv in RETRIES:
+        print("RETRY case %d: %s" % (index, argv))
     for label, detail in findings:
         print("FINDING %s: %s" % (label, detail))
     for label, detail in uncomparable:
