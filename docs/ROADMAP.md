@@ -173,10 +173,15 @@ final guest memory image, and the run is part of the differential CI job.
 
 **Status:** shipped in `v0.10.0`. A run generates 256 sequences, sends every one
 through the interpreter and through the translator, and asserts the two agree
-on the return value, all 31 registers, `SP`, `NZCV` and the final memory image;
-the run is part of the differential CI job. The same corpus is adjudicated
-against qemu-aarch64 through `ORACLE_RANDOM_DUMP` and `scripts/oracle-harness.py`,
-which is not wired into CI yet.
+on the return value, all 31 registers, `SP`, `NZCV` and the final memory image.
+The same corpus is then adjudicated against qemu-aarch64: `ORACLE_RANDOM_DUMP`
+writes it out, `scripts/oracle-harness.py` builds one static aarch64 program per
+case, runs it under the emulator and compares the same state. Both runs are
+steps in the differential CI job.
+
+A case now names the address its body was executed at, so the harness links it
+where it ran rather than at one shared address. That keeps the body off page
+zero, which a host with a non-zero `vm.mmap_min_addr` refuses to map.
 
 ## What v0.9 is
 
