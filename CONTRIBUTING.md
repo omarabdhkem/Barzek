@@ -114,10 +114,10 @@ and make the fixture comment match the encoding you actually use.
 ## What belongs here
 
 The workspace is limited to `crates/translation-core` and
-`crates/proxy-bridge`. The roadmap is
-[issue #18, the v0.5 plan](https://github.com/omarabdhkem/Barzek/issues/18);
-work that belongs to a later milestone should be discussed in an issue before
-it becomes a pull request.
+`crates/proxy-bridge`. The plan is [`docs/ROADMAP.md`](docs/ROADMAP.md), which
+records what shipped and what the next five milestones have to prove. Work
+outside the current milestone should be discussed in an issue before it becomes
+a pull request.
 
 Out of scope until a milestone says otherwise: NEON/SVE, atomics, signals,
 TLS, relocations, dependency resolution, JNI, ART integration, namespace
