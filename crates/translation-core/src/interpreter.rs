@@ -658,7 +658,7 @@ impl ReferenceInterpreter {
                     load,
                     signed,
                 } => {
- let base = if rn == 31 { sp } else { registers[rn as usize] };
+                    let base = if rn == 31 { sp } else { registers[rn as usize] };
                     let index = if rm == 31 { 0 } else { registers[rm as usize] };
                     let index = match extend {
                         crate::arm64::IndexExtend::Lsl | crate::arm64::IndexExtend::Sxtx => index,
@@ -673,7 +673,7 @@ impl ReferenceInterpreter {
                             let bits = u32::from(width) * 8;
                             value = (((value << (64 - bits)) as i64) >> (64 - bits)) as u64;
                         }
-write_register(&mut registers, rt, value);
+                        write_register(&mut registers, rt, value);
                     } else {
                         let value = read_zero_register(&registers, rt);
                         memory.write_width(address, u64::from(width), value)?;

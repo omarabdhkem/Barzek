@@ -1317,6 +1317,7 @@ impl Encoder {
 
     /// Lower a register-offset load or store: the address is the base plus
     /// the index register, extended and optionally scaled by the access size.
+    #[allow(clippy::too_many_arguments)] // one parameter per decoded field
     fn lower_register_offset_memory(
         &mut self,
         rt: u8,
@@ -2264,6 +2265,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::assertions_on_constants)] // the point is that these constants agree
     fn frame_slots_match_the_guest_context_layout() {
         use std::mem::{offset_of, size_of};
         // The block spills X0..=X30 into the frame at register_offset and

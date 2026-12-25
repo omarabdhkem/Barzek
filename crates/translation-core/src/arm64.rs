@@ -858,6 +858,85 @@ fn condition_code(bits: u32) -> Option<Condition> {
     })
 }
 
+/// What one row of the register-offset load/store class means.
+///
+/// This class encodes its operation per row, not per bit: opc is not a load
+/// flag. Naming the rows in one table keeps the decoder from re-deriving the
+/// meaning of a field in each branch, which is how a store quietly becomes a
+/// signed load.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RegisterOffsetKind {
+    /// Store Rt at the computed address.
+    Store,
+    /// Load and zero-extend to 64 bits.
+    Load,
+    /// Load and sign-extend from the access width to 64 bits.
+    LoadSigned,
+}
+
+impl RegisterOffsetKind {
+    const fn loads(self) -> bool {
+        !matches!(self, Self::Store)
+    }
+
+    const fn is_signed(self) -> bool {
+        matches!(self, Self::LoadSigned)
+    }
+}
+
+/// The register-offset class as a grid of size (bits 31:30) by opc (bits
+/// 23:22). size 0, 1 and 2 are the byte, halfword and word rows; size 3 is
+/// the doubleword row, where opc 2 is PRFM. opc 3 is the 32-bit-result
+/// signed load on the byte and halfword rows and unallocated elsewhere.
+/// None is the explicit "not modelled" answer, which the decoder turns into
+/// UnsupportedInstruction.
+const REGISTER_OFFSET_ROWS: [[Option<RegisterOffsetKind>; 4]; 4] = [
+    [
+        Some(RegisterOffsetKind::Store),
+        Some(RegisterOffsetKind::Load),
+        Some(RegisterOffsetKind::LoadSigned),
+        None,
+    ],
+    [
+        Some(RegisterOffsetKind::Store),
+        Some(RegisterOffsetKind::Load),
+        Some(RegisterOffsetKind::LoadSigned),
+        None,
+    ],
+    [
+        Some(RegisterOffsetKind::Store),
+        Some(RegisterOffsetKind::Load),
+        Some(RegisterOffsetKind::LoadSigned),
+        None,
+    ],
+    [
+        Some(RegisterOffsetKind::Store),
+        Some(RegisterOffsetKind::Load),
+        None,
+        None,
+    ],
+];
+
+fn register_offset_kind(size: u32, opc: u32) -> Option<RegisterOffsetKind> {
+    REGISTER_OFFSET_ROWS[size as usize][opc as usize]
+}
+
+/// The operation a logical shifted-register row names, shared by the 64-bit
+/// and the 32-bit forms so the opc mapping lives in one place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LogicalOp {
+    And,
+    Orr,
+    Eor,
+}
+
+const LOGICAL_OP_ROWS: [Option<LogicalOp>; 4] = [
+    Some(LogicalOp::And),
+    Some(LogicalOp::Orr),
+    Some(LogicalOp::Eor),
+    None,
+];
+
 /// Decode one 32-bit A64 instruction word.
 ///
 /// `offset` is the byte offset of the instruction inside the function, used
@@ -1119,22 +1198,22 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         }
         check_registers(&[rd, rm], offset)?;
         check_gpr_or_zero(rn, offset)?;
-        return match opc {
-            0 => Ok(Arm64Instruction::And {
+        return match LOGICAL_OP_ROWS[opc as usize] {
+            Some(LogicalOp::And) => Ok(Arm64Instruction::And {
                 rd,
                 rn,
                 rm,
                 shift,
                 amount: imm6 as u8,
             }),
-            1 => Ok(Arm64Instruction::Orr {
+            Some(LogicalOp::Orr) => Ok(Arm64Instruction::Orr {
                 rd,
                 rn,
                 rm,
                 shift,
                 amount: imm6 as u8,
             }),
-            2 => Ok(Arm64Instruction::Eor {
+            Some(LogicalOp::Eor) => Ok(Arm64Instruction::Eor {
                 rd,
                 rn,
                 rm,
@@ -1205,22 +1284,22 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
             return Ok(Arm64Instruction::MovRegister32 { rd, rm });
         }
         check_gpr_or_zero(rn, offset)?;
-        return match opc {
-            0 => Ok(Arm64Instruction::And32 {
+        return match LOGICAL_OP_ROWS[opc as usize] {
+            Some(LogicalOp::And) => Ok(Arm64Instruction::And32 {
                 rd,
                 rn,
                 rm,
                 shift,
                 amount: imm6 as u8,
             }),
-            1 => Ok(Arm64Instruction::Orr32 {
+            Some(LogicalOp::Orr) => Ok(Arm64Instruction::Orr32 {
                 rd,
                 rn,
                 rm,
                 shift,
                 amount: imm6 as u8,
             }),
-            2 => Ok(Arm64Instruction::Eor32 {
+            Some(LogicalOp::Eor) => Ok(Arm64Instruction::Eor32 {
                 rd,
                 rn,
                 rm,
@@ -1494,11 +1573,9 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
             0b111 => IndexExtend::Sxtx,
             _ => return Err(TranslationError::UnsupportedInstruction { word, offset }),
         };
-        // opc 3 is the 32-bit-result signed load and opc 2 with size 3 is a
-        // prefetch, neither of which this subset models.
-        if opc == 3 || (opc == 2 && size == 3) {
+        let Some(kind) = register_offset_kind(size, opc) else {
             return Err(TranslationError::UnsupportedInstruction { word, offset });
-        }
+        };
         check_gpr_or_zero(rd, offset)?;
         check_gpr_or_sp(rn, offset)?;
         check_gpr_or_zero(rm, offset)?;
@@ -1509,8 +1586,8 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
             width: 1u8 << size,
             extend,
             scale: (word >> 12) & 1 == 1,
-            load: opc != 0, // opc 1 and 2 load; only 0 stores
-            signed: opc & 2 == 2,
+            load: kind.loads(),
+            signed: kind.is_signed(),
         });
     }
 
