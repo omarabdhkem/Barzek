@@ -364,6 +364,11 @@ pub enum Arm64Instruction {
         /// Bit position the pair is shifted right by, in `0..=31`.
         lsb: u8,
     },
+    /// `MOV Xd, XZR` alias (`ORR Xd, XZR, XZR`), which clears the register.
+    MovZero {
+        /// Destination register (`Xd`).
+        rd: u8,
+    },
     /// `MOV Xd, Xm` alias (`ORR Xd, XZR, Xm`).
     MovRegister {
         /// Destination register (`Xd`).
@@ -1066,11 +1071,20 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
 
     // Logical (shifted-register), 64-bit, with LSL/LSR/ASR.
     if sf == 1 && logical_group == 0b0_1010 && shift_bits <= 2 && bit_21 == 0 {
-        check_registers(&[rd, rm], offset)?;
         let shift = decode_shift(shift_bits);
+        // ORR with the zero register as its first source is the `mov` alias,
+        // and with both sources it clears the destination. Register 31 in this
+        // form is the zero register and never the stack pointer, so neither
+        // alias has to answer the stack-pointer question.
         if opc == 1 && rn == 31 && shift == Shift::Lsl && imm6 == 0 {
+            if rm == 31 {
+                check_gpr(rd, offset)?;
+                return Ok(Arm64Instruction::MovZero { rd });
+            }
+            check_registers(&[rd, rm], offset)?;
             return Ok(Arm64Instruction::MovRegister { rd, rm });
         }
+        check_registers(&[rd, rm], offset)?;
         check_gpr_or_zero(rn, offset)?;
         return match opc {
             0 => Ok(Arm64Instruction::And {
@@ -1951,6 +1965,15 @@ mod tests {
                 rm: 2,
                 lsb: 4,
             })
+        );
+    }
+
+    #[test]
+    fn decodes_the_clear_alias() {
+        // mov x0, xzr is ORR X0, XZR, XZR: a clear, not a stack pointer read.
+        assert_eq!(
+            decode(0xaa1f03e0, 0),
+            Ok(Arm64Instruction::MovZero { rd: 0 })
         );
     }
 

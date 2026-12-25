@@ -38,6 +38,7 @@ fn run(d: &[u8], all: bool) -> Option<()> {
     let (mut total, mut ok, mut bad_reg) = (0u64, 0u64, 0u64);
     let mut zeros = 0u64;
     let mut missing: HashMap<u32, (u64, u32)> = HashMap::new();
+    let mut refused: HashMap<u32, (u8, usize)> = HashMap::new();
     for i in 0..count {
         let sh = shoff.checked_add(i.checked_mul(entsize)?)?;
         // SHF_EXECINSTR, skipping SHT_NOBITS
@@ -59,7 +60,10 @@ fn run(d: &[u8], all: bool) -> Option<()> {
             total += 1;
             match decode(word, n * 4) {
                 Ok(_) => ok += 1,
-                Err(TranslationError::UnsupportedRegister { .. }) => bad_reg += 1,
+                Err(TranslationError::UnsupportedRegister { register, offset }) => {
+                    bad_reg += 1;
+                    refused.insert(word, (register, offset));
+                }
                 // group by the top 11 bits (rough opcode class)
                 Err(_) => missing.entry(word >> 21).or_insert((0, word)).0 += 1,
             }
@@ -107,6 +111,14 @@ fn run(d: &[u8], all: bool) -> Option<()> {
             n as f64 * 100.0 / undecoded as f64
         }
     };
+    // A word refused on a register is not a missing instruction, and leaving it
+    // uncounted hides the one number that would explain the gap.
+    let mut refusals: Vec<_> = refused.into_iter().collect();
+    refusals.sort_unstable();
+    println!("refused on a register (word, register, offset):");
+    for (word, (register, offset)) in refusals {
+        println!("  {word:#010x}  x{register}  +{offset:#x}");
+    }
     println!("undecoded breakdown:");
     for (name, count) in [
         ("SIMD/FP", simd),

@@ -339,6 +339,10 @@ impl ReferenceInterpreter {
                     write_register(&mut registers, rd, u64::from(value));
                     next_pc
                 }
+                I::MovZero { rd } => {
+                    write_register(&mut registers, rd, 0);
+                    next_pc
+                }
                 I::MovRegister { rd, rm } => {
                     let value = read_register(&registers, rm);
                     write_register(&mut registers, rd, value);
