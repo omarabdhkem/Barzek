@@ -25,9 +25,11 @@ signals, TLS, relocations, ART, and JNI stay out of scope.
 
 ## Where the project is
 
-Every milestone in the original plan except M4b has shipped. The releases after
-`v0.5.0-alpha` were decoder and lowering coverage, not plan milestones: they
-came from what the libc survey and the differential fixtures showed missing.
+Every milestone in the original plan has shipped, M4b last: its corpus against
+the interpreter and the translator in `v0.10.0`, and its adjudication against an
+independent emulator in `v1.0.0`. The releases after `v0.5.0-alpha` were decoder
+and lowering coverage, not plan milestones: they came from what the libc survey
+and the differential fixtures showed missing.
 
 The differential suite has exactly one fixture it still rejects explicitly,
 `hash-mix`, because it uses the register forms of `LSL` and `LSR`. Closing that
@@ -43,8 +45,8 @@ check by running one test.
 | `v0.7.0` | `063f756` | `EXTR` encoded with the `SHRD` immediate form, `ADRP` lowered (PR #54) |
 | `v0.8.0` | `f0b0c4d` | register-offset loads and stores (PR #55) |
 | `v0.9.0` | `5ae0651` | variable shifts; the last explicit rejection goes green (PR #56) |
-| `v0.10.0` | planned | M4b, the randomized differential oracle |
-| `v1.0.0` | planned | first complete release |
+| `v0.10.0` | `8d4929b` | M4b part one: the randomized corpus against the interpreter and the translator, in the differential CI job (PR #57) |
+| `v1.0.0` | pending | M4b part two: the same corpus adjudicated against qemu-aarch64 in CI (PR #58); the first complete release, measurements re-taken and host-labelled |
 
 Two facts this table exists to correct:
 
