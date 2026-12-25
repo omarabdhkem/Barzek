@@ -24,9 +24,10 @@ documented subset of its instructions to x86_64, and runs them.
 
 It is **not** an emulator or a complete JIT, and it cannot run Android apps.
 
-The crate versions in `Cargo.toml` are `0.6.0`, which is behind the v1.0.0
-release badge above. They are bumped separately from the milestone, and the
-gap is stated here rather than hidden.
+The crates carry their own semver: `0.6.0` today, deliberately not tied to the
+milestone or the release badge above. A crate at `1.0.0` would promise an API
+stability this does not have, so they stay in `0.x` until the public types stop
+moving.
 
 ## What a run looks like
 
