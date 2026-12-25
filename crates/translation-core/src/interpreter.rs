@@ -268,7 +268,20 @@ impl ReferenceInterpreter {
                     write_register(&mut registers, rd, difference);
                     next_pc
                 }
-                I::MovRegister { rd, rm } => {
+                I::AddsImmediate { rd, rn, immediate } => {
+            let left = read_register(&registers, rn);
+            let (result, flags) = add_flags(left, immediate);
+            nzcv = flags;
+            write_register(&mut registers, rd, result);
+            next_pc
+        }
+        I::SubsImmediate { rd, rn, immediate } => {
+            let left = read_register(&registers, rn);
+            nzcv = compare(left, immediate);
+            write_register(&mut registers, rd, left.wrapping_sub(immediate));
+            next_pc
+        }
+        I::MovRegister { rd, rm } => {
                     let value = read_register(&registers, rm);
                     write_register(&mut registers, rd, value);
                     next_pc
@@ -983,6 +996,22 @@ mod tests {
                 10
             ),
             Ok((-4i64) as u64)
+        );
+    }
+
+    #[test]
+    fn executes_flag_setting_immediate_sub_and_add() {
+        // subs x0, x0, #1; ret
+        let sub = plan(&[0xf1000400, 0xd65f03c0]);
+        assert_eq!(
+            sub.execute([5, 0, 0, 0, 0, 0], &mut GuestMemory::new().unwrap(), 10),
+            Ok(4)
+        );
+        // adds x0, x1, #4096; ret
+        let add = plan(&[0xb1400420, 0xd65f03c0]);
+        assert_eq!(
+            add.execute([0, 1, 0, 0, 0, 0], &mut GuestMemory::new().unwrap(), 10),
+            Ok(4097)
         );
     }
 

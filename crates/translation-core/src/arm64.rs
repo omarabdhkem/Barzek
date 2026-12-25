@@ -265,6 +265,26 @@ pub enum Arm64Instruction {
         /// Unsigned immediate (optionally shifted left by 12).
         immediate: u64,
     },
+    /// `ADDS Xd, Xn, #immediate` (64-bit immediate, sets flags). Register 31
+    /// in either place is the SP or XZR encoding, which stays unsupported
+    /// rather than being guessed at.
+    AddsImmediate {
+        /// Destination register (`Xd`).
+        rd: u8,
+        /// Source register (`Xn`).
+        rn: u8,
+        /// Unsigned immediate (optionally shifted left by 12).
+        immediate: u64,
+    },
+    /// `SUBS Xd, Xn, #immediate` (64-bit immediate, sets flags).
+    SubsImmediate {
+        /// Destination register (`Xd`).
+        rd: u8,
+        /// Source register (`Xn`).
+        rn: u8,
+        /// Unsigned immediate (optionally shifted left by 12).
+        immediate: u64,
+    },
     /// `MOV Xd, Xm` alias (`ORR Xd, XZR, Xm`).
     MovRegister {
         /// Destination register (`Xd`).
@@ -1115,6 +1135,24 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         return Ok(Arm64Instruction::CompareImmediate { rn, immediate });
     }
 
+    // ADDS/SUBS Xd, Xn, #imm{, LSL #12} with a real destination register.
+    // Register 31 in either place is the SP or XZR encoding, which stays
+    // unsupported here rather than being guessed at.
+    if sf == 1
+        && word & 0x1f00_0000 == 0x1100_0000
+        && set_flags == 1
+        && rd != 31
+        && rn != 31
+    {
+        let immediate =
+            u64::from((word >> 10) & 0xfff) << (if (word >> 22) & 1 == 0 { 0 } else { 12 });
+        return Ok(if op == 0 {
+            Arm64Instruction::AddsImmediate { rd, rn, immediate }
+        } else {
+            Arm64Instruction::SubsImmediate { rd, rn, immediate }
+        });
+    }
+
     // 32-bit ADD/SUB (immediate). Register 31 is WZR here, not SP.
     if sf == 0 && word & 0x1f00_0000 == 0x1100_0000 && set_flags == 0 {
         check_gpr_or_zero(rd, offset)?;
@@ -1645,6 +1683,34 @@ mod tests {
                 rm: 1,
                 shift: Shift::Asr,
                 amount: 4,
+            })
+        );
+    }
+
+    #[test]
+    fn decodes_flag_setting_immediate_add_and_sub() {
+        assert_eq!(
+            decode(0xf1000408, 0),
+            Ok(Arm64Instruction::SubsImmediate {
+                rd: 8,
+                rn: 0,
+                immediate: 1,
+            })
+        );
+        assert_eq!(
+            decode(0xb1000822, 0),
+            Ok(Arm64Instruction::AddsImmediate {
+                rd: 2,
+                rn: 1,
+                immediate: 2,
+            })
+        );
+        assert_eq!(
+            decode(0xb1400422, 0),
+            Ok(Arm64Instruction::AddsImmediate {
+                rd: 2,
+                rn: 1,
+                immediate: 4096,
             })
         );
     }
