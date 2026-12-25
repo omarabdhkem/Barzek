@@ -59,10 +59,15 @@ const STEPS_SLOT: usize = TEMP2_SLOT + 8;
 /// 16-byte aligned inside the block: the caller's `call` leaves it eight bytes
 /// off, and the frame moves it back before anything in the block can call into
 /// the host.
-/// The steps slot keeps `rsp` 16-byte aligned, so the frame ends with eight
-/// unused bytes rather than breaking that alignment for the host calls the
-/// block makes.
-const FRAME_SIZE: usize = STEPS_SLOT + 16;
+/// Bytes the translated function reserves on the host stack.
+///
+/// The size is eight bytes more than the last slot, and that eight is load
+/// bearing. A block is entered by `call`, so `rsp` is eight past a 16-byte
+/// boundary; subtracting a frame that is itself eight past one leaves `rsp`
+/// aligned at the `call r11` that reaches the memory bridges, which is what the
+/// System V ABI requires before a call. The bridge then pushes one word before
+/// calling the Rust helper, which puts the helper's entry back at eight past.
+const FRAME_SIZE: usize = STEPS_SLOT + 8;
 
 /// Fault code the block stores when it runs out of guest steps.
 ///
@@ -2361,7 +2366,14 @@ mod tests {
         assert_eq!(NZCV_OFFSET, offset_of!(GuestContext, flags));
         // The frame has to hold every slot it defines and keep rsp aligned for
         // the host calls the block makes.
-        assert_eq!(FRAME_SIZE % 16, 0, "frame size must keep rsp aligned");
+        // A block is entered eight past a 16-byte boundary, and it calls the
+        // memory bridges with no further adjustment, so the frame must be eight
+        // past a multiple of 16 for those calls to be aligned.
+        assert_eq!(
+            FRAME_SIZE % 16,
+            8,
+            "the frame must leave rsp 16-byte aligned at the host calls the block makes"
+        );
         assert!(HELPER_WIDTH_SLOT + 8 <= FRAME_SIZE);
         assert!(FRAME_SIZE >= size_of::<GuestContext>());
     }
