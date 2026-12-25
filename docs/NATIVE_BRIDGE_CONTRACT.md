@@ -124,8 +124,10 @@ the C object only holds the interface table.
   into a direct x86_64 block, seals the result in W^X memory, and returns its
   entry address. Cached payloads are still checksum-validated on lookup;
   missing or corrupt entries are treated as misses and never executed.
-  Functions the translator cannot lower are handed to the bounded
-  `ReferenceInterpreter` by `TranslatorInterpreterBackend`, and the
+  A word the decoder refuses is handed to the bounded `ReferenceInterpreter` by
+  `TranslatorInterpreterBackend`, which refuses it too: every instruction the
+  decoder produces is lowered, so there is no decoded instruction for the
+  translator to pass on. The
   interpreter's plan is wrapped in the same W^X stub. A function fails only
   when both refuse it; `getTrampoline` then returns null with `getError` set.
   Results are also cached in memory per `(handle, name)` for the loaded
