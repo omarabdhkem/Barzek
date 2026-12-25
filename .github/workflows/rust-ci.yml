@@ -60,8 +60,16 @@ jobs:
         run: cargo test -p translation-core --test randomized_oracle --locked
       - name: Install the aarch64 oracle toolchain
         run: |
-          sudo apt-get update
-          sudo apt-get install -y clang lld qemu-user-static
+          # The runner images do not reliably carry qemu-user-static, so take the
+          # static build from its upstream release instead.
+          curl -fsSL -o /tmp/qemu-aarch64-static.tar.gz \
+            https://github.com/multiarch/qemu-user-static/releases/download/v7.2.0-1/qemu-aarch64-static.tar.gz
+          mkdir -p "$HOME/.local/bin"
+          tar xzf /tmp/qemu-aarch64-static.tar.gz -C "$HOME/.local/bin"
+          chmod +x "$HOME/.local/bin/qemu-aarch64-static"
+          echo "QEMU_AARCH64=$HOME/.local/bin/qemu-aarch64-static" >> "$GITHUB_ENV"
+          sudo apt-get update || true
+          sudo apt-get install -y clang lld
           # The harness pins the body and the guest memory at low addresses, so
           # the host has to allow mapping below mmap_min_addr.
           sudo sysctl -w vm.mmap_min_addr=0
