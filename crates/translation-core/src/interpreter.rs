@@ -1,6 +1,8 @@
 //! Safe, bounded interpreter for the reference ARM64 instruction subset.
 
-use crate::arm64::{AddressMode, Arm64Instruction as I, Condition, SelectOp, Shift, decode};
+use crate::arm64::{
+    AddressMode, Arm64Instruction as I, CompareOperation, Condition, SelectOp, Shift, decode,
+};
 use crate::{GuestMemory, TranslationError};
 
 /// Hard ceiling applied even if a caller supplies a larger execution budget.
@@ -553,12 +555,20 @@ impl ReferenceInterpreter {
                     );
                     next_pc
                 }
-                I::CompareImmediate { rn, immediate } => {
-                    nzcv = compare(read_register(&registers, rn), immediate);
+                I::CompareImmediate {
+                    rn,
+                    immediate,
+                    operation,
+                } => {
+                    nzcv = compare_operation(read_register(&registers, rn), immediate, operation);
                     next_pc
                 }
-                I::CompareImmediate32 { rn, immediate } => {
-                    nzcv = compare32(read_register(&registers, rn), immediate);
+                I::CompareImmediate32 {
+                    rn,
+                    immediate,
+                    operation,
+                } => {
+                    nzcv = compare_operation32(read_register(&registers, rn), immediate, operation);
                     next_pc
                 }
                 I::Branch { displacement } => {
@@ -864,6 +874,42 @@ fn compare(left: u64, right: u64) -> Nzcv {
         z: result == 0,
         c: left >= right,
         v: (left ^ right) & (left ^ result) & sign != 0,
+    }
+}
+
+/// The flags of `left + right` or `left - right`, which is what a compare
+/// encoded as `ADDS` or `SUBS` sets.
+fn compare_operation(left: u64, right: u64, operation: CompareOperation) -> Nzcv {
+    match operation {
+        CompareOperation::Subtract => compare(left, right),
+        CompareOperation::Add => {
+            let result = left.wrapping_add(right);
+            let sign = 1u64 << 63;
+            Nzcv {
+                n: result & sign != 0,
+                z: result == 0,
+                c: result < left,
+                v: !(left ^ right) & (left ^ result) & sign != 0,
+            }
+        }
+    }
+}
+
+fn compare_operation32(left: u64, right: u64, operation: CompareOperation) -> Nzcv {
+    match operation {
+        CompareOperation::Subtract => compare32(left, right),
+        CompareOperation::Add => {
+            let left = left & 0xffff_ffff;
+            let right = right & 0xffff_ffff;
+            let result = left.wrapping_add(right) & 0xffff_ffff;
+            let sign = 1u64 << 31;
+            Nzcv {
+                n: result & sign != 0,
+                z: result == 0,
+                c: result < left,
+                v: !(left ^ right) & (left ^ result) & sign != 0,
+            }
+        }
     }
 }
 
