@@ -1491,9 +1491,10 @@ fn backends_agree_on_every_fixture_case() {
     // v0.9 lowered the variable shifts, which were the last instructions
     // the decoder could produce that this translator refused, so nothing in
     // the fixture list is rejected any more. The counter stays asserted in
-    // the other direction: a future fixture the translator cannot lower fails
-    // here rather than being skipped, and whoever added it has to either lower
-    // it or accept the interpreter fallback in writing.
+    // the other direction: a future fixture the translator refuses fails here
+    // rather than being skipped, and whoever added it has to either lower it or
+    // record in writing why the decoder produces something the translator
+    // cannot, since today no such instruction exists.
     assert_eq!(
         rejected, 0,
         "no fixture may be rejected by the translator; one that is needs a decision, not a silent skip"
