@@ -1,10 +1,8 @@
 # Roadmap
 
-The active plan is v0.7, the decoder milestone on branch `feat/v07-adrp`. v0.6
-is released (tag `v0.6.0-alpha`). v0.5 ([issue #18](https://github.com/omarabdhkem/android-oem-bridge/issues/18)) is done on `main` (PR
-#21, merge commit `f47ca10`, tag `v0.5.0-alpha`), and its plan issue is closed. This page is a
-summary for people who arrive through the repository; each milestone's plan
-issue is the source of truth.
+**Last truth pass: 25 December 2026.** This page was written as a plan before
+the work started. It now records what actually shipped, in which tag and with
+which merge commit. Where the prose and the release map disagree, the map wins.
 
 **Goal:** the core of this repository becomes an ARM64 → x86_64 binary
 translator. The interpreter built in v0.4 stays, but only as the correctness
@@ -25,6 +23,39 @@ signals, TLS, relocations, ART, and JNI stay out of scope.
 4. Every milestone ends with `cargo test --workspace` green and a one-line
    note in `docs/NATIVE_BRIDGE_CONTRACT.md` if the contract changed.
 
+## Where the project is
+
+Every milestone in the original plan except M4b has shipped. The releases after
+`v0.5.0-alpha` were decoder and lowering coverage, not plan milestones: they
+came from what the libc survey and the differential fixtures showed missing.
+
+The differential suite has exactly one fixture it still rejects explicitly,
+`hash-mix`, because it uses the register forms of `LSL` and `LSR`. Closing that
+is what v0.9 is, and it is the first milestone in a while that a reader can
+check by running one test.
+
+## Release map
+
+| Tag | Tag commit | What shipped |
+| --- | --- | --- |
+| `v0.5.0-alpha` | `e232c2c` | M1 (`f47ca10`, PR #21), M2 (PR #23), M3 (PR #29), M4 (`60a044e`, PR #37), M5 (`fbb756f`, PR #38), M6 (`1757df0`, PR #40) |
+| `v0.6.0-alpha` | `f1e3d0a` | decoder coverage to 84.9% of an aarch64 libc (PR #44), translated blocks stop at the first memory fault (PR #45), README matches the code (PR #46) |
+| `v0.7.0` | `063f756` | `EXTR` encoded with the `SHRD` immediate form, `ADRP` lowered (PR #54) |
+| `v0.8.0` | `f0b0c4d` | register-offset loads and stores (PR #55) |
+| `v0.9.0` | planned | variable shifts; the last explicit rejection goes green |
+| `v0.10.0` | planned | M4b, the randomized differential oracle |
+| `v1.0.0` | planned | first complete release |
+
+Two facts this table exists to correct:
+
+- **M1 through M6 all landed before `v0.5.0-alpha`.** `git describe --contains`
+  puts M4 at `v0.5.0-alpha-6`, M5 at `-5` and M6 at `-3`. The earlier version
+  of this page described M3, M4 and M5 as future work while all three were
+  already on `main`, which is how a reader ends up believing the project is
+  four milestones behind where it actually is.
+- **v0.6, v0.7 and v0.8 are not plan milestones.** They are coverage work.
+  Nothing in the plan named them, and nothing in them changed the plan.
+
 ## Milestones
 
 ### M1: Separate the two execution strategies
@@ -39,9 +70,7 @@ selects `TranslatorBackend`; a function the translator cannot lower returns
 choice, and a test asserts that an unsupported function returns an error
 rather than running interpreted.
 
-**Status:** done on `main` (PR #21, merge commit `f47ca10`):
-`crates/translation-core/src/interpreter.rs`, `InterpreterBackend`,
-`TranslatorBackend`, `GuestMemory`, and the A64 decoder are in place.
+**Status:** done in `v0.5.0-alpha` (PR #21, merge commit `f47ca10`).
 
 ### M2: Differential harness
 
@@ -55,11 +84,7 @@ image. Add a CI job that runs the differential suite on every pull request.
 `UnsupportedInstruction` for everything, and fails loudly if a backend is
 missing.
 
-**Status:** implemented:
-`crates/translation-core/tests/differential.rs` compares the backends over the
-fixtures and the `differential` CI job runs it on every pull request. The
-translator explicitly returns `UnsupportedInstruction` for fixtures outside
-its current straight-line subset; `sum-six` is lowered and compared.
+**Status:** done in `v0.5.0-alpha` (PR #23).
 
 ### M3: Translator v1: straight-line code, no flags
 
@@ -72,6 +97,10 @@ register offset), and `RET`, into the existing W^X page.
 **Done when:** the straight-line fixtures (array sum, bit mixing, memory
 access) pass the differential suite through `TranslatorBackend`.
 
+**Status:** done in `v0.5.0-alpha` (PR #29). Note that the register-offset
+`LDR`/`STR` forms named here did not actually land until `v0.8.0` (PR #55);
+that is the gap between the plan and the tag, and it is why v0.8 exists.
+
 ### M4: Flags and control flow
 
 Map NZCV onto host flags where the semantics match and materialize it into a
@@ -82,6 +111,37 @@ an error.
 
 **Done when:** the Fibonacci and nested-call fixtures pass the differential
 suite through the translator.
+
+**Status:** done in `v0.5.0-alpha` (PR #37, merge commit `60a044e`). The block
+model, the two-pass lowering and the `BL` dispatch policy are written down in
+`docs/TRANSLATION_MODEL.md`.
+
+### M5: Wire the persistent cache into the trampoline path
+
+`getTrampoline` looks up the SHA-256 code cache before translating. Cache key:
+ELF digest + backend identity + a version constant for the supported
+instruction subset, bumped whenever lowering changes. Keep the payload
+checksum validation on lookup.
+
+**Done when:** a test translates a fixture twice across two processes and
+asserts a cache hit the second time, with identical results.
+
+**Status:** done in `v0.5.0-alpha` (PR #38, merge commit `fbb756f`).
+
+### M6: Measure honestly, then write it down
+
+Criterion benchmark comparing interpreter, translator, and a native C
+reference on the same fixtures. Put the three numbers and the slowdown ratio
+in the README, next to the project status.
+
+**Done when:** the README contains a real measured table, and the repository
+description matches it.
+
+**Status:** done in `v0.5.0-alpha` (PR #40, merge commit `1757df0`). The table
+in the README is real and says so, but it was measured on the v0.5.0-alpha
+engine and has not been re-measured since v0.6, v0.7 or v0.8 changed lowering.
+Re-measuring on the shipped engine is part of the v1.0.0 gate, because a number
+from four releases ago is a claim about code that no longer exists.
 
 ### M4b: Randomized differential oracle (RISU)
 
@@ -111,24 +171,24 @@ sequence the translator claims to support agrees with the interpreter and with
 the oracle on the return value, the full register file, `SP`, `NZCV` and the
 final guest memory image, and the run is part of the differential CI job.
 
-### M5: Wire the persistent cache into the trampoline path
+**Status:** planned for `v0.10.0`. It is the last open milestone.
 
-`getTrampoline` looks up the SHA-256 code cache before translating. Cache key:
-ELF digest + backend identity + a version constant for the supported
-instruction subset, bumped whenever lowering changes. Keep the payload
-checksum validation on lookup.
+## What v0.9 is
 
-**Done when:** a test translates a fixture twice across two processes and
-asserts a cache hit the second time, with identical results.
+v0.9 is **variable shifts, plus the roadmap truth pass this page is.** No
+other feature work.
 
-### M6: Measure honestly, then write it down
+The decoder already produces `LslVariable` and `LsrVariable`; they are the only
+two variants outside `is_supported`, and `hash-mix` is the only fixture the
+differential suite still rejects by name. When they lower, the suite has no
+explicit rejection left, and the test that lists rejected fixtures stops
+naming one and starts asserting the list is empty. That is a state someone can
+verify with `cargo test --test differential`, which is worth its own tag.
 
-Criterion benchmark comparing interpreter, translator, and a native C
-reference on the same fixtures. Put the three numbers and the slowdown ratio
-in the README, next to the project status.
-
-**Done when:** the README contains a real measured table, and the repository
-description matches it.
+M4b is **not** in v0.9. It is `v0.10.0`. It is a new subsystem (generator,
+oracle wiring, CI) and bundling it would hold back the "no rejections left"
+state for however long it takes. `v1.0.0` follows M4b with the measurements
+re-taken.
 
 ## Definition of done for v0.5
 
@@ -137,3 +197,5 @@ memory access, and a nested call is loaded through `NativeBridgeItf`,
 translated to x86_64, executed from the trampoline, and produces a result
 identical to the interpreter, with the translated path measurably faster than
 the interpreted one.
+
+**Met** in `v0.5.0-alpha` (PR #41, merge commit `0feb7ac`).
