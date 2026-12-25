@@ -168,6 +168,8 @@ the C object only holds the interface table.
   every trampoline invocation and must not infer failure from the return
   value alone. A successful invocation sets `getError` to `"no error"`; a
   failed invocation leaves a non-`"no error"` message describing the fault.
+- A translated block stops at the first guest memory fault: no later guest
+  instruction runs. Stores made before the fault remain in guest memory.
 
 ## 4. Thread-safety guarantees
 

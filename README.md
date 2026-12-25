@@ -7,7 +7,7 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue?style=for-the-badge)](LICENSE)
 [![Rust 1.90+](https://img.shields.io/badge/Rust-1.90%2B%20%C2%B7%20edition%202024-orange?style=for-the-badge&logo=rust)](https://www.rust-lang.org/)
 [![Status: alpha proof of concept](https://img.shields.io/badge/status-alpha%20proof%20of%20concept-yellow?style=for-the-badge)](#project-status)
-[![Milestone: v0.5.0-alpha](https://img.shields.io/badge/milestone-v0.5.0--alpha-blue?style=for-the-badge)](#v050-alpha)
+[![Milestone: v0.6.0-alpha](https://img.shields.io/badge/milestone-v0.6.0--alpha-blue?style=for-the-badge)](#v060-alpha)
 
 [Overview](#overview) · [Implemented](#what-is-implemented) · [Not implemented](#what-is-not-implemented) · [Architecture](#architecture) · [Quick start](#quick-start) · [Testing](#testing-and-benchmarks) · [Roadmap](#roadmap) · [Credits](#credits--upstream) · [بالعربية](#نظرة-عامة-بالعربية)
 
@@ -20,8 +20,9 @@ not a complete ARMv8/v9 JIT, and not a drop-in `NativeBridge` for a shipping
 Android build. It exists to answer one narrow question with code: can an
 AArch64 shared object be loaded through the official `NativeBridgeItf`
 entry points, translated on the x86_64 host, and executed with the correct
-result? Today the straight-line subset is lowered to x86-64, and everything
-else falls back to the bounded reference interpreter.
+result? Today the translator lowers most of the decoded subset, including
+flags and control flow, to x86-64. A function containing an instruction it
+cannot lower runs in the bounded reference interpreter instead.
 
 A few rules this README follows, because they are the first thing a reviewer
 checks:
@@ -31,21 +32,20 @@ checks:
 - The only speed numbers in this README are the measured medians in
   [Measured performance](#measured-performance), recorded next to the
   workload and hardware they came from (milestone M6 of the v0.5 plan).
-- The NativeBridge path lowers what the translator supports and falls back to
-  the bounded reference interpreter for unsupported instructions. Input that
-  neither backend can execute is reported explicitly, with no partial
-  translation or claim of coverage the decoder does not have.
+- The NativeBridge path chooses translator or interpreter once per function,
+  before any guest code runs. An instruction neither can execute is reported
+  explicitly, with no partial translation.
 
-Crate versions in `Cargo.toml` are `0.5.0` for this release; they are
-tracked separately from the milestone label (`v0.5.0-alpha`).
+Crate versions in `Cargo.toml` are `0.6.0` for this release; they are
+tracked separately from the milestone label (`v0.6.0-alpha`).
 
-### v0.5.0-alpha
+### v0.6.0-alpha
 
-This milestone includes straight-line x86-64 lowering for integer arithmetic,
-logical and shift instructions, loads and stores through the host memory
-helper, `MOVZ`, `MOVK`, flags, conditional branches, and the persistent code
-cache in the trampoline path; the M6 interpreter-versus-translator-versus-C
-measurement is in [Measured performance](#measured-performance).
+This release widens the decoder: every general-purpose register, the full
+`B.cond` condition set, hint instructions, several 32-bit (W-register) forms
+and byte, halfword and word loads and stores. v0.5.0-alpha before it added
+flags and control flow to the translator, wired the persistent code cache into
+the trampoline path and published the measurement below.
 
 ### Measured performance
 
@@ -59,17 +59,10 @@ written into the array before Criterion starts timing. The interpreter
 executes the `InterpreterBackend` plan through `ReferenceInterpreter::execute`
 over a `GuestMemory` holding the ramp; the translator lowers the fixture once
 with `TranslatorBackend` and runs the generated x86_64 code through the
-bridge's public `create_translated_trampoline`. That stub builds a
-`GuestContext` on its own stack frame, leaves the context's memory pointer
-null, stores `X0..=X5` and the guest stack pointer, and calls the translated
-block appended to the same executable mapping with the context address as the
-block's seventh argument and the fixture's array address in guest `X0` (the
-first System V argument); the block spills `X0..=X5` into its own frame and
-resolves each post-index `LDR` against the context's memory pointer. The
-benchmark prepends a small wrapper to the translated block that points the
-context's memory field at a caller-owned `GuestMemory` filled with the same
-ramp while the block runs and restores the stub's null pointer before
-returning.
+bridge's public `create_translated_trampoline`. That stub allocates a fresh
+`GuestMemory` on every call, so the translator timing includes the allocation.
+The benchmark adds a small wrapper that points the block at a caller-owned
+`GuestMemory` holding the same ramp while it runs.
 The native C reference implements the same array-sum algorithm in
 `crates/translation-core/benches/backend_comparison_reference.c`, compiled at
 benchmark start with the system C compiler (`-O2`) and called directly on the
@@ -78,7 +71,8 @@ and setup asserts that all three paths return the same non-zero result.
 
 Medians are the `median.point_estimate` values from Criterion's
 `estimates.json` for this run; slowdown is relative to the native C
-reference.
+reference. They were measured for v0.5.0-alpha and have not been re-measured
+for v0.6.0-alpha.
 
 | Path | Median time | Slowdown vs native C |
 | --- | --- | --- |
@@ -145,23 +139,13 @@ The exact ABI table, lifecycle, ownership, and non-goals are specified in
 
 - A pluggable `TranslationBackend` trait (`name`, `translate`).
 - `ReferenceInterpreter`, a deterministic correctness oracle for the
-  implemented subset: `ADD`/`SUB` (register, shifted register, immediate),
-  `AND`/`ORR`/`EOR`, `LSL`/`LSR`/`ASR` (immediate and register), `MOV`
-  (register), `MOVZ #imm16`, `MOVK`, `CMP` (register and immediate), `B`, `B.cond`
-  (`EQ`, `NE`, `CS`, `CC`, `LT`, `LE`, `GT`, `GE`), `CBZ`/`CBNZ`, `BL`,
-  `LDR`/`STR` (offset, pre-index, post-index), `LDP`/`STP`, and `RET X30`,
-  over registers `X0..X7`, `X29`, `X30`, and `SP`. It tracks `NZCV`, runs on
+  [supported instructions](#supported-instructions). It tracks `NZCV`, runs on
   a virtual `GuestMemory` image (guest pointers are never host pointers),
   rejects branches that leave the function body, and enforces a step budget
-  capped at `MAX_EXECUTION_STEPS` (1,000,000). Everything else returns
-  `UnsupportedInstruction` or `UnsupportedRegister`.
+  capped at `MAX_EXECUTION_STEPS` (1,000,000).
 - `InterpreterBackend` and `TranslatorBackend`, both implementing
-  `TranslationBackend`. `TranslatorBackend` is the target of milestone M3 and
-  lowers the supported straight-line subset directly to x86_64: integer
-  arithmetic, logical and shift instructions, loads and stores through the host
-  memory helper, `MOVZ`/`MOVK`, and `RET`. Unsupported instructions are
-  rejected with `UnsupportedInstruction`; callers must use an interpreter
-  fallback rather than treating this backend as an interpreter.
+  `TranslationBackend`. `TranslatorBackend` lowers the supported instructions,
+  except variable shifts, directly to x86_64 and never falls back by itself.
 - `DynamicBackend`, which delegates through `libloading` to an external
   backend when one is present. It probes `libberberis_arm64.so`,
   `libdigitalis_arm64.so`, and `libdigitalis.so` (or an explicit
@@ -179,7 +163,22 @@ The exact ABI table, lifecycle, ownership, and non-goals are specified in
   fast paths and portable fallbacks. These accelerate memory copies and
   checksums for the cache; they do not translate instructions faster.
 
-### External backend seam
+### Supported instructions
+
+| Group | Forms |
+| --- | --- |
+| Arithmetic, 64-bit | `ADD`/`SUB` (register, shifted register, immediate) |
+| Arithmetic, 32-bit | `ADD`/`SUB` (shifted register, immediate) |
+| Logical and moves, 64 and 32-bit | `AND`/`ORR`/`EOR` (shifted register), `MOV`, `MOVZ`, `MOVK` |
+| Shifts, 64-bit | `LSL`/`LSR`/`ASR` (immediate); `LSL`/`LSR` (register, interpreter only) |
+| Compare | `CMP` (register, immediate) |
+| Branches | `B`, `BL`, `B.cond` (all conditions), `CBZ`/`CBNZ`, `TBZ`/`TBNZ`, `RET X30` |
+| Memory | 64-bit `LDR`/`STR` (offset, pre-index, post-index) and `LDP`/`STP`; byte, halfword and word `LDR`/`STR` (unsigned offset) |
+| Other | hint instructions such as `NOP` and `BTI`, executed as no-ops |
+
+Operand restrictions apply to some forms. Anything else returns
+`UnsupportedInstruction` or `UnsupportedRegister`. Branches, including `BL`,
+must stay inside the function.
 
 `DynamicBackend` is the documented seam for a real upstream backend. The
 adapter ABI (`oem_translate_function_v1`) is defined in
@@ -209,11 +208,18 @@ this repository claims otherwise.
 These are explicit non-goals of this release, not hidden gaps:
 
 - **Not a full-system emulator and not a complete ARMv8/v9 JIT.** Only the
-  straight-line subset is lowered to x86-64; everything else falls back to
-  the interpreter. This subset covers integer arithmetic, logical and shift
-  instructions, loads and stores, `MOVZ`, `MOVK`, and `RET`. There is no
-  floating point, NEON/SVE, atomics, system instructions, exception handling,
-  or 32-bit (W-register) support.
+  [supported instructions](#supported-instructions) run. There is no floating
+  point arithmetic, NEON/SVE, atomics, system calls or exception handling, and
+  32-bit (W-register) support is partial.
+- **Only six integer arguments are passed.** The trampoline forwards the six
+  System V argument registers to `X0..=X5`. A seventh or later argument reads
+  as zero without an error. `getTrampoline` rejects reference and array types,
+  but accepts `F` and `D` in a shorty although floating-point registers are
+  not marshalled.
+- **No step limit in translated code.** The 1,000,000-step budget applies to
+  the interpreter only, so a translated loop that never ends will hang.
+- **No host pointers and no calls back into the host.** Guest memory is a
+  private virtual image.
 - **No ART integration.** Nothing here boots an app, loads a real OEM
   library end to end, or calls into the JVM.
 - **No namespace isolation, relocations, dependency resolution, TLS,
@@ -247,7 +253,8 @@ graph LR
 `InterpreterBackend` and `TranslatorBackend` implement `TranslationBackend`.
 `TranslatorInterpreterBackend` also implements `TranslationBackend`, uses the
 translator first, and falls back to the bounded reference interpreter only
-when the translator reports an unsupported instruction. The NativeBridge
+when the translator reports an unsupported instruction. The choice is made per
+function. The NativeBridge
 trampoline path selects this backend, so a function the translator cannot
 lower still runs through the interpreter.
 
@@ -388,24 +395,28 @@ under [Apache-2.0](LICENSE).
   `libproxy_bridge.so`.
 - محمّل صغير لصور ELF64 (`ET_DYN` / `EM_AARCH64`) يعالج مقاطع `PT_LOAD`
   والرموز الديناميكية، مع معاملة الصورة الأصلية كبيانات غير قابلة للتنفيذ.
-- مفسّر مرجعي حتمي ومحدود الخطوات لمجموعة موثّقة من تعليمات A64 الصحيحة
-  والتحكم (`ADD`/`SUB`، `AND`/`ORR`/`EOR`، الإزاحات، `MOV`/`MOVZ`، `CMP`،
-  الفروع `B`/`B.cond`/`CBZ`/`CBNZ`/`BL`، `LDR`/`STR`/`LDP`/`STP`، و`RET X30`)
-  باستخدام السجلات `X0..X7` و`X29` و`X30` و`SP`، وأي تعليمة أخرى تُرفض بخطأ
-  صريح.
+- مترجم من ARM64 إلى `x86_64` يدعم الـflags والفروع والـloops. الدالة التي
+  فيها تعليمة لا يترجمها (مثل الإزاحة بقيمة من سجل) تعمل كلها عبر المفسّر
+  المرجعي المحدود الخطوات.
+- التعليمات المدعومة: العمليات الحسابية والمنطقية، والإزاحات، والمقارنة،
+  والفروع، والتحميل والتخزين، مع دعم جزئي لصيغ 32-bit. التفاصيل في
+  [الجدول](#supported-instructions)، وأي تعليمة أخرى تُرفض بخطأ صريح.
 - ذاكرة تنفيذية بتقييد `W^X`: تخصيص قابل للكتابة ثم تحويله للتنفيذ فقط.
-- كاش دائم بمسارات SHA-256 لبصمة ELF (غير موصول بعد بمسار الـtrampoline).
-- اختبار شامل: بناء كائن ARM64 اصطناعي، تحميله عبر `NativeBridgeItf`، ترجمة
-  الدالة `add`، تنفيذ القفزة الناتجة، والتحقق من النتائج.
+- كاش دائم ببصمة SHA-256 موصول بمسار الـtrampoline.
 
 **ما لا تعمله النسخة الحالية:** ليست محاكيًا كاملًا ولا مترجمًا JIT كاملًا
 لمعمارية ARMv8/v9، ولا يوجد تكامل مع ART، ولا دعم لـNEON/SVE أو
-relocations أو TLS أو JNI، ولا عزل مساحات أسماء. الأرقام المنشورة في قسم
-Measured performance هي قياسات لاختبار اصطناعي واحد على معالج `x86_64`
-المذكور، وليست أرقام أداء لتطبيق Android.
-التسلسل المستقيم من التعليمات، بدون فروع يُخفض إلى `x86-64`، وكل ما عدا ذلك يعمل عبر المفسّر المرجعي المحدود،
-والعائلات التي يخفضها المترجم هي العمليات الحسابية الصحيحة والمنطق والإزاحات،
-والتحميل والتخزين، و`MOVZ` و`MOVK` و`RET`.
+relocations أو TLS أو JNI، ولا عزل مساحات أسماء.
+
+**قيود مهمة:**
+
+- يُمرَّر ستة معاملات صحيحة فقط؛ السابع وما بعده يصل صفرًا بدون خطأ.
+- معاملات الأعداد العشرية لا تُمرَّر، رغم قبول `F` و`D` في الـshorty.
+- الكود المترجم ليس له حد أقصى للخطوات، فالـloop الذي لا ينتهي سيعلّق.
+- لا دعم لمؤشرات المضيف (host pointers) ولا للاستدعاء الراجع إلى المضيف.
+
+الأرقام المنشورة في قسم Measured performance قياسات لاختبار اصطناعي واحد على
+الإصدار v0.5.0-alpha، وليست أرقام أداء لتطبيق Android.
 
 ---
 
