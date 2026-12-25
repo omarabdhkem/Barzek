@@ -123,7 +123,10 @@ fn loads_translates_and_executes_an_aarch64_function() {
     let unsupported = unsafe { get_trampoline(handle, div_name.as_ptr(), shorty.as_ptr(), 3) };
     assert!(unsupported.is_null());
     let error = error_text();
-    println!("getTrampoline(handle, \"div\", \"JJJ\") -> refused: {error}");
+    // Two lines, because the error text is long enough to scroll the README's
+    // transcript block sideways in the repository's own column.
+    println!("getTrampoline(handle, \"div\", \"JJJ\") -> refused:");
+    println!("  {error}");
     assert!(
         error.contains("unsupported ARM64 instruction"),
         "unexpected error: {error}"
