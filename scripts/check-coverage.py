@@ -57,7 +57,7 @@ def main():
         f"coverage: decoded {decoded} of {total} words, {percent:.1f}%, "
         f"baseline {baseline_decoded} of {baseline_total} - "
         f"counted: every 4-byte word in the executable sections of "
-        f"coverage_fixture.aarch64.so (sha256 {digest[:16]}...); "
+        f"{FIXTURE.name} (sha256 {digest[:16]}...); "
         f"excluded: {excluded} all-zero words, which are padding rather than instructions; "
         f"denominator: the {total} words in those sections"
     )
