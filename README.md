@@ -2,7 +2,7 @@
 
 # Barzek
 
-**Run ARM64 integer code on x86_64, through Android's own `NativeBridge` interface.**
+**A general-purpose AArch64 to x86_64 binary translation engine, in Rust.**
 
 *Named after برزخ (barzakh), the barrier between two worlds.*
 
@@ -18,9 +18,16 @@
 
 ---
 
-Barzek is a proof-of-concept binary translator written in Rust, with a small C
-shim. It loads an AArch64 shared object through `NativeBridgeItf`, translates a
-documented subset of its instructions to x86_64, and runs them.
+Barzek translates AArch64 code to x86_64.
+
+`translation-core` is the engine: an AArch64 decoder, a reference interpreter, an
+x86_64 translator, W^X executable memory and a persistent code cache. It has no
+Android concepts in it, and it is meant to be usable as a library on its own.
+
+`proxy-bridge` is one integration on top of it: Android's `NativeBridgeItf`, so
+that a library built for ARM64 can be loaded and called through the interface ART
+already reserves for another CPU architecture. Android is the first consumer of
+the engine, not its definition.
 
 It is **not** an emulator or a complete JIT, and it cannot run Android apps.
 
@@ -29,11 +36,12 @@ milestone or the release badge above. A crate at `1.0.0` would promise an API
 stability this does not have, so they stay in `0.x` until the public types stop
 moving.
 
-## What a run looks like
+## What a run looks like, through the Android integration
 
-Real output, not a mock-up. The end-to-end test loads a synthetic AArch64 shared
-object through the exported `NativeBridgeItf` callbacks, asks for a trampoline,
-calls it, then asks for one the subset cannot carry:
+Real output, not a mock-up. This is the `proxy-bridge` integration, which is one
+consumer of the engine: it loads a synthetic AArch64 shared object through the
+exported `NativeBridgeItf` callbacks, asks for a trampoline, calls it, then asks
+for one the subset cannot carry:
 
 ```sh
 cargo test -p proxy-bridge --test e2e_native_bridge -- --nocapture
