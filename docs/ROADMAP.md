@@ -63,10 +63,20 @@ Two facts this table exists to correct:
 
 ## v1.1: from a subset to a real library
 
-Five milestones, in this order, with no release until all five are done. The
+Six milestones, in this order, with no release until all six are done. The
 owner asked for a sequence rather than a trail of small tags, so there is no
 `v1.1.0-alpha` halfway through: the version appears when the last criterion is
-met.
+met. The loader work sits at the front, where a library's first instruction
+depends on it, and the release gate sits last.
+
+| Milestone | State | Evidence |
+| --- | --- | --- |
+| M1 relocations | **landed** in `d70652b` | 1179 of 1195 fixups in `libc.so.6` apply; 14 refused for TLS, 2 as `IRELATIVE`, 23 for undefined symbols, each naming its type and offset |
+| M2 symbol binding | not started | see [`SYMBOLS.md`](SYMBOLS.md) |
+| M3 syscall surface | not started | |
+| M4 TLS, initial-exec | not started | |
+| M5 register allocation | not started | |
+| M6 a real library runs unmodified | not started | |
 
 ### v1.1 M1: relocations
 
@@ -81,7 +91,20 @@ address the type says it should. The applied types are listed in
 names the type, the offset and the symbol. A synthetic fixture per applied type,
 and a real object from the corpus, both run under the differential suite.
 
-### v1.1 M2: a syscall surface
+### v1.1 M2: symbol binding and `DT_NEEDED`
+
+The loader resolves the symbols a library imports from the other objects it
+needs, so a relocation that names a symbol this object does not define is bound
+to the object that does define it. The problem statement, what resolution means
+and what each refusal says are in [`SYMBOLS.md`](SYMBOLS.md).
+
+**Pass criterion:** an object that imports a data symbol from a second object
+loads, and the fixup points at the second object's copy of that symbol. An
+import that no loaded object defines is refused with the symbol name and the
+soname it wanted, never bound to zero. The synthetic fixture covers both, and
+`libc.so.6`'s 22 imports are classified and reported.
+
+### v1.1 M3: a syscall surface
 
 Small, and only what a library actually calls: `mmap`, `write`, `exit`, plus
 whatever the first real library turns out to need.
@@ -91,14 +114,14 @@ host call returns, through the same trap path the translated code uses. An
 unsupported number returns an explicit error naming it; it never reaches the
 host as an accidental call. The supported set is listed in the contract.
 
-### v1.1 M3: thread-local storage, initial-exec only
+### v1.1 M4: thread-local storage, initial-exec only
 
 **Pass criterion:** a guest that reads and writes a thread-local variable
 through the initial-exec model observes its own value, and the value survives a
 call boundary. Local-exec and general-dynamic are refused by name rather than
 mislowered.
 
-### v1.1 M4: register allocation
+### v1.1 M5: register allocation
 
 **Pass criterion:** the `backend_comparison` translator row improves by a
 measured margin on the same host and the same fixture, with the differential
@@ -106,7 +129,7 @@ suite unchanged and the real-code coverage numbers not lower. If the
 measurement says allocation is not where the gap is, that finding replaces the
 milestone and this page records it.
 
-### v1.1 M5: a real aarch64 library runs unmodified, and everything is re-measured
+### v1.1 M6: a real aarch64 library runs unmodified, and everything is re-measured
 
 **Pass criterion:** a named library from the Debian corpus loads unmodified and
 a named function returns the same result as the same function under
