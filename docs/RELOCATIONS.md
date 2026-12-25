@@ -61,6 +61,25 @@ the image and be 8-byte aligned, the symbol index must be inside the dynamic
 symbol table, and the symbol must be defined in this object. A fixup that fails a
 check is an error, not a skip.
 
+### What that means for `libc.so.6`
+
+Classifying all 1195 fixups in that object against these rules:
+
+| Outcome | Count |
+| --- | --- |
+| applied | 1179 |
+| refused: `TLS_TPREL64`, needs M3 | 14 |
+| refused: `IRELATIVE`, needs guest code at load | 2 |
+| refused: undefined symbol, imported from the dynamic linker | 23 |
+
+The last row is the one worth knowing before M5. `libc.so.6` takes the addresses
+of `_dl_argv`, `__rseq_offset`, `__pointer_chk_guard`, `__libc_enable_secure`
+and `__stack_chk_guard` from `ld-linux-aarch64.so.1`. A loader that resolves no
+other object cannot bind them, so a standalone `libc.so.6` does not load after
+M1 even though every fixup it applies is correct. That is not a defect in the
+relocation code; it is the boundary this milestone draws, and M5 has to name a
+library that sits inside it, or the plan needs a symbol-binding milestone.
+
 ## Refused, by name
 
 | Type | Number | Why it is refused rather than approximated |
