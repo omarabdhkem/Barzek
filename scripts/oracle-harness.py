@@ -181,6 +181,13 @@ def run_case(index, case, body, code_base):
                "-o", binary, source]
     subprocess.run(command, check=True, capture_output=True)
     result = subprocess.run([QEMU, binary], capture_output=True, timeout=60)
+    if result.returncode < 0 and not result.stdout and not result.stderr:
+        # The emulator has been seen to die silently, before it executes
+        # anything, on a small number of cases per run and a different case
+        # each time, on a host where the same case passes repeatedly. A
+        # semantic difference cannot look like this: it produces a state block
+        # that differs. Retry once, and let a second death be a harness error.
+        result = subprocess.run([QEMU, binary], capture_output=True, timeout=60)
     memory_size = sum(len(region["hex"]) // 2 for region in regions)
     if len(result.stdout) < STATE_SIZE + memory_size:
         detail = "exit %d, %d bytes: %s" % (
