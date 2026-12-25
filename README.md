@@ -7,7 +7,7 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue?style=for-the-badge)](LICENSE)
 [![Rust 1.90+](https://img.shields.io/badge/Rust-1.90%2B%20%C2%B7%20edition%202024-orange?style=for-the-badge&logo=rust)](https://www.rust-lang.org/)
 [![Status: alpha proof of concept](https://img.shields.io/badge/status-alpha%20proof%20of%20concept-yellow?style=for-the-badge)](#project-status)
-[![Milestone: v0.8.0](https://img.shields.io/badge/milestone-v0.8.0-blue?style=for-the-badge)](#v080)
+[![Milestone: v0.8.0](https://img.shields.io/badge/milestone-v0.9.0-blue?style=for-the-badge)](#v090)
 
 [Overview](#overview) · [Implemented](#what-is-implemented) · [Not implemented](#what-is-not-implemented) · [Architecture](#architecture) · [Quick start](#quick-start) · [Testing](#testing-and-benchmarks) · [Roadmap](#roadmap) · [Credits](#credits--upstream) · [بالعربية](#نظرة-عامة-بالعربية)
 
@@ -39,9 +39,23 @@ checks:
 Crate versions in `Cargo.toml` are `0.6.0` for this release; they are
 tracked separately from the milestone label (`v0.6.0-alpha`).
 
+## v0.9.0
+
+The latest release. It lowers the register forms of `LSL` and `LSR`
+(`lsl Xd, Xn, Xm` and `lsr Xd, Xn, Xm`), which until now fell back to the
+interpreter. The lowering loads the two register operands into `RAX` and
+`RCX`, emits `shl rax, cl` or `shr rax, cl` as raw bytes because the `x86`
+backend emits from a table and has no variable-shift row, and stores the
+result. `is_supported` and the `lower` match now name the same 70 variants, so
+the backend fallback is reachable only when the decoder refuses a word; the
+match is exhaustive, so a decoded variant with no arm is a compile error
+rather than a silent fallthrough. `TRANSLATOR_CACHE_VERSION` is 8. The
+measured table below was re-measured on this engine, not carried over from
+v0.5.0-alpha.
+
 ### v0.8.0
 
-The latest release. It lowers the register-offset forms of the sized loads
+The previous release. It lowers the register-offset forms of the sized loads
 and stores, so `LDR` and `STR` with a shifted index register no longer fall
 back to the interpreter. `v0.7.0` before it fixed `EXTR`, which had been
 emitted in the wrong instruction form and desynchronised the block, and added
@@ -81,21 +95,34 @@ and setup asserts that all three paths return the same non-zero result.
 
 Medians are the `median.point_estimate` values from Criterion's
 `estimates.json` for this run; slowdown is relative to the native C
-reference. They were measured on tag `v0.5.0-alpha` (`e232c2c`), and they have not been
-re-measured since: v0.6, v0.7 and v0.8 all changed lowering. Read them as a
-measurement of that tag, not as the current speed of the engine.
+Medians are the `median.point_estimate` values from Criterion's
+`estimates.json` for this run; slowdown is relative to the native C
+reference. These were re-measured on the v0.9.0 engine (commit `c9efdc5`), on
+the same machine with the same fixture and settings as the earlier figures.
+Those earlier figures were taken on tag `v0.5.0-alpha` (`e232c2c`) and no
+longer describe this engine: v0.6, v0.7, v0.8 and v0.9 all changed lowering.
+Both managed paths moved and the native reference did not, so the difference
+is the engine rather than the machine: the interpreter is 7.7% slower than at
+v0.5.0-alpha (12.810015 µs → 13.800280 µs) and the translator is 10.2% slower
+(6.320022 µs → 6.963660 µs), while native C is unchanged (0.375460 µs →
+0.375000 µs). What grew in between: arithmetic immediates with flags,
+MADD/MSUB/UMULH/EXTR, `mov Xd, xzr`, register-offset loads and stores, and the
+register forms of LSL and LSR. Each of those widened the decode and execute
+tables and the lowering match that runs on every instruction, which is where
+the time went.
 
-| Path (measured on tag `v0.5.0-alpha`) | Median time | Slowdown vs native C |
+| Path (measured on the v0.9.0 engine, commit `c9efdc5`) | Median time | Slowdown vs native C |
 | --- | --- | --- |
-| Interpreter (`ReferenceInterpreter`) | 12.810015 µs (12810.014515455305 ns) | 34.12× |
-| Translator (`TranslatorBackend` + bridge trampoline) | 6.320022 µs (6320.022472089903 ns) | 16.83× |
+| Interpreter (`ReferenceInterpreter`) | 13.800280 µs (13800.280000 ns) | 36.80× |
+| Translator (`TranslatorBackend` + bridge trampoline) | 6.963660 µs (6963.660000 ns) | 18.57× |
+| Native C reference (`array_sum.c`) | 0.375000 µs (375.000000 ns) | 1.00× |
 | Native C reference (`array_sum_c`) | 0.375460 µs (375.459792279903 ns) | 1.00× |
 
 Measured on `x86_64` with CPU `AMD EPYC 7763 64-Core Processor` (from
 `/proc/cpuinfo`) and `rustc 1.100.0 (0ef1bc386 2026-11-09)`. The translator
-path is about 2.03× faster than the interpreter on this fixture, and still
-16.83× slower than native C. These are synthetic fixture measurements on this
-machine, not Android application numbers.
+The translator path is about 1.98x faster than the interpreter on this
+fixture, and still 18.57x slower than native C. These are synthetic fixture
+measurements on this machine, not Android application numbers.
 
 A release is cut by `.github/workflows/release-artifacts.yml`. It runs the
 same gate as CI, then builds two bundles and checks them before anything is
