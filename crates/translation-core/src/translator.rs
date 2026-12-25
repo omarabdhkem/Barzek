@@ -22,7 +22,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 4;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 5;
 
 /// Offset of guest `Xn` inside the frame.
 const fn register_offset(index: usize) -> usize {
@@ -1747,11 +1747,15 @@ impl Encoder {
     /// `shrd dst, src, imm8`: `dst = dst >> imm | src << (width - imm)`, the
     /// funnel shift `EXTR` performs across the register pair.
     fn shrd_immediate(&mut self, wide: bool, destination: u8, source: u8, amount: u8) {
-        self.emit_rex(wide, destination, 0, source);
+        // SHRD with an immediate is `0F AC /r ib`; `0F AD` is the CL form and
+        // leaves the amount byte to be decoded as the next instruction. The
+        // ModRM reg field is the register shifted in and r/m is the
+        // destination, the reverse of how these arguments read.
+        self.emit_rex(wide, source, 0, destination);
         self.code.push(0x0f);
-        self.code.push(0xad);
+        self.code.push(0xac);
         self.code
-            .push(0xc0 | ((destination & 7) << 3) | (source & 7));
+            .push(0xc0 | ((source & 7) << 3) | (destination & 7));
         self.code.push(amount);
     }
 
@@ -2144,6 +2148,31 @@ mod tests {
 
         let (eor_result, _) = run(&[0xca02_0c20, 0xd65f_03c0], [0, 0x55, 0x13, 0, 0, 0]);
         assert_eq!(eor_result, 0x55 ^ (0x13 << 3));
+    }
+
+    #[test]
+    fn lowers_extract_as_a_funnel_shift() {
+        // EXTR X0, X0, X1, #8 shifts Xn down and brings Xm up into the
+        // vacated high bits.
+        let (result, _) = run(
+            &[0x93c1_2000, 0xd65f_03c0],
+            [0x1122_3344_5566_7788, 0xab, 0, 0, 0, 0],
+        );
+        assert_eq!(result, 0xab11_2233_4455_6677);
+
+        // LSB 0 is a plain move of Xn.
+        let (result, _) = run(
+            &[0x93c1_0000, 0xd65f_03c0],
+            [0x1122_3344_5566_7788, 0xab, 0, 0, 0, 0],
+        );
+        assert_eq!(result, 0x1122_3344_5566_7788);
+
+        // ROR is EXTR with the same register in both halves.
+        let (result, _) = run(
+            &[0x93c2_4440, 0xd65f_03c0],
+            [0x1122_3344_5566_7788, 0xab, 0x1122_3344_5566_7788, 0, 0, 0],
+        );
+        assert_eq!(result, 0x1122_3344_5566_7788u64.rotate_right(17));
     }
 
     #[test]

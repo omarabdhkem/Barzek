@@ -218,6 +218,57 @@ fn fixtures() -> Vec<Fixture> {
     sized_memory.map_region(0x1000, vec![0xff; 16]).unwrap();
     Vec::from([
         Fixture {
+            name: "multiply-mix",
+            code: &[
+                0x9b01_7c06, // mul x6, x0, x1
+                0x9b03_1047, // madd x7, x2, x3, x4
+                0x9b02_9008, // msub x8, x0, x2, x4
+                0x9bc1_7c09, // umulh x9, x0, x1
+                0x93c1_200a, // extr x10, x0, x1, #8
+                0xca07_00c0, // eor x0, x6, x7
+                0xca08_0000, // eor x0, x0, x8
+                0xca09_0000, // eor x0, x0, x9
+                0xca0a_0000, // eor x0, x0, x10
+                0xd65f_03c0, // ret
+            ],
+            cases: vec![
+                // Worked out by hand, so a reference that is wrong the same way
+                // the engine is cannot make this case agree with itself.
+                FixtureCase {
+                    label: "small operands, no high half".to_string(),
+                    arguments: [3, 5, 7, 11, 100, 0],
+                    memory: GuestMemory::new().unwrap(),
+                    expected: 0x0500_0000_0000_00f1,
+                    result_register: 0,
+                },
+                multiply_mix_case(
+                    u64::MAX,
+                    u64::MAX,
+                    0x1234_5678_9abc_def0,
+                    0x0fed_cba9_8765_4321,
+                    42,
+                ),
+                multiply_mix_case(1 << 63, 4, 3, 5, 7),
+                multiply_mix_case(0, 9, 8, 7, 6),
+            ],
+        },
+        Fixture {
+            name: "extract-edges",
+            code: &[
+                0x93c1_0006, // extr x6, x0, x1, #0
+                0x93c1_fc07, // extr x7, x0, x1, #63
+                0x93c2_4448, // ror x8, x2, #17
+                0xca07_00c0, // eor x0, x6, x7
+                0xca08_0000, // eor x0, x0, x8
+                0xd65f_03c0, // ret
+            ],
+            cases: vec![
+                extract_edges_case(u64::MAX, 1, 0x1234_5678_9abc_def0),
+                extract_edges_case(0, 0, 0),
+                extract_edges_case(0x8000_0000_0000_0000, u64::MAX, 1),
+            ],
+        },
+        Fixture {
             name: "conditional-select",
             code: &[
                 0x7100_0003, // subs w3, w0, #0
@@ -1003,6 +1054,33 @@ fn fixtures() -> Vec<Fixture> {
     ])
 }
 
+fn extract_edges_case(a: u64, b: u64, c: u64) -> FixtureCase {
+    FixtureCase {
+        label: format!("a={a:#x} b={b:#x} c={c:#x}"),
+        arguments: [a, b, c, 0, 0, 0],
+        memory: GuestMemory::new().unwrap(),
+        expected: reference_extract_edges(a, b, c),
+        result_register: 0,
+    }
+}
+
+fn reference_extract_edges(a: u64, b: u64, c: u64) -> u64 {
+    let moved = a;
+    let top = (a >> 63) | (b << 1);
+    let rotated = c.rotate_right(17);
+    moved ^ top ^ rotated
+}
+
+fn multiply_mix_case(a: u64, b: u64, c: u64, d: u64, e: u64) -> FixtureCase {
+    FixtureCase {
+        label: format!("a={a:#x} b={b:#x} c={c:#x} d={d:#x} e={e:#x}"),
+        arguments: [a, b, c, d, e, 0],
+        memory: GuestMemory::new().unwrap(),
+        expected: reference_multiply_mix(a, b, c, d, e),
+        result_register: 0,
+    }
+}
+
 fn array_sum_case(values: &[u64]) -> FixtureCase {
     let mut memory = GuestMemory::new().unwrap();
     if !values.is_empty() {
@@ -1040,6 +1118,15 @@ fn reference_fibonacci(n: u64) -> u64 {
         (current, next) = (next, current.wrapping_add(next));
     }
     current
+}
+
+fn reference_multiply_mix(a: u64, b: u64, c: u64, d: u64, e: u64) -> u64 {
+    let mul = a.wrapping_mul(b);
+    let madd = c.wrapping_mul(d).wrapping_add(e);
+    let msub = e.wrapping_sub(a.wrapping_mul(c));
+    let umulh = ((u128::from(a) * u128::from(b)) >> 64) as u64;
+    let extr = (a >> 8) | (b << 56);
+    mul ^ madd ^ msub ^ umulh ^ extr
 }
 
 fn reference_array_sum(values: &[u64]) -> u64 {

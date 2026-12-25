@@ -1970,7 +1970,10 @@ mod tests {
 
     #[test]
     fn decodes_the_clear_alias() {
-        // mov x0, xzr is ORR X0, XZR, XZR: a clear, not a stack pointer read.
+        // mov x0, xzr is ORR X0, XZR, XZR, the canonical clear: a compiler
+        // emits it to return zero, so a decoder that refuses it fails every
+        // zero-returning function at once instead of looking wrong on one
+        // instruction.
         assert_eq!(
             decode(0xaa1f03e0, 0),
             Ok(Arm64Instruction::MovZero { rd: 0 })

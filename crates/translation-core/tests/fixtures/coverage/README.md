@@ -15,3 +15,7 @@ measured over one fixed file instead of whatever happens to be installed.
   the engine decodes AArch64: it holds six small integer functions, and the
   classes it never exercises (SIMD, system registers, atomics) are absent from
   the denominator rather than covered by it.
+- The fixture is full: every word in it decodes, so adding a word moves the
+  denominator and fails `scripts/check-coverage.py` by design. Growing the
+  fixture is a deliberate baseline move that has to be argued, not something
+  that happens while fixing something else.
