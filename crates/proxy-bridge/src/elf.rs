@@ -116,10 +116,37 @@ impl LoadedLibrary {
     /// Returns [`ElfError`] when the file cannot be read or is not a supported
     /// ARM64 shared object.
     pub fn load(path: &Path) -> Result<Self, ElfError> {
-        let bytes = fs::read(path).map_err(|source| ElfError::Io {
+        // Cap the read before allocating: a hostile library file must not be
+        // able to make the host read it whole and find out afterwards.
+        let len = std::fs::metadata(path)
+            .map_err(|source| ElfError::Io {
+                path: path.to_path_buf(),
+                source,
+            })?
+            .len();
+        if len > MAX_IMAGE_SIZE as u64 {
+            return Err(ElfError::Unsupported(format!(
+                "file of {len} bytes exceeds the {MAX_IMAGE_SIZE}-byte limit"
+            )));
+        }
+        let mut bytes = Vec::with_capacity(len as usize);
+        std::io::Read::read_to_end(
+            &mut std::fs::File::open(path).map_err(|source| ElfError::Io {
+                path: path.to_path_buf(),
+                source,
+            })?,
+            &mut bytes,
+        )
+        .map_err(|source| ElfError::Io {
             path: path.to_path_buf(),
             source,
         })?;
+        if bytes.len() > MAX_IMAGE_SIZE {
+            return Err(ElfError::Unsupported(format!(
+                "file of {} bytes exceeds the {MAX_IMAGE_SIZE}-byte limit",
+                bytes.len()
+            )));
+        }
         Self::from_bytes(&bytes)
     }
 
@@ -643,6 +670,20 @@ fn field(bytes: &[u8], offset: usize, len: usize) -> Result<&[u8], ElfError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refuses_a_file_larger_than_the_image_limit() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("huge.so");
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(MAX_IMAGE_SIZE as u64 + 1).unwrap();
+        let error = LoadedLibrary::load(&path).expect_err("an oversized file must be refused");
+        let message = error.to_string();
+        assert!(
+            message.contains("exceeds the") && message.contains("limit"),
+            "the error must name the limit, got `{message}`"
+        );
+    }
 
     #[test]
     fn rejects_non_elf_input() {
