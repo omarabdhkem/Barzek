@@ -22,7 +22,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 3;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 4;
 
 /// Offset of guest `Xn` inside the frame.
 const fn register_offset(index: usize) -> usize {
@@ -173,6 +173,7 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::SubsImmediate32 { .. }
             | Arm64Instruction::AddsImmediate { .. }
             | Arm64Instruction::SubsImmediate { .. }
+            | Arm64Instruction::MovZero { .. }
             | Arm64Instruction::MultiplyAdd { .. }
             | Arm64Instruction::MultiplyAdd32 { .. }
             | Arm64Instruction::MultiplySub { .. }
@@ -865,6 +866,10 @@ impl Encoder {
                 self.alu_immediate(5, RAX, immediate as i32);
                 self.store_frame(register_offset(rd as usize), RAX);
                 self.materialize_nzcv();
+            }
+            Arm64Instruction::MovZero { rd } => {
+                self.mov_imm64(RAX, 0);
+                self.store_frame(register_offset(rd as usize), RAX);
             }
             Arm64Instruction::MultiplyAdd { rd, rn, rm, ra } => {
                 self.lower_multiply_add(rd, rn, rm, ra, true, false);

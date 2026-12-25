@@ -116,6 +116,12 @@ const ORACLE: &[TestVector] = &[
             offset: 0,
         }),
     },
+    // MOV X0, XZR (ORR X0, XZR, XZR)
+    TestVector {
+        word: 0xaa1f_03e0,
+        offset: 0,
+        expected: Ok(Arm64Instruction::MovZero { rd: 0 }),
+    },
     // MUL X0, X0, X1 (MADD X0, X0, X1, XZR)
     TestVector {
         word: 0x9b01_7c00,
@@ -259,6 +265,9 @@ fn decoded_registers_are_within_supported_range() {
                     assert!(*rd < SUPPORTED_REGISTER_COUNT);
                     assert!(*rn < SUPPORTED_REGISTER_COUNT);
                     assert!(*rm < SUPPORTED_REGISTER_COUNT);
+                }
+                Arm64Instruction::MovZero { rd } => {
+                    assert!(*rd < SUPPORTED_REGISTER_COUNT);
                 }
                 Arm64Instruction::MultiplyAdd { rd, rn, rm, .. }
                 | Arm64Instruction::MultiplyAdd32 { rd, rn, rm, .. }
