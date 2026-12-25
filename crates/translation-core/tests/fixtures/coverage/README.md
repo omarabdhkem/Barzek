@@ -9,3 +9,9 @@ measured over one fixed file instead of whatever happens to be installed.
 - Measured by `python3 scripts/check-coverage.py`, which runs
   `cargo run -p translation-core --example coverage -- <fixture> --all` and
   compares the decoded count against `scripts/coverage-baseline.txt`.
+- Current measurement: 30 of 30 words decoded, counted over the executable
+  sections of this one file, whose sha256 is pinned in the baseline file. Every
+  word in this fixture now decodes. That says the fixture is complete, not that
+  the engine decodes AArch64: it holds six small integer functions, and the
+  classes it never exercises (SIMD, system registers, atomics) are absent from
+  the denominator rather than covered by it.
