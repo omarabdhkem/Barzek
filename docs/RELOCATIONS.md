@@ -68,23 +68,24 @@ Classifying all 1195 fixups in that object against these rules:
 | Outcome | Count |
 | --- | --- |
 | applied | 1179 |
-| refused: `TLS_TPREL64`, needs M3 | 14 |
+| refused: `TLS_TPREL64`, needs M4 | 14 |
 | refused: `IRELATIVE`, needs guest code at load | 2 |
 | refused: undefined symbol, imported from the dynamic linker | 23 |
 
-The last row is the one worth knowing before M5. `libc.so.6` takes the addresses
+The last row is the one worth knowing before M6. `libc.so.6` takes the addresses
 of `_dl_argv`, `__rseq_offset`, `__pointer_chk_guard`, `__libc_enable_secure`
 and `__stack_chk_guard` from `ld-linux-aarch64.so.1`. A loader that resolves no
 other object cannot bind them, so a standalone `libc.so.6` does not load after
 M1 even though every fixup it applies is correct. That is not a defect in the
-relocation code; it is the boundary this milestone draws, and M5 has to name a
-library that sits inside it, or the plan needs a symbol-binding milestone.
+relocation code; it is the boundary this milestone draws. It is why v1.1 has a
+symbol-binding milestone (M2) between relocations and the rest, rather than a
+narrower M6 that would pass by choosing an easier library.
 
 ## Refused, by name
 
 | Type | Number | Why it is refused rather than approximated |
 | --- | --- | --- |
-| `R_AARCH64_TLS_TPREL64` | 1031 | Needs a thread pointer and a TLS block, which is v1.1 M3. Writing `B + A` here would produce a plausible-looking offset into nothing |
+| `R_AARCH64_TLS_TPREL64` | 1030 | Needs a thread pointer and a TLS block, which is v1.1 M4. Writing `B + A` here would produce a plausible-looking offset into nothing |
 | `R_AARCH64_IRELATIVE` | 1032 | The addend is the address of a resolver function in the guest, and the fixup is the result of calling it. Applying it means running guest code during load, which is a different milestone and a different safety argument |
 | anything else | | Unknown is not "no fixup": it is an error that names the type, the offset and the symbol |
 
