@@ -9,9 +9,12 @@ One question, answered with data: **which decisions are waiting on the owner,
 what does each one cost him, and what happens to the project if he makes none of
 them this week?**
 
-The answer this page gives: **nine items, about thirty minutes in total, of
-which one item of about three minutes changes what happens next week.** The rest
-can wait without cost. One item resolves itself on 1 January.
+The answer this page gives: **eight items, nineteen to twenty-nine minutes in
+total depending on which second-factor option he picks, of which one item of
+about two minutes changes what happens next week.** The rest can wait without
+cost. One item resolves itself on 1 January. A ninth item, the milestone
+insertion, was on the list this morning and the owner decided it on 26 December
+2026; it is recorded below as decided, not as waiting.
 
 ## What "only the owner can do" means here
 
@@ -53,7 +56,7 @@ happens to the project this week, not a warning.
 | # | item | why it is his | what it unblocks | time | if he does nothing this week |
 | --- | --- | --- | --- | --- | --- |
 | 1 | Set a Codespaces budget, or leave it until the period rolls over | money | the only route any agent has to a Rust toolchain: the four-command gate locally, the corpus measurement, and a reproduced failure | 2 min | work continues; every change is validated by CI only, and no corpus number can be re-measured until 1 January |
-| 2 | Accept or reject the milestone the planner proposes to insert before M4 | change of scope | the writer's next piece of work: the bitfield family, worth +576 functions, against M4 as written, worth +185 | 1 min | the writer takes the roadmap order, M4 syscalls, and 391 functions of coverage stay on the table |
+| 2 | ~~Accept or reject the milestone the planner proposes to insert before M4~~ **Decided, 26 Dec 2026** | change of scope, and the owner took it | nothing; it is done | — | — |
 | 3 | Choose one of the three second-factor options (below) | his credentials | any GitHub settings change made by an agent rather than by him | 0 to 10 min | items 4 and 5 stay undone, which costs nothing this week |
 | 4 | Require approvals on `main` | a settings change, so item 3 first | GitHub enforcing what the process already does by hand | 2 min | review stays a discipline, not a rule; nothing fails because of it this week |
 | 5 | Enable private vulnerability reporting | a settings change, so item 3 first | `SECURITY.md`'s first route existing instead of pointing at a control that is not there | 1 min | the documented route stays missing; the fallback (a direct message) still works |
@@ -63,9 +66,15 @@ happens to the project this week, not a warning.
 | 9 | Release v1.1.0, when its criteria pass | a release | a version that exists outside the repository | 10 min | nothing; no consumer waits on a tag, and the code is the same tagged or not |
 
 **Nothing on this list is urgent.** The only item that changes what happens next
-week is 1 and 2 together, about three minutes, and item 1 resolves itself on
-1 January. A list that called all nine urgent would be a list he would ignore,
-and this is not one.
+week is 1, about two minutes, and it resolves itself on 1 January. A list that
+called all eight urgent would be a list he would ignore, and this is not one.
+
+**Decided since the last pass:** the milestone insertion. On 26 December 2026 the
+owner approved v1.1 M3b, the bitfield family, before M4, in these words:
+everything goes inside this release, this release is the big one, and it is meant
+to be bigger than the eleven releases before it put together. The specification
+is PR #94; the roadmap change that records the decision and the release target is
+its own docs pull request. Nothing is waiting on him for it.
 
 ## The three second-factor options, and what each costs
 
@@ -175,14 +184,15 @@ The question at the top is answerable from this page in under two minutes. That
 means:
 
 1. **Every item names the charter clause, the credential, or the human-name
-   reason that makes it his.** Count: 9 items, 9 reasons. An item without one is
-   removed rather than kept.
+   reason that makes it his.** Count: 8 open items, 8 reasons, plus one recorded
+   as decided. An item without one is removed rather than kept.
 2. **Every item carries a time estimate and an "if he does nothing this week"
    line that names what stops or degrades.** No item says urgent without naming
    what stops on which day. Today, none does.
-3. **The total is stated:** about thirty minutes for all nine; about three
-   minutes for the ones that change next week; one of the nine expires by itself
-   on 1 January.
+3. **The total is stated:** nineteen minutes for the eight open items if he does
+   not take the second-factor option, twenty-nine if he does; about two minutes
+   for the one that changes next week; one of them expires by itself on
+   1 January.
 4. **Every state in "what exists today" names where it was read and when.** A
    state that has not been re-read says so instead of looking current.
 5. **The list is re-verified when it is next read.** Each row's page is opened
