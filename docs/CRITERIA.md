@@ -1,0 +1,79 @@
+# Two criteria that cannot be checked as written
+
+M1 and M4 are the two beta gates that no code can close yet, because their pass
+criteria are worded in terms this engine does not have. Both are wording defects, not
+gaps in the work. This page states the current wording, why it fails, and the wording
+that replaces it. Changing the rows in `docs/ROADMAP.md` is a separate edit, made once
+this wording is agreed.
+
+## M1 relocations
+
+**Current wording** (`docs/ROADMAP.md`, "v1.1 M1"): "an `ET_DYN` object whose
+`.rela.dyn` uses the supported types loads through `loadLibrary`, and every relocated
+word points at the guest address the type says it should."
+
+**Why it cannot be checked.** `loadLibrary` is a name from `NativeBridgeItf`, the
+Android entry point this bridge implements in `crates/proxy-bridge/src/abi_bridge.rs`.
+It is not how the engine loads anything; it is the ABI a guest runtime would call us
+through. An engine-side criterion that names it can only be signed by running under
+ART, which is the Android consumer's milestone and not M1's. Read literally, the gate
+stays open until the Android work lands, which inverts the order of the release.
+
+**Rewritten criterion.** An `ET_DYN` object whose `.rela.dyn` and `.relr.dyn` use the
+supported types maps through `LoadedLibrary::load` (`crates/proxy-bridge/src/elf.rs`),
+and after `apply_relr_table` and the relocation pass every relocated word holds the
+guest address its type says it should: `RELATIVE` and `RELR` entries at the object's
+own load base plus addend, `GLOB_DAT`, `JUMP_SLOT` and `ABS64` entries at the resolved
+guest address of the named symbol. Every unsupported type is refused with an error
+naming the type, the offset and the symbol.
+
+**What makes it checkable.** Three things, all of which either exist or are named:
+
+1. A fixture per applied type whose expected words are computed from the object's own
+   headers rather than typed by hand.
+2. One real object from the pinned corpus, with the applied and refused counts
+   published against its `sha256` in `scripts/corpus.lock`.
+3. The refusal path: for each unsupported type in the corpus, an error naming type,
+   offset and symbol. A refusal with no name is a failure of the criterion, not a
+   detail of it.
+
+**Where it stands today.** 1,156 of `libc.so.6`'s 1,195 fixups apply at `d70652b`; the
+39 refusals are 14 `TLS_TPREL64` (M5), 2 `IRELATIVE` (M5b) and 23 against symbols
+imported from `ld.so` (M2). Under the rewritten criterion M1 is not blocked on those:
+it is blocked on publishing the per-type fixture results and the refusal names, which
+is a test-writing job.
+
+## M4 syscall surface
+
+**Current wording**: the milestone is "what a library actually calls", written while
+the corpus was imagined as Android libraries.
+
+**Why it cannot be checked.** It names a motivation rather than a condition. "What a
+library calls" is satisfied by any list of calls, and the criterion does not say which
+ABI the call is made in on the guest side or which one it is delivered in on the host
+side, so two people can agree the milestone is done and mean different things. It also
+leaves Android's syscall table ambiguous with Linux's, which use different numbers for
+different calls.
+
+**Rewritten criterion.** A syscall made by translated guest code reaches the host
+kernel through the engine's syscall path and returns to the guest in guest ABI terms:
+the guest's Linux AArch64 syscall number is mapped to the host's Linux x86-64 number,
+the arguments are passed in the host's registers in the host's order, the return value
+or negative errno is placed in the guest's `x0`, and a syscall the engine does not
+support returns a named refusal carrying the guest syscall number rather than silently
+returning a host value.
+
+**What makes it checkable.** For each syscall on a named list, a fixture that makes the
+call from translated code and whose result is compared against `qemu-aarch64` running
+the same call, on the same host, in the same run. The list is part of the criterion: a
+syscall not on it is out of scope by name, and adding one is an edit to this page. A
+refusal test asserts the named error for one unsupported number.
+
+**Where it stands today.** Not started. The census attributes 168 functions solely to
+`SVC` and 495 with it among their causes, at `247ec72`.
+
+## The order this implies
+
+Neither criterion needs code before it can be agreed, and neither is blocked by the
+other. Agreeing them is what turns two gates from "not started" into "not started, with
+a definition of done".
