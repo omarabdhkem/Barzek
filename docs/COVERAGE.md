@@ -151,6 +151,202 @@ the rule, `scripts/corpus-2.lock` is the result, and
 added, substituted or dropped after the list is fixed; a library measured later is
 its own section and is measured alone.
 
+## Two distributions, measured 2026-12-26 at `4582b14`
+
+Corpus: `scripts/corpus-2.lock`, twenty libraries per distribution, closed before any
+measurement, one library per upstream family. Debian trixie comes from
+`main/binary-arm64/Packages.xz` sha256 `5b9a010e6730e4019e90fcb81c92ad59f061955890d691b7d111637d3f8d3dab`
+(9,614,816 bytes); Ubuntu noble from `main` sha256
+`4a1901e6124fb0a111f5dffc8f5c14474f449e2ecfa71f2eaf0b29917edb53f9` and `universe` sha256
+`6df230cf5cfebcbd59e4e2713b8eed07dc0aaed66fb471ebf046cb70ccb07275`. The block beneath
+each table lists, for every row, the package and the deb sha256 the run verified against that
+lock, so a row can be checked back to the artifact the lock named. Both runs are on one vCPU of an
+AMD EPYC 9655, started from empty reduction directories, and the peaks quoted are the tool's
+own peak resident set, printed by the run.
+
+**These are two blocks measured the same way, not two samples of one population, and their
+function-level figures are not comparable with each other.** Each block was selected by
+library size within its distribution, and one library dominates one of them, so the two
+percentages answer "what does this engine do on this block" twice, not "which distribution
+is easier". They are never pooled.
+
+### Debian trixie, arm64
+
+**21,142 of 230,306 functions lower end to end (9.18%).**
+
+| library | functions lowered | of | share |
+| --- | --- | --- | --- |
+| `libLLVM.so.22.1` | 2,836 | 45,170 | 6.3% |
+| `libopenvdb.so.10.0` | 5,839 | 42,323 | 13.8% |
+| `libtorch_cpu.so.2.6` | 798 | 27,396 | 2.9% |
+| `libfaust.so.2` | 2,947 | 27,327 | 10.8% |
+| `libgo.so.22` | 1,567 | 21,042 | 7.4% |
+| `librustc_driver-b0bb38b25ccad7b1.so` | 588 | 18,885 | 3.1% |
+| `librustc_driver-9ebdff2db9a0848c.so` | 592 | 17,743 | 3.3% |
+| `libgraphblas.so.7` | 5,070 | 17,097 | 29.7% |
+| `libmupdf.so.25.1` | 283 | 2,532 | 11.2% |
+| `libwebkit2gtk-4.1.so.0` | 49 | 2,259 | 2.2% |
+| `libwireshark.so.18` | 184 | 2,034 | 9.0% |
+| `libQt6WebEngineCore.so.6` | 208 | 1,648 | 12.6% |
+| `libQt5WebEngineCore.so.5` | 98 | 1,380 | 7.1% |
+| `librocblas.so.0` | 20 | 1,088 | 1.8% |
+| `libWPEWebKit-2.0.so.1` | 6 | 930 | 0.6% |
+| `librocsolver.so.0` | 2 | 721 | 0.3% |
+| `librocsparse.so.0` | 46 | 602 | 7.6% |
+| `libamd_comgr.so.2` | 4 | 60 | 6.7% |
+| `librccl.so.1` | 4 | 42 | 9.5% |
+| `librocrand.so.1` | 1 | 27 | 3.7% |
+| **total** | **21,142** | **230,306** | **9.18%** |
+
+The artifact behind each row, as the lock names it and as the run verified it:
+
+| library | package | SHA-256 of the `.deb` | functions measured |
+| --- | --- | --- | --- |
+| `libLLVM.so.22.1` | libllvm22 1:22.1.8-1~deb13u5 | `72d9f9f9a9fa15bb705b4e2a06306fc57b1bd7dead7c1228ee54e5ab0d074992` | 45,170 |
+| `libopenvdb.so.10.0` | libopenvdb10.0t64 10.0.1-2.3+b1 | `678e859c8dbf57bbea4a3fb9084ad1963fc7865939a7fa86a7cbb36aa8aa2226` | 42,323 |
+| `libtorch_cpu.so.2.6` | libtorch2.6 2.6.0+dfsg-7 | `9a94fdfbaf3c5c19390e91f9661c7c83fb839ff648f1e789f27c551b9575d2dc` | 27,396 |
+| `libfaust.so.2` | libfaust2t64 2.79.3+ds-2 | `cba12d14610528a99ee36da48b830ef5bd2a2b73285d02961c995b4ef88d2200` | 27,327 |
+| `libgo.so.22` | libgo22 13.3.0-16 | `ba2ba9d4d4abb24df464836ad55e7cf12d605a06835aa479bce0ff33772da351` | 21,042 |
+| `librustc_driver-b0bb38b25ccad7b1.so` | libstd-rust-1.85 1.85.1+dfsg1-1+deb13u1 | `e3edb07a8e8f6e428f07bf366f1006f00223d204a5ff9938675ff192e9dde3a7` | 18,885 |
+| `librustc_driver-9ebdff2db9a0848c.so` | libstd-rust-web-1.96 1.96.0+dfsg1-1~deb13u1+b1 | `2a868c98376f61b7e253226f9ffdc738ac099c5ed61313928af90b097d398855` | 17,743 |
+| `libgraphblas.so.7` | libgraphblas7 7.4.0+dfsg-2 | `c4ee4f77f542839019cd84de6d068a0fb6a6ffffa4d05c8232d67b104426a086` | 17,097 |
+| `libmupdf.so.25.1` | libmupdf25.1 1.25.1+ds1-6+deb13u1 | `011f807040c884882da3fab68fca0a9002c9336451934c89c3e8309f9682ebb7` | 2,532 |
+| `libwebkit2gtk-4.1.so.0` | libwebkit2gtk-4.1-0 2.52.6-1~deb13u1 | `6b979316beb0b582ae513999a70353db1c917e2c3a25366182fc54a199e52d4a` | 2,259 |
+| `libwireshark.so.18` | libwireshark18 4.4.19-0+deb13u1 | `bfe7f6e178d775c84cb173ed73cb0a9c0ab55c8b3e6aebfb6d248aa16dcb6211` | 2,034 |
+| `libQt6WebEngineCore.so.6` | libqt6webenginecore6 6.8.2+dfsg-4 | `503e724f0b1f2c15bc83c91a2e35bf678b987946de5699423eb78b89e0d9b0f3` | 1,648 |
+| `libQt5WebEngineCore.so.5` | libqt5webenginecore5 5.15.18+dfsg-2+b1 | `5fc9f1fdf9d5a8c37a53e70dd012e124f763e280b58f00b82dec9022bcb471ea` | 1,380 |
+| `librocblas.so.0` | librocblas0 5.5.1+dfsg-7 | `bf4aef420b13894dd886da414c6b6ac43727631ee31edac6cab4939f7c715638` | 1,088 |
+| `libWPEWebKit-2.0.so.1` | libwpewebkit-2.0-1 2.48.3-1 | `fbd92fae61ed7fc06c00b7ff6d92ca3a988412ecba23d803d763758da455e2ef` | 930 |
+| `librocsolver.so.0` | librocsolver0 5.5.1-7 | `123a329aab1724ebcaeba617631cc151e47f8a191e4e6242b594f64bda11f513` | 721 |
+| `librocsparse.so.0` | librocsparse0 5.7.1-6 | `d43dbffc3a592088fa81738c1855bc4de3b614e7d20abbc307f0ff5e896268c7` | 602 |
+| `libamd_comgr.so.2` | libamd-comgr2 6.0+git20231212.4510c28+dfsg-3+b2 | `c8e5a5edc8825ac96430d047b6e1c14046ff651a720ac6fb2be3bc22882fe50f` | 60 |
+| `librccl.so.1` | librccl1 5.4.3-3+b1 | `9bc655ff2af68dda6ac05be62f85bc47c48dbc8930d91457159c376d246bcdff` | 42 |
+| `librocrand.so.1` | librocrand1 5.7.1-6 | `2281060494f5ed6ba8e29a703fb1b5218796d54577bc98d869c4a4e5e84559e3` | 27 |
+
+| step | fix | adds | base after |
+| --- | --- | --- | --- |
+| 0 | none: end to end before any cause is fixed | - | 21,142 |
+| 1 | direct call (BL) to a target with no body in the unit | +40,905 | 62,047 |
+| 2 | direct branch (B/B.cond/CBZ/TBZ) outside the unit | +34,991 | 97,038 |
+| 3 | decoder refuses: loads and stores / register, unsigned immediate | +16,081 | 113,119 |
+| 4 | indirect branch or call (BR/BLR) | +17,066 | 130,185 |
+| 5 | decoder refuses: loads and stores / pair | +14,697 | 144,882 |
+| 6 | decoder refuses: loads and stores / register, unscaled, pre/post-indexed or unprivileged | +14,237 | 159,119 |
+| 7 | decoder refuses: data processing immediate / bitfield | +11,813 | 170,932 |
+| 8 | decoder refuses: loads and stores / literal | +11,639 | 182,571 |
+| 9 | decoder refuses: data processing register / add/subtract, shifted register | +11,900 | 194,471 |
+| 10 | decoder refuses: SIMD and floating point / data processing | +8,665 | 203,136 |
+| 11 | decoder refuses: data processing register / conditional select or compare | +8,156 | 211,292 |
+| 12 | decoder refuses: data processing immediate / logical immediate | +4,245 | 215,537 |
+
+Instruction occurrences inside the lowered functions: 133,515 of 28,612,770 (0.5%). The translator accepts the encoding of 26,619,367 of 28,612,770 instruction occurrences (93.0%). Distinct encodings: 2,647,614 of 2,823,208.
+
+Wall time 11.9 s over the twenty libraries. Largest peaks: `librocsolver.so.0` 1,516 MiB,
+`librocsparse.so.0` 1,188, `librocblas.so.0` 442, `librccl.so.1` 280, `libtorch_cpu.so.2.6` 249,
+every other library under 200 MiB; the merged report peaks at 160 MiB.
+
+### Ubuntu noble, arm64
+
+**225,416 of 1,215,562 functions lower end to end (18.54%).**
+
+| library | functions lowered | of | share |
+| --- | --- | --- | --- |
+| `libdeal.ii.g.so.9.5.1` | 186,896 | 939,197 | 19.9% |
+| `libnode.so.109` | 8,205 | 51,297 | 16.0% |
+| `libpcl_features.so.1.14` | 10,611 | 50,173 | 21.1% |
+| `libLLVM-17.so.1` | 4,321 | 39,448 | 11.0% |
+| `libqgis_core.so.3.34.4` | 3,296 | 26,131 | 12.6% |
+| `libgo.so.22` | 1,566 | 21,038 | 7.4% |
+| `liboclgrind-21.10.so` | 1,137 | 18,990 | 6.0% |
+| `libgraphblas.so.7` | 5,072 | 17,097 | 29.7% |
+| `libdigikamcore.so.8.2.0` | 1,171 | 14,045 | 8.3% |
+| `librustc_driver-a5a0b7023ef860c2.so` | 420 | 10,779 | 3.9% |
+| `libgnudatalanguage.so.0` | 604 | 8,951 | 6.7% |
+| `libgromacs.so.8` | 1,254 | 6,567 | 19.1% |
+| `libQt6WebEngineCore.so.6` | 141 | 2,404 | 5.9% |
+| `libwebkit2gtk-4.1.so.0` | 39 | 2,232 | 1.7% |
+| `libQt5WebKit.so.5` | 341 | 2,218 | 15.4% |
+| `libwireshark.so.17` | 171 | 1,869 | 9.1% |
+| `libQt5WebEngineCore.so.5` | 106 | 1,602 | 6.6% |
+| `libmpich.so.12` | 61 | 1,458 | 4.2% |
+| `libamd_comgr.so.2` | 4 | 60 | 6.7% |
+| `libRusticlOpenCL.so.1` | 0 | 6 | 0.0% |
+| **total** | **225,416** | **1,215,562** | **18.54%** |
+
+The artifact behind each row, as the lock names it and as the run verified it:
+
+| library | package | SHA-256 of the `.deb` | functions measured |
+| --- | --- | --- | --- |
+| `libdeal.ii.g.so.9.5.1` | libdeal.ii-9.5.1 9.5.1-2build3 | `54e2332ad6da006086a48980ebc2578aa4e9bfa44fdf79066d90309ee5ca6d2c` | 939,197 |
+| `libnode.so.109` | libnode109 18.19.1+dfsg-6ubuntu5 | `1d705b50d55cc8b7ad7ac24602665b77d2d0338a5858e1f547e03305175cb928` | 51,297 |
+| `libpcl_features.so.1.14` | libpcl-features1.14 1.14.0+dfsg-1 | `ddfda16d8a4aa2fba3c8fcc08e862db1c05e70d5b63cf566dc224025ee0c02fa` | 50,173 |
+| `libLLVM-17.so.1` | libllvm17t64 1:17.0.6-9ubuntu1 | `aa1c6daed97b7579ccc2779b43b53adc16ac5efb187f5379bb1b8f897c742b3e` | 39,448 |
+| `libqgis_core.so.3.34.4` | libqgis-core3.34.4t64 3.34.4+dfsg-4build2 | `a874bb853d59266b4ef916d7e22bdaef4b010a4f75a3ff1c50a1faea4e8183e7` | 26,131 |
+| `libgo.so.22` | libgo22 13.2.0-23ubuntu4 | `e9661d41af01fd963af5a34147a148f1d0668d868dd9665eda8ac8bbae313f5a` | 21,038 |
+| `liboclgrind-21.10.so` | liboclgrind-21.10t64 21.10-4 | `3fe1c704f41ea1a1e21a4c7e4b43287c52d3bc03bf9ac60508ff34dcdee85cff` | 18,990 |
+| `libgraphblas.so.7` | libgraphblas7 7.4.0+dfsg-1build1 | `30aa29586e4afb5dc35a8707bda365f7509c7dae6b2434159b28619699b49a3f` | 17,097 |
+| `libdigikamcore.so.8.2.0` | digikam-private-libs 4:8.2.0-0ubuntu6 | `071a4dd8ddcdda06ce291260469fe31dead20695bcf1206806e764656212a599` | 14,045 |
+| `librustc_driver-a5a0b7023ef860c2.so` | libstd-rust-1.75 1.75.0+dfsg0ubuntu1-0ubuntu7 | `8f70a414e93e6b6b98414050dcbcd03eb2b996337de1e187d4637ecc8101f041` | 10,779 |
+| `libgnudatalanguage.so.0` | libgnudatalanguage0 1.0.4-1build6 | `cd210f9200b3f230408b5b170163e0c7fe141408c59fa6b791c6bbefeaed8b0d` | 8,951 |
+| `libgromacs.so.8` | libgromacs8 2023.3-1ubuntu3 | `d2b7023fae61d3f4f80dc7dcb55cbfb4c8f7d5b5cf948de8f17c716972074472` | 6,567 |
+| `libQt6WebEngineCore.so.6` | libqt6webenginecore6 6.4.2-final+dfsg-12ubuntu9 | `794269fb4ea54df4210df8b0fc6088b831b92d01dd717ce8d13b38592b55daf6` | 2,404 |
+| `libwebkit2gtk-4.1.so.0` | libwebkit2gtk-4.1-0 2.44.0-2 | `22536f06b9de149c7457da6ab1c8b4af303af9fbd9a566d12d3138b561322dfe` | 2,232 |
+| `libQt5WebKit.so.5` | libqt5webkit5 5.212.0~alpha4-36 | `f933b9203482d6da843c1dbf77256b32802196bb031b1634fffe3589fa05e762` | 2,218 |
+| `libwireshark.so.17` | libwireshark17t64 4.2.2-1.1build3 | `8eb66ff6d451cba0e9bd91c37979b965748afca54c785b58c196eec1797a8cf0` | 1,869 |
+| `libQt5WebEngineCore.so.5` | libqt5webenginecore5 5.15.16+dfsg-3 | `902f765a02db86cf173262c26371a9ba01cd815295490d4a4fd6141702109c9d` | 1,602 |
+| `libmpich.so.12` | libmpich12 4.2.0-5build3 | `9325b96e5cb2d8d7349262500e2b30274e0b688511365772b374486a773a82b6` | 1,458 |
+| `libamd_comgr.so.2` | libamd-comgr2 6.0+git20231212.4510c28+dfsg-3build2 | `f63069b48ec350ed3771e254bcabdad1ade1a14918a0125c0c1405a1373e8cdf` | 60 |
+| `libRusticlOpenCL.so.1` | mesa-opencl-icd 24.0.5-1ubuntu1 | `dc8264352ea32cbd0f33d18c661ffc4d7f53f78f83bc2fffe0a63edc7d4385f8` | 6 |
+
+Concentration, a labelled view of the same block and not a second corpus: `libdeal.ii.g.so.9.5.1`
+holds 939,197 of the 1,215,562 functions and 186,896 of the
+225,416 lowered. Without it the same block is **38,520 of 276,365 functions
+(13.94%)**, all three numbers recomputed from the per-library rows rather than a
+percentage subtracted from a percentage.
+
+| step | fix | adds | base after |
+| --- | --- | --- | --- |
+| 0 | none: end to end before any cause is fixed | - | 225,416 |
+| 1 | direct call (BL) to a target with no body in the unit | +590,878 | 816,294 |
+| 2 | decoder refuses: loads and stores / register, unsigned immediate | +61,018 | 877,312 |
+| 3 | indirect branch or call (BR/BLR) | +50,238 | 927,550 |
+| 4 | direct branch (B/B.cond/CBZ/TBZ) outside the unit | +44,936 | 972,486 |
+| 5 | decoder refuses: data processing immediate / bitfield | +42,813 | 1,015,299 |
+| 6 | decoder refuses: SIMD and floating point / data processing | +33,787 | 1,049,086 |
+| 7 | decoder refuses: loads and stores / pair | +30,843 | 1,079,929 |
+| 8 | decoder refuses: loads and stores / literal | +17,517 | 1,097,446 |
+| 9 | decoder refuses: loads and stores / register, unscaled, pre/post-indexed or unprivileged | +13,606 | 1,111,052 |
+| 10 | decoder refuses: data processing register / add/subtract, shifted register | +13,738 | 1,124,790 |
+| 11 | decoder refuses: data processing register / conditional select or compare | +14,741 | 1,139,531 |
+| 12 | decoder refuses: data processing immediate / logical immediate | +10,670 | 1,150,201 |
+
+Instruction occurrences inside the lowered functions: 2,312,826 of 87,485,423 (2.6%). The translator accepts the encoding of 83,605,548 of 87,485,423 instruction occurrences (95.6%). Distinct encodings: 7,211,807 of 7,659,330.
+
+Wall time 182.1 s over the twenty libraries. Largest peaks: `libdeal.ii.g.so.9.5.1` 1,395 MiB,
+`libgraphblas.so.7` 172, `libLLVM-17.so.1` 170, `libQt6WebEngineCore.so.6` 144, every other
+library under 130 MiB; the merged report peaks at 632 MiB.
+
+### How these two blocks were run
+
+One library at a time, then merged: for each manifest
+`real_coverage --manifest <lib>.manifest --reduce <lib>.reduced`, then
+`real_coverage --reduced <the twenty> --top 12 --json-out <dist>.json`. A reduction keeps the
+per-function blocker sets and the distinct-word histogram and drops the code, which is what
+lets twenty libraries be measured on a machine that cannot hold them at once. **That is not
+an optimisation: the single-process form does not run here at all.** Given all twenty trixie
+manifests in one process, the kernel killed it at 1,824 MiB after 1.7 s. The split is
+lossless: five reductions merged give byte-identical totals, causes and greedy steps to a
+direct run of the same five manifests, example strings included.
+
+Two details a reader reproducing this needs. The example function printed for a cause is the
+smallest function name carrying it, a total order, so reordering the corpus or the reduced
+files does not change the report; before that rule the example depended on the order the
+files were read in. And the instruction figure is the translator's acceptance, not the
+decoder's: the tally translates `word ++ ret` and counts a success or an out-of-range branch
+target, which is a stricter test than decoding. On this corpus the two agree word for word,
+which the reviewer checked by decoding every word of the same reductions and getting the
+same pair.
+
 ## How to reproduce
 
 ```text
@@ -191,8 +387,8 @@ the commit the counts come from, and it cannot be reproduced from `5474966` alon
 | **total** | **1,292** | **9,325** | **13.9%** |
 
 Across the corpus: 9,444 of 514,929 instructions sit inside a lowered function
-(1.8%). Distinct words: 93,852 of 100,788 lower; weighted by how often each word
-occurs, 493,984 of 514,929 occurrences (95.9%).
+(1.8%). Distinct words: 93,852 of 100,788 lower; the translator accepts the
+encoding of 493,984 of 514,929 occurrences (95.9%).
 
 ## The same tree with the previous tool: 1,291, and why it moved by one
 
