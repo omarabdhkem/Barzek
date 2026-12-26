@@ -757,11 +757,13 @@ this:
    workload, recorded the way `docs/BENCHMARKS.md` records it now. No target is
    fixed here, because a target picked before the measurement is a number the
    work would then be aimed at backwards.
-3. **The Android consumer.** `proxy-bridge` doing what it exists for, on top of
-   an engine that does not need it, which is the point of keeping the engine free
-   of Android in the first place. Its first work is a contract rather than a device:
-   the namespace version the runtime actually uses, because the load path reaches
-   the bridge's namespace callbacks before it reaches a translated function.
+3. **The bridge interface, on the engine's own terms.** `proxy-bridge` implements
+   `NativeBridgeItf`, and what this project owes is the interface: its callbacks behave
+   as [`NATIVE_BRIDGE_CONTRACT.md`](NATIVE_BRIDGE_CONTRACT.md) says they do, including
+   the namespace callbacks the load path reaches before it reaches a translated
+   function. This row claims no consumer; [`RESTRUCTURING.md`](RESTRUCTURING.md)
+   records that a vendor ROM, a vendor UI and running a vendor OS on a PC are out of the
+   project, and the interface is the surface that stays.
 4. **Whatever else earns its place.** The test is the one M3b passed: a measured
    number ranked against the alternatives, in `docs/COVERAGE.md` or a successor,
    rather than a preference.
@@ -818,15 +820,23 @@ arithmetic, rather than an edit in place.
   same table says the ratio does not travel between hosts, because the native
   reference alone moved 1.50x between two of them. The ratchet is void if the host
   changes, rather than comparing across it.
-- *The Android consumer.* **A real Android artifact, loaded by Android's own
-  linker.** An arm64 library built with the NDK, loaded by bionic under the
-  `qemu-user` the differential job already pins, on an API 24 and an API 28 system
-  image, with no device - returns through `proxy-bridge` the same result as the same
-  library run under `qemu-user` alone, and the bridge is reached by the namespace path
-  the runtime uses rather than around it. **The images, their revisions, the NDK
-  version and the command are part of this row's work**: nothing in the repository
-  records them yet, so the first commit here is the record, and until it exists the
-  gate is a plan rather than a state.
+- *The bridge interface, on the engine's own terms.* **The interface's callbacks behave
+  as the contract says.** The gate is that `NativeBridgeItf`'s callbacks - the load path,
+  the trampoline, and the namespace callbacks the load path reaches before it reaches a
+  translated function - return what [`NATIVE_BRIDGE_CONTRACT.md`](NATIVE_BRIDGE_CONTRACT.md)
+  says they return, and refuse by name where it says they refuse. **No consumer is
+  claimed:** [`RESTRUCTURING.md`](RESTRUCTURING.md) records that a vendor ROM, a vendor
+  UI and running a vendor OS on a PC are out of this project, and this row is the
+  interface, not a path to one.
+
+  **What a consumer would need is recorded rather than gated.** An arm64 library built
+  with the NDK, loaded by bionic under the `qemu-user` the differential job already pins,
+  on an API 24 and an API 28 system image, with no device, returning through
+  `proxy-bridge` the same result as the same library under `qemu-user` alone and reached
+  by the namespace path the runtime uses - with the images, their revisions, the NDK
+  version and the command as part of the record. That is what a consumer would have to
+  re-derive; it is not this row's work, and `RESTRUCTURING.md` carries it as the
+  out-of-scope note.
 
   **What satisfies this gate today does not count.** The end-to-end test in
   `crates/proxy-bridge/tests/e2e_native_bridge.rs` writes a synthetic 0x700-byte ELF
@@ -859,10 +869,10 @@ arithmetic, rather than an edit in place.
   **Both outcomes are real, and which one you get depends on which namespace the load is
   in.** The system and default path loads unisolated; an app's own classloader namespace
   fails at namespace creation, because this bridge's `createNamespace` returns null. For
-  an app the milestone is therefore missing capability as well as isolation - two
-  reasons, not one - and this gate claims only what it proves.
+  an app the interface is therefore missing capability as well as isolation - two
+  reasons, not one - and this row claims only what it proves.
 
-  **What this gate still would not prove:** ART calling the bridge for an app process.
+  **What this row still would not prove:** ART calling the bridge for an app process.
   No ART, no zygote, no JNI, no app lifecycle - so an app that boots is not what
   passing this says.
 
