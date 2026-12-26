@@ -15,9 +15,10 @@ included, as the record of what happened.
 
 **How a number changes.** A number changes here, in the row that owns it, and every
 document that quotes it is updated in the same pull request or references this file
-instead. A pull request that changes a number and leaves a stale copy elsewhere is not
-mergeable, for the same reason a merge without a verdict is not. Nothing here is edited
-in place: a new measurement is a new row, and the old row stays with its commit.
+instead. That is a merge rule, not a convention: it is the fifth rule in
+[`CONTRIBUTING.md`](../CONTRIBUTING.md)'s merge rules, and it is enforced the same way
+as the verdict rule. Nothing here is edited in place: a new measurement is a new row,
+and the old row stays with its commit.
 
 ## 1. Correctness: open wrong-result bugs
 
@@ -64,9 +65,40 @@ recorded at the same commit; `5474966` cannot run the new harness, because
 `TranslationUnit` and `translate_unit` landed in `d8fb7d8`, which is not an ancestor of
 that tree - so the old baseline stays as the old tool's number and says so.
 
-**Per-library rows under the new instrument are not recorded yet.** The total is known;
-the split is not, and this file writes "not recorded" rather than dividing a total into
-five numbers nobody measured.
+**Per-library rows under the new instrument**, measured 2026-12-26 with #100's harness at
+`d8fb7d8`, same pinned corpus and lock as every other row:
+
+| library | lowered | of | share |
+| --- | --- | --- | --- |
+| `libc.so.6` | 238 | 2,683 | 8.9% |
+| `libz.so.1.3.1` | 11 | 88 | 12.5% |
+| `libsqlite3.so.0.8.6` | 194 | 1,408 | 13.8% |
+| `libssl.so.3` | 131 | 604 | 21.7% |
+| `libstdc++.so.6.0.33` | 718 | 4,542 | 15.8% |
+| **total** | **1,292** | **9,325** | **13.9%** |
+
+The same run also recorded 9,444 of 514,929 instructions inside a lowered function
+(1.8%), 93,852 of 100,788 distinct words, 493,984 of 514,929 weighted by occurrence
+(95.9%), and two functions in a disagreement list, `cnd_init` and `wcscspn`, which are a
+translator defect rather than an instrument one.
+
+**The unit, quoted from the run's own JSON:** "each function is offered to the translator
+twice: as a body of its own, and as a unit with the function at every direct `bl` target
+that is a function in the same library, one level deep. A function counts as lowered when
+either offer is accepted."
+
+**Reproduce it:** a worktree at `d8fb7d8` with `crates/proxy-bridge/examples/real_coverage.rs`
+replaced by the version from #100, then
+`python3 scripts/blocker-report.py --json-out /tmp/report-d8-new.json` from that worktree.
+
+**Why the pair differs by exactly one function.** At the same tree the old tool gives
+1,291 with `libc.so.6` at 237 and the other four libraries identical - so the new
+instrument's one function is in `libc.so.6`. The writer also reports the same total and
+split at or after `1fb4d3a`, where the engine change and the instrument change are both in
+the tree; that is reported and not checked here, and the reproduction above is how to
+confirm it. The row's commit stays `d8fb7d8` because that is the tree the run was made at,
+and the tool came from #100 - a row whose tool and commit come from different pull
+requests says so rather than hiding it.
 
 ### 2b. The cause table
 
