@@ -47,6 +47,15 @@ const STB_WEAK: u8 = 2;
 /// Symbol visibility `STV_PROTECTED`, which a dynamic lookup accepts.
 const STV_PROTECTED: u8 = 3;
 
+/// Symbol binding `STB_GNU_UNIQUE`: one instance per process, forced visible.
+///
+/// Refused by name rather than bound. glibc unifies these through a
+/// process-wide table; binding one to whichever object the load order reaches
+/// first would be right by accident in the simple case and would share or fail
+/// to share state across objects in the case that matters. A named refusal is
+/// the honest answer until that unification is implemented.
+const STB_GNU_UNIQUE: u8 = 10;
+
 /// How many `DT_NEEDED` levels the loader follows before it stops.
 const MAX_DEPENDENCY_DEPTH: usize = 8;
 
@@ -272,14 +281,14 @@ impl RawObject {
         }
     }
 
-    /// The value of a definition this object exports for a dynamic lookup.
+    /// The value and binding of a definition this object exports.
     ///
     /// The ABI's dynamic lookup considers global and weak symbols with default
     /// or protected visibility. A local or hidden definition is not exported to
     /// another object, so it does not satisfy an import: binding one would
     /// produce a wrong program silently, which is the defect class this loader
     /// exists to refuse.
-    fn defined_symbol(&self, name: &[u8]) -> Result<Option<u64>, ElfError> {
+    fn exported_symbol(&self, name: &[u8]) -> Result<Option<(u64, u8)>, ElfError> {
         for index in 0..self.symbol_count {
             let entry = self.symbol_table + index * SYMBOL_ENTRY_LEN;
             let name_offset = u32_at(&self.image, entry)? as usize;
@@ -298,10 +307,10 @@ impl RawObject {
             if u16_at(&self.image, entry + 6)? == SHN_UNDEF {
                 continue;
             }
-            if !dynamically_exported(&self.image, entry)? {
+            let Some(binding) = exported_binding(&self.image, entry)? else {
                 continue;
-            }
-            return Ok(Some(u64_at(&self.image, entry + 8)?));
+            };
+            return Ok(Some((u64_at(&self.image, entry + 8)?, binding)));
         }
         Ok(None)
     }
@@ -567,9 +576,9 @@ impl LoadedLibrary {
         &self.needed
     }
 
-    /// The `st_value` of a defined symbol with this name, if this object
-    /// defines one. Section index 0 means undefined, which is not a definition.
-    fn defined_symbol(&self, name: &str) -> Result<Option<u64>, ElfError> {
+    /// The `st_value` and binding of a definition this object exports.
+    /// Section index 0 means undefined, which is not a definition.
+    fn exported_symbol(&self, name: &str) -> Result<Option<(u64, u8)>, ElfError> {
         for index in 0..self.symbol_count {
             let entry = self.symbol_table + index * SYMBOL_ENTRY_LEN;
             let name_offset = u32_at(&self.image, entry)? as usize;
@@ -588,10 +597,10 @@ impl LoadedLibrary {
             if u16_at(&self.image, entry + 6)? == SHN_UNDEF {
                 continue;
             }
-            if !dynamically_exported(&self.image, entry)? {
+            let Some(binding) = exported_binding(&self.image, entry)? else {
                 continue;
-            }
-            return Ok(Some(u64_at(&self.image, entry + 8)?));
+            };
+            return Ok(Some((u64_at(&self.image, entry + 8)?, binding)));
         }
         Ok(None)
     }
@@ -1233,19 +1242,24 @@ fn relocation_symbol_address(
         .ok_or_else(|| ElfError::Malformed("symbol address overflows the address space".into()))
 }
 
-/// Does this symbol table entry export a definition to a dynamic lookup?
+/// The binding of a definition this symbol table entry exports, if any.
 ///
-/// Binding must be global or weak, and visibility default or protected. A
-/// local or hidden entry is not visible outside its own object, so it cannot
-/// satisfy another object's import.
-fn dynamically_exported(image: &[u8], entry: usize) -> Result<bool, ElfError> {
+/// Visibility must be default or protected: a local or hidden entry is not
+/// visible outside its own object, so it cannot satisfy another object's
+/// import. Binding is returned rather than judged, because `STB_GNU_UNIQUE` is
+/// visible and is still not something this loader will bind.
+fn exported_binding(image: &[u8], entry: usize) -> Result<Option<u8>, ElfError> {
     let info = u8::try_from(u16_at(image, entry + 4)? & 0xff).unwrap_or(0);
     let other = u8::try_from(u16_at(image, entry + 4)? >> 8).unwrap_or(0);
     let binding = info >> 4;
     let visibility = other & 0x3;
-    let binding_ok = binding == STB_GLOBAL || binding == STB_WEAK;
-    let visibility_ok = visibility == 0 || visibility == STV_PROTECTED;
-    Ok(binding_ok && visibility_ok)
+    if visibility != 0 && visibility != STV_PROTECTED {
+        return Ok(None);
+    }
+    match binding {
+        STB_GLOBAL | STB_WEAK | STB_GNU_UNIQUE => Ok(Some(binding)),
+        _ => Ok(None),
+    }
 }
 
 /// Find a definition of `name` in the loaded objects, in load order.
@@ -1255,9 +1269,16 @@ fn dynamically_exported(image: &[u8], entry: usize) -> Result<bool, ElfError> {
 /// object would point at that object's zero-filled slot.
 fn resolve_import(name: &[u8], scope: &[&RawObject]) -> Result<Option<u64>, ElfError> {
     for object in scope {
-        let Some(value) = object.defined_symbol(name)? else {
+        let Some((value, binding)) = object.exported_symbol(name)? else {
             continue;
         };
+        if binding == STB_GNU_UNIQUE {
+            return Err(ElfError::Unsupported(format!(
+                "symbol `{}` in {} has STB_GNU_UNIQUE binding ({STB_GNU_UNIQUE}); unique binding is not supported",
+                String::from_utf8_lossy(name),
+                object.soname.as_deref().unwrap_or("<no soname>")
+            )));
+        }
         let address = object.base.checked_add(value).ok_or_else(|| {
             ElfError::Malformed("symbol address overflows the address space".into())
         })?;
@@ -1414,9 +1435,14 @@ impl LibrarySet {
             let mut resolved_in = None;
             let mut address = None;
             for other in &self.objects {
-                let Ok(Some(value)) = other.defined_symbol(&name) else {
+                let Ok(Some((value, binding))) = other.exported_symbol(&name) else {
                     continue;
                 };
+                if binding == STB_GNU_UNIQUE {
+                    // Visible, but not a definition this loader binds, so the
+                    // report must not count it as resolved.
+                    break;
+                }
                 resolved_in = Some(other.soname().unwrap_or("<no soname>").to_owned());
                 address = other.base.checked_add(value);
                 break;
@@ -2351,6 +2377,54 @@ mod binding_tests {
         assert!(
             !message.contains("needed from"),
             "no version-need entry names an object, so the message must not invent one, got `{message}`"
+        );
+    }
+
+    #[test]
+    fn refuses_a_gnu_unique_definition_by_name() {
+        let directory = tempfile::tempdir().unwrap();
+        // `unique_data` is STB_GNU_UNIQUE (binding 10) and OBJECT (type 1), so
+        // st_info is 0xA1. glibc unifies such a symbol across the process;
+        // this loader refuses it rather than approximating that rule.
+        std::fs::write(
+            directory.path().join("libunique.so.1"),
+            build_object(&ObjectSpec {
+                soname: Some("libunique.so.1"),
+                needed: &[],
+                symbols: &[("", 0, 0, 0, 0), ("unique_data", 0xA1, 1, 0x200, 8)],
+                rela: &[],
+                version: None,
+                hidden: &[],
+            }),
+        )
+        .unwrap();
+        std::fs::write(
+            directory.path().join("libconsumer.so"),
+            build_object(&ObjectSpec {
+                soname: None,
+                needed: &["libunique.so.1"],
+                symbols: &[("", 0, 0, 0, 0), ("unique_data", 0x10, 0, 0, 0)],
+                rela: &[(DATA, R_AARCH64_GLOB_DAT, 1, 0)],
+                version: None,
+                hidden: &[],
+            }),
+        )
+        .unwrap();
+
+        let message = LibrarySet::load(&directory.path().join("libconsumer.so"), directory.path())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            message.contains("`unique_data`"),
+            "the refusal must name the symbol, got `{message}`"
+        );
+        assert!(
+            message.contains("STB_GNU_UNIQUE") && message.contains("unique binding is not supported"),
+            "the refusal must say what it refuses and why, got `{message}`"
+        );
+        assert!(
+            message.contains("libunique.so.1"),
+            "the refusal must name the object that defines it, got `{message}`"
         );
     }
 }
