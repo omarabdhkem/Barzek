@@ -139,13 +139,20 @@ Two facts this table exists to correct:
 
 ## v1.1: from a subset to a real library
 
-Ten milestones, in this order. They ship as two releases rather than a trail of
-small tags: a beta through M6b, and a stable when M6 and M7 are done, so the
-version appears twice rather than at every milestone. The loader work sits at the
-front, where a library's first instruction depends on it; the instrument the
-stable's gate rests on is built as soon as every mechanism it needs exists, so
-that the milestones after it are read through it; and the real-library gate sits
-last.
+Ten milestones, in this order, and they are the floor of v1.1 rather than the whole
+of it. The owner's instruction is that a release should carry one large shift and
+many things, and that the way to get there is fewer releases with more inside
+each: so v1.1 keeps growing past this list until he says ship. The ten below are
+the work that is already specified; the sections after M7 say how the list
+continues and what has to be true before the stable goes out.
+
+The ten ship inside one release with a checkpoint: a beta through M6b, and a
+stable when M6 and M7 are done. The beta is not the end of the work and it is not
+most of it; it is the point where the thing can be broken by people other than us
+while the release is still open. The loader work sits at the front, where a
+library's first instruction depends on it; the instrument the stable's gate rests
+on is built as soon as every mechanism it needs exists, so that the milestones
+after it are read through it; and the real-library gate closes the ten.
 
 One milestone was added after a review of this plan, and the reason is worth
 keeping: binding a symbol is useless if nothing can call it. On AArch64 a call to
@@ -195,11 +202,14 @@ until this lands.
 | M6 register allocation | not started | |
 | M7 a real library runs unmodified | not started | |
 
-### Two releases: `v1.1.0-beta`, then `v1.1.0`
+### One release, two tags: `v1.1.0-beta`, then `v1.1.0`
 
-v1.1 is not one tag. What is being built now comes out as `v1.1.0-beta`, and
-`v1.1.0` follows it. Both names are the owner's, and both are valid semver: one
-is a pre-release of the other.
+v1.1 is not a trail of small tags, and it is not two releases either: it is one
+large release with a checkpoint in it. What is being built now comes out as
+`v1.1.0-beta`, and `v1.1.0` follows it. Both names are the owner's, and both are
+valid semver: one is a pre-release of the other. The beta does not close the
+release; it is where the thing can be broken by people other than us while the
+release is still open, and the list of milestones continues past both tags.
 
 | release | tag | contains | gate |
 | --- | --- | --- | --- |
@@ -646,6 +656,52 @@ number is what says whether v1.1 moved the engine or only the demonstration.
 
 The coverage harness, the benchmark table and the contract are re-measured and
 published together, each labelled with its host.
+
+### After the ten: how v1.1 keeps growing
+
+The ten above are the floor. What comes after them is ordered but not yet
+written, and it is written the same way: when the milestone before it lands, the
+next one gets a row, a subsection and a pass criterion fixed before its work
+starts. Nothing enters the release without a criterion that could fail.
+
+The order is the owner's, agreed with the agent coordinating this work, and it is
+this:
+
+1. **A real program runs, not just a library.** The shift the ten make is a
+   library whose functions run. The next one is a program: an aarch64 executable
+   that starts, does its work and exits through the engine, which adds process
+   startup, `argv` and the environment, and the exit path to what the ten build.
+2. **Speed.** The translator against native code, on the same host and the same
+   workload, recorded the way `docs/BENCHMARKS.md` records it now. No target is
+   fixed here, because a target picked before the measurement is a number the
+   work would then be aimed at backwards.
+3. **The Android consumer.** `proxy-bridge` doing what it exists for, on top of
+   an engine that does not need it, which is the point of keeping the engine free
+   of Android in the first place.
+4. **Whatever else earns its place.** The test is the one M3b passed: a measured
+   number ranked against the alternatives, in `docs/COVERAGE.md` or a successor,
+   rather than a preference.
+
+**What "large" means, in numbers.** A release that grows without a stated level
+is a release that ships whenever someone is tired, so v1.1 carries one, and it is
+checkable in the numbers this page already uses:
+
+- Every milestone in the release has its own pass criterion met, and each of those
+  criteria was fixed before its work started.
+- The coverage share is at least the sum of the floors of the milestones in the
+  release. Today that sum is 5,052 of 9,325 functions, 54.2%, from M3 and M3b.
+  Every milestone added after this page raises it by its own floor, and no
+  milestone is dropped to keep the sum low.
+- The run share, measured by the harness the beta ships, is published for the
+  corpus with the commit it was measured at, and it is above zero for at least one
+  library from the pinned corpus.
+
+**The level rises; it is not fixed here.** The third clause will move most,
+because the run share does not exist until M6b lands and its first number will be
+low. When a milestone is added, the level is recomputed from its floor and this
+page records the new sum with the date. A release meant to be large needs a number
+that grows with it; a number fixed today would be a number that shrinks as the
+work does.
 
 ## Milestones
 
