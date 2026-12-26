@@ -13,6 +13,12 @@
 //! one of them, and a record that named only the first would invite exactly that
 //! reading.
 //!
+//! The set may be empty. A function can be blocked with no single word
+//! explaining it - the report counts it, the word scan finds nothing - and such a
+//! function still has an identity worth keeping, so the record keeps the
+//! identity and carries an empty set rather than going missing. A record without
+//! a library or a symbol is still refused: that one cannot be found again.
+//!
 //! The JSON here is written by hand, in the same shape as the rest of the
 //! report: this crate carries no serializer, and the report has one writer.
 
@@ -30,9 +36,6 @@ pub enum RecordError {
     MissingLibrary,
     /// The record named no symbol.
     MissingSymbol,
-    /// The record carried no cause, so it would name a function without saying
-    /// what blocks it.
-    NoCauses,
 }
 
 impl std::fmt::Display for RecordError {
@@ -40,7 +43,6 @@ impl std::fmt::Display for RecordError {
         let text = match self {
             Self::MissingLibrary => "a blocked-function record needs a library",
             Self::MissingSymbol => "a blocked-function record needs a symbol",
-            Self::NoCauses => "a blocked-function record needs at least one cause",
         };
         formatter.write_str(text)
     }
@@ -60,6 +62,10 @@ pub struct BlockedFunction {
 impl BlockedFunction {
     /// Build a record, or say which part of the identity is missing.
     ///
+    /// An empty cause set is allowed: it says the report counts this function as
+    /// blocked and the word scan cannot say why, which is a real shape in the
+    /// corpus and not a reason to lose the function's name.
+    ///
     /// `offset` is the symbol's address in the library image, which is the base
     /// the report's cause examples are written against (`symbol+0x…`), so the
     /// record names both the function and the bytes it was measured on.
@@ -76,9 +82,6 @@ impl BlockedFunction {
         }
         if symbol.trim().is_empty() {
             return Err(RecordError::MissingSymbol);
-        }
-        if causes.is_empty() {
-            return Err(RecordError::NoCauses);
         }
         Ok(Self {
             library,
@@ -101,6 +104,11 @@ impl BlockedFunction {
     /// The symbol's address in the library image.
     pub fn offset(&self) -> u64 {
         self.offset
+    }
+
+    /// Whether the report counted this function without a cause to name.
+    pub fn is_unattributed(&self) -> bool {
+        self.causes.is_empty()
     }
 
     /// Every cause the report attributes to this refusal, in sorted order.
@@ -183,7 +191,7 @@ mod tests {
     }
 
     #[test]
-    fn a_record_without_an_identity_or_a_cause_is_refused() {
+    fn a_record_without_an_identity_is_refused() {
         assert_eq!(
             BlockedFunction::new("", "memcpy", 0, causes(&["a"])),
             Err(RecordError::MissingLibrary)
@@ -193,12 +201,23 @@ mod tests {
             Err(RecordError::MissingSymbol)
         );
         assert_eq!(
-            BlockedFunction::new("libc.so.6", "memcpy", 0, causes(&[])),
-            Err(RecordError::NoCauses)
+            RecordError::MissingSymbol.to_string(),
+            "a blocked-function record needs a symbol"
         );
+    }
+
+    #[test]
+    fn a_blocked_function_with_no_cause_keeps_its_identity() {
+        // The corpus has functions the report counts as blocked and the word
+        // scan cannot explain. They are still functions, so the record keeps
+        // their name and carries an empty set.
+        let record = BlockedFunction::new("libc.so.6", "cnd_init", 0x1234, causes(&[]))
+            .expect("a record with an identity and no cause");
+        assert!(record.is_unattributed());
         assert_eq!(
-            RecordError::NoCauses.to_string(),
-            "a blocked-function record needs at least one cause"
+            record.to_json(),
+            "{\"library\": \"libc.so.6\", \"symbol\": \"cnd_init\", \"offset\": 4660, \
+             \"causes\": []}"
         );
     }
 
