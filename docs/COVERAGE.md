@@ -9,14 +9,70 @@ in what order.
 
 ## What the numbers mean, and what they do not
 
-**"Translates" means every instruction in the function is in the supported
-subset and lowers. It does not mean the function runs, and it does not mean it
+**"Translates" means every instruction in the unit is in the supported subset
+and translates. It does not mean the function runs, and it does not mean it
 gives the right result.** Imports, relocations, thread-local storage and the
 syscall surface can all still stop a function at run time, and nothing in this
 measurement executes the code. The bytes are read straight from the image file
 rather than through the runtime loader, which after the M1 work applies every
 relocation or refuses the image; so relocation handling, symbol binding and TLS
 are outside this measurement entirely.
+
+## The unit this page measures
+
+A number whose unit is unstated means nothing, so the tool prints its unit with
+every run, `blocker-report.json` carries it, and it is repeated here:
+
+> each function is offered to the translator twice: as a body of its own, and as
+> a unit with the function at every direct `bl` target that is a function in the
+> same library, one level deep. A function counts as lowered when either offer is
+> accepted. A refusal is explained from the function's own code and from the
+> callees' code the unit included.
+
+Three things follow from that, and each one is part of the measurement rather
+than a detail of the tool.
+
+- **A call into a body the unit contains is not a cause.** The translator is
+  asked about the call with the callee present, which is what the engine needs to
+  accept it.
+- **A call whose target has no body in the measured image is still a cause, and
+  the table names it that way.** The corpus's 35,019 direct calls have three
+  target kinds, and only the third has a body the harness can hand the translator:
+
+  | target of the call | calls | share | distinct addresses |
+  | --- | --- | --- | --- |
+  | PLT stub, which ends in `br x17` | 24,890 | 71.1% | 2,217 |
+  | code in `.text` the stripped symbol table does not name | 6,349 | 18.1% | 1,118 |
+  | exported function whose body the unit can include | 3,780 | 10.8% | 560 |
+
+  The count is once per measured name — the 9,325 exported names — so a call in a
+  range two names share is counted twice: the same census over distinct call-site
+  addresses gives 31,990, and the 3,029 difference is symbol aliasing, not missing
+  calls.
+
+  No body is invented for the first two: a guessed extent would make the number a
+  property of the guess.
+
+  **The first version of this census had four rows, and the fourth was a mistake
+  worth recording.** It split the unnamed code into 4,990 calls to addresses
+  inside the window from the lowest exported function start to the highest
+  exported function end, and 1,359 calls to addresses outside that window. The
+  window is a property of the symbol table's range, not of the engine: both sides
+  are the same case, code in `.text` that no symbol names. The 1,359 are 73
+  distinct addresses, every one 4-byte aligned, in `.text`, all of them past the
+  last exported function in libc and libstdc++ or around the ends of libsqlite3
+  and libssl, and the bytes at the first of them in libc read as the
+  single-threaded fast path of an atomic compare-and-swap: a flag load, a branch,
+  an `ldxr`/`stxr` loop and `ret`, 48 bytes each, one every 0x30. A reviewer asked
+  what the fourth row was, and the honest answer is that it was a window drawn
+  around a range and then argued from as though it said something about the
+  engine. Three engine cases, four census rows, and the row that carried no
+  engine meaning was the one drawn around a window.
+- **Including a callee makes the caller pay for the callee's instructions.** A
+  function whose only apparent problem was a call lowers only when the callee
+  lowers too. This is the engine's rule, not the tool's: `translate_unit` decodes
+  every instruction of every body in the unit and refuses the unit on any
+  instruction outside the supported subset.
 
 ## Corpus
 
@@ -27,16 +83,9 @@ before extracting it; no binary is committed and the live Debian index is not
 consulted for a measurement. `--update-lock` is the only thing that may change
 the lock, and it says so in the diff.
 
-**Which version produced the 13.8% below:** `libc6 2.41-12+deb13u5`, the version
-the lock pins. The `libc.so.6` row in the table — 237 of 2,683 — is that build
-with today's translator.
-
-The earlier single-library page recorded **234** on `2.41-12+deb13u6`. Running
-this tool against the tree at that commit reproduces 234 exactly, and today's
-translator gives **237 on that same u6 build**, because PR #71 landed thirteen
-minutes after the measurement. So the difference between the two pages is the
-translator, not the libc version: today's code counts 237 on both builds, and the
-number that moved is 234 to 237.
+**Which version produced the numbers below:** `libc6 2.41-12+deb13u5`, the
+version the lock pins. The `libc.so.6` row — 238 of 2,683 — is that build with
+today's translator.
 
 If the mirror stops serving a pinned file, the script fails and names it; it does
 not substitute the current version, because that is how a number stops being
@@ -73,20 +122,54 @@ from an image already on disk:
 python3 scripts/blocker-report.py --image libc.so.6 --names functions.txt --label libc.so.6
 ```
 
-## Result, measured 2026-12-26 at `5474966`
+## Result, measured 2026-12-26 at `247ec72`, unit as stated above
 
 | library | functions lowered | of | share |
 | --- | --- | --- | --- |
-| `libc.so.6` | 237 | 2,683 | 8.8% |
+| `libc.so.6` | 238 | 2,683 | 8.9% |
 | `libz.so.1.3.1` | 11 | 88 | 12.5% |
 | `libsqlite3.so.0.8.6` | 194 | 1,408 | 13.8% |
 | `libssl.so.3` | 131 | 604 | 21.7% |
 | `libstdc++.so.6.0.33` | 718 | 4,542 | 15.8% |
-| **total** | **1,291** | **9,325** | **13.8%** |
+| **total** | **1,292** | **9,325** | **13.9%** |
 
-Across the corpus: 9,427 of 514,929 instructions sit inside a lowered function
-(1.8%). On `libc.so.6` alone, 29,810 of 32,240 distinct words lower, and weighted
-by how often each word occurs, 133,796 of 141,048 occurrences (94.9%).
+Across the corpus: 9,444 of 514,929 instructions sit inside a lowered function
+(1.8%). Distinct words: 93,852 of 100,788 lower; weighted by how often each word
+occurs, 493,984 of 514,929 occurrences (95.9%).
+
+## The same tree with the previous tool: 1,291, and why it moved by one
+
+The previous tool translated each function as a body of its own and declared any
+`BL` whose target lay outside that body a cause without asking the translator. On
+this tree it reports **1,291 of 9,325, 13.8%** — the figure the scoreboard has
+carried since M3 landed. Both numbers are measured, on the same tree, over the
+same corpus:
+
+| tool | commit | functions lowered | of | share |
+| --- | --- | --- | --- | --- |
+| previous tool, function as its own body | `247ec72` | 1,291 | 9,325 | 13.8% |
+| this tool, unit as stated above | `247ec72` | 1,292 | 9,325 | 13.9% |
+
+**The instrument now asks the translator, and the answer is one function.** Of the
+2,193 functions that were blocked on a call and nothing else, one lowers once the
+callee is in the unit, 363 are re-attributed to a blocker inside the callee, and
+1,829 still have a call whose target has no body to include. The re-attribution
+is the useful part and it is visible in the cause table: system call affected
+190 → 495, pair loads and stores 286 → 335, bitfield 730 → 952, indirect branch
+828 → 992, branch outside 2,328 → 2,537.
+
+The arithmetic in [`CALLS.md`](CALLS.md) and in
+[`AUTONOMY.md`](AUTONOMY.md) — 1,291 plus 2,193 is 3,484, 37.4% — was performed
+over the previous instrument, which could not see the callee, and it assumed that
+including a callee makes a call pay. It does not: the callee has to lower too, and
+in this corpus it usually does not. **The call mechanism's own share of the
+corpus is one function.** M3's floor of 4,663 functions is therefore not
+reachable by the call work, and the binding constraint is not the call rule: it is
+the supported subset, which every body in a unit must satisfy, plus the indirect
+branch at the end of every PLT stub, which is where 71% of direct calls go.
+
+This is a result, not a defect in the measurement, and nothing here adjusts a
+criterion to fit it.
 
 ## What to build next, ranked by functions unlocked
 
@@ -97,66 +180,144 @@ cause appears somewhere in the function's set and may sit behind other blockers.
 
 | sole | affected | cause |
 | --- | --- | --- |
-| 2,193 | 4,894 | direct call (`BL`) to another function |
-| 1,206 | 2,328 | direct branch (`B`/`B.cond`/`CBZ`/`TBZ`) outside the function |
-| 389 | 730 | decoder refuses: data processing immediate / bitfield |
-| 291 | 828 | indirect branch or call (`BR`/`BLR`) |
-| 230 | 567 | decoder refuses: data processing register / conditional select or compare |
-| 184 | 286 | decoder refuses: loads and stores / pair |
-| 167 | 190 | system call (`SVC`) |
-| 101 | 322 | decoder refuses: SIMD and floating point / data processing |
-| 94 | 211 | decoder refuses: loads and stores / register, unsigned immediate |
-| 82 | 391 | decoder refuses: loads and stores / register, unscaled, pre/post-indexed or unprivileged |
+| 1,829 | 5,022 | direct call (`BL`) to a target with no body in the unit |
+| 1,216 | 2,537 | direct branch (`B`/`B.cond`/`CBZ`/`TBZ`) outside the unit |
+| 345 | 952 | decoder refuses: data processing immediate / bitfield |
+| 281 | 992 | indirect branch or call (`BR`/`BLR`) |
+| 201 | 655 | decoder refuses: data processing register / conditional select or compare |
+| 168 | 495 | system call (`SVC`) |
+| 129 | 335 | decoder refuses: loads and stores / pair |
+| 89 | 380 | decoder refuses: SIMD and floating point / data processing |
+| 83 | 447 | decoder refuses: loads and stores / register, unscaled, pre/post-indexed or unprivileged |
+| 82 | 196 | decoder refuses: data processing register / logical, shifted register |
 
 Greedy order, each step assuming the previous ones are fixed:
 
 | step | fix | adds | running share |
 | --- | --- | --- | --- |
-| 1 | direct call (`BL`) to another function | +2,193 | 3,484 of 9,325 (37.4%) |
-| 2 | direct branch outside the function | +2,072 | 5,556 of 9,325 (59.6%) |
-| 3 | indirect branch or call (`BR`/`BLR`) | +698 | 6,254 of 9,325 (67.1%) |
-| 4 | data processing immediate / bitfield | +576 | 6,830 of 9,325 (73.2%) |
-| 5 | data processing register / conditional select or compare | +496 | 7,326 of 9,325 (78.6%) |
-| 6 | SIMD and floating point / data processing | +311 | 7,637 of 9,325 (81.9%) |
-| 7 | loads and stores / register, unscaled, pre/post-indexed | +306 | 7,943 of 9,325 (85.2%) |
-| 8 | loads and stores / pair | +270 | 8,213 of 9,325 (88.1%) |
-| 9 | loads and stores / register, unsigned immediate | +191 | 8,404 of 9,325 (90.1%) |
-| 10 | system call (`SVC`) | +185 | 8,589 of 9,325 (92.1%) |
+| 1 | direct call (`BL`) to a target with no body in the unit | +1,829 | 3,121 of 9,325 (33.5%) |
+| 2 | direct branch outside the unit | +2,045 | 5,166 of 9,325 (55.4%) |
+| 3 | indirect branch or call (`BR`/`BLR`) | +648 | 5,814 of 9,325 (62.3%) |
+| 4 | data processing immediate / bitfield | +576 | 6,390 of 9,325 (68.5%) |
+| 5 | data processing register / conditional select or compare | +486 | 6,876 of 9,325 (73.7%) |
+| 6 | system call (`SVC`) | +383 | 7,259 of 9,325 (77.8%) |
+| 7 | SIMD and floating point / data processing | +322 | 7,581 of 9,325 (81.3%) |
+| 8 | loads and stores / register, unscaled, pre/post-indexed | +324 | 7,905 of 9,325 (84.8%) |
+| 9 | loads and stores / pair | +292 | 8,197 of 9,325 (87.9%) |
+| 10 | data processing immediate / logical immediate | +244 | 8,441 of 9,325 (90.5%) |
+
+**The first row is an upper bound in a way the previous page did not say.** A
+function counted under it has a call whose target has no body in the unit, and
+what that call needs is not always the call rule: 71% of those calls reach a PLT
+stub, which ends in `br x17` and needs an indirect branch; the rest reach a local
+function whose extent the symbol table does not give, so the corpus cannot say
+what that body would cost. The row is a ranking of what stands in the way, not a
+promise that one change collects it.
 
 ## What this says about the plan
 
-The winner is not a new finding: the two largest causes are both the one-function
-call contract, which is M3 in the roadmap. Fixing `BL` and out-of-function
-branches takes the corpus from 13.8% to 59.6% of functions, and that is the whole
-of the first two steps. A report that only rediscovered M3 would have told us
-nothing; what it adds is the size of the step, the fact that indirect calls
-(`BR`/`BLR`, +698) come immediately after rather than somewhere later, and that
-bitfield instructions (`SBFM`/`UBFM`, the sign and zero extensions) are the
-largest single decoder gap at +576.
-
-The corpus also corrects the shape of the earlier single-library picture: on
-`libc.so.6` alone, system calls look like the third-largest cause; across five
-libraries they are tenth, because `libstdc++` and `libssl` call far more than
-they trap.
+The largest cause is still the one-function call contract, and the second is
+still the branch that leaves the body, but the size of the first step is now
+measured rather than predicted: the call mechanism lowers one function of the
+2,193 the previous instrument attributed to it, because every callee body in the
+unit must also lower. The decoder gaps behind those two — bitfield (+576 in the
+greedy order), system calls (+383), and the SIMD and load/store families — are
+what the corpus actually needs next, and they are cheap compared with the
+rewrite the call work already paid for: a bitfield family is a decoder addition,
+and it is the third-largest step in the table.
 
 ## Where the two views disagree
 
-The translator and the word scan agree on every function in the corpus: zero
-functions where one says a function lowers and the other finds a blocker, and
-zero where the translator refuses a function and no single word explains it. The
-scan only follows instructions the translator would reach, so a refusal in dead
-code does not count as a blocker; if that walk ever drifts from the translator's
-own, the disagreement list is where it shows up instead of being resolved by
-hand.
+Two functions, both in `libc.so.6`, where the translator refuses the unit and no
+reachable word explains it:
 
-## Previous measurement, 2026-12-25
+```text
+libc.so.6:cnd_init does not lower (invalid ARM64 branch target 0xffffffffffff5460), but no single word explains it
+libc.so.6:wcscspn does not lower (invalid ARM64 branch target 0xfffffffffffff1a0), but no single word explains it
+```
+
+**This is a defect in the engine, not a divergence between two tools, and the
+word scan is the side that is right.** The number in the message is not an address
+in the image: it is the callee's address minus the calling body's base. `cnd_init`
+is at `0x8fa00` and its `bl` at `0x8fa10` targets `pthread_cond_init` at `0x84e60`,
+which is `-0xaba0`, printed as `0xffffffffffff5460`; `wcscspn` at `0xa73a0` targets
+`wcschr` at `0xa6540`, which is `-0xe60`. Both targets are inside the image, both
+are inside the unit, and both are reached from the entry.
+
+The refusal is at `crates/translation-core/src/translator.rs:259`: it computes
+`(index as i64) * 4 + displacement`, a displacement from the body's own base,
+returns `InvalidBranchTarget` when that is negative, and only then asks whether
+`base + target` is an address in the unit. For a call the value is the callee
+minus the base, so **every call into a body that starts below the calling body's
+base is refused**, and the error carries the difference instead of the address.
+The same arithmetic appears at `:401` in `discover_unit_blocks`, where a branch
+into another body should be a block boundary in either direction, and at `:1159`
+in `branch_fixup_target`, where `base + target as u64` is the wrapped sum. The
+defect is in the unit translation merged in #91, and it is more than a line:
+removing the two negative checks lets the unit through and then trips the fixup.
+
+A minimal reproduction, run rather than read: two bodies, `movz x0, #123; ret` and
+a caller that `bl`s it, translated as one unit, is **accepted** when the callee
+sits above the caller at `0x2000` and **refused** with
+`InvalidBranchTarget { target: -4096 }` when it sits below at `0x1000` — the same
+unit with one displacement sign changed. The corpus's two functions are that case
+with real symbols.
+
+So the scan did not miss a refusal in dead code: it found no cause, correctly,
+because there is none. Every other blocked function in the corpus has a named
+cause.
+
+## Baselines, each labelled with the tool that produced it
+
+| tool | commit | functions lowered | of | share |
+| --- | --- | --- | --- | --- |
+| previous tool | `5474966` | 1,291 | 9,325 | 13.8% |
+| previous tool | `d8fb7d8` | 1,291 | 9,325 | 13.8% |
+| this tool | `d8fb7d8` | 1,292 | 9,325 | 13.9% |
+| previous tool | `247ec72` | 1,291 | 9,325 | 13.8% |
+| this tool | `247ec72` | 1,292 | 9,325 | 13.9% |
+
+**The new tool cannot be built at `5474966`, so that tree carries only the old
+tool's number.** `TranslationUnit`, `UnitBody` and `translate_unit` landed in
+`d8fb7d8`, and `d8fb7d8` is not an ancestor of `5474966`, which is 82 commits
+behind `247ec72`. Building this tool at `5474966` fails with "no `TranslationUnit`
+in the root" and "no method named `translate_unit` found for struct
+`TranslatorBackend`". The baseline at that tree therefore cannot be restated with
+this instrument: the premise that it could was wrong, and that is recorded here
+rather than worked around by measuring a different tree and calling it the same
+one. `d8fb7d8` is the tree where both tools can be built, so it carries both
+numbers and is the honest point of comparison for the instrument change.
+
+## Previous measurement, 2026-12-26 at `5474966`, previous tool
+
+Recorded before the unit existed, and kept as history. With the previous tool:
+
+| library | functions lowered | of | share |
+| --- | --- | --- | --- |
+| `libc.so.6` | 237 | 2,683 | 8.8% |
+| `libz.so.1.3.1` | 11 | 88 | 12.5% |
+| `libsqlite3.so.0.8.6` | 194 | 1,408 | 13.8% |
+| `libssl.so.3` | 131 | 604 | 21.7% |
+| `libstdc++.so.6.0.33` | 718 | 4,542 | 15.8% |
+| **total** | **1,291** | **9,325** | **13.8%** |
+
+Its cause table read: 2,193 sole / 4,894 affected for a direct call to another
+function, 1,206 / 2,328 for a branch outside the function, 389 / 730 for bitfield,
+291 / 828 for indirect, 230 / 567 for conditional select, 184 / 286 for pair,
+167 / 190 for system call, 101 / 322 for SIMD, 94 / 211 for load/store unsigned
+immediate and 82 / 391 for load/store unscaled. Its greedy order started at
+1,291 + 2,193 = 3,484, 37.4%.
+
+## Previous measurement, 2026-12-25, single library
 
 The earlier single-library page recorded 234 of 2,683 functions on
 `libc6_2.41-12+deb13u6`, 1,850 instructions inside them, and 29,735 of 32,240
-distinct words. Running this tool against the tree at that commit (`fdf5dd0`)
-reproduces those numbers exactly: 234, 1,850 and 29,735 of 32,240. The current
-code gives 237 because PR #71, which landed thirteen minutes after that
-measurement, lowered the add form of a compare; the three functions are that
-change. The weighted-occurrence line differs by 0.2% (132,874 against 133,149 at
-the same commit), which is small enough to be a difference in how overlapping
-symbols are counted and is recorded here rather than smoothed over.
+distinct words. Running the previous tool against the tree at that commit
+(`fdf5dd0`) reproduces those numbers exactly: 234, 1,850 and 29,735 of 32,240;
+this tool cannot be built there, for the reason given under the baselines. The
+current code gives 238 because PR #71, which landed thirteen minutes after that
+measurement, lowered the add form of a compare; the four functions are that
+change and the one the unit adds. The weighted-occurrence line differs by 0.2%
+(132,874 against 133,149 at the same commit), which is small enough to be a
+difference in how overlapping symbols are counted and is recorded here rather
+than smoothed over.
