@@ -190,7 +190,7 @@ Every measure below is something a page or a command produces. None of them is
 | 5 | Replace the repository description | `tools github get-repo` returns the new description |
 | 6 | Decide the crate rename | either a PR renames them, or the decision to keep the names is written into `docs/ROADMAP.md` |
 | 7 | Close or accept Renovate | PR #66 is closed or merged, and `renovate/configure` is gone from `git branch -r` |
-| 8 | Release the beta, then the stable | each release page lists the artifacts the workflow produced, and the tag matches the commit whose gate passed; the stable's tag is `v1.1.0` and the crates read `1.1.0` |
+| 8 | Release the beta, then the stable | the `v*` tag makes `release-artifacts.yml` create the release page if it does not exist and retitle it `Barzek <tag>` if it does, then upload the artifacts, so the page lists them; the tag matches the commit whose gate passed; the stable's tag is `v1.1.0` and the crates read `1.1.0` |
 
 ## Done when
 
