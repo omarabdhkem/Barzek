@@ -123,13 +123,13 @@ python3 scripts/blocker-report.py --image libc.so.6 --names functions.txt --labe
 ```
 
 **The old sequence's base comes from a later commit than the counts it is built
-on.** `docs/BITFIELD.md` cites counts measured at `5474966`. At that commit
-`crates/proxy-bridge/examples/real_coverage.rs` contains no greedy code and there is
-no `scripts/blocker-report.py`: the example reports the cause table, not a
-sequence. The greedy order first becomes printable at `0a46ada`, the commit where
-the driver script first appears. So the sequence carrying those counts stands on a
-base produced after the commit the counts come from, and it cannot be reproduced
-from `5474966` alone.
+on.** `docs/BITFIELD.md` cites counts measured at `5474966`, whose tree has neither
+the greedy code nor the driver: `fn greedy` enters
+`crates/proxy-bridge/examples/real_coverage.rs` at `9ef8c7c` and
+`scripts/blocker-report.py` enters the repository at `1291ffb`, both after
+`5474966`. The table carrying those counts was published in `docs/COVERAGE.md` at
+`0a46ada`, a documentation commit. So the sequence stands on a base produced after
+the commit the counts come from, and it cannot be reproduced from `5474966` alone.
 
 ## Result, measured 2026-12-26 at `247ec72`, unit as stated above
 
@@ -217,15 +217,14 @@ Greedy order, each step assuming the previous ones are fixed:
 | 9 | loads and stores / pair | +292 | 8,197 of 9,325 (87.9%) |
 | 10 | data processing immediate / logical immediate | +244 | 8,441 of 9,325 (90.5%) |
 
-**This table is a recorded run, not a remembered one.** Re-run on 2026-12-26 at
-`e56428b`, a commit whose `crates/` tree is identical to `defba0a` (verified with
-`git diff --stat defba0a -- crates/`, which is empty), with
-`python3 scripts/blocker-report.py --cache <empty directory>`: one vCPU of an AMD
-EPYC 9655, wall time 1.0 s, peak resident 35 MiB. It started at 1,292 of 9,325 and
-the base after each step is the running share printed above. Three runs from three
-separate empty cache directories produced byte-identical `blocker-report.json`, and
-the starting base and per-library split match the result section: 238 of 2,683,
-11 of 88, 194 of 1,408, 131 of 604, 718 of 4,542.
+**This table is a recorded run, not a remembered one.** Run on 2026-12-26 inside a
+checkout of `defba0a` with `python3 scripts/blocker-report.py --cache <empty
+directory>`: one vCPU of an AMD EPYC 9655, wall time 0.9 s, peak resident 36 MiB.
+It started at 1,292 of 9,325, and the base after each step is the running share
+printed above. Runs from four separate empty cache directories produced
+byte-identical `blocker-report.json`, and the starting base and per-library split
+match the result section: 238 of 2,683, 11 of 88, 194 of 1,408, 131 of 604, 718 of
+4,542.
 
 **No step of this run produces 6,254.** `docs/BITFIELD.md` quoted step 4 as 6,830
 on a base of 6,254. No step here has a base of 6,254, and the base after step 4 is
