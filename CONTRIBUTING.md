@@ -156,6 +156,51 @@ translation or execution:
    followed by a commit. Capture the test exit status explicitly, or run the
    pipeline under `set -o pipefail`.
 
+## Merge rules
+
+A merge is valid only when all four of these hold, and each one is checkable by
+reading the pull request.
+
+1. **The verdict comes before the merge.** The reviewer's verdict is a comment on
+   the pull request, posted before the merge, never after it. A review that
+   arrives after the merge it approved is not a review of that merge.
+2. **The verdict names a commit.** A merge happens only on a head SHA that a
+   verdict names. If the head moves after the verdict — a rebase, a fixup, one
+   more commit — the old verdict does not carry and the reviewer looks again.
+3. **The verdict is signed.** Every verdict ends with the reviewer's role,
+   because every comment in this repository comes from the same GitHub account.
+   The signature is the only thing that separates a review from an author's note.
+4. **Author and reviewer are different.** Every merge has an author and a
+   different reviewer. No one merges their own work.
+
+The gate for an engine change is the reviewer's signed verdict plus the
+maintainer's approval. An engine change does not wait for the repository owner's
+approval: he has said directly that he does not have the time to approve each
+one.
+
+The owner is asked for exactly these, and nothing else: a release, a change of
+scope or mission, anything that costs money, deleting data or a branch with
+unmerged work, renaming, and a licence change.
+
+## How this project is organised
+
+Rules for the agents and people working here. Each is written so a reader can
+check it against a pull request, an issue or a document.
+
+1. **One owner of the plan.** Every agent reports to the maintainer. There is no
+   lead level between them.
+2. **A written brief.** A worker gets the goal, the files it may touch,
+   done-when, and what it must return, before it starts.
+3. **One file, one editor.** Two agents never edit the same file at the same
+   time. Work that would collide is sequenced or split by file.
+4. **Run it, do not read it.** A result is checked by running it. A summary of a
+   result is not a result.
+5. **State outlives the agent.** An agent is closed when its task ends. State
+   lives in issues, pull requests and documents, never only in an agent's
+   memory.
+6. **Add an agent when work waits.** Start with a small number, and add one only
+   when independent work is already waiting for it.
+
 ## Pull requests
 
 - Branch from `main` (`feat/<slug>`, `fix/<slug>`, `docs/<slug>`,
@@ -187,8 +232,9 @@ credentials.
 
 ## Review
 
-One maintainer reviews and merges. Expect a response within a week; a polite
-ping on the pull request after that is fine. Reviews focus on correctness,
+The reviewer reviews and the maintainer merges, and they are never the same
+person for one pull request. Expect a response within a week; a polite ping on
+the pull request after that is fine. Reviews focus on correctness,
 explicit failure paths, tests, and whether the documentation still matches
 the code.
 
