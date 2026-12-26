@@ -11,8 +11,6 @@ carry rules or numbers come first, because those are the ones a reader is held t
 - [Claims](./CLAIMS.md): the register of every claim the project rests on, marked quoted, derived or inference, with its source.
 - [Autonomy](./AUTONOMY.md): what runs while the owner is away, what is decided without him, what waits, and when the loop stops.
 - [Owner](./OWNER.md): the decisions only the owner can make, what each costs, and what happens if none is made.
-- [Decisions](./DECISIONS.md): the ledger of what was decided in the conversation with the owner, each row with the date it was taken and the place here that carries it, and the corrections that are settled.
-- [Conflicts](./CONFLICTS.md): the audit of that conversation against this repository: what the documents contradict, what was decided and never written, and what work stopped being mentioned.
 
 ## The problem statements and the methods
 
@@ -26,6 +24,10 @@ carry rules or numbers come first, because those are the ones a reader is held t
 - [Benchmarks](./BENCHMARKS.md): the speed measurement, its host, and what it does not measure.
 - [Translation model](./TRANSLATION_MODEL.md): what a translated block is, and what the engine guarantees about one.
 - [NativeBridge ABI contract](./NATIVE_BRIDGE_CONTRACT.md): the exported `NativeBridgeItf` surface, the supported entry points, and the safety and compatibility expectations.
+
+## The paper
+
+- [Research sources](./research/): `paper.tex`, the paper's structure, and `claims.tex`, the number macros generated from [Claims](./CLAIMS.md). `make -f Makefile.paper paper` regenerates the macros and builds the paper, and no digit in it is typed by hand.
 
 ## Scope
 
