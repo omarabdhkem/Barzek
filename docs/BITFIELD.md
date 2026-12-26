@@ -41,9 +41,14 @@ pre-instrument run at `0a46ada` carried the same two causes at +576 to 6,830 (73
 +185 to 8,589 (92.1%); **those two rows are withdrawn**, and no page here cites them. The
 bitfield marginal is +576 in both runs, and what moved is the base it is added to, 6,254 at
 `0a46ada` against 5,814 at `2a7d8c7`, because the two instruments disagree from their first
-step (3,484 against 3,121). Which cause accounts for that difference is unresolved: no run
-is recorded in this repository beyond the table at `2a7d8c7` itself, so the figures this page
-quotes are what that commit prints, not a new measurement.
+step (3,484 against 3,121). The figures are a record rather than a reading: `docs/COVERAGE.md`
+at `2a7d8c7` carries this table, and the run behind it is recorded in that file at
+`65e426d`, as a run at `defba0a`. The pre-instrument base of 6,254 is produced by no step of
+that run, and the record cannot be reproduced from the tree at `5474966`, which carries
+neither the recorded run nor the example that prints a greedy order. The cause of the
+difference between the two instruments is not established by this record. What would
+settle it is a run of the old tree at `0a46ada` over the same corpus, recorded the way the
+current one is.
 
 | greedy step | cause | functions added | running share |
 | --- | --- | --- | --- |
@@ -383,10 +388,10 @@ The arithmetic, so it can be checked rather than trusted:
   pre-instrument run is withdrawn with the base it stands on.
 - **The sole count does not depend on M3's result; 576 does.** That is why the
   floor is the sole count and not something between.
-- **What this page does not claim.** Both tables are quoted from the commits that
-  carry them; the reason the two instruments differ from their first step is
-  unresolved in the repository, and this specification does not name a cause for
-  it.
+- **What this page does not claim.** The figures are the record at `2a7d8c7` from
+  the run recorded at `65e426d`, which ran the tree at `defba0a`; the reason the two instruments differ from their
+  first step is not established by that record, and this specification names no
+  cause for it.
 
 What each outcome means:
 
