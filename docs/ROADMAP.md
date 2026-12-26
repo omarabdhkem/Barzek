@@ -192,7 +192,7 @@ until this lands.
 
 | Milestone | State | Evidence |
 | --- | --- | --- |
-| M1 relocations | **landed** in `d70652b` | 1,156 of `libc.so.6`'s 1,195 fixups apply; 39 are refused, each naming its type and offset: 14 `TLS_TPREL64` (M5), 2 `IRELATIVE` (M5b), 23 against the 22 symbols it imports from `ld.so` (M2). `RELOCATIONS.md` states 1,179 applied and also lists the 23 as refused, which sums to 1,218; the split above is the one that adds up, and that record needs the same correction |
+| M1 relocations | **landed** in `d70652b` | 1,156 of `libc.so.6`'s 1,195 fixups apply; 39 are refused, each naming its type and offset: 14 `TLS_TPREL64` (M5), 2 `IRELATIVE` (M5b), 23 against the 22 symbols it imports from `ld.so` (M2). `RELOCATIONS.md` was published as 1,179 applied with the same 23 listed as refused, which summed to 1,218; that record is corrected to 1,156 applied and 39 refused in #98, and the split above is the one it now carries |
 | M2 symbol binding | in progress: refusals name the expected object (`fc57f36`); binding not started | see [`SYMBOLS.md`](SYMBOLS.md) |
 | M3 inter-function calls | not started | |
 | M3b bitfield family | **specified** in #94, not started | [`BITFIELD.md`](BITFIELD.md); pass number 389 newly translated functions, floor fixed before the work |
@@ -270,8 +270,9 @@ decodes and applies (`apply_relr_table`). A table that counted only the explicit
 ones would describe the beta's named library at 8.5% of its fixups. The 23 is a count
 of relocations: 13 `JUMP_SLOT`, 9 `GLOB_DAT` and 1 `ABS64`, naming 22 distinct
 symbols because `_rtld_global` takes two, one of each. They are refused until M2
-binds them, and the M1 record lists them as refused while its applied count still
-contains them, which is the 1,179 against the 1,156 above.
+binds them, and the M1 record listed them as refused while its applied count still
+contained them, which was the 1,179 against the 1,156 above; that record now says
+1,156 applied and 39 refused.
 
 Every library but libc imports from libc, so loading any of them loads libc first.
 That is why libc is the beta's named library: it is the one that has to load for
@@ -724,8 +725,9 @@ is counted twice.
 number, the new one and the reason. Without that rule a mark is either an
 unreachable bar or a bar that gets quietly lowered, which is the thing it exists to
 prevent. This project has already published a wrong number in this area:
-`RELOCATIONS.md` says 1,179 fixups apply where the corrected count is 1,156, and
-that correction is a recorded decision rather than an edit in place.
+`RELOCATIONS.md` was published as 1,179 fixups applying where the corrected count
+is 1,156, and the correction was made as a recorded decision in #98 with the
+arithmetic, rather than an edit in place.
 
 **The capability gates**, which add no number and are not claimed to raise one:
 

@@ -79,6 +79,11 @@ which is 1,156 + 23: the undefined-symbol refusals were counted as applied and
 as refused at once. A fixup that names a symbol imported from another object is
 refused, not applied, so 1,156 is the number this record should have carried.
 
+The 23 relocations name **22 distinct symbols**: `_rtld_global` takes two of them,
+one `GLOB_DAT` and one `ABS64`. Of the 23, 13 are `JUMP_SLOT`, 9 are `GLOB_DAT`
+and 1 is `ABS64`. A reader counting names here will find one fewer than the count
+above, and this is why.
+
 The last row is the one worth knowing before M7. `libc.so.6` takes the addresses
 of `_dl_argv`, `__rseq_offset`, `__pointer_chk_guard`, `__libc_enable_secure`
 and `__stack_chk_guard` from `ld-linux-aarch64.so.1`. A loader that resolves no
