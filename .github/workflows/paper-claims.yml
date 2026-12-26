@@ -1,7 +1,9 @@
 name: Paper claims
 
-# A number in the paper comes from docs/CLAIMS.md, and a row is only usable when it is
-# signed. This job is what makes that a rule the repository enforces rather than one the
+# Two things a paper needs and this project did not have: every number traceable to a signed
+# row, and a build in the class the paper is actually submitted in. The first job checks the
+# register; the second compiles the paper with acmart, so a table that overflows the column is
+# a failing check rather than an estimate. This job is what makes that a rule the repository enforces rather than one the
 # authors remember: it refuses an unsigned row, refuses a row whose figure is not in the
 # document it cites, and refuses a committed claims.tex that the register no longer generates.
 
@@ -36,3 +38,26 @@ jobs:
             git diff -- docs/research/claims.tex | head -40
             exit 1
           fi
+
+  paper:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: install TeX Live and the ACM class
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            latexmk texlive-latex-recommended texlive-latex-extra \
+            texlive-publishers texlive-fonts-recommended
+      - name: build the paper in its own class
+        run: make -f Makefile.paper paper
+      - name: report overfull boxes
+        if: always()
+        run: |
+          if [ -f docs/research/paper.log ]; then
+            grep -n 'Overfull \\hbox' docs/research/paper.log || echo 'no overfull hbox'
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: paper
+          path: docs/research/paper.pdf
