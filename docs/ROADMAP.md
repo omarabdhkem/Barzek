@@ -761,9 +761,9 @@ this:
    `NativeBridgeItf`, and what this project owes is the interface: its callbacks behave
    as [`NATIVE_BRIDGE_CONTRACT.md`](NATIVE_BRIDGE_CONTRACT.md) says they do, including
    the namespace callbacks the load path reaches before it reaches a translated
-   function. This row claims no consumer; [`RESTRUCTURING.md`](RESTRUCTURING.md)
-   records that a vendor ROM, a vendor UI and running a vendor OS on a PC are out of the
-   project, and the interface is the surface that stays.
+   function. This row claims no consumer; a vendor ROM, a vendor UI and running a
+   vendor OS on a PC are out of this project (issue #87), and the interface is the
+   surface that stays.
 4. **Whatever else earns its place.** The test is the one M3b passed: a measured
    number ranked against the alternatives, in `docs/COVERAGE.md` or a successor,
    rather than a preference.
@@ -821,30 +821,29 @@ arithmetic, rather than an edit in place.
   reference alone moved 1.50x between two of them. The ratchet is void if the host
   changes, rather than comparing across it.
 - *The bridge interface, on the engine's own terms.* **The interface's callbacks behave
-  as the contract says.** The gate is that `NativeBridgeItf`'s callbacks - the load path,
-  the trampoline, and the namespace callbacks the load path reaches before it reaches a
-  translated function - return what [`NATIVE_BRIDGE_CONTRACT.md`](NATIVE_BRIDGE_CONTRACT.md)
-  says they return, and refuse by name where it says they refuse. **No consumer is
-  claimed:** [`RESTRUCTURING.md`](RESTRUCTURING.md) records that a vendor ROM, a vendor
-  UI and running a vendor OS on a PC are out of this project, and this row is the
-  interface, not a path to one.
+  as the contract says.** `NativeBridgeItf`'s callbacks - the load path, the trampoline,
+  and the namespace callbacks the load path reaches before it reaches a translated
+  function - return what [`NATIVE_BRIDGE_CONTRACT.md`](NATIVE_BRIDGE_CONTRACT.md) says
+  they return, and refuse by name where it says they refuse. **This row claims no
+  consumer:** a vendor ROM, a vendor UI and running a vendor OS on a PC are out of this
+  project (issue #87), so the row is the interface, not a path to one.
 
   **What a consumer would need is recorded rather than gated.** An arm64 library built
   with the NDK, loaded by bionic under the `qemu-user` the differential job already pins,
-  on an API 24 and an API 28 system image, with no device, returning through
-  `proxy-bridge` the same result as the same library under `qemu-user` alone and reached
-  by the namespace path the runtime uses - with the images, their revisions, the NDK
-  version and the command as part of the record. That is what a consumer would have to
-  re-derive; it is not this row's work, and `RESTRUCTURING.md` carries it as the
-  out-of-scope note.
+  on an API 24 and an API 28 system image, with no device - returning through
+  `proxy-bridge` the same result as the same library under `qemu-user` alone, reached by
+  the namespace path the runtime uses rather than around it - with the images, their
+  revisions, the NDK version and the command as part of the record. None of that is in
+  the repository today, and this row does not wait on it: whoever takes a consumer
+  re-derives it from here.
 
-  **What satisfies this gate today does not count.** The end-to-end test in
+  **What satisfies this row today does not count.** The end-to-end test in
   `crates/proxy-bridge/tests/e2e_native_bridge.rs` writes a synthetic 0x700-byte ELF
   that this project compiled itself, calls the `NativeBridgeItf` vtable from a host
-  harness and executes `add`. It exercises the code path and never touches Android, so
-  a reader would take it as this milestone being met.
+  harness and executes `add`. It exercises the code path, not the interface's documented
+  behaviour under a loader, so a reader would take it as this milestone being met.
 
-  **The namespace work is part of the milestone, not an assumption behind it.** This
+**The namespace work is part of the milestone, not an assumption behind it.** This
   bridge advertises version 3 and its namespace callbacks are documented stubs -
   `isPathSupported` returns false, `createNamespace` returns NULL, `linkNamespaces`
   and `initAnonymousNamespace` return false, each with an error
@@ -866,13 +865,13 @@ arithmetic, rather than an edit in place.
   plain `loadLibrary`, so the library translates unisolated. `Create` returns an error
   when `NativeBridgeCreateNamespace` gives null.
 
-  **Both outcomes are real, and which one you get depends on which namespace the load is
+    **Both outcomes are real, and which one you get depends on which namespace the load is
   in.** The system and default path loads unisolated; an app's own classloader namespace
-  fails at namespace creation, because this bridge's `createNamespace` returns null. For
-  an app the interface is therefore missing capability as well as isolation - two
-  reasons, not one - and this row claims only what it proves.
+  fails at namespace creation, because this bridge's `createNamespace` returns null. Both
+  are behaviour of the interface this row has to name, and the row claims only what it
+  proves.
 
-  **What this row still would not prove:** ART calling the bridge for an app process.
+**What this row still would not prove:** ART calling the bridge for an app process.
   No ART, no zygote, no JNI, no app lifecycle - so an app that boots is not what
   passing this says.
 
