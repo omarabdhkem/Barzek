@@ -1,0 +1,201 @@
+# The decisions only the owner can make
+
+**Last verified: 26 December 2026.** Every state below was read from the page or
+command named beside it on that date. Nothing here is remembered.
+
+## Goal
+
+One question, answered with data: **which decisions are waiting on the owner,
+what does each one cost him, and what happens to the project if he makes none of
+them this week?**
+
+The answer this page gives: **nine items, about thirty minutes in total, of
+which one item of about three minutes changes what happens next week.** The rest
+can wait without cost. One item resolves itself on 1 January.
+
+## What "only the owner can do" means here
+
+The operating charter reserves six things to him: a release, a change of mission
+or scope, anything that costs money, deleting data or branches with unmerged
+work, renaming, and licence changes. This page adds three that the charter does
+not name but the tooling does: anything that needs his second factor, anything
+that needs his judgement on a question the repository cannot answer, and
+anything that needs a human's name on it.
+
+An item an agent could do under those rules is not on this list. What was
+excluded, and why, is stated at the end, because a list that includes work the
+agents could have done is a list he learns to ignore.
+
+## What exists today
+
+| item | state now | read from | date |
+| --- | --- | --- | --- |
+| Codespaces free usage | **exhausted.** The page says: "You are out of monthly free usage or have exceeded your budget for Codespaces. Increase your budget to continue using Codespaces." | `github.com/codespaces` | 26 Dec 2026 |
+| Billing period | 1–31 December 2026. Gross metered usage $25.95 for the month, of which the Barzek repository is $21.76. GitHub Pro $4.00/month at $0.00 (education, 2 years remaining). Copilot Student $0.00. No payment due shown. | `/settings/billing` | 26 Dec 2026 |
+| GitHub second factor | **enabled.** Authenticator app configured; 2 passkeys configured; SMS/Text not added; recovery codes not downloaded or printed in the last year (GitHub's own warning). | `/settings/security` | 26 Dec 2026 |
+| Vault entry for github.com | a login with a username and a password, **no TOTP secret** | `tools vault list` | 26 Dec 2026 |
+| Gmail | **not connected** | `tools gmail list-accounts` | 26 Dec 2026 |
+| Branch protection on `main` | rule 88366435, "Currently applies to 1 branch": pull request required, three required status checks (`Validate Rust workspace`, `Differential interpreter vs translator`, `Minimum supported Rust version`), administrators included, force-push and branch deletion blocked. **Zero required approvals.** Branches need not be up to date; conversation resolution off; signed commits off; merge commits allowed. | `/settings/branch_protection_rules/88366435` | 26 Dec 2026 |
+| Private vulnerability reporting | **not enabled**; the page offers an "Enable" control | `/settings/security_analysis` | 26 Dec 2026 |
+| Repository description | still "A proof-of-concept Android NativeBridge in Rust and C: loads an AArch64 ELF through the official NativeBridgeItf entry points …" | `tools github get-repo` | 26 Dec 2026 |
+| Crate versions | `translation-core` 0.6.0, `proxy-bridge` 0.6.0; project tagged up to `v1.0.0` | `crates/*/Cargo.toml`, `git tag` | 26 Dec 2026 |
+| Licence | Apache-2.0. No change proposed anywhere in the repository. | `LICENSE` | 26 Dec 2026 |
+| Branches on `origin` | 7. Five are fully merged into `main` (`docs/calls-spec`, `docs/engine-framing`, `docs/return-rule`, `feat/blocker-report`, `feat/corpus-lock`). `feat/cross-function-return` has 5 unmerged commits (M3, in flight). `renovate/configure` has 1 unmerged commit, PR #66, open since 25 Dec. | `git rev-list --count origin/main..origin/<branch>` | 26 Dec 2026 |
+| Release path | `.github/workflows/release-artifacts.yml` triggers on a `v*` tag push or a manual dispatch; the workflow packages and uploads. Latest tag `v1.0.0`. | the workflow file, `git tag` | 26 Dec 2026 |
+| Rust toolchain available to agents | **none.** Neither the writer's nor the reviewer's sandbox has `cargo` or `rustc`; the four-command gate runs in CI only. | the reviewer's report on #86; the writer's PR bodies | 26 Dec 2026 |
+| Security and conduct contact | both files name `@omarabdhkem`; `SECURITY.md` sends reports to GitHub private vulnerability reporting first, and to a direct message only if that is unavailable | `SECURITY.md`, `CODE_OF_CONDUCT.md` | 26 Dec 2026 |
+
+## The list
+
+In order of what it unblocks, most first. "If he does nothing" is what actually
+happens to the project this week, not a warning.
+
+| # | item | why it is his | what it unblocks | time | if he does nothing this week |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Set a Codespaces budget, or leave it until the period rolls over | money | the only route any agent has to a Rust toolchain: the four-command gate locally, the corpus measurement, and a reproduced failure | 2 min | work continues; every change is validated by CI only, and no corpus number can be re-measured until 1 January |
+| 2 | Accept or reject the milestone the planner proposes to insert before M4 | change of scope | the writer's next piece of work: the bitfield family, worth +576 functions, against M4 as written, worth +185 | 1 min | the writer takes the roadmap order, M4 syscalls, and 391 functions of coverage stay on the table |
+| 3 | Choose one of the three second-factor options (below) | his credentials | any GitHub settings change made by an agent rather than by him | 0 to 10 min | items 4 and 5 stay undone, which costs nothing this week |
+| 4 | Require approvals on `main` | a settings change, so item 3 first | GitHub enforcing what the process already does by hand | 2 min | review stays a discipline, not a rule; nothing fails because of it this week |
+| 5 | Enable private vulnerability reporting | a settings change, so item 3 first | `SECURITY.md`'s first route existing instead of pointing at a control that is not there | 1 min | the documented route stays missing; the fallback (a direct message) still works |
+| 6 | Replace the repository description | a change of mission statement | the public page saying what `docs/ROADMAP.md` says the project is | 2 min | the front page keeps calling the engine an Android bridge proof of concept |
+| 7 | Decide whether the crates get renamed | renaming | a public identity that matches the engine framing; nothing technical | 1 min | `proxy-bridge` keeps a NativeBridge name in a project that says NativeBridge is one consumer |
+| 8 | Close or accept Renovate | a branch with unmerged work | a PR list that means something, or a dependency stream the pinning rule then governs | 1 min | PR #66 sits open; nothing breaks |
+| 9 | Release v1.1.0, when its criteria pass | a release | a version that exists outside the repository | 10 min | nothing; no consumer waits on a tag, and the code is the same tagged or not |
+
+**Nothing on this list is urgent.** The only item that changes what happens next
+week is 1 and 2 together, about three minutes, and item 1 resolves itself on
+1 January. A list that called all nine urgent would be a list he would ignore,
+and this is not one.
+
+## The three second-factor options, and what each costs
+
+What the account has today: 2FA enabled with an authenticator app configured and
+two passkeys; SMS not added; recovery codes last downloaded more than a year ago.
+The vault holds the GitHub password and no TOTP secret. So a sudo-mode action —
+any repository or account settings change — stops at a code the agent cannot
+produce.
+
+**Option A: put a TOTP secret in the vault.**
+GitHub shows an authenticator secret only at setup, so this means re-configuring
+the authenticator app and saving the new secret to the vault as a `github.com`
+login with a TOTP field. It costs about ten minutes, it replaces the entry on his
+phone, and it puts a second factor in the vault — a security decision he should
+make deliberately, not as a convenience. The fallback if the phone is lost is the
+recovery codes, which are currently stale. What it buys: an agent passes sudo
+unattended, so items 4 and 5, and every future settings change, become one step.
+
+**Option B: he makes settings changes himself, on request.**
+Zero to set up. A few minutes each time, at his pace, when an item needs it.
+Nothing changes technically; items 4 and 5 wait for him, and that is the whole
+cost.
+
+**Option C: neither, and no settings changes.**
+Zero. Items 4 and 5 stay as they are. This costs nothing this week: the branch
+protection that exists already blocks force-push and deletion, requires the three
+CI checks, and applies to administrators.
+
+**A correction to the premise I was given.** Connecting Gmail does not produce a
+GitHub second factor. GitHub's methods on this account are the authenticator app,
+passkeys and SMS; it does not send codes by email. A connected Gmail would help
+with other sites' emailed codes, not with GitHub's sudo prompt. SMS would not
+help either: nothing in this system reads his text messages.
+
+**Recommendation: B.** Nothing needs changing this week, so the setup cost of A
+buys nothing yet, and A has a real cost in security and in his phone.
+
+## The Codespaces quota
+
+**State:** exhausted, per the page quoted above. The Codespaces route is not
+degraded; it is closed.
+
+**When it resets:** the billing page prints the period as 1–31 December 2026, so
+the counters roll over at the period boundary on 1 January 2027. **I did not find
+a page that states a reset date in words.** This is read from the period the
+billing page prints, and it is the one number on this page that is an inference
+rather than a quote. If the account's cycle is not the calendar month, the
+inference is wrong.
+
+**What waiting costs:** six days without a Rust toolchain any agent can run. The
+gate still runs in CI on every pull request, so a change is still validated. What
+is lost is a local reproduction of a failure and any fresh corpus measurement, so
+`docs/COVERAGE.md`'s numbers stay as they are, with the commit they were measured
+at, and no new number is claimed without a run.
+
+**What raising the budget costs:** money, and the amount is his to set. The page
+offers the control and does not print a rate I read, so I am not quoting a price.
+
+**What the agents do meanwhile:** they keep working. Measured numbers stay the
+ones on record with their commit; a claim that needs a fresh measurement waits
+for one, or says it is unmeasured.
+
+## Scope
+
+**On this list:** the nine items above, and nothing else.
+
+**Not on this list, with the reason:**
+
+- Merging pull requests that pass the gate, task order inside a milestone,
+  design, refactoring, tests, docs, and opening or closing issues. The charter
+  gives all of these to the director.
+- Deleting the five branches that are fully merged into `main`. The charter
+  reserves branches *with unmerged work*; these have none.
+- The crate *version* numbers. The charter leaves them to the director, who will
+  either align them with the project version or state that the crates carry their
+  own semantic version. This page records only that they are at 0.6.0 under a
+  `v1.0.0` tag, which is a public inconsistency, not a decision waiting on him.
+- Adding the milestone row to `docs/ROADMAP.md`. Documentation work; the director
+  does it when the owner accepts the milestone.
+- Anything a measurement can settle. If a question can be answered by reading the
+  tree or running the report, it is not on this list.
+
+## Steps, each with a measure
+
+Every measure below is something a page or a command produces. None of them is
+"he says he did it".
+
+| # | step | measure that it is done |
+| --- | --- | --- |
+| 1 | Set the Codespaces budget, or leave it | `github.com/codespaces` no longer shows the exhausted message and a codespace starts |
+| 2 | Answer the milestone question | the director records the answer on the project todo, and the writer's next branch names the milestone |
+| 3 | Choose A, B or C | A: `tools vault list` shows a `github.com` login with a TOTP field, and a settings save succeeds without a prompt. B or C: recorded in this page with the date |
+| 4 | Require approvals on `main` | the rule page shows a required approval count above zero, and a test pull request shows "Review required" |
+| 5 | Enable private vulnerability reporting | the Security tab shows "Report a vulnerability", which is the route `SECURITY.md` names |
+| 6 | Replace the repository description | `tools github get-repo` returns the new description |
+| 7 | Decide the crate rename | either a PR renames them, or the decision to keep the names is written into `docs/ROADMAP.md` |
+| 8 | Close or accept Renovate | PR #66 is closed or merged, and `renovate/configure` is gone from `git branch -r` |
+| 9 | Release v1.1.0 | the release page lists the artifacts the workflow produced, and the tag matches the commit whose criteria passed |
+
+## Done when
+
+The question at the top is answerable from this page in under two minutes. That
+means:
+
+1. **Every item names the charter clause, the credential, or the human-name
+   reason that makes it his.** Count: 9 items, 9 reasons. An item without one is
+   removed rather than kept.
+2. **Every item carries a time estimate and an "if he does nothing this week"
+   line that names what stops or degrades.** No item says urgent without naming
+   what stops on which day. Today, none does.
+3. **The total is stated:** about thirty minutes for all nine; about three
+   minutes for the ones that change next week; one of the nine expires by itself
+   on 1 January.
+4. **Every state in "what exists today" names where it was read and when.** A
+   state that has not been re-read says so instead of looking current.
+5. **The list is re-verified when it is next read.** Each row's page is opened
+   again; a row that changed is marked with the new date, never edited silently.
+
+## Limits
+
+- **This page cannot see the future state of the account.** It records what the
+  pages said on 26 December 2026. A row is only as current as its date.
+- **The Codespaces reset date is an inference**, from the period the billing page
+  prints. No page I read states it in words.
+- **The list is complete for the charter as relayed on 26 December 2026.** If the
+  charter changes, the list changes.
+- **Two items are decisions an agent can prepare but not make** (the milestone
+  and the crate rename). What is his is the yes or the no; if he would rather
+  delegate those, the charter has to say so.
+- **Nothing here decides whether the project is worth his time.** That is his, and
+  no page can measure it.
+- **This page does not schedule him.** There are no dates and no deadlines in it,
+  by design: it says what costs what, not when to do it.
