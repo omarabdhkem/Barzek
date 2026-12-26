@@ -17,6 +17,9 @@ pub struct ReferenceInterpreter {
     /// the order the bodies were given. `None` for a single body, whose
     /// addresses are body-relative offsets.
     unit_bodies: Option<Vec<(usize, u64)>>,
+    /// For a unit: every address a `ret` may legally return to, which is the
+    /// instruction after each call. Sorted.
+    unit_return_addresses: Option<Vec<u64>>,
 }
 
 /// Backwards-compatible alias for [`ReferenceInterpreter`].
@@ -85,6 +88,7 @@ impl ReferenceInterpreter {
             instructions,
             guest_address,
             unit_bodies: None,
+            unit_return_addresses: None,
         })
     }
 
@@ -92,10 +96,12 @@ impl ReferenceInterpreter {
     ///
     /// The bodies share one step budget. A call records the return address as a
     /// guest address, and a return resolves it against every body in the unit,
-    /// so a callee can return to its caller whichever body that is. A branch or
-    /// return that names an address outside the unit is rejected when the plan
-    /// is built, and a return to an address that is not the instruction after a
-    /// call is rejected when it runs.
+    /// so a callee can return to its caller whichever body that is. A branch
+    /// that names an address outside the unit is rejected when the plan is
+    /// built, and a return is accepted only to the instruction after a call in
+    /// the unit: a return to the end of a body, or to an instruction inside one
+    /// that no call returns to, is `InvalidBranchTarget` when it runs, which is
+    /// the same refusal the translator gives.
     pub fn compile_unit(bodies: &[(u64, &[u8])], entry: u64) -> Result<Self, TranslationError> {
         if bodies.is_empty() {
             return Err(TranslationError::EmptyInput);
@@ -128,6 +134,9 @@ impl ReferenceInterpreter {
                 addresses.push(base + (index as u64) * 4);
             }
         }
+        // Bodies may be given in any order; the address lookups below are
+        // binary searches, so the list is sorted here rather than trusted.
+        addresses.sort_unstable();
         for (base, instructions) in &decoded {
             for (index, instruction) in instructions.iter().enumerate() {
                 if let Some(displacement) = branch_displacement(*instruction) {
@@ -162,10 +171,21 @@ impl ReferenceInterpreter {
             instructions.extend_from_slice(body);
         }
 
+        let mut unit_return_addresses: Vec<u64> = Vec::new();
+        for (base, body) in &decoded {
+            for (index, instruction) in body.iter().enumerate() {
+                if matches!(instruction, I::BranchLink { .. }) {
+                    unit_return_addresses.push(base + (index as u64) * 4 + 4);
+                }
+            }
+        }
+        unit_return_addresses.sort_unstable();
+
         Ok(Self {
             instructions,
             guest_address: entry,
             unit_bodies: Some(unit_bodies),
+            unit_return_addresses: Some(unit_return_addresses),
         })
     }
 
@@ -755,8 +775,13 @@ impl ReferenceInterpreter {
                     }
                 }
                 I::BranchLink { displacement } => {
-                    let return_address = match self.address_of(next_pc) {
-                        Some(address) => address,
+                    // The return address is the instruction after the call, so
+                    // it is this instruction's address plus four. Asking for the
+                    // address of `next_pc` would name the first instruction of
+                    // whatever body happens to follow when the call is the last
+                    // instruction of its own body.
+                    let return_address = match self.address_of(pc) {
+                        Some(address) => address + 4,
                         None => (next_pc as u64) * 4,
                     };
                     write_register(&mut registers, 30, return_address);
@@ -903,8 +928,22 @@ impl ReferenceInterpreter {
                             flags: nzcv,
                         });
                     }
-                    match self.pc_of(link) {
-                        Some(target) => target,
+                    match &self.unit_return_addresses {
+                        Some(addresses) => {
+                            // In a unit a return is legal only to the
+                            // instruction after a call. Anything else is the
+                            // same refusal the translator gives: a mid-body
+                            // address is not a return address.
+                            if addresses.binary_search(&link).is_err() {
+                                return Err(TranslationError::InvalidBranchTarget {
+                                    target: link as i64,
+                                });
+                            }
+                            self.pc_of(link)
+                                .ok_or(TranslationError::InvalidBranchTarget {
+                                    target: link as i64,
+                                })?
+                        }
                         None => branch_target(
                             pc,
                             (link as i64) - (pc as i64) * 4,

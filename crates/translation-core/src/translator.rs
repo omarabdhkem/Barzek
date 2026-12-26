@@ -158,9 +158,21 @@ pub(crate) fn translate(code: &[u8], guest_address: u64) -> Result<Vec<u8>, Tran
 
     let invalid_offset = encoder.code.len();
     encoder.emit_invalid_branch_fault();
+    // Terminate the fault stub: without this the stub runs into the next one and
+    // the fault it reports is the later stub's.
+    let invalid_leave = encoder.jmp_rel32();
+    fixups.push(Fixup {
+        rel32_offset: invalid_leave,
+        target: FixupTarget::Leave,
+    });
 
     let step_budget_offset = encoder.code.len();
     encoder.emit_step_budget_fault();
+    let step_budget_leave = encoder.jmp_rel32();
+    fixups.push(Fixup {
+        rel32_offset: step_budget_leave,
+        target: FixupTarget::Leave,
+    });
 
     let leave_offset = encoder.code.len();
     encoder.leave();
@@ -234,6 +246,9 @@ pub(crate) fn translate_unit(
             addresses.push(base + (index as u64) * 4);
         }
     }
+    // Bodies may be given in any order; every lookup below is a binary search,
+    // so the list is sorted here rather than trusted.
+    addresses.sort_unstable();
     let has_address = |address: u64| addresses.binary_search(&address).is_ok();
 
     for (base, instructions) in &decoded {
