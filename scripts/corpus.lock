@@ -5,8 +5,11 @@
 # for a measurement. Pinned on 2026-12-26 from the Debian trixie arm64 index
 # (https://deb.debian.org/debian/dists/trixie/main/binary-arm64/Packages.xz).
 #
-# These five produced the numbers recorded in docs/COVERAGE.md: 1,291 of 9,325
-# functions, 13.8%, measured at 5474966. Refresh with
+# These five produced the numbers recorded in docs/COVERAGE.md: 1,292 of 9,325
+# functions (13.9%), measured at 247ec72 with the unit the tool prints with every
+# run. The same corpus at 5474966 with the previous instrument gave 1,291 of
+# 9,325 (13.8%); both rows are in that file, each labelled with the tool that
+# produced it. Refresh with
 # `python3 scripts/blocker-report.py --update-lock`, which rewrites this file
 # from the live index and is the only thing that may change it.
 #
