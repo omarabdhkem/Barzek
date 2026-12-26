@@ -162,10 +162,17 @@ needs `BR`, and a `BL` to a sibling function leaves the body. The one-function
 contract refuses both, so M2 alone would bind a symbol and leave it unreachable,
 and a release gate that accepted a leaf function would prove very little.
 
+**The syscall figure was 185 and it is 383.** 185 was the pre-instrument greedy
+contribution at `247ec72`, where the harness could not see inside a callee. The instrument
+change on 26 December re-attributed functions into the syscall set, and `docs/COVERAGE.md`
+at `2a7d8c7` prices it at +383 at step 6 of the greedy order. The two are the same
+quantity at two instruments, not a subset and not a second measurement, so this page quotes
+the current one and records the old one here rather than in the table.
+
 A second milestone was added on **26 December 2026**, and the owner took that
 decision: the bitfield family (`SBFM`/`UBFM`/`BFM` and the aliases built on them)
 goes in as **M3b, before M4**, because the coverage ranking prices it at +576
-functions against +185 for the syscall surface (`docs/COVERAGE.md`). Nothing in
+functions against +383 for the syscall surface (`docs/COVERAGE.md`). Nothing in
 this plan named a decoder-coverage milestone; the numbers did, and the owner
 decided the numbers win. Its specification is [`BITFIELD.md`](BITFIELD.md) and
 its pass number is 345 newly translated functions, restated from 389 when the
@@ -493,13 +500,27 @@ them. No function that translated at the branch point may stop translating.
 
 ### v1.1 M4: a syscall surface
 
-Small, and only what a library actually calls: `mmap`, `write`, `exit`, plus
-whatever the first real library turns out to need.
+**The instruction is ISA and the meaning is ABI.** `SVC` decodes and is lowered like any
+other instruction: the decoder sees it, the translator emits the host's trap path, and
+nothing about the encoding is in question. What the instruction *means* is the operating
+system's contract, and that contract differs on the two sides: the number, the registers
+that carry the arguments, the register that carries the result, the numbering table
+itself, and the structure layouts the calls read and write all differ between Linux
+AArch64 and Linux x86-64. No lowering bridges that, because nothing in the guest
+instruction says what the host's number for the same operation is. M4 is therefore a
+runtime requirement, and the criterion is written to say so.
 
-**Pass criterion:** a guest that calls each supported number returns what the
-host call returns, through the same trap path the translated code uses. An
-unsupported number returns an explicit error naming it; it never reaches the
-host as an accidental call. The supported set is listed in the contract.
+**Scope, and why it is not "what a library actually calls".** That phrasing was written
+while the corpus was imagined as Android libraries. The translator translates between
+Linux AArch64 and Linux x86-64, so the criterion names that pair.
+
+**Pass criterion:** a guest that calls each supported number returns what the host call
+returns, through the same trap path the translated code uses, with the guest's Linux
+AArch64 number mapped to the host's Linux x86-64 number, the arguments passed in the
+host's registers in the host's order, and the result or negative errno placed in the
+guest's `x0`. An unsupported number returns an explicit error naming it; it never reaches
+the host as an accidental call. The supported set is the list on
+[`CRITERIA.md`](CRITERIA.md), and adding a number is an edit to that page.
 
 ### v1.1 M5: thread-local storage, the models the corpus uses
 
