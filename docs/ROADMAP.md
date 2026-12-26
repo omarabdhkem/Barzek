@@ -762,8 +762,8 @@ this:
    as [`NATIVE_BRIDGE_CONTRACT.md`](NATIVE_BRIDGE_CONTRACT.md) says they do, including
    the namespace callbacks the load path reaches before it reaches a translated
    function. This row claims no consumer; a vendor ROM, a vendor UI and running a
-   vendor OS on a PC are out of this project (issue #87), and the interface is the
-   surface that stays.
+   vendor OS on a PC are out of this project ([issue #87](https://github.com/omarabdhkem/Barzek/issues/87#issuecomment-8084656010)), and the
+   interface is the surface that stays.
 4. **Whatever else earns its place.** The test is the one M3b passed: a measured
    number ranked against the alternatives, in `docs/COVERAGE.md` or a successor,
    rather than a preference.
@@ -826,7 +826,7 @@ arithmetic, rather than an edit in place.
   function - return what [`NATIVE_BRIDGE_CONTRACT.md`](NATIVE_BRIDGE_CONTRACT.md) says
   they return, and refuse by name where it says they refuse. **This row claims no
   consumer:** a vendor ROM, a vendor UI and running a vendor OS on a PC are out of this
-  project (issue #87), so the row is the interface, not a path to one.
+  project ([issue #87](https://github.com/omarabdhkem/Barzek/issues/87#issuecomment-8084656010)), so the row is the interface, not a path to one.
 
   **What a consumer would need is recorded rather than gated.** An arm64 library built
   with the NDK, loaded by bionic under the `qemu-user` the differential job already pins,
