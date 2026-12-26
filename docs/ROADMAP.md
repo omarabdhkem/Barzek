@@ -13,6 +13,82 @@ signals, ART and JNI stay out of scope. Relocations and thread-local storage
 were out of scope through v1.0.0 and are the first two milestones of v1.1,
 because a real library does not load without them.
 
+## What Barzek is
+
+Barzek is a general-purpose AArch64 to x86_64 binary translation engine.
+`translation-core` is the engine, and it must not depend on Android or
+NativeBridge concepts: it is meant to be usable as a library on its own, in a
+program that has never heard of ART. `proxy-bridge` is one integration on top of
+it, the Android `NativeBridgeItf` consumer. Android is the first consumer of the
+engine, not its definition.
+
+That is the intent. The rest of this section is the check, because a sentence
+about what the code does not depend on is a claim about the code.
+
+### Does the engine depend on Android today?
+
+Audited on `5474966` with `rg -i 'nativebridge|native_bridge|android|\bART\b|jni|shorty|proxy_bridge|proxy-bridge'` over `crates/translation-core`.
+
+**In `src/`, the runtime code: no Android types, no NativeBridge types, no
+`proxy_bridge` import.** One doc comment is written in bridge terms and should
+not be:
+
+- `src/backend.rs:84-86`, on the `TranslationBackend` trait: "Implementations
+  must be usable from multiple threads at once: the `NativeBridge` may translate
+  trampolines concurrently." The requirement is real; naming the bridge as its
+  reason is what makes the engine look Android-shaped. It should say what the
+  engine requires (concurrent translation) and leave the bridge out.
+
+**Outside `src/`, three places still carry the bridge into the crate:**
+
+- `Cargo.toml` has a **dev-dependency on `proxy-bridge`**, for the benchmarks.
+  It is dev-only and Cargo permits the cycle because benchmarks are a separate
+  target, but it means `cargo test -p translation-core` and every bench build
+  compile the Android integration.
+- `benches/translation_bench.rs` has a `cold-start-native-bridge` group that
+  drives `proxy_bridge::native_bridge` with a `shorty` C string, and
+  `benches/backend_comparison.rs` imports
+  `proxy_bridge::abi_bridge::create_translated_trampoline`. Both measure the
+  engine through the integration rather than through the engine's own API.
+- `tests/elf_safety_stress.rs` documents its fixtures as validating "the way an
+  Android NativeBridge ELF loader would", and `tests/differential.rs:24` points
+  at `crates/proxy-bridge/tests/e2e_v04_algorithms.rs` as the source of its
+  fixture bodies. Comments only, but they describe the engine's tests in
+  Android terms.
+
+**One assumption that is not Android but is worth naming:** the persistent cache
+is keyed by `ElfDigest`, an ELF content hash. That is a statement about the input
+format, not about Android, and it stays true for any ELF producer.
+
+So the honest sentence today is: the engine's library code has no Android
+dependency, and its tests and benchmarks do, through one dev-dependency. Making
+the stronger claim true means moving the bridge-specific benchmarks into
+`proxy-bridge` and rewording the trait comment.
+
+### Milestones under this framing: a proposal, not an edit
+
+The pass criteria in the v1.1 section are unchanged in this pull request. This is
+what I would change, and why:
+
+| Milestone | Under the engine framing |
+| --- | --- |
+| M1 relocations | Meaning unchanged. The criterion says "loads through `loadLibrary`", which is a NativeBridge name; under this framing the loader is the engine's own and the criterion should name that API instead. |
+| M2 symbol binding | Unchanged. `DT_NEEDED` and sonames are ELF, not Android. Same `loadLibrary` wording to fix. |
+| M3 inter-function calls | Unchanged. A PLT stub is an ELF/AArch64 construct. |
+| M4 syscall surface | **Changes meaning.** It was written as "what a library actually calls", chosen while looking at an Android libc. Under the engine framing the guest ABI is Linux AArch64 and the host ABI is Linux x86_64, and the criterion should say which ABI it is translating between rather than which library motivated it. Android's syscall numbers are a different table and would be a separate consumer concern. |
+| M5 TLS, initial-exec | Unchanged; the TLS models are AArch64/Linux, not Android. |
+| M6 register allocation | Unchanged. |
+| M7 a real library runs unmodified | **Changes meaning, and is the one that needs a decision.** Its library comes from the Debian corpus, which is already Linux rather than Android, so the criterion survives; but the sentence "a real aarch64 library" should name a Linux AArch64 library explicitly, and the Android demonstration should be a separate, later statement about `proxy-bridge`. Otherwise passing M7 reads as an Android claim it is not making. |
+
+Two additions I would propose with it, both small:
+
+1. **An engine-only example** in `translation-core`: translate and run one
+   function through the engine's public API with no `proxy-bridge` in the
+   dependency graph. That is the claim "usable as a library" made runnable, and
+   it is what makes the dev-dependency removable rather than merely noted.
+2. **A stated non-goal** in this section: the engine translates AArch64 to
+   x86_64 and nothing else. No ARM32, no x86_64-to-AArch64, no other host.
+
 ## Ground rules
 
 1. No instruction enters the translator without a differential test against
