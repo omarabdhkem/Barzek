@@ -63,6 +63,14 @@ The rules, in order:
    local definition of the same name in another object does not satisfy an import.
    Binding to one would produce a wrong program silently instead of a refusal, which
    is the failure mode this milestone exists to remove.
+
+   A `STB_GNU_UNIQUE` definition is refused rather than bound, and the refusal
+   names the symbol. Unification is a process-wide rule: the loader keeps one
+   instance of such a symbol for every object in the process, and makes it visible
+   even when the object declares it hidden. This loader does not implement that, and
+   binding the first definition it finds would approximate it, so it refuses
+   instead. The first library that needs one gets a named refusal, and implementing
+   unification properly is a milestone with a reason rather than a surprise.
 3. **Otherwise the load fails.** The error names the symbol and the relocation
    offset, and the soname it was expected from when the version-need table names
    one, for example:
