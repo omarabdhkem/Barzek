@@ -220,7 +220,7 @@ until this lands.
 | --- | --- | --- |
 | M1 relocations | **landed** in `d70652b` | 1,156 of `libc.so.6`'s 1,195 fixups apply; 39 are refused, each naming its type and offset: 14 `TLS_TPREL64` (M5), 2 `IRELATIVE` (M5b), 23 against the 22 symbols it imports from `ld.so` (M2). `RELOCATIONS.md` was published as 1,179 applied with the same 23 listed as refused, which summed to 1,218; that record is corrected to 1,156 applied and 39 refused in #98, and the split above is the one it now carries |
 | M2 symbol binding | **landed** in `41db9b1` | an import binds to the defining object's copy, `DT_NEEDED` dependencies are loaded by soname from one directory, and an import nothing defines is refused with the symbol and the offset, and the soname when the version-need table names one; `libc.so.6`'s 22 imports are classified and reported. See [`SYMBOLS.md`](SYMBOLS.md) |
-| M3 inter-function calls | not started | |
+| M3 inter-function calls | **part landed**, `d8fb7d8` | the call mechanism merged; by its own done-when the milestone is not met - the instrument now sees it (1,292), and the branch and indirect remainders are unbuilt |
 | M3b bitfield family | **specified** in #94, not started | [`BITFIELD.md`](BITFIELD.md); pass number 345 newly translated functions, restated from 389, floor fixed before the work |
 | M4 syscall surface | not started | |
 | M5 TLS, the models the corpus uses | not started | initial-exec and `TLSDESC`; both, or `libstdc++` cannot load |
