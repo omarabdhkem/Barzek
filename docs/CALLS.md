@@ -258,7 +258,8 @@ of the same table at different instruments, not two claims about the corpus.
 
 **The row moves when these words decode, and the page records the movement rather
 than the older figure alone.** On the code branch that decodes them, at
-`1f7f342`, the same instrument reads **260 sole and 992 affected** for this row,
+`1f7f342`, the head of the branch #156 merged, which is an ancestor of main, the
+same instrument reads **260 sole and 992 affected** for this row,
 and eleven other rows' affected counts rise with it. The mechanism is the
 instrument's own stop condition: `reachable()` in
 `crates/proxy-bridge/examples/real_coverage.rs` stops walking a body at a word the
@@ -438,12 +439,12 @@ than from a count.
 | step | work | measure |
 | --- | --- | --- |
 | 1 | decode `BR` and `BLR`; keep them refused by the translator until step 3 | the `BR`/`BLR` row leaves the decoder bucket and appears as a translator row; the two mnemonics are decoded, and the corpus holds 33 distinct encodings of them, 8 `BR` and 25 `BLR`, counted by the command in step 1. No cache version is bumped here: `TRANSLATOR_CACHE_VERSION` is for a lowering change, and this step adds no lowering |
-| 2 | code map, on-demand translation, direct call lowering, the return rule, refusal for a target outside the image | corpus functions lowered, before and after, on the five-library corpus, against the 1,292 that lower at `247ec72` |
+| 2 | code map; on-demand translation cached by address; direct call lowering; a direct branch to another function's entry; the return rule; and both halves of the outside-image refusal, `CallTargetOutsideImage { target }` at translation time and a runtime refusal naming the address when it is only known then. The chain budget is step 4's, not this step's: the contract's item 6 is what makes a recursive chain terminate, so this step's fixtures are non-recursive | corpus functions lowered, before and after, on the five-library corpus, against the 1,292 that lower at `247ec72` |
 | 3 | indirect call through a resolved GOT slot; refusal for an unresolved one | the functions blocked on `BR`/`BLR` at `247ec72`, named and re-identified from the per-function record step 1 adds, lowered after. **The record is step 1's, not this step's:** it lands with the decode, because the row stops being a decoder row the moment the words are accepted and the functions can no longer be re-identified, and this step is where the record is used |
 | 4 | the shared budget, with the stack guard as the only other bound | a self-call terminates through the budget or a stack-write fault, never by exhausting the host stack, bounded externally by the test so a regression fails instead of hanging |
 | 5 | interpreter parity for all of the above, the decoded indirect branch included | the differential suite's existing fixtures still pass; the new two-body fixture passes against both backends; and a fixture that reaches a callee through a register passes against both, which is the parity ground rule 1 requires for the words step 1 decoded. That fixture is this step's, not step 1's: step 1 refuses the words and cannot exercise them |
 | 6 | the qemu check: a callee reached directly and through a GOT slot | `scripts/oracle-harness.py` passes on the new fixture, with the same final state on both sides |
-| 7 | re-measure and record | `docs/COVERAGE.md` updated with the new table, date, commit and **the same corpus digests**, read from `scripts/corpus.lock` rather than the live index. The condition this row used to depend on is met at `ac587fc`: `scripts/blocker-report.py` keys the extraction root by the verified digest, writes a marker carrying the size and the sha256 it verified, and refuses a root that has no such marker, so a lock entry cannot label stale bytes with its own version |
+| 7 | re-measure and record | `docs/COVERAGE.md` updated with the new table, date, commit and **the same corpus digests**, read from `scripts/corpus.lock` rather than the live index. The condition this row used to depend on is met at `ac587fc`: `scripts/blocker-report.py` keys the extraction root by the verified digest, writes a marker carrying the size and the sha256 it verified, and refuses a root that has no such marker, so a lock entry cannot label stale bytes with its own version. **The reading this step records is the code-map instrument's own**, taken here with its own commit and added as a third row beside the two the page already carries: it does not replace the 1,292 and the 3,326, which are taken with the unit offering, and step 2's before and after are both taken with the unit offering so that they are comparable |
 
 ## Output
 

@@ -490,6 +490,18 @@ the sweep covers it: `docs/ROADMAP.md`'s M3 row sat beside the M2 row the sweep 
 still said "not started" long after the call mechanism merged at `d8fb7d8`, and it was missed by
 everyone editing that table until someone read for it.
 
+**A number's anchor is the commit it was run at, always.** A commit is immutable, so a
+figure tied to one cannot rot; what rots is a reader's ability to place it. Where that
+commit is not an ancestor of the branch the page lives on, the page says so in the same
+sentence, and where it is an ancestor but not the tip, it says that too. `docs/CALLS.md`
+carries the instance: its `1f7f342` is the right anchor, and the page now says it is the
+head of the branch #156 merged and an ancestor of main. The rule also rules out the two
+repairs that look cheaper and are both false. Naming the merge commit attaches the number
+to a tree it was not measured on, because the instrument moved inside #156 after the run:
+`crates/proxy-bridge/examples/real_coverage.rs` gained 60 lines and lost 7 between the
+measurement and the merge. Naming "main" is a reference that moves, so the number drifts
+from its anchor the next time anything lands.
+
 **A check that finds nothing changed does not report.** The record is the
 scoreboard, not a stream of "no change". A check that finds a stop condition
 records it and then picks up the next item that does not depend on it.
