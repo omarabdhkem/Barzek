@@ -12,15 +12,24 @@ this wording is agreed.
 `.rela.dyn` uses the supported types loads through `loadLibrary`, and every relocated
 word points at the guest address the type says it should."
 
-**Why it cannot be checked.** `loadLibrary` is a name from `NativeBridgeItf`, the
-Android entry point this bridge implements in `crates/proxy-bridge/src/abi_bridge.rs`.
-It is not how the engine loads anything; it is the ABI a guest runtime would call us
-through. An engine-side criterion that names it can only be signed by running under
+**Why it cannot be checked.** `loadLibrary` is a member of `NativeBridgeItf`, the Android
+entry point this bridge implements: the struct member is `.loadLibrary =
+oem_nb_load_library` in `crates/proxy-bridge/src/itf/native_bridge_itf.c:57`, the
+implementation is `crates/proxy-bridge/src/native_bridge.rs`, and the struct itself is at
+`crates/proxy-bridge/src/abi.rs:71`. It is not in `abi_bridge.rs`, which is the SysV
+entry-stub module. So the name refers to the ABI a guest runtime would call us through,
+not to how the engine loads anything. An engine-side criterion that names it can only be signed by running under
 ART, which is the Android consumer's milestone and not M1's. Read literally, the gate
 stays open until the Android work lands, which inverts the order of the release.
 
-**Rewritten criterion.** An `ET_DYN` object whose `.rela.dyn` and `.relr.dyn` use the
-supported types maps through `LoadedLibrary::load` (`crates/proxy-bridge/src/elf.rs`),
+**The applied types, named here so the criterion can be read without another document.**
+`R_AARCH64_ABS64`, `R_AARCH64_GLOB_DAT`, `R_AARCH64_JUMP_SLOT` and `R_AARCH64_RELATIVE`,
+plus the packed `RELR` table (`apply_relr_table`). Everything else is refused, and the two
+that matter for the corpus are refused by name: `R_AARCH64_TLS_TPREL64` (M5) and
+`R_AARCH64_IRELATIVE` (M5b).
+
+**Rewritten criterion.** An `ET_DYN` object whose `.rela.dyn` and `.relr.dyn` use only
+those types maps through `LoadedLibrary::load` (`crates/proxy-bridge/src/elf.rs`),
 and after `apply_relr_table` and the relocation pass every relocated word holds the
 guest address its type says it should: `RELATIVE` and `RELR` entries at the object's
 own load base plus addend, `GLOB_DAT`, `JUMP_SLOT` and `ABS64` entries at the resolved
@@ -37,11 +46,16 @@ naming the type, the offset and the symbol.
    offset and symbol. A refusal with no name is a failure of the criterion, not a
    detail of it.
 
-**Where it stands today.** 1,156 of `libc.so.6`'s 1,195 fixups apply at `d70652b`; the
-39 refusals are 14 `TLS_TPREL64` (M5), 2 `IRELATIVE` (M5b) and 23 against symbols
-imported from `ld.so` (M2). Under the rewritten criterion M1 is not blocked on those:
-it is blocked on publishing the per-type fixture results and the refusal names, which
-is a test-writing job.
+**Where it stands today, and what closing it actually needs.** 1,156 of `libc.so.6`'s
+1,195 fixups apply at `59ac43d`; the 39 refusals are 14 `TLS_TPREL64` (M5), 2 `IRELATIVE`
+(M5b) and 23 against symbols imported from `ld.so` (M2).
+
+Those three groups are other milestones' work. The part that is M1's own is worse than it
+looks: the refusal path at `crates/proxy-bridge/src/elf.rs:800-813` names the type and the
+offset but **not the symbol**, so the criterion above is not met by the code as it stands.
+Closing it needs an error-path change - carrying the symbol index through to the refusal
+and naming the symbol it resolves to - and only then the per-type fixtures. It is a small
+code change plus tests, not a test-only job, and it should be scoped as one.
 
 ## M4 syscall surface
 
@@ -63,11 +77,17 @@ or negative errno is placed in the guest's `x0`, and a syscall the engine does n
 support returns a named refusal carrying the guest syscall number rather than silently
 returning a host value.
 
-**What makes it checkable.** For each syscall on a named list, a fixture that makes the
-call from translated code and whose result is compared against `qemu-aarch64` running
-the same call, on the same host, in the same run. The list is part of the criterion: a
-syscall not on it is out of scope by name, and adding one is an edit to this page. A
-refusal test asserts the named error for one unsupported number.
+**The list, on this page.** The starting list is what a dynamic loader path needs and
+nothing more: `openat`, `read`, `pread64`, `write`, `close`, `fstat`, `mmap`, `mprotect`,
+`munmap`, `exit_group`. It is **provisional**: the pinned corpus's own `SVC` inventory is
+enumerated at M4's start, and this list is then replaced by the enumerated one in a single
+edit. A syscall not on the list is out of scope by name, and adding one is an edit to this
+page rather than an implementation detail.
+
+**What makes it checkable.** For each syscall on the list, a fixture that makes the call
+from translated code, compared against `qemu-aarch64` running the same call on the same
+host in the same run, plus a refusal test asserting the named error for one number that is
+not on the list.
 
 **Where it stands today.** Not started. The census attributes 168 functions solely to
 `SVC` and 495 with it among their causes, at `247ec72`.
