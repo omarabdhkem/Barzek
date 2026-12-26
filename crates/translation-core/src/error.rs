@@ -40,6 +40,26 @@ pub enum TranslationError {
         /// Resolved target address in bytes.
         target: i64,
     },
+    /// A direct call or branch whose target is outside every mapped region.
+    ///
+    /// The contract refuses this by name rather than executing it: the address
+    /// is known to be outside the image at translation time, so it is a value
+    /// the caller can act on, not a panic and not a jump.
+    #[error("call or branch to {target:#x}, which is outside every mapped region of the image")]
+    CallTargetOutsideImage {
+        /// The address the call or branch names.
+        target: u64,
+    },
+    /// A return whose `X30` names no instruction any call in the unit returns to.
+    ///
+    /// `X30 == 0` is the outermost return and is not this case. Anything else
+    /// that resolves to no call site is a named refusal rather than a
+    /// fallthrough, a silent exit to the host or a jump to zero.
+    #[error("return to {target:#x}, which is not the instruction after any call in the unit")]
+    UnresolvedReturnTarget {
+        /// The address `X30` held.
+        target: u64,
+    },
     /// A branch or call through a register, which the engine cannot resolve.
     #[error(
         "indirect call `{mnemonic}` through X{register} at code offset {offset}: the engine cannot resolve a register target"
