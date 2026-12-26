@@ -23,7 +23,11 @@ count different things:
   first two of those causes and step 3 the third, so the projection is
   1,292 + 1,829 + 1,216 = 4,337 for step 2 and 4,618 for step 3. Both are
   projections from the cause table rather than predictions, and the conditions
-  they rest on are stated with the steps table.
+  they rest on are stated with the steps table. **No head has produced 4,337,
+  under either instrument.** It is what the cause table at `247ec72` implies,
+  and the one head measured twice so far, `ec42e8d` (not an ancestor of this
+  branch), landed 33 functions below its own control rather than at the
+  projection. It is a projection, not a state any milestone has reached.
 - **62.3%, the three call causes together.** The same three causes, but also
   counting the functions that carry two or three call causes at once, which is
   the greedy order's step 3: 5,814 functions. Those only unblock when every call
@@ -459,7 +463,7 @@ the register-reached fixture its own step can be the first to exercise.
 | 4 | the shared budget, with the stack guard as the only other bound | a self-call terminates through the budget or a stack-write fault, never by exhausting the host stack, bounded externally by the test so a regression fails instead of hanging |
 | 5 | interpreter parity for all of the above, the decoded indirect branch included | the differential suite's existing fixtures still pass; and a fixture that reaches a callee through a register passes against both backends, which is the parity ground rule 1 requires for the words step 1 decoded. That fixture is this step's, not step 1's: step 1 refuses the words and cannot exercise them, and the two-body fixture the direct call needs is step 2's, where the map and the return rule land |
 | 6 | the qemu check: a callee reached directly and through a GOT slot | `scripts/oracle-harness.py` passes on the new fixture, with the same final state on both sides |
-| 7 | re-measure and record | `docs/COVERAGE.md` updated with the new table, date, commit and **the same corpus digests**, read from `scripts/corpus.lock` rather than the live index. The condition this row used to depend on is met at `ac587fc`: `scripts/blocker-report.py` keys the extraction root by the verified digest, writes a marker carrying the size and the sha256 it verified, and refuses a root that has no such marker, so a lock entry cannot label stale bytes with its own version. **The reading this step records is the code-map instrument's own**, taken here with its own commit and added as a third row beside the two the page already carries: it does not replace the 1,292 and the 3,326, which are taken with the unit offering, and step 2's before and after are both taken with the unit offering so that they are comparable |
+| 7 | re-measure and record | `docs/COVERAGE.md` updated with the new table, date, commit and **the same corpus digests**, read from `scripts/corpus.lock` rather than the live index. The condition this row used to depend on is met at `ac587fc`: `scripts/blocker-report.py` keys the extraction root by the verified digest, writes a marker carrying the size and the sha256 it verified, and refuses a root that has no such marker, so a lock entry cannot label stale bytes with its own version. **The reading this step records is the code-map instrument's own**, taken here with its own commit and added as a third row beside the two the page already carries: it does not replace the 1,292 and the 3,326, which are taken with the unit offering, and step 2's pair is taken at one head, the unit offering as the control and the code map as that step's own reading, so that the two are comparable |
 
 **The arithmetic in rows 2 and 3 is a count, not a projection.** 1,292 lowered and
 3,326 blocked are disjoint by construction, and the three sole columns are disjoint
@@ -479,9 +483,11 @@ them is a number that will be quoted without them:
    eager closure a caller inherits its callee's refusal, and a function whose only
    cause is a direct call is then refused for a reason that belongs to its callee.
    That is what the map path's first measurement showed: it came in below the
-   control, 1,259 against 1,292. Neither number carries a commit here, because the
-   branch is still moving; the row's measure carries both with the head.
-   Additivity in this table is a design property of the mechanism, not arithmetic.
+   control, 1,259 against 1,292, and no library gained. Both numbers are at
+   `ec42e8d`, the eager head, which is not an ancestor of the branch this page
+   lives on: that branch is kept as the record of why the design changed, so the
+   numbers stay checkable there. Additivity in this table is a design property of
+   the mechanism, not arithmetic.
 4. **The attribution is complete for the function's own body, and it is not.** The
    walk stops at a word the decoder refuses, so a blocker after that word is
    invisible. Step 1 is where that became visible: once the walk continued past
@@ -516,8 +522,8 @@ settles them is the pair, with the functions that moved named rather than counte
 
 ## Output
 
-- A before/after table: each call cause, functions lowering before, functions
-  lowering after, and the running share of the corpus.
+- A pair table: each call cause, the control's count and the step's own reading at
+  one head, and the running share of the corpus.
 - `docs/COVERAGE.md` updated in place, with the new ranking showing what is left.
 - Machine-readable: the same `blocker-report.json` from the same command, whose
   schema gains one new array — a per-function record, so a set of blocked
@@ -577,7 +583,8 @@ The answer, not only the tooling:
   not say they run: imports, TLS and the syscall surface can still stop a
   function at run time.
 - **A mechanism can add a cause, so a sum of removals is not a floor.** The map
-  path's first measurement came in 33 below the control, 1,259 against 1,292:
+  path's first measurement at `ec42e8d`, the eager head and not an ancestor of this
+  branch, came in 33 below the control, 1,259 against 1,292, with no library gaining:
   functions that lower under the unit offering stop lowering under the code map.
   The conditions under which the arithmetic in rows 2 and 3 becomes a projection
   are stated with the steps table, and monotonicity is the one already measured
