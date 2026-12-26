@@ -2,7 +2,9 @@
 """Turn docs/CLAIMS.md into docs/research/claims.tex.
 
 One macro per row, named after the row id: C-01 becomes \\claimCone, C-12 becomes
-\\claimCtwelve. A row whose reviewed_by or accepted_by is empty renders as a loud
+\\claimCtwelve. A figure is LaTeX-escaped on the way out, so a percent sign in a share cannot comment out
+the macro's closing brace and break the build the first time a claim is signed. A row whose
+reviewed_by or accepted_by is empty renders as a loud
 placeholder rather than a number, so an unsigned claim cannot reach a PDF that looks
 finished. --strict makes any unsigned row a non-zero exit, which is what the build
 target uses.
@@ -23,6 +25,25 @@ WORDS = (
     "twentythree twentyfour twentyfive twentysix twentyseven twentyeight twentynine "
     "thirty thirtyone thirtytwo thirtythree thirtyfour thirtyfive thirtysix thirtyseven"
 ).split()
+
+
+LATEX_SPECIALS = {
+    "\\": r"\textbackslash{}",
+    "%": r"\%",
+    "_": r"\_",
+    "&": r"\&",
+    "#": r"\#",
+    "$": r"\$",
+    "{": r"\{",
+    "}": r"\}",
+    "~": r"\textasciitilde{}",
+    "^": r"\textasciicircum{}",
+}
+
+
+def latex(text: str) -> str:
+    """Escape a figure so a percent sign cannot comment out the macro's closing brace."""
+    return "".join(LATEX_SPECIALS.get(character, character) for character in text)
 
 
 def cells(line: str) -> list[str]:
@@ -56,7 +77,7 @@ def main() -> int:
         figure = row.get("figure") or f"{row.get('sole','')} / {row.get('affected','')}"
         signed = row.get("reviewed_by", "") and row.get("accepted_by", "")
         if signed:
-            macros.append(f"\\newcommand{{\\{name}}}{{{figure}}}")
+            macros.append(f"\\newcommand{{\\{name}}}{{{latex(figure)}}}")
         else:
             unsigned.append(row.get("id", f"C-{number}"))
             macros.append(f"\\newcommand{{\\{name}}}{{\\textbf{{[UNSIGNED {row.get('id', '')}]}}}}")
