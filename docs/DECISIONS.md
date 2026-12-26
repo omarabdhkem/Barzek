@@ -95,8 +95,8 @@ re-litigated. Every final position is already in a document that owns it.
 | correction | final position | where it lives |
 | --- | --- | --- |
 | The greedy order's provenance | The order is reproducible from two commits: the table is in `docs/COVERAGE.md` at `0a46ada`, which touches only that file, and the script that produced it enters the repository at `1291ffb`, with `fn greedy` entering at `9ef8c7c`. It cannot be reproduced from `5474966`, which has neither. | `docs/COVERAGE.md`, "How to reproduce" (:168-180) |
-| The bitfield marginal | `+576` is the marginal in both runs, and it lands on `6,390` of `9,325` on the current base. The `6,830` the pre-instrument run printed is withdrawn with the base it stood on. | `docs/ROADMAP.md` (:167-182); `docs/COVERAGE.md` (:279-284); `docs/BITFIELD.md` (:38-50); `docs/SCOREBOARD.md` §2c |
-| Where the two runs diverge | At their first step, `3,484` against `3,121`, not at the indirect step. | `docs/ROADMAP.md` (:170-172) |
+| The bitfield marginal | `+576` is the marginal in both runs, and it lands on `6,390` of `9,325` on the current base. The `6,830` the pre-instrument run printed is withdrawn with the base it stood on. | `docs/ROADMAP.md` (:167-182); `docs/COVERAGE.md` (:258, :275-277); `docs/BITFIELD.md` (:38-50); `docs/SCOREBOARD.md` §2c |
+| Where the two runs diverge | At their first step, `3,484` against `3,121`, not at the indirect step. | `docs/ROADMAP.md` (:175-176) |
 | M3's premise | The earlier claim that including the callee would take the share from `1,291` to `3,484` is retracted in place, with the measurement that replaced it. | `docs/AUTONOMY.md` (:54-63) |
 | M3b's pass number | Restated from `389` to `345` sole because the instrument changed, and the restatement is a dated decision rather than an edit in place. | `docs/ROADMAP.md` (:192-195); `docs/SCOREBOARD.md` §2c |
 | The relocation record | `1,156` applied and `39` refused, not `1,179` applied; the correction is #98, and the page says so. | `docs/ROADMAP.md`, the M1 row (:218) |
