@@ -16,7 +16,8 @@ that commit with `git show <commit>:<path>` and checks three things:
    column's cell of the row carrying the literal, not anywhere on the row. That is what
    catches a figure taken from the wrong column of the right row, which is the shape of a
    mis-set C-18: `24.47x` and `34.12x` sit in one row of `docs/BENCHMARKS.md` under
-   different release headers, so the row alone cannot tell the two apart.
+   different release headers, so the row alone cannot tell the two apart. A missing column
+   and a row that is in no table are reported as themselves, not as a missing figure.
 
 External rows (a paper, another repository's file, a tracker page) are skipped: their
 locator is a URL or a DOI, and checking those needs the network, which this script does not
@@ -106,16 +107,22 @@ def table_header(lines: list[str], index: int) -> int | None:
     return None
 
 
-def cell_under(lines: list[str], index: int, column: str) -> str | None:
-    """Return the cell of line `index` under the table column named `column`."""
+def column_cell(lines: list[str], index: int, column: str) -> tuple[str, str]:
+    """Return the cell of line `index` under the column named `column`, and why if not.
+
+    The reason is "" when the cell was found, "no-table" when the line is not in a
+    table at all, and "no-column" when the table has no header containing `column`.
+    They are kept apart because the two failures are different mistakes: a missing
+    column is a mistake in the row, and no table is a mistake in the document.
+    """
     header = table_header(lines, index)
     if header is None:
-        return None
+        return "", "no-table"
     for position, name in enumerate(cells(lines[header])):
         if column.lower() in name.lower():
             values = cells(lines[index])
-            return values[position] if position < len(values) else ""
-    return None
+            return (values[position] if position < len(values) else ""), ""
+    return "", "no-column"
 
 
 def git_show(repo: str, commit: str, path: str) -> str | None:
@@ -188,14 +195,17 @@ def main() -> int:
             column = column.strip()
 
             hit = False
+            reason = ""
             for index, line in enumerate(lines):
                 if label not in line:
                     continue
                 if column:
-                    cell = cell_under(lines, index, column)
-                    if cell is not None and ordered(cell):
+                    cell, why = column_cell(lines, index, column)
+                    if not why and ordered(cell):
                         hit = True
                         break
+                    if why and not reason:
+                        reason = why
                     continue
                 window = line
                 if not line.lstrip().startswith("|"):
@@ -207,7 +217,17 @@ def main() -> int:
                     break
             if not hit:
                 failures += 1
-                if column:
+                if column and reason == "no-column":
+                    print(
+                        f"FAIL {row_id}: no column named {column!r} in the table at the line "
+                        f"carrying {label!r} in {path} at {commit}"
+                    )
+                elif column and reason == "no-table":
+                    print(
+                        f"FAIL {row_id}: the line carrying {label!r} is not in a table, so it "
+                        f"has no column {column!r}, in {path} at {commit}"
+                    )
+                elif column:
                     print(
                         f"FAIL {row_id}: {label!r} in the column {column!r} does not carry "
                         f"the figure {figure!r}, in order, in {path} at {commit}"
