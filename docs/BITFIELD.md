@@ -59,7 +59,8 @@ re-checks it.
 and the same day corrected what the release is for: not a comparison with the
 releases before it, but what the project does and the shift it makes, shipped as
 a beta and then a stable. What that means as a number, and the floor the
-milestone criteria already guarantee, are in [`ROADMAP.md`](ROADMAP.md). The
+milestone criteria already guarantee, are in [`ROADMAP.md`](ROADMAP.md) under
+"The shift, and the number that has to exist to prove it". The
 argument above stays in the document because it is the reasoning the next plan
 inherits, not because the question is still open; nothing here waits on a
 decision any more.
@@ -88,21 +89,30 @@ Every claim in this section is checkable against the tree at `1b1a1c9`.
   `SBFM`/`UBFM` whose `immr`/`imms` are not one of those three shapes — which
   includes `SXTB`, `SXTH`, `SXTW`, `UXTB`, `UXTH`, `UBFX`, `SBFX`, `UBFIZ`,
   `SBFIZ`, `BFI`, `BFC` and `BFXIL`.
-- **Measured, on the pinned corpus, by the planner:** of 3,945 words in the
-  family inside the corpus's exported functions, **1,310 are accepted today and
-  every one of them disassembles to `lsl`, `lsr` or `asr`; the other 2,635 are
-  refused.** By
-  opcode the refused words are 1,584 `SBFM`, 1,145 `UBFM` and 270 `BFM`. By
-  mnemonic the largest single form is `sxtw`, 989 words in 479 functions, then
-  `ubfiz` 359, `ubfx` 291, `lsl` 220, `bfxil` 201, `sbfiz` 171, `lsr` 134,
-  `bfi` 69, `asr` 63, `sxth` 52, `sbfx` 45, `sxtb` 41. This is a throwaway script
-  over the five `.deb` files whose SHA-256 match `scripts/corpus.lock`, not the
-  repository's tool, and its function filter is not the report's (8,268 functions
-  against the report's 9,325), so the counts are not interchangeable with the
-  report's. What it establishes is the shape of the population: the family is
-  dominated by the sign and zero extension aliases and by field extract/insert,
-  and `BFM` is a tenth of it. Step 1 replaces this with a number the repository
-  produces.
+- **Measured, on the pinned corpus, by the planner:** of 4,394 words in the
+  family inside the corpus's exported functions, **1,485 are accepted today and
+  every one of them disassembles to `lsl`, `lsr` or `asr` — the three 64-bit
+  shift aliases — and the other 2,909 are refused.** By opcode the refused words
+  are **1,543 `SBFM`, 1,096 `UBFM` and 270 `BFM`**, which sums to the 2,909. By
+  mnemonic the largest single form is `sxtw`, 1,147 words in 546 functions, then
+  `ubfiz` 389 in 207, `ubfx` 315 in 170, `lsl` 237 in 167, `bfxil` 201 in 121,
+  `sbfiz` 181 in 121, `lsr` 155 in 95, `asr` 71 in 42, `bfi` 69 in 32, `sxth` 52
+  in 30, `sbfx` 49 in 35, `sxtb` 43 in 29.
+
+  **How these were counted, because an earlier pass in this document got it
+  wrong.** The scan deduplicates by symbol name, which reproduces the report's
+  9,325 functions exactly. An earlier pass deduplicated by address instead and
+  found 8,268 distinct addresses: the missing 1,057 are alias symbols, 435 in
+  `libc.so.6` and 626 in `libstdc++.so.6`, and dropping them made every
+  per-family count about 11% low. That pass also mixed the two units, quoting a
+  refused total from one and an opcode split from the other, so the split did not
+  sum to the total; the numbers above come from a single run over one function
+  set. **All of it is the planner's script over the five `.deb` files whose
+  SHA-256 match `scripts/corpus.lock`, not the repository's tool**, and step 1
+  replaces it with a number the repository produces. What it establishes is the
+  shape of the population: the family is dominated by the sign and zero extension
+  aliases and by field extract and insert, `BFM` is a tenth of it, and `sxtw`
+  alone is 39% of the refused words.
 - **`crates/translation-core/src/arm64.rs:1729`, `decode_logical_immediate(n,
   immr, imms, datasize) -> Option<u64>`** is the ARM `DecodeBitMasks` expansion
   the project already has, for the *immediate* variant, returning only the
