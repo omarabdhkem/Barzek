@@ -7,8 +7,10 @@
 //! because it agrees with the bug.
 //!
 //! The table covers the supported subset: `ADD`, `SUB`, shifted `ADD`/`SUB`,
-//! `MOVZ`, `MOV`, `AND`, `ORR`, `EOR`, `RET`. A supported word names its
-//! `Arm64Instruction` variant and register fields. An unsupported word names
+//! `MOVZ`, `MOV`, `AND`, `ORR`, `EOR`, `RET`, and the two branches through a
+//! register, `BR` and `BLR`, which decode so the interpreter can execute them
+//! and the translator can refuse them by name. A decoded word names its
+//! `Arm64Instruction` variant and register fields. An undecodable word names
 //! the error the decoder must return, so a panic fails the test instead of
 //! passing as an error.
 
@@ -185,23 +187,24 @@ const ORACLE: &[TestVector] = &[
             displacement: 8,
         }),
     },
-    // BR X0 (indirect branch) - unsupported
+    // BR X0: a branch through a register decodes, and carries the register.
     TestVector {
         word: 0xd61f_0000,
         offset: 0,
-        expected: Err(TranslationError::UnsupportedInstruction {
-            word: 0xd61f_0000,
-            offset: 0,
-        }),
+        expected: Ok(Arm64Instruction::BranchRegister { rn: 0 }),
     },
-    // BLR X1 (indirect call) - unsupported
+    // BLR X1: a call through a register decodes, and carries the register.
     TestVector {
         word: 0xd63f_0020,
         offset: 0,
-        expected: Err(TranslationError::UnsupportedInstruction {
-            word: 0xd63f_0020,
-            offset: 0,
-        }),
+        expected: Ok(Arm64Instruction::BranchLinkRegister { rn: 1 }),
+    },
+    // BLR X30: the register field is the whole of the instruction, so a high
+    // register has to come back as itself.
+    TestVector {
+        word: 0xd63f_03c0,
+        offset: 12,
+        expected: Ok(Arm64Instruction::BranchLinkRegister { rn: 30 }),
     },
     // Malformed / zero word
     TestVector {
@@ -297,6 +300,10 @@ fn decoded_registers_are_within_supported_range() {
                 }
                 Arm64Instruction::TestBitBranch { rt, .. } => {
                     assert!(*rt < SUPPORTED_REGISTER_COUNT);
+                }
+                Arm64Instruction::BranchRegister { rn }
+                | Arm64Instruction::BranchLinkRegister { rn } => {
+                    assert!(*rn < SUPPORTED_REGISTER_COUNT);
                 }
                 Arm64Instruction::Return => {}
                 other => panic!("oracle decoded an unchecked instruction: {other:?}"),
