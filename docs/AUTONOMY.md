@@ -11,11 +11,13 @@ between the owner leaving and the next thing that needs him, and how would
 somebody confirm it happened that way rather than trusting this page?**
 
 The answer: the queue below runs in that order, each item with a criterion fixed
-before its work started; seven kinds of decision are taken without him and seven
+before its work started; eight kinds of decision are taken without him and seven
 wait for him; six conditions stop a line of work and are recorded rather than
 absorbed; he gets one short report in the scoreboard issue when he is back; and
 the loop is driven by the agents' own reports, with a four-hour net and a daily
-read of the repository.
+read of the repository. The loop does not end at a release either: shipping is a
+row in the scoreboard, not an ending, and section 8 says what happens at the
+boundary.
 
 ## What exists today, and the thing that is wrong with it
 
@@ -81,7 +83,8 @@ first number under a bar - is how a plan meant to run for a day lasts a week.
 release, not the whole of it, and `docs/ROADMAP.md` carries the order for what
 comes after: a real program runs, then speed, then the Android consumer, then
 whatever earns its place by a measured number. Each new item enters this table the
-same way, with a criterion fixed before its branch opens.
+same way, with a criterion fixed before its branch opens. The table does not stop
+at a release either; section 8 says what happens at the boundary.
 
 ## 2. What is decided without him, and what waits
 
@@ -98,6 +101,7 @@ covered it.
 | Two implementations both meet a criterion | the director | the choice and its reason in the PR body, so the next reader knows why the other one lost |
 | A superseded PR is closed | the director | a closing comment that names what supersedes it |
 | A new milestone is added to the queue | the director | a row, a subsection and a criterion, with the date; frozen when its branch opens |
+| A release boundary is reached | the director drafts the next release's milestone list by the same rule as this one's, every criterion dated, and puts it in `docs/ROADMAP.md` | the draft, the date it was written, and each criterion with its number and the tool that produces it; the release itself waits for him |
 | A branch is deleted | the director, and only if its work is merged | the merge commit that contains it |
 
 **Waits for him, and is written down so he can do it in one batch:**
@@ -169,6 +173,10 @@ quiet week from a stalled one: a report with nothing in line 1 and nothing in li
   cannot be taken back quietly.
 - **Editing a published number in place.** The correction is a decision with a
   date, or the history is worth nothing.
+- **Treating a ship as an ending.** A release closes a list of milestones, not the
+  loop. The next release starts under the same rules, and no criterion from the
+  last one is inherited without being re-read, re-dated and, where its tool has
+  changed, restated.
 
 ## 6. The clock, and what each check looks at
 
@@ -229,10 +237,49 @@ next reader sees what the day brought without reading GitHub themselves. A day w
 nothing in it is written as a day with nothing in it, not left blank: the
 difference between a quiet repository and an unread one is what the record is for.
 
+## 8. The release boundary
+
+A release is a row in the scoreboard, not the end of the loop. Shipping v1.1
+changes what the project is pointed at; it does not change how the project is run.
+
+**A release ends when he says ship, and not before.** The milestones in section 1
+are the floor of this release, not its contents. More are added inside the same
+release, by the rule in section 2, until he says ship - a release whose floor is
+met is not thereby finished, because the floor is what he can check from outside,
+not what he asked for.
+
+**Nothing resets at the boundary.** The measurement discipline, the verdict-and-
+merge rule, the stop conditions and the 24-hour review carry over unchanged. The
+scoreboard gains a row rather than turning a page: which release, the tag and its
+date, the milestone list it closed with, and the numbers at ship, each with the
+commit and the tool that produced it. The rows above stay as they were, so the
+next release can be compared with this one.
+
+**The next release's first milestone list is built by the same rule as this one.**
+A floor of milestones, each with a criterion fixed before its branch opens, each
+checkable by a reader who has only the document and the repository. It is drafted
+by the director at the boundary and waits for him with the rest of the batch,
+because a release is his to declare and its floor is part of the declaration.
+
+**No criterion carries over unexamined.** At the boundary every criterion from the
+previous release is read again and one of three things happens to it: it is
+re-affirmed, with its number, the commit it was measured at and the tool that
+measured it; it is replaced by a new criterion with its own date; or it is retired
+with a note saying why the release no longer needs it. Inheritance by default is
+not allowed - a bar met at 50.0% does not become the next release's floor because
+it was met once, and a criterion written against a tool that has since changed is
+not a criterion until it is restated.
+
+**The instrument is checked at the boundary too.** Before the next release's first
+number is published, the harness is run at the tag and the result is compared with
+the scoreboard's last row. If they disagree, the boundary is a stop condition of
+the third kind in section 3, not a rounding error.
+
 ## Limits of this page
 
-- It does not decide what the release contains; `docs/ROADMAP.md` does, and this
-  page only says in what order that work happens.
+- It does not decide what a release contains; `docs/ROADMAP.md` does, and this
+  page only says in what order that work happens and what happens at the boundary
+  between releases.
 - It does not set the criteria; each milestone's own document does, and this page
   repeats them only as the thing to check.
 - It assumes the reviewer keeps reading heads while he is away. If the reviewer
