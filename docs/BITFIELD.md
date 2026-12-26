@@ -55,13 +55,14 @@ bitfield row's sole count below about 180, which is where it stops being worth
 more than M4. That is not what the record says today, and the step-0 measurement
 re-checks it.
 
-**The decision is taken.** The owner approved the insertion on 26 December 2026.
-In his words: everything goes inside this release, this release is the big one,
-and it is meant to be bigger than the eleven releases before it put together.
-That last sentence is now a target with numbers, in
-[`ROADMAP.md`](ROADMAP.md) under "The release target". The argument above stays
-in the document because it is the reasoning the next plan inherits, not because
-the question is still open; nothing here waits on a decision any more.
+**The decision is taken.** The owner approved the insertion on 26 December 2026,
+and the same day corrected what the release is for: not a comparison with the
+releases before it, but what the project does and the shift it makes, shipped as
+a beta and then a stable. What that means as a number, and the floor the
+milestone criteria already guarantee, are in [`ROADMAP.md`](ROADMAP.md). The
+argument above stays in the document because it is the reasoning the next plan
+inherits, not because the question is still open; nothing here waits on a
+decision any more.
 
 ## Goal
 
