@@ -173,11 +173,11 @@ reading the pull request.
    because every comment in this repository comes from the same GitHub account.
    The signature is the only thing that separates a review from an author's note.
 4. **Author and reviewer are different.** Every merge has an author and a
-   different reviewer. No one merges their own work.
-
-When the maintainer authors the pull request, the owner merges it, or the
-maintainer merges it on the owner's explicit instruction recorded on the pull
-request. There is no case where a pull request has nobody who may merge it.
+   different reviewer, and no one reviews their own work. The author merges the
+   pull request, with one exception: when the maintainer authors it, the owner
+   merges it, or the maintainer merges it on the owner's explicit instruction
+   recorded on the pull request. That instruction is the only way an author
+   merges without a reviewer who is not the author, and it is on the record.
 
 The gate for an engine change is the reviewer's signed verdict plus the
 maintainer's approval. An engine change does not wait for the repository owner's
