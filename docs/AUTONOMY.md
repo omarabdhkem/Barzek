@@ -46,7 +46,7 @@ reader checks, not what the worker claims.
 
 | # | item | next action | done when |
 | --- | --- | --- | --- |
-| 0 | Land the three docs PRs | the reviewer reads each head and signs a verdict naming it; then merge in the order #94, #95, #93 | `main` carries `docs/BITFIELD.md`, `docs/ROADMAP.md` and `docs/OWNER.md`, and the three branches are deleted |
+| 0 | Land the three docs PRs | the reviewer reads each head and signs a verdict naming it; then merge in the order #95, #94, #93 | `main` carries `docs/BITFIELD.md`, `docs/ROADMAP.md` and `docs/OWNER.md`, and the three branches are deleted |
 | 1 | Measure M3 | run the corpus harness at `main` (`python3 scripts/blocker-report.py`), then publish the row with its commit | `docs/COVERAGE.md` carries a result measured at a commit that contains `d8fb7d8`, and the share is at least 4,663 of 9,325 functions, 50.0% |
 | 2 | M3b, the bitfield family | work the steps in `docs/BITFIELD.md` | the report shows at least 389 newly translated functions, function by function, and no function that translated at the branch point stopped translating |
 | 3 | M4, a syscall surface | write the specification the way M3b was written, then implement it | a guest calling each supported number returns what the host call returns through the same trap path, and an unsupported number returns a named error |
@@ -59,7 +59,9 @@ reader checks, not what the worker claims.
 **Why this order and not another.** Item 0 first, because the three documents are
 the instructions the rest of the queue follows, and a milestone implemented
 against a document that is still a proposal is a milestone with two sources of
-truth. Item 1 before item 2, because M3b's pass number is a delta measured against
+truth. Within item 0 the merge order is mechanical rather than editorial: #94
+cross-references sections that #95 creates, so #95 lands first and #94's links
+resolve; #93 is last because nothing in the queue depends on it. Item 1 before item 2, because M3b's pass number is a delta measured against
 a base, and the base is 39 commits old. Everything after that is the roadmap's own
 order, which is fixed there and is not re-litigated here.
 
@@ -157,9 +159,22 @@ fires, the project sits still and everything above is fiction. So the cadence is
 part of the plan, and it is written in terms a person could keep with no agents at
 all.
 
-**Cadence.** A wake at least every 30 minutes while a branch is in flight; hourly
-while the queue is waiting on a verdict or on him; and a one-shot wake before any
-date the queue names, such as 1 January for the Codespaces reset.
+**Three layers, not one cadence.**
+
+1. **The agents' own reports drive the loop.** When a writer finishes a step, a
+   reviewer signs a verdict, or a check goes red, the report wakes the director
+   within seconds. While work is genuinely in flight the loop turns on its own, and
+   this layer needs no clock at all.
+2. **A recurring check every four hours is the net**, for when nothing is firing: a
+   stalled branch, a verdict that never came, a number that moved without a report.
+   It reads the four things below and does nothing else.
+3. **A tighter check only when something is stalled** - a check that has not run, a
+   verdict outstanding past its work - which is the director's judgement, and is
+   recorded when it is taken so the next reader knows why the net tightened.
+
+A 30-minute poll would be a substitute for a report rather than a complement to
+it, and would burn the very thing the reports exist for. The four-hour check is
+deliberately slow: its job is to notice silence, not to do the work.
 
 **What each wake checks, in this order:**
 
