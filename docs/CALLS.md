@@ -139,6 +139,12 @@ The answer, not only the tooling:
    failure.
    - Landing between 50.0% and 53.4% passes, and the shortfall is recorded as a
      finding about the analysis.
+   - Landing above 53.4% also passes, and is a finding about the analysis in the
+     other direction: it means some functions the report counted as blocked on
+     something else were in fact blocked on a call, so the ranking in
+     `docs/COVERAGE.md` is wrong in a way worth correcting before the next
+     milestone is chosen. It is not a reason to raise the pass number for this
+     milestone.
    - Landing below 50.0% does not pass. That is a legitimate outcome of a
      measurement: it means the analysis or the implementation is wrong, not that
      the corpus was unlucky. The response is to publish the number, diagnose
