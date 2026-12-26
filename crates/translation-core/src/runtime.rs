@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::code_map::CodeMap;
 use crate::error::TranslationError;
 use crate::exec_mem::ExecutableCode;
-use crate::translator::{GuestContext, translate_from_map};
+use crate::translator::{GuestContext, translate_from_map_on_demand};
 
 /// The fault recorded when a call target cannot be translated at run time.
 ///
@@ -96,7 +96,7 @@ impl TranslationRuntime {
         if let Some(block) = self.cache.lock().expect("cache lock").get(&target) {
             return Ok(block.entry);
         }
-        let bytes = translate_from_map(&self.map, target)?;
+        let bytes = translate_from_map_on_demand(&self.map, target, self as *const Self as u64)?;
         let code = ExecutableCode::from_code(&bytes).map_err(|error| {
             TranslationError::BackendUnavailable {
                 reason: error.to_string(),
@@ -186,6 +186,63 @@ mod tests {
             flags: 0,
             fault: 0,
             memory,
+        }
+    }
+
+    /// `stp; bl +0xfc (-> 0x1100); ldp; ret`
+    const CALLER: [u32; 4] = [0xa9bf_7bfd, 0x9400_003f, 0xa8c1_7bfd, 0xd65f_03c0];
+
+    fn two_regions(callee: &[u32]) -> CodeMap {
+        let mut map = CodeMap::new();
+        let caller: Vec<u8> = CALLER.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let callee: Vec<u8> = callee.iter().flat_map(|word| word.to_le_bytes()).collect();
+        map.insert(0x1000, caller).expect("caller region");
+        map.insert(0x1100, callee).expect("callee region");
+        map
+    }
+
+    #[test]
+    fn a_call_into_another_body_is_resolved_when_it_executes() {
+        let runtime = TranslationRuntime::new(two_regions(&CALLEE));
+        let mut memory = GuestMemory::new().expect("guest memory");
+        let mut context = context(&mut memory);
+        assert_eq!(
+            runtime.call(0x1000, &mut context),
+            123,
+            "the callee's value comes back through the caller"
+        );
+        assert_eq!(context.fault, 0);
+        assert_eq!(
+            runtime.translations(),
+            2,
+            "the caller and then the callee, each on first execution"
+        );
+        assert_eq!(runtime.cached_addresses(), vec![0x1000, 0x1100]);
+    }
+
+    #[test]
+    fn a_caller_whose_callee_cannot_lower_still_lowers_and_refuses_at_execution() {
+        // `svc #0` is outside the supported subset, so the callee cannot be
+        // translated. The caller must not inherit that: it lowers, and the
+        // refusal arrives when the call executes, naming the address.
+        let unsupported: [u32; 2] = [0xd400_0001, 0xd65f_03c0];
+        let runtime = TranslationRuntime::new(two_regions(&unsupported));
+        let mut memory = GuestMemory::new().expect("guest memory");
+        let mut context = context(&mut memory);
+        let result = runtime.call(0x1000, &mut context);
+        assert_eq!(context.fault, CALL_TARGET_FAULT, "the call faulted");
+        assert_eq!(result, 0);
+        assert!(
+            runtime.cached_addresses().contains(&0x1000),
+            "the caller was translated and cached"
+        );
+        assert!(
+            !runtime.cached_addresses().contains(&0x1100),
+            "the callee was refused and is not cached"
+        );
+        match runtime.refusal() {
+            Some(TranslationError::UnsupportedInstruction { .. }) => {}
+            other => panic!("expected the callee's refusal, got {other:?}"),
         }
     }
 

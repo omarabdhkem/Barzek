@@ -315,6 +315,64 @@ pub(crate) fn translate_unit(
     bodies: &[UnitBody<'_>],
     entry: u64,
 ) -> Result<Vec<u8>, TranslationError> {
+    translate_unit_inner(bodies, entry, None)
+}
+
+/// Translate the body at `entry` alone, with its calls resolved by `runtime`.
+pub(crate) fn translate_from_map_on_demand(
+    map: &CodeMap,
+    entry: u64,
+    runtime: u64,
+) -> Result<Vec<u8>, TranslationError> {
+    let (region_start, offset) = map
+        .region_of(entry)
+        .ok_or(TranslationError::CallTargetOutsideImage { target: entry })?;
+    let region = map
+        .body_at(region_start)
+        .ok_or(TranslationError::CallTargetOutsideImage { target: entry })?;
+    // The body runs to the next address the map names in the same region, or to
+    // the end of the region: a call into it stops at the next function.
+    let mut end = region.len();
+    for address in map.addresses() {
+        if address <= entry {
+            continue;
+        }
+        if let Some((other, other_offset)) = map.region_of(address)
+            && other == region_start
+        {
+            end = end.min(other_offset);
+        }
+    }
+    if end <= offset {
+        return Err(TranslationError::CallTargetOutsideImage { target: entry });
+    }
+    let bodies = [UnitBody {
+        address: entry,
+        code: &region[offset..end],
+    }];
+    translate_unit_on_demand(&bodies, entry, runtime, map)
+}
+
+/// Translate one body whose calls to other bodies are resolved at run time.
+///
+/// The block carries `runtime`, the address of the [`crate::runtime::TranslationRuntime`]
+/// that produced it, and a call that leaves the body is emitted as a call to that
+/// runtime rather than as a branch to a label. Nothing here needs to know whether
+/// the callee lowers: the runtime decides that when the call executes.
+pub(crate) fn translate_unit_on_demand(
+    bodies: &[UnitBody<'_>],
+    entry: u64,
+    runtime: u64,
+    map: &CodeMap,
+) -> Result<Vec<u8>, TranslationError> {
+    translate_unit_inner(bodies, entry, Some((runtime, map)))
+}
+
+fn translate_unit_inner(
+    bodies: &[UnitBody<'_>],
+    entry: u64,
+    on_demand: Option<(u64, &CodeMap)>,
+) -> Result<Vec<u8>, TranslationError> {
     if bodies.is_empty() {
         return Err(TranslationError::EmptyInput);
     }
@@ -367,14 +425,25 @@ pub(crate) fn translate_unit(
                 return Err(TranslationError::InvalidBranchTarget { target });
             }
             if !has_address(base + target as u64) {
-                return Err(TranslationError::InvalidBranchTarget { target });
+                // With a runtime, a call may leave the body: the target has to
+                // be an address the map holds, and it is resolved on execution.
+                let dispatchable =
+                    on_demand.is_some_and(|(_, map)| map.contains(base + target as u64));
+                if !dispatchable {
+                    return Err(TranslationError::InvalidBranchTarget { target });
+                }
             }
         }
     }
 
     let mut blocks_per_body = Vec::with_capacity(decoded.len());
     for (base, instructions) in &decoded {
-        blocks_per_body.push(discover_unit_blocks(*base, instructions, &has_address)?);
+        blocks_per_body.push(discover_unit_blocks(
+            *base,
+            instructions,
+            &has_address,
+            &|address: u64| on_demand.is_some_and(|(_, map)| map.contains(address)),
+        )?);
     }
 
     let entry_index = decoded
@@ -385,6 +454,10 @@ pub(crate) fn translate_unit(
         })?;
 
     let mut encoder = Encoder::new_unit(entry);
+    if let Some((runtime, _)) = on_demand {
+        encoder.runtime = Some(runtime);
+        encoder.body_range = Some((entry, entry + (bodies[0].code.len() as u64)));
+    }
     let mut fixups = Vec::new();
     let mut labels: Vec<(u64, usize)> = Vec::new();
     encoder.enter();
@@ -500,6 +573,7 @@ fn discover_unit_blocks(
     base: u64,
     instructions: &[Arm64Instruction],
     has_address: &impl Fn(u64) -> bool,
+    dispatchable: &impl Fn(u64) -> bool,
 ) -> Result<Vec<BasicBlock>, TranslationError> {
     let len = instructions.len();
     let local_target =
@@ -508,7 +582,7 @@ fn discover_unit_blocks(
             if target < 0 {
                 return Err(TranslationError::InvalidBranchTarget { target });
             }
-            if !has_address(base + target as u64) {
+            if !has_address(base + target as u64) && !dispatchable(base + target as u64) {
                 return Err(TranslationError::InvalidBranchTarget { target });
             }
             if target % 4 != 0 || target >= (len as i64) * 4 {
@@ -964,6 +1038,10 @@ const R11: u8 = 11;
 
 const RCX: u8 = 1;
 
+const RSI: u8 = 6;
+
+const RDI: u8 = 7;
+
 const RDX: u8 = 2;
 
 unsafe extern "C" {
@@ -1250,6 +1328,13 @@ struct Encoder {
     /// When set, this encoder is emitting one body of a translation unit and
     /// branch targets are resolved as guest addresses against the unit.
     unit_base: Option<u64>,
+    /// When set, a call that leaves the emitted body is not resolved here: the
+    /// block calls the runtime at this address, which translates the target the
+    /// first time it executes and caches it.
+    runtime: Option<u64>,
+    /// The guest address range of the body being emitted, when exactly one body
+    /// is emitted and a call may leave it.
+    body_range: Option<(u64, u64)>,
 }
 
 impl Encoder {
@@ -1258,6 +1343,8 @@ impl Encoder {
             code: Vec::new(),
             guest_address,
             unit_base: None,
+            runtime: None,
+            body_range: None,
         }
     }
 
@@ -1268,6 +1355,8 @@ impl Encoder {
             code: Vec::new(),
             guest_address,
             unit_base: Some(guest_address),
+            runtime: None,
+            body_range: None,
         }
     }
 
@@ -1336,6 +1425,59 @@ impl Encoder {
     }
 
     /// Copy the register file back out through the context and return `X0`.
+    /// Copy the frame's guest state into the context, which is what `leave`
+    /// does before it returns. A call that leaves the body hands the callee the
+    /// same state this way.
+    fn commit_frame(&mut self) {
+        self.load_frame(R11, CONTEXT_SLOT);
+        for index in 0..GUEST_REGISTERS {
+            self.load_frame(RAX, register_offset(index));
+            self.store_base(R11, register_offset(index) as i32, RAX);
+        }
+        self.load_frame(RAX, SP_OFFSET);
+        self.store_base(R11, SP_OFFSET as i32, RAX);
+        self.load_byte_frame_zero(RAX, NZCV_OFFSET);
+        self.store_base(R11, NZCV_OFFSET as i32, RAX);
+    }
+
+    /// Copy the context's guest state back into the frame: the callee ran
+    /// against the context, so the caller's frame is stale when it returns.
+    fn reload_frame(&mut self) {
+        self.load_frame(R11, CONTEXT_SLOT);
+        for index in 0..GUEST_REGISTERS {
+            self.load_base(R11, register_offset(index) as i32);
+            self.store_frame(register_offset(index), RAX);
+        }
+        self.load_base(R11, SP_OFFSET as i32);
+        self.store_frame(SP_OFFSET, RAX);
+        self.load_base(R11, NZCV_OFFSET as i32);
+        self.store_byte_frame(NZCV_OFFSET, RAX);
+    }
+
+    /// Emit a call the runtime resolves: the target is an address, not a label,
+    /// so the caller lowers whether or not the callee can be translated now.
+    fn emit_dispatched_call(&mut self, target: u64) {
+        let runtime = self
+            .runtime
+            .expect("a dispatched call is only emitted with a runtime");
+        self.commit_frame();
+        let dispatcher = crate::runtime::dispatch_call as *const () as u64;
+        self.mov_imm64(RAX, dispatcher);
+        self.mov_imm64(RDI, runtime);
+        self.mov_imm64(RSI, target);
+        self.load_frame(RDX, CONTEXT_SLOT);
+        self.code.extend_from_slice(&[0xff, 0xd0]); // call rax
+        self.reload_frame();
+    }
+
+    /// Whether a call to `target` leaves the body being emitted.
+    fn leaves_body(&self, target: u64) -> bool {
+        match (self.runtime, self.body_range) {
+            (Some(_), Some((start, end))) => target < start || target >= end,
+            _ => false,
+        }
+    }
+
     fn leave(&mut self) {
         self.load_frame(R11, CONTEXT_SLOT);
         for index in 0..GUEST_REGISTERS {
@@ -1799,6 +1941,15 @@ impl Encoder {
                 }
             }
             Arm64Instruction::Branch { displacement } => {
+                if let FixupTarget::Guest(target) = self.branch_fixup_target(offset, displacement)
+                    && self.leaves_body(target)
+                {
+                    // A tail call: the callee's result is this body's result, so
+                    // dispatch it and leave with whatever came back.
+                    self.emit_dispatched_call(target);
+                    self.leave();
+                    return;
+                }
                 let rel32 = self.jmp_rel32();
                 fixups.push(Fixup {
                     rel32_offset: rel32,
@@ -1815,6 +1966,14 @@ impl Encoder {
                 };
                 self.mov_imm64(RAX, return_address);
                 self.store_frame(register_offset(30), RAX);
+                if let FixupTarget::Guest(target) = self.branch_fixup_target(offset, displacement)
+                    && self.leaves_body(target)
+                {
+                    // `reload_frame` inside the dispatched call already brings
+                    // the callee's X0 back into the frame.
+                    self.emit_dispatched_call(target);
+                    return;
+                }
                 let rel32 = self.jmp_rel32();
                 fixups.push(Fixup {
                     rel32_offset: rel32,
