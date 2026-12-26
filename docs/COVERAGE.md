@@ -20,9 +20,19 @@ are outside this measurement entirely.
 
 ## Corpus
 
-Five ordinary Linux libraries from one Debian `trixie` arm64 release, each
-pinned by exact version and SHA-256 from the release index. The script downloads
-and verifies every `.deb` before extracting it; no binary is committed.
+Five ordinary Linux libraries from one Debian `trixie` arm64 release. The exact
+version, size and SHA-256 of each are in [`scripts/corpus.lock`](../scripts/corpus.lock),
+in the repository, and the script verifies every download against that file
+before extracting it; no binary is committed and the live Debian index is not
+consulted for a measurement. `--update-lock` is the only thing that may change
+the lock, and it says so in the diff.
+
+**Which version produced the 13.8% below:** the run that produced it used
+`libc6 2.41-12+deb13u5`, the version the lock pins. The earlier single-library
+measurement of 234, and its reproduction at 237 on `2.41-12+deb13u6`, are the
+historical row at the bottom of this page, not this table. If the mirror stops
+serving a pinned file, the script fails and names it; it does not substitute the
+current version, because that is how a number stops being reproducible.
 
 | library | package | SHA-256 of the `.deb` | functions measured |
 | --- | --- | --- | --- |
@@ -44,7 +54,7 @@ four libc functions and almost nothing else.
 python3 scripts/blocker-report.py
 ```
 
-That one command fetches the index, verifies and extracts the packages, writes a
+That one command reads `scripts/corpus.lock`, verifies and extracts the packages, writes a
 manifest per library, runs
 `cargo run --release -p proxy-bridge --example real_coverage` over all five, and
 writes `blocker-report.json` next to the printed table. For one library, add
