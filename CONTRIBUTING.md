@@ -164,11 +164,14 @@ reading the pull request.
 1. **The verdict comes before the merge.** The reviewer's verdict is a comment on
    the pull request, posted before the merge, never after it. A review that
    arrives after the merge it approved is not a review of that merge.
-2. **An approving verdict names a commit.** A merge happens only on a head SHA
-   that an approving verdict names. A verdict that asks for changes or only
-   comments does not satisfy this rule. If the head moves after the verdict — a
-   rebase, a fixup, one more commit — the old verdict does not carry and the
-   reviewer looks again.
+2. **An approving verdict names a commit, and covers the whole pull request.**
+   A merge happens only on a head SHA that an approving verdict names. A verdict
+   that asks for changes or only comments does not satisfy this rule. If the head
+   moves after the verdict — a rebase, a fixup, one more commit — the old verdict
+   does not carry and the reviewer looks again. A verdict covers the pull request
+   at the head SHA it names, **body included**: if the body changes after the
+   verdict, the verdict does not carry and the reviewer issues a new one. There
+   is no body-only exception.
 3. **The verdict is signed.** Every verdict ends with the reviewer's role,
    because every comment in this repository comes from the same GitHub account.
    The signature is the only thing that separates a review from an author's note.
