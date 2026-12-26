@@ -15,9 +15,12 @@ executes the `InterpreterBackend` plan through `ReferenceInterpreter::execute`
 over a `GuestMemory` holding the ramp; the translator lowers the fixture once
 with `TranslatorBackend` and runs the generated x86_64 code through the
 bridge's public `create_translated_trampoline`. That stub allocates a fresh
-`GuestMemory` on every call, so the translator timing includes the allocation.
-The benchmark adds a small wrapper that points the block at a caller-owned
-`GuestMemory` holding the same ramp while it runs.
+`GuestMemory` on every call, so that path's timing includes the allocation. The
+benchmark also runs the same translated block through
+`create_translated_trampoline_with_memory`, which runs on a `GuestMemory` the
+benchmark owns and allocates nothing, and reports the two as separate rows. Which
+variant a number came from is part of the number; see
+[What the timed path includes](#what-the-timed-path-includes-and-the-correction-to-the-translator-row).
 The native C reference implements the same array-sum algorithm in
 `crates/translation-core/benches/backend_comparison_reference.c`, compiled at
 benchmark start with the system C compiler (`-O2`) and called directly on the
@@ -60,5 +63,48 @@ between: arithmetic immediates with flags, MADD/MSUB/UMULH/EXTR, `mov Xd, xzr`,
 register-offset loads and stores, and the register forms of LSL and LSR. Each
 of those widened the decode and execute tables and the lowering match that runs
 on every instruction, which is where the time went.
+
+## What the timed path includes, and the correction to the translator row
+
+`create_translated_trampoline` builds its stub with a call to
+`translated_guest_memory`, which runs `GuestMemory::new()`, boxes it, and frees it
+after the block returns. Every invocation of that trampoline therefore allocates
+and frees a 64 KiB guest stack inside the timed path, while the interpreter path
+pays nothing of the kind: it reuses one `GuestMemory` across iterations. The
+wrapper the benchmark used to point the block at caller-owned memory substituted
+the context's memory pointer only for the duration of the block, so it did not
+remove the allocation, it hid it from the reader. The `v1.0.0` translator row
+above, 3.314313 µs and 13.29× native, is that path: allocation inside the timed
+path.
+
+The benchmark now runs both. `translator-array-sum-allocating` is the public
+trampoline as it is; `translator-array-sum-caller-memory` is the same translated
+block through `create_translated_trampoline_with_memory`, which stores the
+caller's `GuestMemory` in the context it builds and allocates nothing. The block,
+the arguments and the input are identical, and setup asserts that both return the
+native result, so the difference between the two rows is the harness and not the
+translator.
+
+Measured in one run on a 1-vCPU Linux sandbox (`Intel Xeon 6975P-C`, `rustc
+1.101.0`, `cc 11.4.0`), `cargo bench -p translation-core --bench
+backend_comparison`, medians from Criterion's `estimates.json`:
+
+| Path | median | ÷ native C, same run |
+| --- | --- | --- |
+| Interpreter (`ReferenceInterpreter`) | 9.8582 µs | 36.27× |
+| Translator, allocation inside the timed path | 5.0216 µs | 18.48× |
+| Translator, caller memory, no allocation | 4.5634 µs | 16.79× |
+| Native C reference | 0.27179 µs | 1.00× |
+
+The allocation is 0.4582 µs of that path, 9.1% of it. **These rows are not
+comparable with the table above.** A 1-vCPU sandbox and a 4-vCPU GitHub runner
+differ by more than the allocation does: the native reference reads 0.27179 µs
+here against 0.249300 µs there, and the interpreter ratio 36.27× against 24.47×,
+with the engine unchanged. What travels is the pair, measured in one run on one
+host: the same work costs 9.1% more when the harness allocates inside it.
+
+The correction to the published number is not a new speed claim. The `v1.0.0` row
+stands as what it measured, and it now says which path it measured. A translator
+number that does not name its variant is a number about the harness.
 
 These are synthetic fixture measurements, not Android application numbers.
