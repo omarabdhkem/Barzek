@@ -86,6 +86,7 @@ the dates here are when something was said, not when something will land.
 | 45 | 26 Dec 2026 04:17 | Unfinished things never stop, whatever happens | "افتكر تكون حاجا غير نهائية لا تتوقف ابدا مهما حصل" | `docs/AUTONOMY.md` §5, "Treating a ship as an ending", and §8 |
 | 46 | 26 Dec 2026 05:28 | Research, releases and the decisions between them are the agent's to continue on its own | "اعتمد عليك تكمل ابحاث و تكمل الأصدارات وقراراتك بنفسك" | `docs/AUTONOMY.md` §2; `docs/OWNER.md`, "Not on this list, with the reason" (:162-176) |
 | 47 | 26 Dec 2026 06:26 | The whole conversation is reviewed against the repository while he sleeps: what was decided and not written gets written, and what conflicts gets reported | "طب راجع المحادثة كلها ونا نايم" | This page and `CONFLICTS.md` |
+| 48 | 26 Dec 2026 | The signature on a claim in the claims register may be given on his behalf by the director: `accepted_by` is signed as delegated, and this covers the register only - it does not cover publishing the paper, which still needs his own word | no message text is recorded on this row: the delegation reached the agents through the director's queue on 26 Dec 2026 rather than as a quoted message, and that gap is stated here instead of being filled with a quote | `docs/CLAIMS.md`, "A delegated signature"; `CONTRIBUTING.md`, the merge rules |
 
 ## Corrections that are settled, and must stay settled
 
