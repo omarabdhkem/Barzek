@@ -317,8 +317,28 @@ pub(crate) fn translate_unit(
         }
     }
 
+    // A return address is the instruction after a call. When the call is the
+    // last instruction of its body there is no instruction there: returning to
+    // it falls off the end of the body, which is the branch-target fault, so
+    // that address dispatches to the fault rather than to a label.
+    labels.sort_by_key(|(address, _)| *address);
+    let return_targets: Vec<(u64, FixupTarget)> = return_addresses
+        .iter()
+        .map(|&address| {
+            let emitted = labels
+                .binary_search_by_key(&address, |(label, _)| *label)
+                .is_ok();
+            let target = if emitted {
+                FixupTarget::Guest(address)
+            } else {
+                FixupTarget::Invalid
+            };
+            (address, target)
+        })
+        .collect();
+
     let ret_dispatch_offset = encoder.code.len();
-    encoder.emit_unit_return_dispatch(&return_addresses, &mut fixups);
+    encoder.emit_unit_return_dispatch(&return_targets, &mut fixups);
 
     let invalid_offset = encoder.code.len();
     encoder.emit_invalid_branch_fault();
@@ -339,7 +359,6 @@ pub(crate) fn translate_unit(
     let leave_offset = encoder.code.len();
     encoder.leave();
 
-    labels.sort_by_key(|(address, _)| *address);
     patch_unit_fixups(
         &mut encoder.code,
         &fixups,
@@ -2294,7 +2313,11 @@ impl Encoder {
     /// names the instruction after any call in the unit jumps there, whichever
     /// body it belongs to. Anything else falls through into the branch-target
     /// fault below, which is the same refusal the single-body dispatch gives.
-    fn emit_unit_return_dispatch(&mut self, return_addresses: &[u64], fixups: &mut Vec<Fixup>) {
+    fn emit_unit_return_dispatch(
+        &mut self,
+        return_targets: &[(u64, FixupTarget)],
+        fixups: &mut Vec<Fixup>,
+    ) {
         self.load_frame(RAX, register_offset(30));
         self.test_register(RAX, RAX);
         let rel32 = self.jcc_rel32(0x4); // je leave when X30 == 0
@@ -2302,13 +2325,13 @@ impl Encoder {
             rel32_offset: rel32,
             target: FixupTarget::Leave,
         });
-        for &address in return_addresses {
+        for &(address, target) in return_targets {
             self.mov_imm64(R11, address);
             self.alu_register(0x3b, RAX, R11); // cmp rax, r11
             let rel32 = self.jcc_rel32(0x4); // je translated instruction
             fixups.push(Fixup {
                 rel32_offset: rel32,
-                target: FixupTarget::Guest(address),
+                target,
             });
         }
     }
