@@ -69,8 +69,8 @@ reader checks, not what the worker claims.
 | --- | --- | --- | --- |
 | 0 | Teach the instrument to see calls | its own PR: make the harness translate a unit that contains the callee, instead of declaring the call a cause before asking the translator | the harness, run at a tree containing `d8fb7d8`, reports a number different from 1,291, and the cause table no longer lists calls the engine accepts |
 | 0b | Restate the baseline with the new instrument | re-run the new harness at `5474966` | both baselines are recorded in `docs/COVERAGE.md`: the old tool's number at that commit and the new tool's number at the same commit, each labelled with the tool that produced it |
-| 1 | The out-of-function branch remainder, `B` | translate a branch whose target lies outside the body: the code map, on-demand translation, the return rule and refusal outside the image, per `docs/CALLS.md` step 2 | the 1,206 functions blocked on that cause and nothing else lower, and the corpus share moves from 3,484, 37.4%, to 4,690, 50.3% - the floor of 4,663 cleared by this row on its own |
-| 2 | The indirect-call remainder, `BR`/`BLR` | first add `(library, symbol, offset, cause set)` per blocked function to `blocker-report.json`, so the 291 can be named as a set; then the decode and the call through a resolved GOT slot, per `docs/CALLS.md` steps 1 and 3 | the 291 functions blocked on that cause and nothing else lower, and the share moves from 4,690, 50.3%, to 4,981, 53.4% |
+| 1 | The out-of-function branch remainder, `B` | translate a branch whose target lies outside the body: the code map, on-demand translation, the return rule and refusal outside the image, per `docs/CALLS.md` step 2 | the 1,206 functions blocked on that cause and nothing else lower, and the corpus share is **at least 4,690, 50.3%** - above the milestone floor of 4,663 on this row alone |
+| 2 | The indirect-call remainder, `BR`/`BLR` | first add `(library, symbol, offset, cause set)` per blocked function to `blocker-report.json`, so the 291 can be named as a set; then the decode and the call through a resolved GOT slot, per `docs/CALLS.md` steps 1 and 3 | the 291 functions blocked on that cause and nothing else lower, and the corpus share is **at least 4,981, 53.4%** |
 | 3 | Measure M3 | run the restated harness at `main` | `docs/COVERAGE.md` carries a result at a commit containing `d8fb7d8`, produced by the restated tool, and the share is at least 4,663 of 9,325 functions, 50.0% |
 | 4 | M3b, the bitfield family | work the steps in `docs/BITFIELD.md` | the report shows at least 389 newly translated functions, function by function, and no function that translated at the branch point stopped translating |
 | 5 | M4, a syscall surface | write the specification the way M3b was written, then implement it | a guest calling each supported number returns what the host call returns through the same trap path, and an unsupported number returns a named error |
@@ -95,6 +95,21 @@ both baselines - the old tool's and the new tool's, at the same commit - are
 recorded in `docs/COVERAGE.md` with the tool that produced each. Without that rule
 a tool change and an engine change become one number moving, and nobody can say
 which one did it.
+
+**Rows 1 and 2 are floors, not exact transitions.** Row 0's done-when is
+deliberately open - any number other than 1,291, on a unit the row's PR states - so
+the share after it may be under 3,484 (the unit answered `BL` and not all of the
+2,193) or already past 4,690 (a per-library unit answers more than the function
+causes). A row is therefore done when the share is at least its floor, and a row
+whose floor row 0's unit has already cleared is closed with a note saying so and
+naming the tool that produced the number: the work was answered by an instrument
+change, and the tool-change rule is what makes that a recorded result rather than a
+row silently skipped.
+
+**A row that misses its own floor is not done, and it is worked on.** It is built
+and short, which is neither a milestone nor an unbuilt row: the answer is more work
+on the same row, never a message to him. Only a milestone whose rows are all done
+and still under its floor is a defect that goes on his list.
 
 **A milestone that lands below its floor is not a stop.** It is a defect that
 changes what the milestone means, so it goes on his list, and the queue continues
