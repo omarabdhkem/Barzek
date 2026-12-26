@@ -118,20 +118,39 @@ it replaces a contract the whole engine currently assumes.
    is the bound one. A GOT slot that is still zero is refused by name:
    `UnresolvedCallTarget { slot }`. Lazy binding through `_dl_runtime_resolve`
    is out of scope and is refused, not emulated.
-5. **The return rule, and how it resolves across bodies.** A callee's `RET`, or
-   `BR X30`, returns to the caller, and the contract has to say how that is
-   resolved when the caller is a *different* translated body rather than an
-   offset in the same one, which is all today's dispatch knows. The rule:
-   - a call pushes a call record holding the caller's block and the address to
-     return to;
-   - `RET` and `BR X30` pop that record, restore the caller's saved `LR`, and
-     continue at the recorded address in the caller's block — resolved by block
-     address, not by offset inside the callee;
-   - with no record on the frame, the return is the outermost one and leaves to
-     the host, which is the `X30 == 0` case the dispatch already handles;
-   - a refusal or a budget fault raised inside a callee propagates back to the
-     host as a value, never as a jump into the caller's code, so a caller cannot
-     resume at an address it never reached.
+5. **The return rule.** `BL` writes `X30`. `RET` returns to `X30`, from any
+   function, including one in a different translated body. An unknown return
+   address is an **explicit error**: a named refusal with a value the caller can
+   act on, the same standard as every other refusal in this contract — never a
+   fallthrough, never a silent exit to the host, never a jump to zero.
+
+   **What works today, before what does not:** a return inside one body.
+   `emit_return_dispatch` (`translator.rs:1896-1915`) reads `X30`, leaves to the
+   host when it is zero, and otherwise jumps to whichever in-body label carries
+   that offset. `NESTED_CALL` in the differential suite exercises exactly that: a
+   `bl` to a callee later in the same byte range, and two `ret`s.
+
+   **What does not:** a return from a different body. The dispatch resolves an
+   offset inside the one body being translated, so a callee's `X30` — an address
+   in the *caller's* block — names no label the callee can jump to.
+
+   **Evidence, not a reading.** On main at `39a63f4`:
+
+   ```text
+   $ cargo test -p translation-core --test cross_function_return
+   running 1 test
+   test a_callee_in_another_body_returns_to_its_caller ... FAILED
+   panicked at crates/translation-core/tests/cross_function_return.rs:40:10:
+   a caller whose callee is a separate body should lower: InvalidBranchTarget { target: 20 }
+   test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out
+   ```
+
+   The caller is `stp x29, x30, [sp, #-16]!; bl +16; ldp x29, x30, [sp], #16; ret`
+   and its callee, `movz x0, #123; ret`, sits 16 bytes past the end of the
+   caller's body. That test is not committed here; it lands in the pull request
+   that makes it pass, so it is never a skipped or ignored test sitting in a
+   documentation change.
+
 6. **One budget for the whole call chain.** The step budget is not re-issued on
    entry to a callee: nested entries share the budget of the call chain that
    entered them, so recursion cannot refresh its allowance per level. A depth
