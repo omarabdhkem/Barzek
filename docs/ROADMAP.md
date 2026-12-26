@@ -184,23 +184,39 @@ is a pre-release of the other.
 | release | tag | contains | gate |
 | --- | --- | --- | --- |
 | beta | `v1.1.0-beta` | M1 relocations, M2 symbol binding, M3 inter-function calls, M3b the bitfield family, M4 syscall surface, M5 TLS, M6 register allocation | every one of those milestones' pass conditions met. Evidence, not elapsed time |
-| stable | `v1.1.0` | M7 a real library runs unmodified | the beta produced evidence: a real library ran end to end, zero open wrong-result issues, the beta's defect list closed, and the run share measured rather than promised |
+| stable | `v1.1.0` | M7 a real library runs unmodified | the evidence the beta produced, every part of it checkable: a named library from the pinned corpus loads unmodified and a named function that calls another returns what `qemu-aarch64` returns; the run-share harness exists and its number is measured and published; zero open issues carry the `wrong-result` label; and every box in the beta's defect list is ticked |
 
 **The two differ by known defects, not by features.** The beta is the thing you
 break; the stable is the thing that survived being broken. Nothing is added
 between them: the stable carries the same code with the beta's defect list closed
 and the same claims re-proved on the release.
 
-**The stable's floor is a real library running end to end, and the stretch is the
-whole corpus.** Of the two forms of evidence the owner named, only one is
-producible today: a named library from the pinned corpus loading unmodified and a
-named function that calls another returning the same result as `qemu-aarch64` is
-M7's own criterion, and the machinery it needs — the pinned corpus, the qemu
-adjudication in `scripts/oracle-harness.py` — is in the repository. "The whole
-corpus ran with no wrong result" needs the run-share harness that does not exist
-yet, and it is a far stronger claim than any measurement this project has made,
-so it is the stretch rather than the gate. If the harness lands and the corpus
-runs clean, the stable is stronger and its gate has not moved.
+**What exists for that gate, and what does not.** The qemu adjudication in
+`scripts/oracle-harness.py` runs fixture *bodies*: it builds a static aarch64 ELF
+from words, with no loader entry, no `PT_DYNAMIC` and no `dlopen`, so it cannot
+enter a function inside a loaded object on either side. What the stable needs is a
+pair of harnesses that can: one that loads a real object through the engine and
+calls a named function in it, and one that runs the same function under
+`qemu-aarch64` from a program linked against the same library. The pinned corpus
+and the qemu toolchain are in the repository; the harnesses are the work, and
+they are part of the shift rather than paperwork around it.
+
+**Two clauses of that gate need artifacts that do not exist yet, so this page
+names where they live.** The `wrong-result` label is promised by the scoreboard
+issue (#87) and is not in the repository today; it is created with the beta and
+applied to every issue whose symptom is a wrong answer, a wrong address or a
+silent bad value. The beta's defect list is a checklist in the `v1.1.0-beta`
+release notes: every defect found in the beta goes on it, with the issue that
+records it, and the stable does not ship until every box is ticked. If either
+artifact is missing when the stable is cut, its gate fails rather than passing by
+default, which is the only way a gate resting on a list can mean anything.
+
+**The floor is a real library running end to end; the whole corpus is the
+stretch.** Running one named library and one named function that calls another is
+M7's criterion, and it is the smallest thing that proves the shift. "The whole
+corpus ran with no wrong result" is a far stronger claim and needs the run-share
+harness to cover every function rather than one; if that lands, the stable is
+stronger and its gate has not moved.
 
 The crates are at 0.6.0 today and move to 1.1.0 in the release that creates the
 tag.
