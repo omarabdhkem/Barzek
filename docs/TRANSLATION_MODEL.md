@@ -108,9 +108,11 @@ During a staged window `TranslatorInterpreterBackend` sends that function to
 the interpreter, which is what the seam is for. As of v0.9 the window was
 empty: every variant the decoder produced was lowered, so the fallback was
 reachable only for a word the decoder itself rejects, and both backends refuse
-that one. The v1.1 M3 decode opened it again: `BR` and `BLR` now decode and the
-translator refuses them by name until the indirect call lands, so a decoded word
-can reach the fallback. The seam stays for the next family.
+that one. The v1.1 M3 decode opened it again, but not to the seam: `BR` and
+`BLR` now decode and the translator refuses them by name until the indirect call
+lands. What opened is the set of words a caller can be refused by name, not the
+set that reaches the interpreter; the fallback is still reached only for a word
+the decoder rejects. The seam stays for the next family.
 
 ## Families the engine does not support
 
