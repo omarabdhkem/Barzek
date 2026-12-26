@@ -80,6 +80,53 @@ impl TranslatedBlock {
     }
 }
 
+/// One body of a [`TranslationUnit`].
+#[derive(Debug, Clone, Copy)]
+pub struct UnitBody<'a> {
+    /// Guest virtual address the body is loaded at.
+    pub address: u64,
+    /// ARM64 machine code of the body.
+    pub code: &'a [u8],
+}
+
+/// A set of bodies that call each other, entered at one of them.
+///
+/// A unit is what lets a `ret` in one body return to its caller in another:
+/// every body's instructions are addressed in one space, so a call can target
+/// any body and a return can resolve to any caller. The host enters the unit at
+/// [`Self::entry`] through the same entry contract a single body has; a body
+/// reached by a call runs on its caller's live register file.
+#[derive(Debug, Clone, Copy)]
+pub struct TranslationUnit<'a> {
+    bodies: &'a [UnitBody<'a>],
+    entry: u64,
+}
+
+impl<'a> TranslationUnit<'a> {
+    /// Build a unit from its bodies and the address it is entered at.
+    pub fn new(bodies: &'a [UnitBody<'a>], entry: u64) -> Self {
+        Self { bodies, entry }
+    }
+
+    /// The bodies, in the order they were given.
+    pub fn bodies(&self) -> &'a [UnitBody<'a>] {
+        self.bodies
+    }
+
+    /// The address the host enters the unit at.
+    pub fn entry(&self) -> u64 {
+        self.entry
+    }
+
+    /// The bodies as the `(address, code)` pairs the backends decode.
+    fn pairs(&self) -> Vec<(u64, &'a [u8])> {
+        self.bodies
+            .iter()
+            .map(|body| (body.address, body.code))
+            .collect()
+    }
+}
+
 /// A pluggable ARM64-to-x86_64 execution backend.
 ///
 /// Implementations must be usable from multiple threads at once: the
@@ -170,6 +217,39 @@ impl TranslationBackend for InterpreterBackend {
         Ok(TranslatedBlock::interpreted(Arc::new(
             ReferenceInterpreter::compile_at(request.code, request.guest_address)?,
         )))
+    }
+}
+
+impl InterpreterBackend {
+    /// Plan a unit of bodies that call each other.
+    pub fn translate_unit(
+        &self,
+        unit: &TranslationUnit<'_>,
+    ) -> Result<TranslatedBlock, TranslationError> {
+        Ok(TranslatedBlock::interpreted(Arc::new(
+            ReferenceInterpreter::compile_unit(&unit.pairs(), unit.entry())?,
+        )))
+    }
+}
+
+impl TranslatorBackend {
+    /// Lower a unit of bodies that call each other into one x86_64 image.
+    pub fn translate_unit(
+        &self,
+        unit: &TranslationUnit<'_>,
+    ) -> Result<TranslatedBlock, TranslationError> {
+        let bodies: Vec<crate::translator::UnitBody<'_>> = unit
+            .bodies()
+            .iter()
+            .map(|body| crate::translator::UnitBody {
+                address: body.address,
+                code: body.code,
+            })
+            .collect();
+        Ok(TranslatedBlock::new(crate::translator::translate_unit(
+            &bodies,
+            unit.entry(),
+        )?))
     }
 }
 

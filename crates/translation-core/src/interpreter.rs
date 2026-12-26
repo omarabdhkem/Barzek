@@ -13,6 +13,13 @@ pub const MAX_EXECUTION_STEPS: usize = 1_000_000;
 pub struct ReferenceInterpreter {
     instructions: Vec<I>,
     guest_address: u64,
+    /// For a unit: one `(first instruction index, base address)` per body, in
+    /// the order the bodies were given. `None` for a single body, whose
+    /// addresses are body-relative offsets.
+    unit_bodies: Option<Vec<(usize, u64)>>,
+    /// For a unit: every address a `ret` may legally return to, which is the
+    /// instruction after each call. Sorted.
+    unit_return_addresses: Option<Vec<u64>>,
 }
 
 /// Backwards-compatible alias for [`ReferenceInterpreter`].
@@ -80,7 +87,155 @@ impl ReferenceInterpreter {
         Ok(Self {
             instructions,
             guest_address,
+            unit_bodies: None,
+            unit_return_addresses: None,
         })
+    }
+
+    /// Decode bodies that call each other into one plan, entered at `entry`.
+    ///
+    /// The bodies share one step budget. A call records the return address as a
+    /// guest address, and a return resolves it against every body in the unit,
+    /// so a callee can return to its caller whichever body that is. A branch
+    /// that names an address outside the unit is rejected when the plan is
+    /// built, and a return is accepted only to the instruction after a call in
+    /// the unit: a return to the end of a body, or to an instruction inside one
+    /// that no call returns to, is `InvalidBranchTarget` when it runs, which is
+    /// the same refusal the translator gives.
+    pub fn compile_unit(bodies: &[(u64, &[u8])], entry: u64) -> Result<Self, TranslationError> {
+        if bodies.is_empty() {
+            return Err(TranslationError::EmptyInput);
+        }
+        let mut decoded: Vec<(u64, Vec<I>)> = Vec::with_capacity(bodies.len());
+        for (address, code) in bodies {
+            if code.is_empty() {
+                return Err(TranslationError::EmptyInput);
+            }
+            if !code.len().is_multiple_of(4) {
+                let offset = code.len() / 4 * 4;
+                return Err(TranslationError::TruncatedInstruction {
+                    offset,
+                    remaining: code.len() - offset,
+                });
+            }
+            let instructions = code
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .enumerate()
+                .map(|(index, chunk)| decode(u32::from_le_bytes(*chunk), index * 4))
+                .collect::<Result<Vec<_>, _>>()?;
+            decoded.push((*address, instructions));
+        }
+
+        let mut addresses: Vec<u64> = Vec::new();
+        for (base, instructions) in &decoded {
+            for index in 0..instructions.len() {
+                addresses.push(base + (index as u64) * 4);
+            }
+        }
+        // Bodies may be given in any order; the address lookups below are
+        // binary searches, so the list is sorted here rather than trusted.
+        addresses.sort_unstable();
+        for (base, instructions) in &decoded {
+            for (index, instruction) in instructions.iter().enumerate() {
+                if let Some(displacement) = branch_displacement(*instruction) {
+                    let target = (index as i64) * 4 + displacement;
+                    if target < 0 || addresses.binary_search(&(base + target as u64)).is_err() {
+                        return Err(TranslationError::InvalidBranchTarget { target });
+                    }
+                }
+            }
+        }
+
+        let entry_index = decoded
+            .iter()
+            .position(|(base, instructions)| *base == entry && !instructions.is_empty())
+            .ok_or(TranslationError::InvalidBranchTarget {
+                target: entry as i64,
+            })?;
+
+        let mut order: Vec<usize> = Vec::with_capacity(decoded.len());
+        order.push(entry_index);
+        for index in 0..decoded.len() {
+            if index != entry_index {
+                order.push(index);
+            }
+        }
+
+        let mut instructions = Vec::new();
+        let mut unit_bodies = Vec::with_capacity(decoded.len());
+        for &body_index in &order {
+            let (base, body) = &decoded[body_index];
+            unit_bodies.push((instructions.len(), *base));
+            instructions.extend_from_slice(body);
+        }
+
+        let mut unit_return_addresses: Vec<u64> = Vec::new();
+        for (base, body) in &decoded {
+            for (index, instruction) in body.iter().enumerate() {
+                if matches!(instruction, I::BranchLink { .. }) {
+                    unit_return_addresses.push(base + (index as u64) * 4 + 4);
+                }
+            }
+        }
+        unit_return_addresses.sort_unstable();
+
+        Ok(Self {
+            instructions,
+            guest_address: entry,
+            unit_bodies: Some(unit_bodies),
+            unit_return_addresses: Some(unit_return_addresses),
+        })
+    }
+
+    /// The guest address of the instruction at `pc`.
+    fn address_of(&self, pc: usize) -> Option<u64> {
+        let bodies = self.unit_bodies.as_ref()?;
+        let index = match bodies.binary_search_by_key(&pc, |(start, _)| *start) {
+            Ok(index) => index,
+            Err(0) => return None,
+            Err(index) => index - 1,
+        };
+        let (start, base) = bodies[index];
+        Some(base + ((pc - start) as u64) * 4)
+    }
+
+    /// The instruction index of a guest address, inside the unit.
+    fn pc_of(&self, address: u64) -> Option<usize> {
+        let bodies = self.unit_bodies.as_ref()?;
+        for (start, base) in bodies {
+            if address >= *base {
+                let offset = address - base;
+                if offset % 4 == 0 {
+                    let pc = *start + (offset / 4) as usize;
+                    if pc < self.instructions.len() && self.address_of(pc) == Some(address) {
+                        return Some(pc);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Resolve a branch displacement, in the unit's address space when there is
+    /// one and in the body's offsets otherwise.
+    fn target_pc(&self, pc: usize, displacement: i64) -> Result<usize, TranslationError> {
+        if self.unit_bodies.is_some() {
+            let address = self
+                .address_of(pc)
+                .ok_or(TranslationError::InvalidBranchTarget {
+                    target: displacement,
+                })?;
+            let target = (address as i64) + displacement;
+            if target < 0 {
+                return Err(TranslationError::InvalidBranchTarget { target });
+            }
+            return self
+                .pc_of(target as u64)
+                .ok_or(TranslationError::InvalidBranchTarget { target });
+        }
+        branch_target(pc, displacement, self.instructions.len())
     }
 
     /// Execute with six System V integer arguments and an explicit step budget.
@@ -571,15 +726,13 @@ impl ReferenceInterpreter {
                     nzcv = compare_operation32(read_register(&registers, rn), immediate, operation);
                     next_pc
                 }
-                I::Branch { displacement } => {
-                    branch_target(pc, displacement, self.instructions.len())?
-                }
+                I::Branch { displacement } => self.target_pc(pc, displacement)?,
                 I::BranchCondition {
                     condition,
                     displacement,
                 } => {
                     if condition_holds(nzcv, condition) {
-                        branch_target(pc, displacement, self.instructions.len())?
+                        self.target_pc(pc, displacement)?
                     } else {
                         next_pc
                     }
@@ -591,7 +744,7 @@ impl ReferenceInterpreter {
                 } => {
                     let is_nonzero = read_zero_register(&registers, rt) != 0;
                     if is_nonzero == nonzero {
-                        branch_target(pc, displacement, self.instructions.len())?
+                        self.target_pc(pc, displacement)?
                     } else {
                         next_pc
                     }
@@ -603,7 +756,7 @@ impl ReferenceInterpreter {
                 } => {
                     let is_nonzero = (read_zero_register(&registers, rt) as u32) != 0;
                     if is_nonzero == nonzero {
-                        branch_target(pc, displacement, self.instructions.len())?
+                        self.target_pc(pc, displacement)?
                     } else {
                         next_pc
                     }
@@ -616,14 +769,23 @@ impl ReferenceInterpreter {
                 } => {
                     let bit_set = (read_zero_register(&registers, rt) >> bit) & 1 != 0;
                     if bit_set == nonzero {
-                        branch_target(pc, displacement, self.instructions.len())?
+                        self.target_pc(pc, displacement)?
                     } else {
                         next_pc
                     }
                 }
                 I::BranchLink { displacement } => {
-                    write_register(&mut registers, 30, (next_pc as u64) * 4);
-                    branch_target(pc, displacement, self.instructions.len())?
+                    // The return address is the instruction after the call, so
+                    // it is this instruction's address plus four. Asking for the
+                    // address of `next_pc` would name the first instruction of
+                    // whatever body happens to follow when the call is the last
+                    // instruction of its own body.
+                    let return_address = match self.address_of(pc) {
+                        Some(address) => address + 4,
+                        None => (next_pc as u64) * 4,
+                    };
+                    write_register(&mut registers, 30, return_address);
+                    self.target_pc(pc, displacement)?
                 }
                 I::Load { rt, rn, offset } => {
                     let address = effective_address(&registers, sp, rn, offset)?;
@@ -766,7 +928,28 @@ impl ReferenceInterpreter {
                             flags: nzcv,
                         });
                     }
-                    branch_target(pc, (link as i64) - (pc as i64) * 4, self.instructions.len())?
+                    match &self.unit_return_addresses {
+                        Some(addresses) => {
+                            // In a unit a return is legal only to the
+                            // instruction after a call. Anything else is the
+                            // same refusal the translator gives: a mid-body
+                            // address is not a return address.
+                            if addresses.binary_search(&link).is_err() {
+                                return Err(TranslationError::InvalidBranchTarget {
+                                    target: link as i64,
+                                });
+                            }
+                            self.pc_of(link)
+                                .ok_or(TranslationError::InvalidBranchTarget {
+                                    target: link as i64,
+                                })?
+                        }
+                        None => branch_target(
+                            pc,
+                            (link as i64) - (pc as i64) * 4,
+                            self.instructions.len(),
+                        )?,
+                    }
                 }
             };
         }

@@ -127,6 +127,9 @@ it replaces a contract the whole engine currently assumes.
    resolves to no block is an **explicit error**: a named refusal with a value the
    caller can act on, the same standard as every other refusal in this contract —
    never a fallthrough, never a silent exit to the host, never a jump to zero.
+   The addresses a return may legally name are exactly the instruction after a
+   call in the unit: a return to the end of a body, or to an instruction inside
+   one that no call returns to, is refused the same way, by both backends.
    A refusal or a budget fault raised inside a callee propagates back to the host
    as a value, never as a jump into the caller's code, so a caller cannot resume
    at an address it never reached.
@@ -165,12 +168,20 @@ it replaces a contract the whole engine currently assumes.
    that makes it pass, so it is never a skipped or ignored test sitting in a
    documentation change.
 
-6. **One budget for the whole call chain.** The step budget is not re-issued on
-   entry to a callee: nested entries share the budget of the call chain that
-   entered them, so recursion cannot refresh its allowance per level. A depth
-   guard refuses a chain deeper than its limit with a named error rather than
-   exhausting the host stack. There is no native stack guard in the engine
-   today; this milestone adds the depth guard, it does not claim one that exists.
+6. **One budget for the whole call chain, and the stack guard as the other
+   bound.** The step budget is not re-issued on entry to a callee: nested
+   entries share the budget of the call chain that entered them, so recursion
+   cannot refresh its allowance per level. A call is a jump inside the same host
+   frame, not a host call, so a chain grows no host stack and there is nothing
+   for a depth counter to protect. What bounds a chain that never returns is
+   therefore the shared budget together with the guest stack guard: a recursion
+   that never returns walks `SP` out of mapped memory and faults on the stack
+   write, and one that returns but never ends trips the budget. A separate depth
+   limit is deliberately not part of this contract. It would add a third bound
+   on a chain the first two already bound, and a named "too deep" refusal needs
+   its own fault code — today the host boundary reports every fault other than
+   the step budget as a guest memory fault (#90), so that error would arrive
+   mislabelled, which is worse than the fault it replaces.
 7. **Tail calls are resolved by the same mechanism.** A `B` whose target is
    outside the body enters the target block without writing `LR`. They are in
    scope because the report shows 1,206 functions blocked on them and because
@@ -189,7 +200,7 @@ it replaces a contract the whole engine currently assumes.
 | 1 | decode `BR` and `BLR`; keep them refused by the translator until step 3 | the `BR`/`BLR` row leaves the decoder bucket and appears as a translator row; the distinct words added are counted and the cache version is bumped |
 | 2 | code map, on-demand translation, direct call lowering, the return rule, refusal for a target outside the image | corpus functions lowered, before and after, on the five-library corpus, against the 1,291 floor |
 | 3 | indirect call through a resolved GOT slot; refusal for an unresolved one | the functions blocked on `BR`/`BLR` today, named and re-identified, lowered after. **This needs the report to carry per-function identity first:** `blocker-report.json` today has per-cause counts and one example per cause, so the 291 cannot be re-identified as a set, and the row's name changes as soon as the decoder accepts the words. Step 3 therefore starts by adding `(library, symbol, offset, cause set)` per blocked function to the JSON |
-| 4 | the shared budget and the depth guard | a self-call terminates with the named depth or budget error, bounded externally by the test so a regression fails instead of hanging |
+| 4 | the shared budget, with the stack guard as the only other bound | a self-call terminates through the budget or a stack-write fault, never by exhausting the host stack, bounded externally by the test so a regression fails instead of hanging |
 | 5 | interpreter parity for all of the above | the differential suite's existing fixtures still pass; the new two-body fixture passes against both backends |
 | 6 | the qemu check: a callee reached directly and through a GOT slot | `scripts/oracle-harness.py` passes on the new fixture, with the same final state on both sides |
 | 7 | re-measure and record | `docs/COVERAGE.md` updated with the new table, date, commit and **the same corpus digests**, read from `scripts/corpus.lock` rather than the live index. This depends on the extraction root being keyed by the verified digest, so that a lock entry cannot label stale bytes with its own version; until that is in, a digest printed by the tool does not prove which bytes were measured |
@@ -235,7 +246,7 @@ The answer, not only the tooling:
    both directly and through the resolved GOT slot.
 3. A call to an address outside the loaded image is refused by name, with a test
    per refusal variant.
-4. A self-call terminates through the shared budget or the depth guard rather
+4. A self-call terminates through the shared budget or the stack guard rather
    than the host, with a test that bounds it externally so a regression fails
    instead of hanging.
 5. `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -D

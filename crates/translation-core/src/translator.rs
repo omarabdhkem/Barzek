@@ -23,7 +23,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 10;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 11;
 
 /// Offset of guest `Xn` inside the frame.
 const fn register_offset(index: usize) -> usize {
@@ -158,9 +158,21 @@ pub(crate) fn translate(code: &[u8], guest_address: u64) -> Result<Vec<u8>, Tran
 
     let invalid_offset = encoder.code.len();
     encoder.emit_invalid_branch_fault();
+    // Terminate the fault stub: without this the stub runs into the next one and
+    // the fault it reports is the later stub's.
+    let invalid_leave = encoder.jmp_rel32();
+    fixups.push(Fixup {
+        rel32_offset: invalid_leave,
+        target: FixupTarget::Leave,
+    });
 
     let step_budget_offset = encoder.code.len();
     encoder.emit_step_budget_fault();
+    let step_budget_leave = encoder.jmp_rel32();
+    fixups.push(Fixup {
+        rel32_offset: step_budget_leave,
+        target: FixupTarget::Leave,
+    });
 
     let leave_offset = encoder.code.len();
     encoder.leave();
@@ -175,6 +187,367 @@ pub(crate) fn translate(code: &[u8], guest_address: u64) -> Result<Vec<u8>, Tran
         leave_offset,
     )?;
     Ok(encoder.code)
+}
+
+/// One body of a translation unit: where it is loaded and what it contains.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct UnitBody<'a> {
+    pub(crate) address: u64,
+    pub(crate) code: &'a [u8],
+}
+
+/// Translate bodies that call each other into one x86_64 image.
+///
+/// The bodies share one frame and one step budget. The host enters the unit at
+/// `entry` through the same entry sequence a single body uses, so the outermost
+/// contract is unchanged: `X0..=X5` arrive in the System V argument registers
+/// and every other guest register starts at zero. A body reached by a call is
+/// entered by a jump, not by that sequence, so it runs on its caller's live
+/// register file — which is what lets `X30` carry the return address across a
+/// body boundary.
+pub(crate) fn translate_unit(
+    bodies: &[UnitBody<'_>],
+    entry: u64,
+) -> Result<Vec<u8>, TranslationError> {
+    if bodies.is_empty() {
+        return Err(TranslationError::EmptyInput);
+    }
+
+    let mut decoded: Vec<(u64, Vec<Arm64Instruction>)> = Vec::with_capacity(bodies.len());
+    for body in bodies {
+        if body.code.is_empty() {
+            return Err(TranslationError::EmptyInput);
+        }
+        if !body.code.len().is_multiple_of(4) {
+            let offset = body.code.len() / 4 * 4;
+            return Err(TranslationError::TruncatedInstruction {
+                offset,
+                remaining: body.code.len() - offset,
+            });
+        }
+        let mut instructions = Vec::with_capacity(body.code.len() / 4);
+        for (index, chunk) in body.code.as_chunks::<4>().0.iter().enumerate() {
+            let offset = index * 4;
+            let word = u32::from_le_bytes(*chunk);
+            let instruction = arm64::decode(word, offset)?;
+            if !is_supported(instruction) {
+                return Err(TranslationError::UnsupportedInstruction { word, offset });
+            }
+            instructions.push(instruction);
+        }
+        decoded.push((body.address, instructions));
+    }
+
+    // Every instruction address in the unit, so a branch can be resolved to any
+    // body rather than only to its own.
+    let mut addresses: Vec<u64> = Vec::new();
+    for (base, instructions) in &decoded {
+        for index in 0..instructions.len() {
+            addresses.push(base + (index as u64) * 4);
+        }
+    }
+    // Bodies may be given in any order; every lookup below is a binary search,
+    // so the list is sorted here rather than trusted.
+    addresses.sort_unstable();
+    let has_address = |address: u64| addresses.binary_search(&address).is_ok();
+
+    for (base, instructions) in &decoded {
+        for (index, instruction) in instructions.iter().enumerate() {
+            let Some(displacement) = branch_displacement(*instruction) else {
+                continue;
+            };
+            let target = (index as i64) * 4 + displacement;
+            if target < 0 {
+                return Err(TranslationError::InvalidBranchTarget { target });
+            }
+            if !has_address(base + target as u64) {
+                return Err(TranslationError::InvalidBranchTarget { target });
+            }
+        }
+    }
+
+    let mut blocks_per_body = Vec::with_capacity(decoded.len());
+    for (base, instructions) in &decoded {
+        blocks_per_body.push(discover_unit_blocks(*base, instructions, &has_address)?);
+    }
+
+    let entry_index = decoded
+        .iter()
+        .position(|(base, instructions)| *base == entry && !instructions.is_empty())
+        .ok_or(TranslationError::InvalidBranchTarget {
+            target: entry as i64,
+        })?;
+
+    let mut encoder = Encoder::new_unit(entry);
+    let mut fixups = Vec::new();
+    let mut labels: Vec<(u64, usize)> = Vec::new();
+    encoder.enter();
+
+    // The entry body first, so the host falls straight into it after the entry
+    // sequence; the rest follow in the order they were given.
+    let mut order: Vec<usize> = Vec::with_capacity(decoded.len());
+    order.push(entry_index);
+    for index in 0..decoded.len() {
+        if index != entry_index {
+            order.push(index);
+        }
+    }
+
+    for &body_index in &order {
+        let (base, instructions) = &decoded[body_index];
+        encoder.guest_address = *base;
+        encoder.unit_base = Some(*base);
+        for block in &blocks_per_body[body_index] {
+            labels.push((base + (block.start as u64) * 4, encoder.code.len()));
+            encoder.charge_steps(block.end - block.start, &mut fixups);
+            for (index, instruction) in instructions
+                .iter()
+                .enumerate()
+                .take(block.end)
+                .skip(block.start)
+            {
+                if index != block.start {
+                    labels.push((base + (index as u64) * 4, encoder.code.len()));
+                }
+                encoder.lower(*instruction, index * 4, &mut fixups);
+            }
+        }
+        // Falling off the end of any body is a branch-target fault, exactly as
+        // it is for a single body.
+        let guard = encoder.jmp_rel32();
+        fixups.push(Fixup {
+            rel32_offset: guard,
+            target: FixupTarget::Invalid,
+        });
+    }
+
+    // The addresses a `ret` may legitimately return to: the instruction after
+    // every call in the unit.
+    let mut return_addresses: Vec<u64> = Vec::new();
+    for (base, instructions) in &decoded {
+        for (index, instruction) in instructions.iter().enumerate() {
+            if matches!(instruction, Arm64Instruction::BranchLink { .. }) {
+                return_addresses.push(base + (index as u64) * 4 + 4);
+            }
+        }
+    }
+
+    // A return address is the instruction after a call. When the call is the
+    // last instruction of its body there is no instruction there: returning to
+    // it falls off the end of the body, which is the branch-target fault, so
+    // that address dispatches to the fault rather than to a label.
+    labels.sort_by_key(|(address, _)| *address);
+    let return_targets: Vec<(u64, FixupTarget)> = return_addresses
+        .iter()
+        .map(|&address| {
+            let emitted = labels
+                .binary_search_by_key(&address, |(label, _)| *label)
+                .is_ok();
+            let target = if emitted {
+                FixupTarget::Guest(address)
+            } else {
+                FixupTarget::Invalid
+            };
+            (address, target)
+        })
+        .collect();
+
+    let ret_dispatch_offset = encoder.code.len();
+    encoder.emit_unit_return_dispatch(&return_targets, &mut fixups);
+
+    let invalid_offset = encoder.code.len();
+    encoder.emit_invalid_branch_fault();
+    let invalid_leave = encoder.jmp_rel32();
+    fixups.push(Fixup {
+        rel32_offset: invalid_leave,
+        target: FixupTarget::Leave,
+    });
+
+    let step_budget_offset = encoder.code.len();
+    encoder.emit_step_budget_fault();
+    let step_budget_leave = encoder.jmp_rel32();
+    fixups.push(Fixup {
+        rel32_offset: step_budget_leave,
+        target: FixupTarget::Leave,
+    });
+
+    let leave_offset = encoder.code.len();
+    encoder.leave();
+
+    patch_unit_fixups(
+        &mut encoder.code,
+        &fixups,
+        &labels,
+        ret_dispatch_offset,
+        invalid_offset,
+        step_budget_offset,
+        leave_offset,
+    )?;
+    Ok(encoder.code)
+}
+
+/// Discover reachable basic blocks in one body of a unit.
+///
+/// A branch that leaves the body is a terminator, not a local edge: it jumps to
+/// another body and nothing falls through to it from here.
+fn discover_unit_blocks(
+    base: u64,
+    instructions: &[Arm64Instruction],
+    has_address: &impl Fn(u64) -> bool,
+) -> Result<Vec<BasicBlock>, TranslationError> {
+    let len = instructions.len();
+    let local_target =
+        |index: usize, displacement: i64| -> Result<Option<usize>, TranslationError> {
+            let target = (index as i64) * 4 + displacement;
+            if target < 0 {
+                return Err(TranslationError::InvalidBranchTarget { target });
+            }
+            if !has_address(base + target as u64) {
+                return Err(TranslationError::InvalidBranchTarget { target });
+            }
+            if target % 4 != 0 || target >= (len as i64) * 4 {
+                return Ok(None);
+            }
+            Ok(Some((target / 4) as usize))
+        };
+
+    let mut reachable = vec![false; len];
+    let mut worklist = vec![0usize];
+    while let Some(index) = worklist.pop() {
+        if index >= len || reachable[index] {
+            continue;
+        }
+        reachable[index] = true;
+        match instructions[index] {
+            Arm64Instruction::Hint { .. } => {
+                if index + 1 < len {
+                    worklist.push(index + 1);
+                }
+            }
+            Arm64Instruction::Branch { displacement } => {
+                if let Some(target) = local_target(index, displacement)? {
+                    worklist.push(target);
+                }
+            }
+            Arm64Instruction::BranchLink { displacement } => {
+                local_target(index, displacement)?;
+                if index + 1 < len {
+                    worklist.push(index + 1);
+                }
+            }
+            Arm64Instruction::BranchCondition { displacement, .. }
+            | Arm64Instruction::CompareBranch { displacement, .. }
+            | Arm64Instruction::CompareBranch32 { displacement, .. }
+            | Arm64Instruction::TestBitBranch { displacement, .. } => {
+                if let Some(target) = local_target(index, displacement)? {
+                    worklist.push(target);
+                }
+                if index + 1 < len {
+                    worklist.push(index + 1);
+                }
+            }
+            Arm64Instruction::Return => {}
+            _ => {
+                if index + 1 < len {
+                    worklist.push(index + 1);
+                }
+            }
+        }
+    }
+
+    let mut leaders = vec![false; len];
+    if len > 0 && reachable[0] {
+        leaders[0] = true;
+    }
+    for (index, instruction) in instructions.iter().enumerate() {
+        if !reachable[index] {
+            continue;
+        }
+        let control = matches!(
+            instruction,
+            Arm64Instruction::Branch { .. }
+                | Arm64Instruction::BranchLink { .. }
+                | Arm64Instruction::BranchCondition { .. }
+                | Arm64Instruction::CompareBranch { .. }
+                | Arm64Instruction::CompareBranch32 { .. }
+                | Arm64Instruction::TestBitBranch { .. }
+                | Arm64Instruction::Return
+        );
+        if !control {
+            continue;
+        }
+        if let Some(displacement) = branch_displacement(*instruction)
+            && let Some(target) = local_target(index, displacement)?
+            && reachable[target]
+        {
+            leaders[target] = true;
+        }
+        if index + 1 < len && reachable[index + 1] {
+            leaders[index + 1] = true;
+        }
+    }
+
+    let mut blocks = Vec::new();
+    let mut index = 0;
+    while index < len {
+        if !reachable[index] {
+            index += 1;
+            continue;
+        }
+        let start = index;
+        let mut end = index + 1;
+        while end < len && reachable[end] && !leaders[end] {
+            end += 1;
+        }
+        blocks.push(BasicBlock { start, end });
+        index = end;
+    }
+    Ok(blocks)
+}
+
+/// Patch a unit's fixups, resolving branch targets by guest address.
+fn patch_unit_fixups(
+    code: &mut [u8],
+    fixups: &[Fixup],
+    labels: &[(u64, usize)],
+    ret_dispatch: usize,
+    invalid: usize,
+    step_budget: usize,
+    leave: usize,
+) -> Result<(), TranslationError> {
+    for fixup in fixups {
+        let target = match fixup.target {
+            FixupTarget::Guest(address) => labels
+                .binary_search_by_key(&address, |(address, _)| *address)
+                .ok()
+                .map(|index| labels[index].1)
+                .ok_or_else(|| TranslationError::BackendFailure {
+                    reason: format!("branch target address {address:#x} was not emitted"),
+                })?,
+            FixupTarget::Instruction(_) => {
+                return Err(TranslationError::BackendFailure {
+                    reason: "a unit fixup named a body-relative offset".to_owned(),
+                });
+            }
+            FixupTarget::RetDispatch => ret_dispatch,
+            FixupTarget::Invalid => invalid,
+            FixupTarget::StepBudget => step_budget,
+            FixupTarget::Leave => leave,
+        };
+        let displacement = i64::try_from(target)
+            .ok()
+            .and_then(|target| {
+                let next = i64::try_from(fixup.rel32_offset).ok()?.checked_add(4)?;
+                target.checked_sub(next)
+            })
+            .and_then(|displacement| i32::try_from(displacement).ok())
+            .ok_or_else(|| TranslationError::BackendFailure {
+                reason: "translated branch displacement is out of range".to_owned(),
+            })?;
+        code[fixup.rel32_offset..fixup.rel32_offset + 4]
+            .copy_from_slice(&displacement.to_le_bytes());
+    }
+    Ok(())
 }
 
 /// Whether the translator lowers this instruction today.
@@ -406,6 +779,8 @@ fn discover_basic_blocks(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FixupTarget {
     Instruction(usize),
+    /// A guest address inside the translation unit.
+    Guest(u64),
     RetDispatch,
     Invalid,
     StepBudget,
@@ -440,6 +815,11 @@ fn patch_fixups(
             FixupTarget::Invalid => invalid,
             FixupTarget::StepBudget => step_budget,
             FixupTarget::Leave => leave,
+            FixupTarget::Guest(_) => {
+                return Err(TranslationError::BackendFailure {
+                    reason: "a single body produced a guest-address fixup".to_owned(),
+                });
+            }
         };
         let displacement = i64::try_from(target)
             .ok()
@@ -746,6 +1126,9 @@ const ARGUMENT_REGISTERS: [u8; 6] = [7, 6, 2, 1, 8, 9];
 struct Encoder {
     code: Vec<u8>,
     guest_address: u64,
+    /// When set, this encoder is emitting one body of a translation unit and
+    /// branch targets are resolved as guest addresses against the unit.
+    unit_base: Option<u64>,
 }
 
 impl Encoder {
@@ -753,6 +1136,26 @@ impl Encoder {
         Self {
             code: Vec::new(),
             guest_address,
+            unit_base: None,
+        }
+    }
+
+    /// Start a unit body: branches resolve to guest addresses, and `bl` writes
+    /// a guest address into `X30` rather than a body-relative offset.
+    fn new_unit(guest_address: u64) -> Self {
+        Self {
+            code: Vec::new(),
+            guest_address,
+            unit_base: Some(guest_address),
+        }
+    }
+
+    /// Where a branch in this body goes, as the fixup that will patch it.
+    fn branch_fixup_target(&self, offset: usize, displacement: i64) -> FixupTarget {
+        let target = branch_target(offset, displacement);
+        match self.unit_base {
+            Some(base) => FixupTarget::Guest(base + target as u64),
+            None => FixupTarget::Instruction(target),
         }
     }
 
@@ -1275,21 +1678,26 @@ impl Encoder {
                 }
             }
             Arm64Instruction::Branch { displacement } => {
-                let target = branch_target(offset, displacement);
                 let rel32 = self.jmp_rel32();
                 fixups.push(Fixup {
                     rel32_offset: rel32,
-                    target: FixupTarget::Instruction(target),
+                    target: self.branch_fixup_target(offset, displacement),
                 });
             }
             Arm64Instruction::BranchLink { displacement } => {
-                self.mov_imm64(RAX, (offset + 4) as u64);
+                // Inside a unit the return address is a guest address, because
+                // the caller may live in a different body; a single body keeps
+                // the body-relative offset its own dispatch compares against.
+                let return_address = match self.unit_base {
+                    Some(base) => base + (offset + 4) as u64,
+                    None => (offset + 4) as u64,
+                };
+                self.mov_imm64(RAX, return_address);
                 self.store_frame(register_offset(30), RAX);
-                let target = branch_target(offset, displacement);
                 let rel32 = self.jmp_rel32();
                 fixups.push(Fixup {
                     rel32_offset: rel32,
-                    target: FixupTarget::Instruction(target),
+                    target: self.branch_fixup_target(offset, displacement),
                 });
             }
             Arm64Instruction::BranchCondition {
@@ -1301,7 +1709,7 @@ impl Encoder {
                 let rel32 = self.jcc_rel32(0x5); // jne target
                 fixups.push(Fixup {
                     rel32_offset: rel32,
-                    target: FixupTarget::Instruction(branch_target(offset, displacement)),
+                    target: self.branch_fixup_target(offset, displacement),
                 });
             }
             Arm64Instruction::CompareBranch {
@@ -1315,7 +1723,7 @@ impl Encoder {
                 let rel32 = self.jcc_rel32(condition);
                 fixups.push(Fixup {
                     rel32_offset: rel32,
-                    target: FixupTarget::Instruction(branch_target(offset, displacement)),
+                    target: self.branch_fixup_target(offset, displacement),
                 });
             }
             Arm64Instruction::CompareBranch32 {
@@ -1330,7 +1738,7 @@ impl Encoder {
                 let rel32 = self.jcc_rel32(condition);
                 fixups.push(Fixup {
                     rel32_offset: rel32,
-                    target: FixupTarget::Instruction(branch_target(offset, displacement)),
+                    target: self.branch_fixup_target(offset, displacement),
                 });
             }
             Arm64Instruction::TestBitBranch {
@@ -1345,7 +1753,7 @@ impl Encoder {
                 let rel32 = self.jcc_rel32(condition);
                 fixups.push(Fixup {
                     rel32_offset: rel32,
-                    target: FixupTarget::Instruction(branch_target(offset, displacement)),
+                    target: self.branch_fixup_target(offset, displacement),
                 });
             }
             Arm64Instruction::LoadStorePair {
@@ -1910,6 +2318,35 @@ impl Encoder {
             fixups.push(Fixup {
                 rel32_offset: rel32,
                 target: FixupTarget::Instruction(index * 4),
+            });
+        }
+    }
+
+    /// Dispatch a return inside a translation unit.
+    ///
+    /// `X30 == 0` is the outermost return: leave to the host. An `X30` that
+    /// names the instruction after any call in the unit jumps there, whichever
+    /// body it belongs to. Anything else falls through into the branch-target
+    /// fault below, which is the same refusal the single-body dispatch gives.
+    fn emit_unit_return_dispatch(
+        &mut self,
+        return_targets: &[(u64, FixupTarget)],
+        fixups: &mut Vec<Fixup>,
+    ) {
+        self.load_frame(RAX, register_offset(30));
+        self.test_register(RAX, RAX);
+        let rel32 = self.jcc_rel32(0x4); // je leave when X30 == 0
+        fixups.push(Fixup {
+            rel32_offset: rel32,
+            target: FixupTarget::Leave,
+        });
+        for &(address, target) in return_targets {
+            self.mov_imm64(R11, address);
+            self.alu_register(0x3b, RAX, R11); // cmp rax, r11
+            let rel32 = self.jcc_rel32(0x4); // je translated instruction
+            fixups.push(Fixup {
+                rel32_offset: rel32,
+                target,
             });
         }
     }
