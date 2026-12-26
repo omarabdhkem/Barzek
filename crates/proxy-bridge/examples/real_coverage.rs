@@ -15,6 +15,10 @@
 //!
 //! What it reports:
 //!
+//! * the unit: each function is offered to the translator twice, as a body of
+//!   its own and as a unit with the function at every direct `bl` target inside
+//!   the same library, one level deep. A function counts as lowered when either
+//!   is accepted,
 //! * function share: functions the translator lowers end to end,
 //! * instruction share: distinct instruction words it lowers, weighted by how
 //!   often they appear,
@@ -49,7 +53,8 @@ use std::path::{Path, PathBuf};
 use proxy_bridge::elf::LoadedLibrary;
 use translation_core::arm64::{self, Arm64Instruction, SystemRegister};
 use translation_core::{
-    TranslationBackend, TranslationError, TranslationRequest, TranslatorBackend,
+    TranslationBackend, TranslationError, TranslationRequest, TranslationUnit, TranslatorBackend,
+    UnitBody,
 };
 
 /// `RET`, used as the second word of a one-instruction body.
@@ -59,8 +64,15 @@ const CAUSE_SYSTEM_CALL: &str = "system call (SVC)";
 const CAUSE_INDIRECT: &str = "indirect branch or call (BR/BLR)";
 const CAUSE_THREAD_POINTER: &str = "thread pointer access (MRS TPIDR_EL0)";
 const CAUSE_REGISTER: &str = "refused register outside the supported subset";
-const CAUSE_CALL_OUTSIDE: &str = "direct call (BL) to another function";
-const CAUSE_BRANCH_OUTSIDE: &str = "direct branch (B/B.cond/CBZ/TBZ) outside the function";
+const CAUSE_CALL_OUTSIDE: &str = "direct call (BL) to a target with no body in the unit";
+const CAUSE_BRANCH_OUTSIDE: &str = "direct branch (B/B.cond/CBZ/TBZ) outside the unit";
+
+/// What one measurement covers, printed with every run so a number always
+/// carries the unit it was measured in.
+const UNIT_DESCRIPTION: &str = "each function is offered to the translator twice: as a body of its own, and as a unit with \
+     the function at every direct `bl` target that is a function in the same library, one level \
+     deep. A function counts as lowered when either offer is accepted. A refusal is explained \
+     from the function's own code and from the callees' code the unit included.";
 
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -334,6 +346,7 @@ fn analyse(libraries: &[LibraryImage], top: usize) -> Report {
     let mut word_counts: BTreeMap<u32, usize> = BTreeMap::new();
 
     for (index, library) in libraries.iter().enumerate() {
+        let addresses = function_index(library);
         for function in &library.functions {
             let end = function.offset.saturating_add(function.size);
             let Some(code) = library.bytes.get(function.offset..end) else {
@@ -359,11 +372,16 @@ fn analyse(libraries: &[LibraryImage], top: usize) -> Report {
                 *word_counts.entry(u32::from_le_bytes(*chunk)).or_default() += 1;
             }
 
-            let verdict = backend.translate(&TranslationRequest {
-                code,
-                guest_address: function.address,
-            });
-            let found = scan_function(function, code, &backend);
+            let bodies = unit_bodies(function, code, library, &addresses);
+            let verdict = backend
+                .translate(&TranslationRequest {
+                    code,
+                    guest_address: function.address,
+                })
+                .or_else(|_| {
+                    backend.translate_unit(&TranslationUnit::new(&bodies, function.address))
+                });
+            let found = scan_function(&bodies, &backend, library, &addresses);
 
             match (&verdict, found.is_empty()) {
                 (Ok(_), true) => {
@@ -383,8 +401,7 @@ fn analyse(libraries: &[LibraryImage], top: usize) -> Report {
                 )),
                 (Err(_), false) => {
                     let sole = found.len() == 1;
-                    for (cause, offset) in &found {
-                        let example = format!("{}+0x{offset:x}", function.name);
+                    for (cause, example) in &found {
                         let entry = causes.entry(cause.clone()).or_insert_with(|| CauseStat {
                             affected: 0,
                             sole: 0,
@@ -393,7 +410,7 @@ fn analyse(libraries: &[LibraryImage], top: usize) -> Report {
                         entry.affected += 1;
                         if sole {
                             entry.sole += 1;
-                            entry.example = example;
+                            entry.example = example.clone();
                         }
                     }
                     blocked_sets.push(found.keys().cloned().collect());
@@ -509,55 +526,175 @@ fn reachable(code: &[u8]) -> Vec<bool> {
     seen
 }
 
-/// Every cause that appears in one function, not only the first, each with the
-/// offset of the first instruction that carries it.
+/// Every cause that appears in one unit, not only the first, each with an
+/// example naming the function that carries the instruction.
+///
+/// The unit is the function itself plus every function its direct `bl`
+/// instructions reach inside the same library, so a callee's blockers are this
+/// function's blockers and are named where they live.
 fn scan_function(
-    function: &FunctionRow,
+    bodies: &[UnitBody<'_>],
+    backend: &TranslatorBackend,
+    library: &LibraryImage,
+    index: &BTreeMap<u64, usize>,
+) -> BTreeMap<String, String> {
+    let addresses = unit_addresses(bodies);
+    let mut found: BTreeMap<String, String> = BTreeMap::new();
+    for body in bodies {
+        let name = index
+            .get(&body.address)
+            .map(|row| library.functions[*row].name.as_str())
+            .unwrap_or("?");
+        for (cause, example) in scan_body(name, body.address, body.code, backend, &addresses) {
+            found.entry(cause).or_insert(example);
+        }
+    }
+    found
+}
+
+/// Every instruction address in the unit, which is the set the translator
+/// resolves a branch or call against.
+fn unit_addresses(bodies: &[UnitBody<'_>]) -> BTreeSet<u64> {
+    let mut addresses = BTreeSet::new();
+    for body in bodies {
+        for index in 0..body.code.len() / 4 {
+            addresses.insert(body.address + (index as u64) * 4);
+        }
+    }
+    addresses
+}
+
+/// Every cause in one body's reachable instructions, keyed by cause, valued by
+/// `name+0xoffset` of the first instruction that carries it.
+fn scan_body(
+    name: &str,
+    address: u64,
     code: &[u8],
     backend: &TranslatorBackend,
-) -> BTreeMap<String, usize> {
-    let mut found: BTreeMap<String, usize> = BTreeMap::new();
+    unit: &BTreeSet<u64>,
+) -> BTreeMap<String, String> {
+    let mut found: BTreeMap<String, String> = BTreeMap::new();
     let reached = reachable(code);
     for (position, chunk) in code.as_chunks::<4>().0.iter().enumerate() {
         if !reached[position] {
             continue;
         }
         let word = u32::from_le_bytes(*chunk);
-        for cause in word_causes(function, word, position * 4, backend) {
-            found.entry(cause).or_insert(position * 4);
+        let offset = position * 4;
+        for cause in word_causes(address, word, offset, backend, unit) {
+            found
+                .entry(cause)
+                .or_insert_with(|| format!("{name}+0x{offset:x}"));
         }
     }
     if !code.len().is_multiple_of(4) {
+        let offset = code.len() - code.len() % 4;
         found
             .entry("truncated instruction at the end of the function".to_owned())
-            .or_insert(code.len() - code.len() % 4);
+            .or_insert_with(|| format!("{name}+0x{offset:x}"));
     }
     found
+}
+
+/// The functions a direct `bl` in this code targets, as indices into the
+/// library's function list, in first-seen order and without repeats.
+fn call_targets(
+    function: &FunctionRow,
+    code: &[u8],
+    library: &LibraryImage,
+    index: &BTreeMap<u64, usize>,
+) -> Vec<usize> {
+    let mut targets: Vec<usize> = Vec::new();
+    for (position, chunk) in code.as_chunks::<4>().0.iter().enumerate() {
+        let word = u32::from_le_bytes(*chunk);
+        let Ok(Arm64Instruction::BranchLink { displacement }) = arm64::decode(word, position * 4)
+        else {
+            continue;
+        };
+        let address = function.address as i64 + (position as i64) * 4 + displacement;
+        if address < 0 {
+            continue;
+        }
+        let Some(&callee) = index.get(&(address as u64)) else {
+            continue;
+        };
+        if library.functions[callee].address == function.address || targets.contains(&callee) {
+            continue;
+        }
+        targets.push(callee);
+    }
+    targets
+}
+
+/// The whole-instruction bytes of one function, or `None` when the symbol's
+/// range does not describe a body the translator could be given.
+fn body_code<'a>(function: &FunctionRow, library: &'a LibraryImage) -> Option<&'a [u8]> {
+    let end = function.offset.saturating_add(function.size);
+    let code = library.bytes.get(function.offset..end)?;
+    if code.is_empty() || !code.len().is_multiple_of(4) {
+        return None;
+    }
+    Some(code)
+}
+
+/// Address to function index, so a `bl` target can be resolved without scanning
+/// the symbol list.
+fn function_index(library: &LibraryImage) -> BTreeMap<u64, usize> {
+    let mut index = BTreeMap::new();
+    for (position, function) in library.functions.iter().enumerate() {
+        index.entry(function.address).or_insert(position);
+    }
+    index
+}
+
+/// The unit this harness measures: the function's own body, then the body of
+/// every function its direct `bl` instructions reach in the same library.
+fn unit_bodies<'a>(
+    function: &FunctionRow,
+    code: &'a [u8],
+    library: &'a LibraryImage,
+    index: &BTreeMap<u64, usize>,
+) -> Vec<UnitBody<'a>> {
+    let mut bodies = vec![UnitBody {
+        address: function.address,
+        code,
+    }];
+    for callee in call_targets(function, code, library, index) {
+        let row = &library.functions[callee];
+        let Some(callee_code) = body_code(row, library) else {
+            continue;
+        };
+        bodies.push(UnitBody {
+            address: row.address,
+            code: callee_code,
+        });
+    }
+    bodies
 }
 
 /// Why this one word stops the function, if it does.
 ///
 /// The word is judged inside a two-instruction body so the translator's own
-/// supported set decides. A branch whose target falls outside that body is not
-/// a refusal, so its target is re-checked against the real function range.
+/// supported set decides, and a branch or call is judged against the unit's
+/// instruction addresses, which is the set the translator itself resolves a
+/// target against. A call whose target has no body in the unit is a cause; a
+/// call into a body the unit contains is not, because the translator is asked
+/// about it with that body present.
 fn word_causes(
-    function: &FunctionRow,
+    address: u64,
     word: u32,
     offset: usize,
     backend: &TranslatorBackend,
+    unit: &BTreeSet<u64>,
 ) -> Vec<String> {
     let mut causes = Vec::new();
     let Ok(instruction) = arm64::decode(word, offset) else {
         causes.push(decoder_cause(word));
         return causes;
     };
-    // A direct branch or call is judged against the function it lives in, not
-    // against the one-instruction body used below: a target can be in range of
-    // a two-word body and still leave the function.
     if let Some(displacement) = branch_displacement(&instruction) {
-        let position = offset as i64 + displacement;
-        let size = function.size as i64;
-        if position < 0 || position % 4 != 0 || position >= size {
+        let target = address as i64 + offset as i64 + displacement;
+        if target < 0 || !unit.contains(&(target as u64)) {
             causes.push(
                 if matches!(instruction, Arm64Instruction::BranchLink { .. }) {
                     CAUSE_CALL_OUTSIDE.to_owned()
@@ -578,7 +715,7 @@ fn word_causes(
     }) {
         Ok(_) => {}
         // The one-instruction body ends at the second word, so a branch that
-        // leaves it is expected; the range check above already judged it.
+        // leaves it is expected; the unit check above already judged it.
         Err(TranslationError::InvalidBranchTarget { .. }) => {}
         Err(TranslationError::UnsupportedRegister { register, .. }) => {
             causes.push(format!("{CAUSE_REGISTER} (X{register})"));
@@ -848,6 +985,7 @@ fn greedy(blocked: &[BTreeSet<String>], limit: usize) -> Vec<Step> {
 // ---------------------------------------------------------------------------
 
 fn print_report(report: &Report, top: usize) {
+    println!("unit: {UNIT_DESCRIPTION}");
     println!(
         "functions: {} of {} lower end to end ({:.1}%)",
         report.total_lowered,
@@ -957,7 +1095,8 @@ fn print_report(report: &Report, top: usize) {
 
 fn write_json(report: &Report, path: &Path) {
     let mut out = String::new();
-    out.push_str("{\n  \"libraries\": [\n");
+    let _ = writeln!(out, "{{\n  \"unit\": {},", quote(UNIT_DESCRIPTION));
+    out.push_str("  \"libraries\": [\n");
     for (index, library) in report.libraries.iter().enumerate() {
         let _ = writeln!(
             out,
@@ -1120,6 +1259,38 @@ fn synthetic() -> LibraryImage {
     }
 }
 
+/// A synthetic image with a caller and the function it calls: the shape the
+/// unit exists for. Used by the tests that check a call into another body is
+/// measured as lowered instead of counted as a blocker.
+fn caller_and_callee() -> LibraryImage {
+    let mut bytes = Vec::new();
+    let mut functions = Vec::new();
+    // stp x29, x30, [sp, #-16]!; bl +16 -> the callee; add x0, x0, #1;
+    // ldp x29, x30, [sp], #16; ret
+    let caller: [u32; 5] = [0xa9bf_7bfd, 0x9400_0004, 0x9100_0400, 0xa8c1_7bfd, RET];
+    // movz x0, #123; ret
+    let callee: [u32; 2] = [0xd280_0f60, RET];
+    for (name, words) in [("caller", &caller[..]), ("callee", &callee[..])] {
+        let offset = bytes.len();
+        for word in words {
+            bytes.extend_from_slice(&word.to_le_bytes());
+        }
+        functions.push(FunctionRow {
+            name: name.to_owned(),
+            address: offset as u64,
+            offset,
+            size: words.len() * 4,
+        });
+    }
+    LibraryImage {
+        name: "calls.so".to_owned(),
+        package: "self test".to_owned(),
+        deb_sha256: String::new(),
+        bytes,
+        functions,
+    }
+}
+
 fn self_test() {
     let report = analyse(&[synthetic()], 10);
     assert_eq!(report.total_functions, 3, "three synthetic functions");
@@ -1138,7 +1309,22 @@ fn self_test() {
     );
     assert_eq!(report.steps[0].causes, vec![CAUSE_SYSTEM_CALL.to_owned()]);
     assert_eq!(report.steps[0].added, 1);
-    println!("self test passed: two-blocker function counted no sole cause");
+
+    // The call fixture: the caller is refused on its own and lowers with the
+    // callee in the unit, so the call is not a cause.
+    let calls = analyse(&[caller_and_callee()], 10);
+    assert_eq!(
+        calls.total_functions, 2,
+        "a caller and the function it calls"
+    );
+    assert_eq!(calls.total_lowered, 2, "both lower as one unit");
+    assert!(
+        !calls.causes.contains_key(CAUSE_CALL_OUTSIDE),
+        "a call into a body the unit contains is not a cause"
+    );
+    println!(
+        "self test passed: two-blocker function counted no sole cause, and a call into a body the unit contains is not one either"
+    );
 }
 
 #[cfg(test)]
@@ -1154,6 +1340,43 @@ mod tests {
         assert_eq!(report.causes[CAUSE_SYSTEM_CALL].affected, 2);
         assert_eq!(report.causes[CAUSE_INDIRECT].sole, 0);
         assert_eq!(report.causes[CAUSE_INDIRECT].affected, 1);
+        assert!(
+            report.disagreements.is_empty(),
+            "{:?}",
+            report.disagreements
+        );
+    }
+
+    /// The caller alone cannot be translated, because its `bl` leaves the body.
+    /// This is the state the harness was in before the unit existed, and it is
+    /// asserted so the test below cannot pass for the wrong reason.
+    #[test]
+    fn the_caller_alone_is_refused() {
+        let library = caller_and_callee();
+        let caller = &library.functions[0];
+        let code = &library.bytes[caller.offset..caller.offset + caller.size];
+        let verdict = TranslatorBackend::new().translate(&TranslationRequest {
+            code,
+            guest_address: caller.address,
+        });
+        assert!(
+            verdict.is_err(),
+            "a body whose `bl` leaves it is expected to be refused on its own"
+        );
+    }
+
+    /// With the callee in the unit, the same caller lowers, and the call is not
+    /// reported as a cause.
+    #[test]
+    fn a_caller_with_its_callee_lowers_and_reports_no_call_cause() {
+        let report = analyse(&[caller_and_callee()], 10);
+        assert_eq!(report.total_functions, 2);
+        assert_eq!(report.total_lowered, 2, "both functions lower");
+        assert!(
+            !report.causes.contains_key(CAUSE_CALL_OUTSIDE),
+            "the call is to a function the unit contains, so it is not a cause: {:?}",
+            report.causes.keys().collect::<Vec<_>>()
+        );
         assert!(
             report.disagreements.is_empty(),
             "{:?}",
