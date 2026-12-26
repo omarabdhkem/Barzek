@@ -27,6 +27,8 @@ jobs:
         run: python3 scripts/gen-claims-tex.py --strict
       - name: every figure is in the document it cites
         run: python3 scripts/check-claims.py
+      - name: no registered figure is typed into the paper
+        run: python3 scripts/check-typed-figures.py
       - name: the committed macros are what the register generates
         run: |
           if ! git diff --quiet -- docs/research/claims.tex; then
