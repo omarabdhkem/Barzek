@@ -6,6 +6,7 @@
 pub mod arm64;
 pub mod backend;
 pub mod code_cache;
+pub mod code_map;
 pub mod error;
 pub mod exec_mem;
 pub mod interpreter;
@@ -19,6 +20,7 @@ pub use backend::{
     TranslationBackend, TranslationRequest, TranslationUnit, TranslatorBackend,
     TranslatorInterpreterBackend, UnitBody,
 };
+pub use code_map::{CodeMap, CodeMapError};
 pub use error::TranslationError;
 pub use exec_mem::{ExecutableCode, WritableCode};
 pub use interpreter::{
