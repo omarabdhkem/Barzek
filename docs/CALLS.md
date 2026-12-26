@@ -12,7 +12,9 @@ count different things:
 - **53.4% — sole cause.** 2,193 functions are blocked on `BL` to another
   function and nothing else, 1,206 on a branch leaving the function and nothing
   else, and 291 on `BR`/`BLR` and nothing else: 3,690 functions, 39.6% of the
-  corpus, added to the 1,291 that lower today. A working call mechanism should
+  corpus, added to the 1,291 that lower today. Those are the previous
+  instrument's counts; the current one puts the `BR`/`BLR` row at 281 sole and
+  992 affected, and step 1 below says which is which. A working call mechanism should
   land all of them, because nothing else stands in their way.
 - **67.1% — greedy steps 1 to 3.** The same three causes, but also counting the
   functions that carry two or three call causes at once. Those only unblock when
@@ -192,6 +194,156 @@ it replaces a contract the whole engine currently assumes.
    lowered against.
 9. **The interpreter carries the same contract**, so that it remains the oracle
    for the translator rather than a second, differently-behaved model.
+
+## Step 1: what it is
+
+**It decodes two words, and both stay refused.** `BR Xn` is `0xd61f0020 | Rn << 5`
+and `BLR Xn` is `0xd63f0020 | Rn << 5`; each becomes one instruction variant
+carrying the register number, and the interpreter executes it, because a word
+enters the translator only with a differential test against the interpreter
+(ground rule 1). The translator keeps refusing both, and the refusal names `BR`
+or `BLR` and the register it would jump through. Decoding is not permission to
+execute an address the engine has not resolved: the criterion's third sentence is
+that "a call to an address outside the loaded image is refused by name rather than
+executed", and an unresolved register is the shape that sentence is about.
+
+**Nothing newly lowers, and that is the step's measure.** A body containing
+`blr x1` is refused before this change as an unsupported word, and after it as an
+indirect call through a register the engine cannot resolve. The census row moves
+from the decoder bucket to a translator bucket; it does not become coverage. No
+lowering changes, so the `TRANSLATOR_CACHE_VERSION` bump the Scope paragraph ties
+to lowering does not apply here.
+
+**The per-function record travels with the decode, and it is the part that cannot
+wait.** `blocker-report.json` carries per-cause counts and one example per cause.
+It does not carry `(library, symbol, offset, cause set)` for a blocked function,
+so a set of blocked functions cannot be named from it. The moment the decoder
+accepts these words the row stops being a decoder row and its name changes, and
+the functions it counted can no longer be re-identified. The record is added in
+the same change as the decode for that reason: a decode landed alone destroys the
+only measurement of what it was worth.
+
+**What "blocked on `BR`/`BLR` and nothing else" means, as a set.** The unit is the
+corpus of 9,325 exported functions from the five objects `scripts/corpus.lock`
+pins, each offered to the translator twice: as a body of its own, and as a unit
+with the function at every direct `bl` target that is a function in the same
+library, one level deep; a function counts as lowered when either offer is
+accepted. A function is **in the set** when the report refuses it and every cause
+the report attributes to that refusal is the indirect branch or call. One other
+cause, in the function's own body or in a callee the unit included, puts it
+outside the set. That is what "sole" means on this page, and it is why the sole
+and affected columns are different numbers: a function with two causes is not
+unblocked by fixing one of them.
+
+**The two figures this step is aimed at, and where each comes from.** The row is
+**281 sole and 992 affected**, in `docs/COVERAGE.md`'s cause table under "Result,
+measured 2026-12-26 at `247ec72`", produced by `python3 scripts/blocker-report.py`,
+which is the command that page records and the commit it records it at; the figure
+is cited rather than re-measured here because this page cannot run the report. The
+**291** at the top of this page is the same row under the previous instrument,
+which declared a call a cause without asking the translator; `docs/COVERAGE.md`
+records the re-attribution that moved the affected column from 828 to 992, and the
+reason. Both are the same row of the same table at different instruments, not two
+claims about the corpus.
+
+**The indirect branch is where direct calls go, which is why this row is worth a
+step of its own.** Run at `ee76c6b`, in a directory holding the five objects
+extracted from `scripts/corpus.lock`:
+
+```sh
+python3 - <<'PY'
+import bisect, re, subprocess
+
+LIBS = ['libc.so.6', 'libz.so.1.3.1', 'libsqlite3.so.0.8.6', 'libssl.so.3', 'libstdc++.so.6.0.33']
+BL, BRX17 = 0x94000000, 0xd61f0220
+sites = stubs = entries = end_in_br = 0
+
+for lib in LIBS:
+    data = open(lib, 'rb').read()
+    sections = subprocess.run(['readelf', '-SW', lib], capture_output=True, text=True).stdout
+    execs, plt = [], None
+    for line in sections.splitlines():
+        m = re.match(r'\s*\[\s*\d+\]\s+(\S+)\s+\S+\s+([0-9a-f]+)\s+([0-9a-f]+)\s+([0-9a-f]+)\s+\S+\s+(\S*)', line)
+        if not m:
+            continue
+        name, addr, off, size, flags = m.group(1), int(m.group(2), 16), int(m.group(3), 16), int(m.group(4), 16), m.group(5)
+        if size and 'X' in flags:
+            execs.append((addr, off, size))
+        if name == '.plt':
+            plt = (addr, addr + size)
+    for addr, off, size in execs:
+        if plt and addr == plt[0]:
+            body = data[off:off + size]
+            for i in range(0, len(body) - 15, 16):
+                entries += 1
+                if int.from_bytes(body[i + 12:i + 16], 'little') == BRX17:
+                    end_in_br += 1
+    syms = {}
+    for line in subprocess.run(['readelf', '-sW', lib], capture_output=True, text=True).stdout.splitlines():
+        f = line.split()
+        if len(f) < 8 or f[3] != 'FUNC' or f[6] == 'UND':
+            continue
+        try:
+            value, size = int(f[1], 16), int(f[2], 16)
+        except ValueError:
+            continue
+        if size:
+            syms[f[7].split('@')[0]] = (value, size)
+    ranges = sorted((v, v + s) for v, s in syms.values())
+    starts = [r[0] for r in ranges]
+
+    def in_exported(a):
+        i = bisect.bisect_right(starts, a) - 1
+        return i >= 0 and ranges[i][0] <= a < ranges[i][1]
+
+    for addr, off, size in execs:
+        body = data[off:off + size]
+        for i in range(0, len(body) - 3, 4):
+            word = int.from_bytes(body[i:i + 4], 'little')
+            if word & 0xfc000000 != BL or not in_exported(addr + i):
+                continue
+            sites += 1
+            imm = word & 0x03ffffff
+            if imm & 0x02000000:
+                imm -= 0x04000000
+            if plt and plt[0] <= addr + i + imm * 4 < plt[1]:
+                stubs += 1
+
+print(f"distinct direct call sites inside an exported range: {sites}")
+print(f"of those, to a .plt stub: {stubs} ({100 * stubs / sites:.1f}%)")
+print(f".plt entries of 16 bytes: {entries}, ending in br x17: {end_in_br}")
+PY
+```
+
+```text
+distinct direct call sites inside an exported range: 35096
+of those, to a .plt stub: 25060 (71.4%)
+.plt entries of 16 bytes: 3259, ending in br x17: 3247
+```
+
+Every PLT call stub in the corpus ends in `br x17`; the 12 entries that do not are
+not call stubs (the first two of each object's `.plt`, and the last two of
+libstdc++'s). So an indirect branch sits at the end of 3,247 of the corpus's 3,259
+sixteen-byte `.plt` entries, and 25,060 of the 35,096 distinct direct call sites
+inside an exported function's range reach one of them.
+
+`docs/COVERAGE.md` states the same fact as 24,890 of 35,019, 71.1%. That table
+carries no command and no commit beside it, which is why this page records its own
+run; the two differ by 77 call sites and 170 stubs, and the cause of the
+difference is not established here. Both readings support the same claim, which is
+the one this step depends on: most direct calls end in the indirect branch the
+step decodes.
+
+**The tests.** Two that fail before the change and pass after it, and one on the
+record. A decoder test: `arm64::decode(0xd61f0020, 0)` and
+`arm64::decode(0xd63f0020, 0)` return a refusal before the change, and afterwards
+return the `BR` and `BLR` variants carrying register 1. A translator test: a body
+containing `blr x1` is refused before the change as an unsupported word, and
+afterwards as an indirect call through a register the engine cannot resolve, with
+`BLR` and the register named in the message. And a
+report test on the new array: every record carries `(library, symbol, offset,
+cause set)`, so that a set of blocked functions can be named from the JSON rather
+than from a count.
 
 ## Steps, each with something measurable
 
