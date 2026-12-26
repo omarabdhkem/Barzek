@@ -14,8 +14,9 @@ page is the document that carries it.
 
 What that means in practice, and it is narrower than it sounds:
 
-- **Every milestone keeps its engine-side criterion.** Nothing in v1.1 was gated on a
-  consumer, and nothing becomes so.
+- **Every milestone keeps its engine-side criterion.** Nothing in v1.1 is gated on a
+  consumer any more: the capability gate that required one was removed in #131, and no
+  milestone's criterion changed with it.
 - **The Android-facing surface stays, as an interface.** `proxy-bridge` implements
   `NativeBridgeItf`, and the contract in
   [`NATIVE_BRIDGE_CONTRACT.md`](NATIVE_BRIDGE_CONTRACT.md) states what that interface
