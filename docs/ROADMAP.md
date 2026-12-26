@@ -191,7 +191,7 @@ until this lands.
 
 | Milestone | State | Evidence |
 | --- | --- | --- |
-| M1 relocations | **landed** in `d70652b` | 1,156 of `libc.so.6`'s 1,195 fixups apply; 39 are refused, each naming its type and offset: 14 `TLS_TPREL64` (M5), 2 `IRELATIVE` (M5b), 23 against the 23 symbols it imports from `ld.so` (M2). `RELOCATIONS.md` states 1,179 applied and also lists the 23 as refused, which sums to 1,218; the split above is the one that adds up, and that record needs the same correction |
+| M1 relocations | **landed** in `d70652b` | 1,156 of `libc.so.6`'s 1,195 fixups apply; 39 are refused, each naming its type and offset: 14 `TLS_TPREL64` (M5), 2 `IRELATIVE` (M5b), 23 against the 22 symbols it imports from `ld.so` (M2). `RELOCATIONS.md` states 1,179 applied and also lists the 23 as refused, which sums to 1,218; the split above is the one that adds up, and that record needs the same correction |
 | M2 symbol binding | in progress: refusals name the expected object (`fc57f36`); binding not started | see [`SYMBOLS.md`](SYMBOLS.md) |
 | M3 inter-function calls | not started | |
 | M3b bitfield family | **specified** in #94, not started | [`BITFIELD.md`](BITFIELD.md); pass number 389 newly translated functions, floor fixed before the work |
@@ -266,11 +266,10 @@ resolvers: a resolver is translated code, so it needs the TLS model to exist.
 fixups are the 1,094 `RELATIVE` entries packed into `.relr.dyn`, which the loader
 decodes and applies (`apply_relr_table`). A table that counted only the explicit
 ones would describe the beta's named library at 8.5% of its fixups. The 23 is a count
-of relocations rather than of symbols, though here the two happen to be equal: 13
-`JUMP_SLOT`, 9 `GLOB_DAT` and 1 `ABS64` against the 23 symbols libc imports from
-`ld.so` (`_dl_argv`, `__rseq_offset`, `__stack_chk_guard` and the rest). They are
-refused until M2 binds them, and the M1 record lists them as refused while its
-applied count still contains them, which is the 1,179 against the 1,156 above.
+of relocations: 13 `JUMP_SLOT`, 9 `GLOB_DAT` and 1 `ABS64`, naming 22 distinct
+symbols because `_rtld_global` takes two, one of each. They are refused until M2
+binds them, and the M1 record lists them as refused while its applied count still
+contains them, which is the 1,179 against the 1,156 above.
 
 Every library but libc imports from libc, so loading any of them loads libc first.
 That is why libc is the beta's named library: it is the one that has to load for
@@ -327,16 +326,21 @@ can load until M5b lands, which is why M5b is in the sequence before the beta; t
 counts are in this section.
 
 **The function and its callee, named.** The gate names `netname2host` in
-`libc.so.6`, and `strncpy`, which it calls. Why that one: it is refused at
-`5474966` by exactly one word, `sxtw x2, w20`, a bitfield-family alias the decoder
-refuses, so it is not a function that already worked, and a gate met with it is a
-gate the translator had to move to reach. It returns 0 or 1, so a return-value
-comparison with `qemu-aarch64` is possible; the obvious neighbour, `thrd_exit`,
-calls `pthread_exit` and never returns, which is why it is not the pick. It reaches
-no syscall, no TLS and no vector register, so what it exercises is the loader, the
+`libc.so.6`, and `strncpy`, which it calls. Why that one: at `5474966` it is
+refused twice over, by its calls and by one bitfield word. It has three `bl`
+instructions, and `BL` is the largest blocker cause in `docs/COVERAGE.md` at that
+commit, which is M3's subject; and it has one word from the family the decoder
+refuses, `0x93407e82`, `sxtw x2, w20`, which is M3b's. After M3 the only refusal
+left in it is that `sxtw`, so a gate met with this function is a gate M3 and M3b
+both had to move to reach. It returns 0 or 1, so a return-value comparison with
+`qemu-aarch64` is possible; the obvious neighbour, `thrd_exit`, calls
+`pthread_exit` and never returns, which is why it is not the pick. It reaches no
+syscall, no TLS and no vector register, so what it exercises is the loader, the
 binding and the call path, which is what the beta exists to prove; and its callees
-are pure string functions rather than the hard part. The report at the tag commit
-confirms both ends, and this page records that confirmation when it happens.
+are pure string functions rather than the hard part. The report emits per-cause
+aggregates with one example symbol rather than a per-function record, so what
+confirms both ends is the report's row and a scan of this function's own words
+agreeing, and this page records that agreement when it happens.
 
 The stable has to show the share of functions that run end to end, measured on
 the same corpus the coverage harness uses, which is what M7's criterion says and
@@ -605,7 +609,9 @@ pins. The script asserts the property instead of this page claiming it: it fails
 `readelf -d` shows any `DT_NEEDED`, if any relocation is a TLS model, or if any
 relocation type is outside `RELATIVE`, `ABS64`, `GLOB_DAT` and `JUMP_SLOT`. A
 reviewer without an aarch64 toolchain cannot check that by reading, so the build
-checks it.
+checks it. Neither the source nor the script exists yet: both are named here as
+what M6b builds, so until M6b lands this is a specification rather than enforcement,
+and the milestone's own pass criterion is what makes it true.
 - The `.so` and its SHA-256 are checked in, so the harness needs no compiler at run
 time.
 
