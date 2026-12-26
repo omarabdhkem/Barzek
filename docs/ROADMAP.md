@@ -175,27 +175,35 @@ guarantees.
 | M6 register allocation | not started | |
 | M7 a real library runs unmodified | not started | |
 
-### Two releases: a beta, then the stable
+### Two releases: `v1.1.0-beta`, then `v1.1.0`
 
-v1.1 is not one tag. What is being built now comes out as a beta, and a stable
-version of it follows. The split follows the criteria that already exist rather
-than a new plan:
+v1.1 is not one tag. What is being built now comes out as `v1.1.0-beta`, and
+`v1.1.0` follows it. Both names are the owner's, and both are valid semver: one
+is a pre-release of the other.
 
-| release | contains | what its gate proves |
-| --- | --- | --- |
-| beta | M1 relocations, M2 symbol binding, M3 inter-function calls, M3b the bitfield family, M4 syscall surface, M5 TLS, M6 register allocation | each mechanism, proved on a synthetic fixture or a benchmark, with the corpus coverage number moving |
-| stable | M7 a real library runs unmodified | the claim itself: a named library from the pinned corpus loads unmodified, a named function that calls another returns the same result as `qemu-aarch64`, and the share of functions that run end to end is measured and published |
+| release | tag | contains | gate |
+| --- | --- | --- | --- |
+| beta | `v1.1.0-beta` | M1 relocations, M2 symbol binding, M3 inter-function calls, M3b the bitfield family, M4 syscall surface, M5 TLS, M6 register allocation | every one of those milestones' pass conditions met. Evidence, not elapsed time |
+| stable | `v1.1.0` | M7 a real library runs unmodified | the beta produced evidence: a real library ran end to end, zero open wrong-result issues, the beta's defect list closed, and the run share measured rather than promised |
 
-The beta's gate is a strict subset of the stable's. Every milestone criterion the
-beta carries is one the stable has to meet as well, and the stable adds the
-real-library claim, the run-share harness and the re-measurement. Nothing in the
-beta's gate is dropped for the stable.
+**The two differ by known defects, not by features.** The beta is the thing you
+break; the stable is the thing that survived being broken. Nothing is added
+between them: the stable carries the same code with the beta's defect list closed
+and the same claims re-proved on the release.
 
-The stable is `v1.1.0`, and its tag and the crate version read the same, as every
-tag before it did. The crates are at 0.6.0 today and move to 1.1.0 in the release
-that creates the tag. The beta's tag is a proposal rather than a decision: follow
-the existing convention (`v0.5.0-alpha`, `v0.6.0-alpha`) and call it
-`v1.1.0-beta`, named for good when it is cut.
+**The stable's floor is a real library running end to end, and the stretch is the
+whole corpus.** Of the two forms of evidence the owner named, only one is
+producible today: a named library from the pinned corpus loading unmodified and a
+named function that calls another returning the same result as `qemu-aarch64` is
+M7's own criterion, and the machinery it needs — the pinned corpus, the qemu
+adjudication in `scripts/oracle-harness.py` — is in the repository. "The whole
+corpus ran with no wrong result" needs the run-share harness that does not exist
+yet, and it is a far stronger claim than any measurement this project has made,
+so it is the stretch rather than the gate. If the harness lands and the corpus
+runs clean, the stable is stronger and its gate has not moved.
+
+The crates are at 0.6.0 today and move to 1.1.0 in the release that creates the
+tag.
 
 ### The shift, and the number that has to exist to prove it
 
