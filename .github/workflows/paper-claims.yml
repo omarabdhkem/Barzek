@@ -51,12 +51,17 @@ jobs:
             texlive-publishers texlive-fonts-recommended
       - name: build the paper in its own class
         run: make -f Makefile.paper paper
-      - name: report overfull boxes
-        if: always()
+      - name: fail on an overfull box
         run: |
-          if [ -f docs/research/paper.log ]; then
-            grep -n 'Overfull \\hbox' docs/research/paper.log || echo 'no overfull hbox'
+          # Fixed-string match, so the backslash is a backslash: in a basic regex \h is h,
+          # and a pattern that cannot see the log's own text reports a clean build that is not
+          # one. A paper whose table overflows its column is a failing check, not a note.
+          if grep -nF 'Overfull \hbox' docs/research/paper.log; then
+            echo "the paper overflows its column: fix the table or the width" >&2
+            exit 1
           fi
+          echo "no overfull hbox"
+
       - uses: actions/upload-artifact@v4
         with:
           name: paper
