@@ -46,9 +46,11 @@
 # libraries, and large libraries carry more functions and more blockers than
 # small ones, so a share computed over this list describes this list.
 #
+# composition debian-trixie: 6 of 20 entries are AMD's ROCm stack and 2 are Rust. ROCm ships each library as its own source package with its own name and rustc and rustc-web are different source packages, so one-library-per-family cannot cluster them; the consequence is stated in docs/COVERAGE.md rather than hidden by a rule change.
 # pool debian-trixie: suite trixie, components main, arm64
 # index debian-trixie: https://deb.debian.org/debian/dists/trixie/main/binary-arm64/Packages.xz sha256=5b9a010e6730e4019e90fcb81c92ad59f061955890d691b7d111637d3f8d3dab bytes=9614816
 # debian-trixie: 68195 packages in the pool, 7039 of them Section: libs, 60 candidates by Installed-Size, 20 selected
+# composition ubuntu-noble: 1 of 20 entries is AMD's ROCm stack and 1 is Rust. ROCm ships each library as its own source package with its own name and rustc and rustc-web are different source packages, so one-library-per-family cannot cluster them; the consequence is stated in docs/COVERAGE.md rather than hidden by a rule change.
 # pool ubuntu-noble: suite noble, components main + universe, arm64
 # index ubuntu-noble: https://ports.ubuntu.com/ubuntu-ports/dists/noble/main/binary-arm64/Packages.xz sha256=4a1901e6124fb0a111f5dffc8f5c14474f449e2ecfa71f2eaf0b29917edb53f9 bytes=1376632
 # index ubuntu-noble: https://ports.ubuntu.com/ubuntu-ports/dists/noble/universe/binary-arm64/Packages.xz sha256=6df230cf5cfebcbd59e4e2713b8eed07dc0aaed66fb471ebf046cb70ccb07275 bytes=15313828

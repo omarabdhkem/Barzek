@@ -518,10 +518,10 @@ def write_lock(results: list[tuple]) -> None:
         "# own ranking of its own official arm64 index. A soname that appears in both",
         "# blocks is a pair, declared in the paired section at the end of this file.",
         "#",
-        "# selection: the largest 20 arm64 shared libraries by file size, one per soname,",
-        "# drawn from the 60 packages with the largest Installed-Size among the packages",
-        "# classified Section: libs in the pool named above. Deviations are in",
-        "# scripts/corpus-exceptions.md, one row each.",
+        "# selection: the 20 largest arm64 shared libraries by file size, one per upstream",
+        "# family (see amendment four below), drawn from the 60 packages with the largest",
+        "# Installed-Size among the packages classified Section: libs in the pool named",
+        "# above. Deviations are in scripts/corpus-exceptions.md, one row each.",
         "#",
         "# amendment, recorded before any measurement: candidates are restricted to",
         "# packages with Section: libs before ranking by Installed-Size. The unfiltered",
@@ -543,12 +543,40 @@ def write_lock(results: list[tuple]) -> None:
         "# Candidates are clustered by family, the largest library of each cluster is kept,",
         "# clusters are ranked by that library's size, and the top 20 clusters are taken.",
         "#",
+        "# Amendment four's timing, stated rather than implied: its stated reason is a fact",
+        "# about amendment three's own output - that output put five LLVM versions and six",
+        "# GCC Go runtimes into noble's twenty - so amendment four was made after that",
+        "# selection existed and before any measurement of it. An amendment that reacts to",
+        "# the list, with no figure in existence yet, is still pre-registration; one that",
+        "# reacted to a coverage figure would not be.",
+        "#",
         "# The sample is not random, and the lock says so: ordering by size favours large",
         "# libraries, and large libraries carry more functions and more blockers than",
         "# small ones, so a share computed over this list describes this list.",
         "#",
     ]
-    for distribution, _chosen, _deviations, facts in results:
+    for distribution, chosen, _deviations, facts in results:
+        # Composition, counted from the rows above rather than asserted: entries whose
+        # package belongs to one vendor's stack, and entries whose package is a Rust
+        # toolchain. It is the concentration a reader would otherwise meet unexplained.
+        def stem(entry: dict[str, str]) -> str:
+            return str(entry["package"]).removeprefix("lib")
+
+        rocm = [
+            entry
+            for entry in chosen
+            if stem(entry).startswith(("roc", "rccl", "amd-comgr", "hip"))
+        ]
+        rust = [entry for entry in chosen if "rust" in str(entry["package"])]
+        if rocm or rust:
+            lines.append(
+                f"# composition {distribution['name']}: {len(rocm)} of {len(chosen)} entries "
+                f"{'is' if len(rocm) == 1 else 'are'} AMD's ROCm stack and {len(rust)} "
+                f"{'is' if len(rust) == 1 else 'are'} Rust. ROCm ships each library as its own "
+                f"source package with its own name and rustc and rustc-web are different source "
+                f"packages, so one-library-per-family cannot cluster them; the consequence is "
+                f"stated in docs/COVERAGE.md rather than hidden by a rule change."
+            )
         lines.append(
             f"# pool {distribution['name']}: suite "
             f"{distribution['indexes'][0].split('/dists/')[1].split('/')[0]}, "
