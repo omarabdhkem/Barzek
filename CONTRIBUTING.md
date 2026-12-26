@@ -69,6 +69,15 @@ and a `checked` count that counted fixture words rather than verified encodings,
 so a skipped comment could inflate it. When a number hides a gap, prove the fix
 by making the number move: break one case and show the count change.
 
+**A number has one owner.** Every number the project quotes is owned by
+[`docs/SCOREBOARD.md`](docs/SCOREBOARD.md): the value, the commit it was measured at,
+and the tool or command that produced it. A document that needs a number references it
+there, or prints it with its commit and its tool beside it so a reader can see whether
+it is current. A number in two places, changed in one, is a wrong number in the other,
+and the person who changes it cannot see the copies - which is how this repository
+published 2,537 as the largest cause when 5,022 was, in two documents, and restated 389
+to 345 in one place while four others kept the old value.
+
 ## Encoding fixtures
 
 Fixture encodings are hand-typed, and a wrong constant is invisible to the test
@@ -158,7 +167,7 @@ translation or execution:
 
 ## Merge rules
 
-A merge is valid only when all four of these hold, and each one is checkable by
+A merge is valid only when all five of these hold, and each one is checkable by
 reading the pull request.
 
 1. **The verdict comes before the merge.** The reviewer's verdict is a comment on
@@ -181,6 +190,13 @@ reading the pull request.
    merges it, or the maintainer merges it on the owner's explicit instruction
    recorded on the pull request. That instruction is the only way an author
    merges without a reviewer who is not the author, and it is on the record.
+
+5. **A merge that leaves a stale copy of a changed number is not valid.** If a pull
+   request changes a number, every document that quotes it is updated in the same pull
+   request or references [`docs/SCOREBOARD.md`](docs/SCOREBOARD.md) instead. This is the
+   verdict rule one level down: a number in two places, changed in one, is a wrong
+   number in the other, and the check is the same shape - does the pull request leave
+   the repository saying one thing or two.
 
 The gate for an engine change is the reviewer's signed verdict plus the
 maintainer's approval. An engine change does not wait for the repository owner's
