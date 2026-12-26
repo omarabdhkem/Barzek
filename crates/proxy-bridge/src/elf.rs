@@ -184,7 +184,6 @@ impl LoadedLibrary {
     pub fn load(path: &Path) -> Result<Self, ElfError> {
         Self::from_bytes(&read_object_file(path)?)
     }
-
 }
 /// Read an object file, refusing an oversized one before allocating for it.
 ///
@@ -244,15 +243,12 @@ impl LoadedLibrary {
         object.write_relr()?;
         Ok(object.into_library())
     }
-
-
 }
 /// One parsed object, before its fixups are applied.
 ///
 /// The image, its tables and the sonames it needs are kept together because
 /// binding needs all of them at once: an import is resolved against every
 /// object the set loaded, and a refusal names the object it was expected from.
-
 struct RawObject {
     elf_digest: ElfDigest,
     image: Box<[u8]>,
@@ -359,201 +355,196 @@ impl RawObject {
 /// Parse one object: map its `PT_LOAD` segments and read its tables, without
 /// applying a single fixup.
 fn parse_object(bytes: &[u8]) -> Result<RawObject, ElfError> {
-        let elf_digest = ElfDigest::from_elf(bytes);
-        let header = Header::parse(bytes)?;
+    let elf_digest = ElfDigest::from_elf(bytes);
+    let header = Header::parse(bytes)?;
 
-        let mut loads = Vec::new();
-        let mut dynamic = None;
-        for index in 0..header.program_header_count {
-            let entry_offset = index
-                .checked_mul(header.program_header_entry_size)
-                .ok_or_else(|| ElfError::Malformed("program header offset overflow".into()))?;
-            let offset = header
-                .program_header_offset
-                .checked_add(entry_offset)
-                .ok_or_else(|| ElfError::Malformed("program header offset overflow".into()))?;
-            let entry = bytes
-                .get(offset..offset + PROGRAM_HEADER_LEN)
-                .ok_or_else(|| ElfError::Malformed("program header is outside the file".into()))?;
-            let kind = u32_at(entry, 0)?;
-            match kind {
-                PT_LOAD => {
-                    let file_offset = usize_at(entry, 8)?;
-                    let virtual_address = u64_at(entry, 16)?;
-                    let file_size = usize_at(entry, 32)?;
-                    let memory_size = usize_at(entry, 40)?;
-                    let alignment = u64_at(entry, 48)?;
-                    loads.push(LoadSegment {
-                        file_offset,
-                        virtual_address,
-                        file_size,
-                        memory_size,
-                        alignment,
-                    });
-                }
-                PT_DYNAMIC => {
-                    dynamic = Some(LoadSegment {
-                        file_offset: usize_at(entry, 8)?,
-                        virtual_address: u64_at(entry, 16)?,
-                        file_size: usize_at(entry, 32)?,
-                        memory_size: usize_at(entry, 40)?,
-                        alignment: u64_at(entry, 48)?,
-                    });
-                }
-                _ => {}
+    let mut loads = Vec::new();
+    let mut dynamic = None;
+    for index in 0..header.program_header_count {
+        let entry_offset = index
+            .checked_mul(header.program_header_entry_size)
+            .ok_or_else(|| ElfError::Malformed("program header offset overflow".into()))?;
+        let offset = header
+            .program_header_offset
+            .checked_add(entry_offset)
+            .ok_or_else(|| ElfError::Malformed("program header offset overflow".into()))?;
+        let entry = bytes
+            .get(offset..offset + PROGRAM_HEADER_LEN)
+            .ok_or_else(|| ElfError::Malformed("program header is outside the file".into()))?;
+        let kind = u32_at(entry, 0)?;
+        match kind {
+            PT_LOAD => {
+                let file_offset = usize_at(entry, 8)?;
+                let virtual_address = u64_at(entry, 16)?;
+                let file_size = usize_at(entry, 32)?;
+                let memory_size = usize_at(entry, 40)?;
+                let alignment = u64_at(entry, 48)?;
+                loads.push(LoadSegment {
+                    file_offset,
+                    virtual_address,
+                    file_size,
+                    memory_size,
+                    alignment,
+                });
             }
-        }
-
-        if loads.is_empty() {
-            return Err(ElfError::Unsupported("no PT_LOAD segments".into()));
-        }
-
-        let mut image_len = 0usize;
-        for segment in &loads {
-            if segment.file_size > segment.memory_size {
-                return Err(ElfError::Malformed(
-                    "PT_LOAD file size exceeds memory size".into(),
-                ));
+            PT_DYNAMIC => {
+                dynamic = Some(LoadSegment {
+                    file_offset: usize_at(entry, 8)?,
+                    virtual_address: u64_at(entry, 16)?,
+                    file_size: usize_at(entry, 32)?,
+                    memory_size: usize_at(entry, 40)?,
+                    alignment: u64_at(entry, 48)?,
+                });
             }
-            let file_end = segment
-                .file_offset
-                .checked_add(segment.file_size)
-                .ok_or_else(|| ElfError::Malformed("PT_LOAD file range overflow".into()))?;
-            if file_end > bytes.len() {
-                return Err(ElfError::Malformed(
-                    "PT_LOAD file range is outside the file".into(),
-                ));
-            }
-            if segment.alignment > 1
-                && segment.virtual_address % segment.alignment
-                    != segment.file_offset as u64 % segment.alignment
-            {
-                return Err(ElfError::Malformed(
-                    "PT_LOAD offset and address are not congruent modulo alignment".into(),
-                ));
-            }
-            let memory_end = usize::try_from(segment.virtual_address)
-                .ok()
-                .and_then(|start| start.checked_add(segment.memory_size))
-                .ok_or_else(|| ElfError::Unsupported("PT_LOAD address is too large".into()))?;
-            image_len = image_len.max(memory_end);
+            _ => {}
         }
-        if image_len > MAX_IMAGE_SIZE {
-            return Err(ElfError::Unsupported(format!(
-                "guest image of {image_len} bytes exceeds the {MAX_IMAGE_SIZE}-byte limit"
-            )));
-        }
-
-        let mut image = vec![0u8; image_len];
-        for segment in &loads {
-            let start = usize::try_from(segment.virtual_address)
-                .map_err(|_| ElfError::Unsupported("PT_LOAD address is too large".into()))?;
-            image[start..start + segment.file_size].copy_from_slice(
-                &bytes[segment.file_offset..segment.file_offset + segment.file_size],
-            );
-        }
-        let base = image.as_ptr() as u64;
-
-        let dynamic_entries = match dynamic {
-            Some(segment) => DynamicEntries::parse(bytes, &segment)?,
-            None => DynamicEntries::default(),
-        };
-        let sections = SectionHeaders::parse(bytes, &header)?;
-
-        let symbol_table = dynamic_entries
-            .symbol_table
-            .or(sections.dynamic_symbol_table)
-            .ok_or_else(|| {
-                ElfError::Unsupported(
-                    "no dynamic symbol table (DT_SYMTAB or .dynsym) was found".into(),
-                )
-            })?;
-        let string_table = dynamic_entries
-            .string_table
-            .or(sections.dynamic_string_table)
-            .ok_or_else(|| {
-                ElfError::Unsupported(
-                    "no dynamic string table (DT_STRTAB or .dynstr) was found".into(),
-                )
-            })?;
-        let string_table_size = dynamic_entries
-            .string_table_size
-            .or(sections.dynamic_string_table_size)
-            .ok_or_else(|| ElfError::Unsupported("dynamic string table size is unknown".into()))?;
-        let symbol_count = match dynamic_entries.hash_table {
-            Some(hash_address) => {
-                let offset = guest_address_to_offset(hash_address, &image)?;
-                // SysV hash header: nbucket (u32), nchain (u32). nchain is
-                // the number of dynamic symbols.
-                u32_at(&image, offset + 4)? as usize
-            }
-            None => sections.dynamic_symbol_count.ok_or_else(|| {
-                ElfError::Unsupported(
-                    "dynamic symbol count is unknown (no DT_HASH and no .dynsym section)".into(),
-                )
-            })?,
-        };
-
-        let symbol_table = guest_address_to_offset(symbol_table, &image)?;
-        let string_table = guest_address_to_offset(string_table, &image)?;
-        let symbol_table_bytes = symbol_count
-            .checked_mul(SYMBOL_ENTRY_LEN)
-            .ok_or_else(|| ElfError::Malformed("symbol table size overflow".into()))?;
-        let symbol_table_end = symbol_table
-            .checked_add(symbol_table_bytes)
-            .ok_or_else(|| ElfError::Malformed("symbol table range overflow".into()))?;
-        if symbol_table_end > image.len() {
-            return Err(ElfError::Malformed(
-                "dynamic symbol table is outside the loaded image".into(),
-            ));
-        }
-        let string_table_end = string_table
-            .checked_add(string_table_size)
-            .ok_or_else(|| ElfError::Malformed("string table range overflow".into()))?;
-        if string_table_end > image.len() {
-            return Err(ElfError::Malformed(
-                "dynamic string table is outside the loaded image".into(),
-            ));
-        }
-
-        let version_sources =
-            version_need_sources(&image, &dynamic_entries, string_table, string_table_size)?;
-        let version_symbols = dynamic_entries
-            .version_symbols
-            .map(|address| guest_address_to_offset(address, &image))
-            .transpose()?;
-
-        let needed = dynamic_entries
-            .needed
-            .iter()
-            .map(|offset| {
-                c_string_at(&image, string_table, string_table_size, *offset)
-                    .map(|name| String::from_utf8_lossy(name).into_owned())
-            })
-            .collect::<Result<Vec<_>, ElfError>>()?;
-        let soname = dynamic_entries
-            .soname
-            .map(|offset| {
-                c_string_at(&image, string_table, string_table_size, offset)
-                    .map(|name| String::from_utf8_lossy(name).into_owned())
-            })
-            .transpose()?;
-
-        Ok(RawObject {
-            elf_digest,
-            image: image.into_boxed_slice(),
-            base,
-            symbol_table,
-            string_table,
-            string_table_size,
-            symbol_count,
-            soname,
-            needed,
-            dynamic: dynamic_entries,
-            version_sources,
-            version_symbols,
-        })
     }
+
+    if loads.is_empty() {
+        return Err(ElfError::Unsupported("no PT_LOAD segments".into()));
+    }
+
+    let mut image_len = 0usize;
+    for segment in &loads {
+        if segment.file_size > segment.memory_size {
+            return Err(ElfError::Malformed(
+                "PT_LOAD file size exceeds memory size".into(),
+            ));
+        }
+        let file_end = segment
+            .file_offset
+            .checked_add(segment.file_size)
+            .ok_or_else(|| ElfError::Malformed("PT_LOAD file range overflow".into()))?;
+        if file_end > bytes.len() {
+            return Err(ElfError::Malformed(
+                "PT_LOAD file range is outside the file".into(),
+            ));
+        }
+        if segment.alignment > 1
+            && segment.virtual_address % segment.alignment
+                != segment.file_offset as u64 % segment.alignment
+        {
+            return Err(ElfError::Malformed(
+                "PT_LOAD offset and address are not congruent modulo alignment".into(),
+            ));
+        }
+        let memory_end = usize::try_from(segment.virtual_address)
+            .ok()
+            .and_then(|start| start.checked_add(segment.memory_size))
+            .ok_or_else(|| ElfError::Unsupported("PT_LOAD address is too large".into()))?;
+        image_len = image_len.max(memory_end);
+    }
+    if image_len > MAX_IMAGE_SIZE {
+        return Err(ElfError::Unsupported(format!(
+            "guest image of {image_len} bytes exceeds the {MAX_IMAGE_SIZE}-byte limit"
+        )));
+    }
+
+    let mut image = vec![0u8; image_len];
+    for segment in &loads {
+        let start = usize::try_from(segment.virtual_address)
+            .map_err(|_| ElfError::Unsupported("PT_LOAD address is too large".into()))?;
+        image[start..start + segment.file_size]
+            .copy_from_slice(&bytes[segment.file_offset..segment.file_offset + segment.file_size]);
+    }
+    let base = image.as_ptr() as u64;
+
+    let dynamic_entries = match dynamic {
+        Some(segment) => DynamicEntries::parse(bytes, &segment)?,
+        None => DynamicEntries::default(),
+    };
+    let sections = SectionHeaders::parse(bytes, &header)?;
+
+    let symbol_table = dynamic_entries
+        .symbol_table
+        .or(sections.dynamic_symbol_table)
+        .ok_or_else(|| {
+            ElfError::Unsupported("no dynamic symbol table (DT_SYMTAB or .dynsym) was found".into())
+        })?;
+    let string_table = dynamic_entries
+        .string_table
+        .or(sections.dynamic_string_table)
+        .ok_or_else(|| {
+            ElfError::Unsupported("no dynamic string table (DT_STRTAB or .dynstr) was found".into())
+        })?;
+    let string_table_size = dynamic_entries
+        .string_table_size
+        .or(sections.dynamic_string_table_size)
+        .ok_or_else(|| ElfError::Unsupported("dynamic string table size is unknown".into()))?;
+    let symbol_count = match dynamic_entries.hash_table {
+        Some(hash_address) => {
+            let offset = guest_address_to_offset(hash_address, &image)?;
+            // SysV hash header: nbucket (u32), nchain (u32). nchain is
+            // the number of dynamic symbols.
+            u32_at(&image, offset + 4)? as usize
+        }
+        None => sections.dynamic_symbol_count.ok_or_else(|| {
+            ElfError::Unsupported(
+                "dynamic symbol count is unknown (no DT_HASH and no .dynsym section)".into(),
+            )
+        })?,
+    };
+
+    let symbol_table = guest_address_to_offset(symbol_table, &image)?;
+    let string_table = guest_address_to_offset(string_table, &image)?;
+    let symbol_table_bytes = symbol_count
+        .checked_mul(SYMBOL_ENTRY_LEN)
+        .ok_or_else(|| ElfError::Malformed("symbol table size overflow".into()))?;
+    let symbol_table_end = symbol_table
+        .checked_add(symbol_table_bytes)
+        .ok_or_else(|| ElfError::Malformed("symbol table range overflow".into()))?;
+    if symbol_table_end > image.len() {
+        return Err(ElfError::Malformed(
+            "dynamic symbol table is outside the loaded image".into(),
+        ));
+    }
+    let string_table_end = string_table
+        .checked_add(string_table_size)
+        .ok_or_else(|| ElfError::Malformed("string table range overflow".into()))?;
+    if string_table_end > image.len() {
+        return Err(ElfError::Malformed(
+            "dynamic string table is outside the loaded image".into(),
+        ));
+    }
+
+    let version_sources =
+        version_need_sources(&image, &dynamic_entries, string_table, string_table_size)?;
+    let version_symbols = dynamic_entries
+        .version_symbols
+        .map(|address| guest_address_to_offset(address, &image))
+        .transpose()?;
+
+    let needed = dynamic_entries
+        .needed
+        .iter()
+        .map(|offset| {
+            c_string_at(&image, string_table, string_table_size, *offset)
+                .map(|name| String::from_utf8_lossy(name).into_owned())
+        })
+        .collect::<Result<Vec<_>, ElfError>>()?;
+    let soname = dynamic_entries
+        .soname
+        .map(|offset| {
+            c_string_at(&image, string_table, string_table_size, offset)
+                .map(|name| String::from_utf8_lossy(name).into_owned())
+        })
+        .transpose()?;
+
+    Ok(RawObject {
+        elf_digest,
+        image: image.into_boxed_slice(),
+        base,
+        symbol_table,
+        string_table,
+        string_table_size,
+        symbol_count,
+        soname,
+        needed,
+        dynamic: dynamic_entries,
+        version_sources,
+        version_symbols,
+    })
+}
 
 impl LoadedLibrary {
     /// Return the SHA-256 digest of the ELF bytes this image was loaded from.
@@ -1996,7 +1987,10 @@ mod binding_tests {
             strings.push(0);
             at
         });
-        assert!(DYNSTR + strings.len() < DYNSYM, "string table overlaps .dynsym");
+        assert!(
+            DYNSTR + strings.len() < DYNSYM,
+            "string table overlaps .dynsym"
+        );
 
         let mut bytes = vec![0u8; IMAGE];
         bytes[..4].copy_from_slice(&ELF_MAGIC);
@@ -2065,8 +2059,7 @@ mod binding_tests {
             let aux = VERNEED + VERNEED_ENTRY_LEN;
             bytes[aux + 4..aux + 6].copy_from_slice(&0u16.to_le_bytes());
             bytes[aux + 6..aux + 8].copy_from_slice(&version.to_le_bytes());
-            bytes[aux + 8..aux + 12]
-                .copy_from_slice(&version_soname_offset.unwrap().to_le_bytes());
+            bytes[aux + 8..aux + 12].copy_from_slice(&version_soname_offset.unwrap().to_le_bytes());
         }
 
         let mut at = DYNAMIC;
@@ -2167,11 +2160,8 @@ mod binding_tests {
         )
         .unwrap();
 
-        let set = LibrarySet::load(
-            &directory.path().join("libconsumer.so"),
-            directory.path(),
-        )
-        .expect("the consumer must load against its provider");
+        let set = LibrarySet::load(&directory.path().join("libconsumer.so"), directory.path())
+            .expect("the consumer must load against its provider");
         let consumer = set.root();
         let provider = set
             .objects()
@@ -2276,8 +2266,7 @@ mod binding_tests {
         if !path.is_file() {
             return;
         }
-        let set = LibrarySet::inspect(path, path.parent().unwrap())
-            .expect("libc.so.6 must parse");
+        let set = LibrarySet::inspect(path, path.parent().unwrap()).expect("libc.so.6 must parse");
         let imports = set.imports();
         assert_eq!(imports.len(), 22, "libc.so.6 imports 22 symbols");
         for import in &imports {
@@ -2431,7 +2420,8 @@ mod binding_tests {
             "the refusal must name the symbol, got `{message}`"
         );
         assert!(
-            message.contains("STB_GNU_UNIQUE") && message.contains("unique binding is not supported"),
+            message.contains("STB_GNU_UNIQUE")
+                && message.contains("unique binding is not supported"),
             "the refusal must say what it refuses and why, got `{message}`"
         );
         assert!(
