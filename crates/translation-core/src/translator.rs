@@ -11,7 +11,10 @@
 //! instruction runs, because that is the only moment the guest `X0..=X5` are
 //! known to be where the caller put them.
 
+use std::collections::BTreeSet;
+
 use crate::arm64::{self, Arm64Instruction};
+use crate::code_map::CodeMap;
 use crate::error::TranslationError;
 use crate::interpreter::MAX_EXECUTION_STEPS;
 use crate::memory::GuestMemory;
@@ -23,7 +26,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 11;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 12;
 
 /// Offset of guest `Xn` inside the frame.
 const fn register_offset(index: usize) -> usize {
@@ -212,6 +215,102 @@ pub(crate) struct UnitBody<'a> {
 /// entered by a jump, not by that sequence, so it runs on its caller's live
 /// register file — which is what lets `X30` carry the return address across a
 /// body boundary.
+/// Translate the body at `entry` from a code map, pulling in the bodies it
+/// calls or branches to.
+///
+/// This is the map-driven entry point: a direct call or branch may leave the
+/// body being translated, and the map is what answers where it goes. The bodies
+/// it reaches are translated with it, so a call resolves to a block rather than
+/// being refused, and an address outside every mapped region is refused by name
+/// instead of being followed.
+///
+/// A body runs from the address it is entered at to the next body's start, or to
+/// the end of the region when nothing else starts inside it. That keeps every
+/// instruction address in the unit unique, which is what the branch resolution
+/// below depends on.
+pub(crate) fn translate_from_map(map: &CodeMap, entry: u64) -> Result<Vec<u8>, TranslationError> {
+    let starts = call_closure(map, entry)?;
+    let mut bodies: Vec<UnitBody<'_>> = Vec::with_capacity(starts.len());
+    for (index, start) in starts.iter().enumerate() {
+        let (region_start, offset) = map
+            .region_of(*start)
+            .ok_or(TranslationError::CallTargetOutsideImage { target: *start })?;
+        let region = map
+            .body_at(region_start)
+            .ok_or(TranslationError::CallTargetOutsideImage { target: *start })?;
+        let end = starts
+            .get(index + 1)
+            .and_then(|next| {
+                map.region_of(*next)
+                    .filter(|(next_region, _)| *next_region == region_start)
+                    .map(|(_, next_offset)| next_offset)
+            })
+            .unwrap_or(region.len());
+        let end = end.min(region.len());
+        if end <= offset {
+            return Err(TranslationError::CallTargetOutsideImage { target: *start });
+        }
+        bodies.push(UnitBody {
+            address: *start,
+            code: &region[offset..end],
+        });
+    }
+    translate_unit(&bodies, entry)
+}
+
+/// Every address a body reachable from `entry` calls or branches to, including
+/// `entry`, in address order.
+///
+/// A target outside every mapped region is refused here, at translation time,
+/// with the address: that is the contract's first half of the out-of-image
+/// refusal, and it is a value rather than a jump.
+fn call_closure(map: &CodeMap, entry: u64) -> Result<Vec<u64>, TranslationError> {
+    map.region_of(entry)
+        .ok_or(TranslationError::CallTargetOutsideImage { target: entry })?;
+
+    let mut starts: BTreeSet<u64> = [entry].into_iter().collect();
+    let mut worklist: Vec<u64> = vec![entry];
+    while let Some(start) = worklist.pop() {
+        let (body_region, offset) = map
+            .region_of(start)
+            .ok_or(TranslationError::CallTargetOutsideImage { target: start })?;
+        let code = map
+            .body_at(body_region)
+            .ok_or(TranslationError::CallTargetOutsideImage { target: start })?;
+        for (index, chunk) in code[offset..].as_chunks::<4>().0.iter().enumerate() {
+            let word = u32::from_le_bytes(*chunk);
+            let Ok(instruction) = arm64::decode(word, index * 4) else {
+                // A word this engine cannot decode is the translator's own
+                // refusal, not a target problem: the unit translation reports it
+                // with the offset when it decodes this body for real.
+                continue;
+            };
+            let Some(displacement) = branch_displacement(instruction) else {
+                continue;
+            };
+            if !matches!(
+                instruction,
+                Arm64Instruction::Branch { .. } | Arm64Instruction::BranchLink { .. }
+            ) {
+                continue;
+            }
+            let here = start + (index as u64) * 4;
+            let target = here as i64 + displacement;
+            if target < 0 {
+                continue;
+            }
+            let target = target as u64;
+            if !map.contains(target) {
+                return Err(TranslationError::CallTargetOutsideImage { target });
+            }
+            if starts.insert(target) {
+                worklist.push(target);
+            }
+        }
+    }
+    Ok(starts.into_iter().collect())
+}
+
 pub(crate) fn translate_unit(
     bodies: &[UnitBody<'_>],
     entry: u64,
@@ -2727,6 +2826,87 @@ mod tests {
             &mut context,
         );
         (result, context)
+    }
+
+    /// Build a map holding one region at `address` from `words`.
+    fn map_of(address: u64, words: &[u32]) -> CodeMap {
+        let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let mut map = CodeMap::new();
+        map.insert(address, bytes).expect("one region");
+        map
+    }
+
+    /// Translate from a map and run the result, the way `run` does for one body.
+    fn run_map(map: &CodeMap, entry: u64, arguments: [u64; 6]) -> (u64, GuestContext) {
+        let block = translate_from_map(map, entry).expect("translate from the map");
+        let executable = ExecutableCode::from_code(&block).expect("seal translated block");
+        let mut memory = GuestMemory::new().expect("guest memory");
+        let mut context = GuestContext {
+            registers: [0; GUEST_REGISTERS],
+            sp: memory.stack_pointer(),
+            flags: 0,
+            fault: 0,
+            memory: &mut memory,
+        };
+        let entry_point: extern "C" fn(u64, u64, u64, u64, u64, u64, *mut GuestContext) -> u64 = unsafe {
+            // SAFETY: the block follows the ABI documented on `translate`.
+            std::mem::transmute(executable.as_ptr())
+        };
+        let result = entry_point(
+            arguments[0],
+            arguments[1],
+            arguments[2],
+            arguments[3],
+            arguments[4],
+            arguments[5],
+            &mut context,
+        );
+        (result, context)
+    }
+
+    #[test]
+    fn a_direct_call_reaches_a_body_the_map_holds_elsewhere() {
+        // stp x29, x30, [sp, #-16]!; bl +12 -> the callee; ldp x29, x30, [sp], #16;
+        // ret, then the callee: movz x0, #123; ret. The callee is a separate body
+        // in the same region, entered through the map rather than by being handed
+        // to the translator with the caller.
+        let map = map_of(
+            0x1000,
+            &[
+                0xa9bf_7bfd,
+                0x9400_0003,
+                0xa8c1_7bfd,
+                0xd65f_03c0,
+                0xd280_0f60,
+                0xd65f_03c0,
+            ],
+        );
+        let (result, context) = run_map(&map, 0x1000, [0; 6]);
+        assert_eq!(result, 123);
+        assert_eq!(context.fault, 0);
+    }
+
+    #[test]
+    fn a_direct_branch_reaches_a_body_the_map_holds_elsewhere() {
+        // b +8 -> the second body; then movz x0, #7; ret. A tail call enters the
+        // target without writing X30, which is what the contract calls for.
+        let map = map_of(
+            0x1000,
+            &[0x1400_0002, 0xd65f_03c0, 0xd280_00e0, 0xd65f_03c0],
+        );
+        let (result, context) = run_map(&map, 0x1000, [0; 6]);
+        assert_eq!(result, 7);
+        assert_eq!(context.fault, 0);
+    }
+
+    #[test]
+    fn a_call_outside_every_region_is_refused_by_name() {
+        // bl +0x8000 from 0x1000 names 0x9000, which no region covers.
+        let map = map_of(0x1000, &[0x9400_2000, 0xd65f_03c0]);
+        assert_eq!(
+            translate_from_map(&map, 0x1000),
+            Err(TranslationError::CallTargetOutsideImage { target: 0x9000 })
+        );
     }
 
     fn translate_words(function: &[u32]) -> Result<Vec<u8>, TranslationError> {

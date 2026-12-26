@@ -13,6 +13,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::arm64;
+use crate::code_map::CodeMap;
 use crate::error::TranslationError;
 use crate::interpreter::ReferenceInterpreter;
 use crate::x86_64;
@@ -265,6 +266,21 @@ impl TranslatorBackend {
     /// Create a translator backend.
     pub fn new() -> Self {
         Self
+    }
+
+    /// Translate the body at `entry` from a code map.
+    ///
+    /// The map is what lets a direct call or branch leave the body being
+    /// translated: the bodies it reaches are translated with it, and an address
+    /// outside every mapped region is refused by name instead of being followed.
+    pub fn translate_from_map(
+        &self,
+        map: &CodeMap,
+        entry: u64,
+    ) -> Result<TranslatedBlock, TranslationError> {
+        Ok(TranslatedBlock::new(crate::translator::translate_from_map(
+            map, entry,
+        )?))
     }
 }
 
