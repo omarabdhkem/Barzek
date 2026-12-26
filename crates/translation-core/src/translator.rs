@@ -578,17 +578,22 @@ fn discover_unit_blocks(
     let len = instructions.len();
     let local_target =
         |index: usize, displacement: i64| -> Result<Option<usize>, TranslationError> {
-            let target = (index as i64) * 4 + displacement;
+            let offset = (index as i64) * 4 + displacement;
+            // The guest address the branch names, computed from the
+            // instruction's own address: `offset` is relative to the body, so
+            // adding `base` is what turns it into an address. A refusal names
+            // this address, never the body-relative offset.
+            let target = base as i64 + offset;
             if target < 0 {
                 return Err(TranslationError::InvalidBranchTarget { target });
             }
-            if !has_address(base + target as u64) && !dispatchable(base + target as u64) {
+            if !has_address(target as u64) && !dispatchable(target as u64) {
                 return Err(TranslationError::InvalidBranchTarget { target });
             }
-            if target % 4 != 0 || target >= (len as i64) * 4 {
+            if offset % 4 != 0 || offset >= (len as i64) * 4 {
                 return Ok(None);
             }
-            Ok(Some((target / 4) as usize))
+            Ok(Some((offset / 4) as usize))
         };
 
     let mut reachable = vec![false; len];
@@ -1470,6 +1475,26 @@ impl Encoder {
         self.reload_frame();
     }
 
+    /// Patch a rel32 already reserved at `offset` so it jumps to `target`.
+    fn patch_rel32(&mut self, offset: usize, target: usize) {
+        let displacement = target as i64 - (offset as i64 + 4);
+        let bytes = (displacement as i32).to_le_bytes();
+        self.code[offset..offset + 4].copy_from_slice(&bytes);
+    }
+
+    /// Emit a conditional branch whose taken path leaves the body: the taken
+    /// path dispatches the target and returns, the fall-through stays here.
+    fn emit_conditional_dispatch(&mut self, opcode: u8, target: u64) {
+        let taken = self.jcc_rel32(opcode);
+        let skip = self.jmp_rel32();
+        let dispatch = self.code.len();
+        self.patch_rel32(taken, dispatch);
+        self.emit_dispatched_call(target);
+        self.leave();
+        let end = self.code.len();
+        self.patch_rel32(skip, end);
+    }
+
     /// Whether a call to `target` leaves the body being emitted.
     fn leaves_body(&self, target: u64) -> bool {
         match (self.runtime, self.body_range) {
@@ -1986,6 +2011,12 @@ impl Encoder {
             } => {
                 self.emit_condition(condition);
                 self.test_register(RAX, RAX);
+                if let FixupTarget::Guest(target) = self.branch_fixup_target(offset, displacement)
+                    && self.leaves_body(target)
+                {
+                    self.emit_conditional_dispatch(0x5, target); // jne
+                    return;
+                }
                 let rel32 = self.jcc_rel32(0x5); // jne target
                 fixups.push(Fixup {
                     rel32_offset: rel32,
@@ -2000,6 +2031,12 @@ impl Encoder {
                 self.load_guest_value(rt);
                 self.test_register(RAX, RAX);
                 let condition = if nonzero { 0x5 } else { 0x4 }; // jne / je
+                if let FixupTarget::Guest(target) = self.branch_fixup_target(offset, displacement)
+                    && self.leaves_body(target)
+                {
+                    self.emit_conditional_dispatch(condition, target);
+                    return;
+                }
                 let rel32 = self.jcc_rel32(condition);
                 fixups.push(Fixup {
                     rel32_offset: rel32,
@@ -2985,6 +3022,31 @@ mod tests {
             &mut context,
         );
         (result, context)
+    }
+
+    #[test]
+    fn a_branch_names_its_target_as_a_guest_address_not_a_body_offset() {
+        // `b` backwards out of the body to 0x1000 - 0x200, which no region
+        // holds: the refusal must name 0xe00, the address the branch names,
+        // rather than the body-relative offset -0x200.
+        let map = map_of(0x1000, &[0x17ff_ff80]);
+        let error = translate_from_map(&map, 0x1000).expect_err("a branch to no region is refused");
+        let named = match error {
+            TranslationError::InvalidBranchTarget { target } => target as u64,
+            TranslationError::CallTargetOutsideImage { target } => target,
+            other => panic!("expected a refusal naming a target, got {other:?}"),
+        };
+        assert_eq!(named, 0xe00, "the refusal names the guest address");
+
+        // `b` forwards to a second region at 0x1200: the same arithmetic in the
+        // other direction resolves through the dispatch instead of refusing.
+        let mut map = map_of(0x1000, &[0x1400_0080]);
+        map.insert(0x1200, 0xd65f_03c0u32.to_le_bytes().to_vec())
+            .expect("second region");
+        assert!(
+            translate_from_map(&map, 0x1000).is_ok(),
+            "a forward branch into another region dispatches"
+        );
     }
 
     /// Build a map holding one region at `address` from `words`.

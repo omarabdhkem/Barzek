@@ -115,6 +115,15 @@ impl TranslationRuntime {
         Ok(entry)
     }
 
+    /// Whether `target` lowers, translating it on demand.
+    ///
+    /// This is the on-demand question a caller asks about its callee: the
+    /// answer is cached by address, so a second ask costs a lookup, and the
+    /// error is the callee's own refusal rather than the caller's.
+    pub fn translates(&self, target: u64) -> Result<(), TranslationError> {
+        self.block_for(target).map(|_| ())
+    }
+
     /// Run the block at `target` against `context` and return the guest `X0`.
     ///
     /// The callee is entered with `X30 = 0`, so its outermost `ret` leaves to
@@ -244,6 +253,35 @@ mod tests {
             Some(TranslationError::UnsupportedInstruction { .. }) => {}
             other => panic!("expected the callee's refusal, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_conditional_branch_out_of_the_body_dispatches_only_when_taken() {
+        // `cbz x0, +0x100` to the callee at 0x1100, then `movz x0, #7; ret`.
+        const CALLER: [u32; 4] = [0xb400_0800, 0xd280_00e0, 0xd65f_03c0, 0xd503_201f];
+        let mut map = CodeMap::new();
+        let caller: Vec<u8> = CALLER.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let callee: Vec<u8> = CALLEE.iter().flat_map(|word| word.to_le_bytes()).collect();
+        map.insert(0x1000, caller).expect("caller region");
+        map.insert(0x1100, callee).expect("callee region");
+
+        let runtime = TranslationRuntime::new(map);
+        let mut memory = GuestMemory::new().expect("guest memory");
+        let mut taken = context(&mut memory);
+        assert_eq!(
+            runtime.call(0x1000, &mut taken),
+            123,
+            "x0 == 0 takes the branch"
+        );
+
+        let mut memory = GuestMemory::new().expect("guest memory");
+        let mut fallthrough = context(&mut memory);
+        fallthrough.registers[0] = 1;
+        assert_eq!(
+            runtime.call(0x1000, &mut fallthrough),
+            7,
+            "x0 != 0 stays in the body"
+        );
     }
 
     #[test]
