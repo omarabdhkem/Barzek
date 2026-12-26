@@ -164,8 +164,9 @@ for one, or says it is unmeasured.
 - Merging pull requests that pass the gate, task order inside a milestone,
   design, refactoring, tests, docs, and opening or closing issues. The charter
   gives all of these to the director.
-- Deleting the five branches that are fully merged into `main`. The charter
-  reserves branches *with unmerged work*; these have none.
+- Deleting the branches that are fully merged into `main`, which the state table
+  above counts. The charter reserves branches *with unmerged work*; these have
+  none.
 - The crate *version* numbers. The charter leaves them to the director, who will
   either align them with the project version or state that the crates carry their
   own semantic version. This page records only that they are at 0.6.0 under a
