@@ -44,16 +44,22 @@ without a test that failed first is not counted as fixed.
 
 | library | package (Debian trixie, arm64) | `.deb` SHA-256 | lowered | of | share |
 | --- | --- | --- | --- | --- | --- |
-| `libc.so.6` | `libc6 2.41-12+deb13u5` | `0966fc3da1a26cc57647c68b5736f791b6e7eb498173a7993f63b6c89b4ed4f5` | 237 | 2,683 | 8.8% |
+| `libc.so.6` | `libc6 2.41-12+deb13u5` | `0966fc3da1a26cc57647c68b5736f791b6e7eb498173a7993f63b6c89b4ed4f5` | 238 | 2,683 | 8.9% |
 | `libz.so.1.3.1` | `zlib1g 1:1.3.dfsg+really1.3.1-1+deb13u1` | `0e41b3d7ad8ad7fcd36dd4d61ca91a70018478fc4af652e044f4be770784ddff` | 11 | 88 | 12.5% |
 | `libsqlite3.so.0.8.6` | `libsqlite3-0 3.46.1-7+deb13u2` | `5b09efca71cb7a16d67f5453af3989ae1a84fe6b68c6dd3913de527cb0ca23aa` | 194 | 1,408 | 13.8% |
 | `libssl.so.3` | `libssl3t64 3.5.9-1~deb13u1` | `18edc2b123e8e81efcc14ea5502454b4505285aa9d3325c22315e9304acb25ca` | 131 | 604 | 21.7% |
 | `libstdc++.so.6.0.33` | `libstdc++6 14.2.0-19` | `6669b0c52a2e7c6af9adfdabce3ff6e286065cdfbc7b85280862b5f799daebee` | 718 | 4,542 | 15.8% |
-| **total** | | | **1,291** | **9,325** | **13.8%** |
+| **total** | | | **1,292** | **9,325** | **13.9%** |
 
-**Provenance:** measured at `5474966` on 2026-12-26 by the *pre-instrument* harness, with
+**Provenance:** measured at `247ec72` on 2026-12-26 with the instrument that offers each
+function to the translator twice, once as its own body and once inside a unit with its
+direct callees, and re-runnable at `1fb4d3a` where that instrument is in the tree;
 `python3 scripts/blocker-report.py` against the corpus pinned in `scripts/corpus.lock`.
 `docs/COVERAGE.md` is the record; this table quotes it.
+
+**The figure this replaces is 1,291 of 9,325, 13.8%**, the pre-instrument harness. Section
+2a records it as superseded; it is not the current number and it is not what a reader
+should carry away from this table.
 
 **Where the figure is recorded, and where it can be re-run.** `docs/COVERAGE.md` records
 it at `247ec72`, measured with #100's harness brought into that tree, and that is the row
@@ -83,19 +89,6 @@ valuable of the two. No number is compared across the change until both baseline
 recorded at the same commit; `5474966` cannot run the new harness, because
 `TranslationUnit` and `translate_unit` landed in `d8fb7d8`, which is not an ancestor of
 that tree - so the old baseline stays as the old tool's number and says so.
-
-**Per-library rows under the new instrument**, measured 2026-12-26 at **`1fb4d3a`**,
-where the engine change and the instrument change are both in the tree, with the same
-pinned corpus and lock as every other row:
-
-| library | lowered | of | share |
-| --- | --- | --- | --- |
-| `libc.so.6` | 238 | 2,683 | 8.9% |
-| `libz.so.1.3.1` | 11 | 88 | 12.5% |
-| `libsqlite3.so.0.8.6` | 194 | 1,408 | 13.8% |
-| `libssl.so.3` | 131 | 604 | 21.7% |
-| `libstdc++.so.6.0.33` | 718 | 4,542 | 15.8% |
-| **total** | **1,292** | **9,325** | **13.9%** |
 
 The same run also recorded 9,444 of 514,929 instructions inside a lowered function
 (1.8%), 93,852 of 100,788 distinct words, 493,984 of 514,929 weighted by occurrence
