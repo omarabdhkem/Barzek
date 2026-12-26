@@ -131,9 +131,9 @@ a pull request.
 Out of scope until a milestone says otherwise, and [`docs/ROADMAP.md`](docs/ROADMAP.md)
 is where a milestone says so: NEON/SVE, atomics, signals, JNI, ART integration,
 namespace isolation, and any claim of production sandboxing. Three entries left
-this list when v1.1 took them, at M1 relocations, M2 symbol binding and
-dependency resolution, and M5 thread-local storage, and they are work in progress
-rather than exclusions.
+this list when v1.1 took them: relocations at M1, dependency resolution at M2, and
+thread-local storage at M5. All three are in scope now, and the roadmap's table
+says how far each has got.
 
 Upstream projects (Berberis, Digitalis) are external references only. Do not
 vendor, build, or link their code into this workspace.
