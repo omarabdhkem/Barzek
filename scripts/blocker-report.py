@@ -10,8 +10,9 @@ lowers.
 
 What it does for each library:
 
-1. takes the exact version and SHA-256 from the Debian `trixie` arm64 package
-   index, so the corpus is pinned rather than "whatever is on the mirror today";
+1. reads the exact version, size and SHA-256 from `scripts/corpus.lock`, which is
+   in the repository, so the corpus is pinned rather than "whatever is on the
+   mirror today"; the live index is only consulted by `--update-lock`;
 2. downloads the `.deb`, verifies its size and SHA-256, and extracts it;
 3. lists its defined function symbols with `readelf -sW` and writes a manifest
    of (name, address, offset, size) for the example.
@@ -25,9 +26,12 @@ Usage:
     scripts/blocker-report.py --check               # the example's self test
     scripts/blocker-report.py --image lib.so --names names.txt --label libc.so.6
 
-The `--image/--names` form reproduces the historical measurement: a shared
-object already on disk plus a list of function names, one per line, exactly as
-`docs/COVERAGE.md` describes it.
+The `--image/--names` form reproduces the historical single-library measurement:
+a shared object already on disk plus a list of function names, one per line,
+exactly as the earlier version of `docs/COVERAGE.md` described it. That path is
+**outside the pinned corpus**: nothing it prints is verified against
+`scripts/corpus.lock`, and its digest line names the file you supplied, so a
+total from it is not comparable with the corpus table.
 """
 
 from __future__ import annotations
@@ -44,6 +48,14 @@ from pathlib import Path
 MIRROR = "https://deb.debian.org/debian"
 INDEX = f"{MIRROR}/dists/trixie/main/binary-arm64/Packages.xz"
 CORPUS = ["libc6", "zlib1g", "libsqlite3-0", "libssl3t64", "libstdc++6"]
+EXPECTED_LIBRARY = {
+    "libc6": "libc.so.6",
+    "zlib1g": "libz.so.1",
+    "libsqlite3-0": "libsqlite3.so.0",
+    "libssl3t64": "libssl.so.3",
+    "libstdc++6": "libstdc++.so.6",
+}
+LOCK = Path(__file__).resolve().parent / "corpus.lock"
 CACHE = Path("/tmp/barzek-blocker-corpus")
 EXAMPLE = "real_coverage"
 
@@ -73,14 +85,46 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def package_index(cache: Path) -> dict[str, dict[str, str]]:
-    """Parse the Debian index into name -> version/size/sha256/filename."""
-    archive = fetch(INDEX, cache / "Packages.xz")
+def load_lock(path: Path) -> dict[str, dict[str, str]]:
+    """Read scripts/corpus.lock into package -> fields.
+
+    The lock is the only source of versions and digests for a measurement. A
+    package missing from it is an error, not a reason to ask the mirror what is
+    current: that is how a number stops being reproducible.
+    """
+    entries: dict[str, dict[str, str]] = {}
+    for line in path.read_text().splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        fields = line.split("\t")
+        if len(fields) != 6:
+            raise SystemExit(f"{path}: malformed line: {line}")
+        package, version, filename, size, digest, library = fields
+        entries[package] = {
+            "Package": package,
+            "Version": version,
+            "Filename": filename,
+            "Size": size,
+            "SHA256": digest,
+            "Library": library,
+        }
+    missing = set(CORPUS) - set(entries)
+    if missing:
+        raise SystemExit(f"packages missing from {path}: {sorted(missing)}")
+    return entries
+
+
+def update_lock(path: Path) -> None:
+    """Rewrite the lock from the live index. The only thing that may change it."""
+    archive = fetch(INDEX, CACHE / "Packages.xz")
+    if archive.exists():
+        archive.unlink()
+    archive = fetch(INDEX, CACHE / "Packages.xz")
     text = subprocess.run(
         ["xz", "-dc", str(archive)], capture_output=True, text=True, check=True
     ).stdout
     wanted = set(CORPUS)
-    index: dict[str, dict[str, str]] = {}
+    found: dict[str, dict[str, str]] = {}
     for block in text.split("\n\n"):
         fields: dict[str, str] = {}
         for line in block.splitlines():
@@ -90,11 +134,35 @@ def package_index(cache: Path) -> dict[str, dict[str, str]]:
             fields[key.strip()] = value.strip()
         name = fields.get("Package")
         if name in wanted:
-            index[name] = fields
-    missing = wanted - set(index)
+            found[name] = fields
+    missing = wanted - set(found)
     if missing:
         raise SystemExit(f"packages missing from the index: {sorted(missing)}")
-    return index
+    lines = [
+        "# Barzek coverage corpus, pinned.",
+        "#",
+        "# Read by scripts/blocker-report.py. Every download is verified against the size",
+        "# and SHA-256 here before it is extracted; the live Debian index is not consulted",
+        "# for a measurement.",
+        "#",
+        "# package\tversion\tfilename\tsize\tsha256\tlibrary",
+    ]
+    for package in CORPUS:
+        fields = found[package]
+        lines.append(
+            "\t".join(
+                [
+                    package,
+                    fields["Version"],
+                    fields["Filename"],
+                    fields["Size"],
+                    fields["SHA256"],
+                    EXPECTED_LIBRARY[package],
+                ]
+            )
+        )
+    path.write_text("\n".join(lines) + "\n")
+    print(f"rewrote {path} from the live index", file=sys.stderr)
 
 
 def extract(package: str, fields: dict[str, str], cache: Path) -> Path:
@@ -109,22 +177,20 @@ def extract(package: str, fields: dict[str, str], cache: Path) -> Path:
     digest = sha256(deb)
     if digest != fields["SHA256"]:
         raise SystemExit(f"{package}: SHA-256 mismatch, expected {fields['SHA256']}, got {digest}")
-    root = cache / "root" / package
+    # The extraction root is keyed by the verified digest, not by the package
+    # name. Keyed by name, a root left by an earlier run — or by a run before the
+    # lock existed — would be measured instead of the bytes that were just
+    # verified, and print_table would label those stale bytes with the lock's
+    # version. Keyed by digest, a new version always extracts into a new root.
+    root = cache / "root" / digest
     if not root.exists():
         root.mkdir(parents=True, exist_ok=True)
         run(["dpkg-deb", "-x", str(deb), str(root)])
     return root
 
 
-def find_library(root: Path, package: str) -> Path:
-    """Pick the shared object the package is named after."""
-    expected = {
-        "libc6": "libc.so.6",
-        "zlib1g": "libz.so.1",
-        "libsqlite3-0": "libsqlite3.so.0",
-        "libssl3t64": "libssl.so.3",
-        "libstdc++6": "libstdc++.so.6",
-    }[package]
+def find_library(root: Path, package: str, expected: str) -> Path:
+    """Pick the shared object the lock names for this package."""
     candidates = sorted(root.rglob(f"{expected}*"))
     real = [path for path in candidates if not path.is_symlink()]
     if not real:
@@ -192,13 +258,13 @@ def example_binary() -> Path:
 
 
 def corpus_manifests(
-    index: dict[str, dict[str, str]], only: list[str], cache: Path
+    lock: dict[str, dict[str, str]], only: list[str], cache: Path
 ) -> list[Path]:
     manifests = []
     for package in only:
-        fields = index[package]
+        fields = lock[package]
         root = extract(package, fields, cache)
-        library = find_library(root, package)
+        library = find_library(root, package, fields["Library"])
         symbols = function_symbols(library)
         label = library.name
         manifest = write_manifest(
@@ -278,6 +344,11 @@ def main() -> int:
     parser.add_argument("--json-out", default=str(CACHE / "blocker-report.json"))
     parser.add_argument("--top", default="10")
     parser.add_argument("--check", action="store_true", help="run the example's self test")
+    parser.add_argument(
+        "--update-lock",
+        action="store_true",
+        help="rewrite scripts/corpus.lock from the live Debian index",
+    )
     arguments = parser.parse_args()
 
     cache = Path(arguments.cache)
@@ -297,8 +368,10 @@ def main() -> int:
             )
         ]
     else:
-        index = package_index(cache)
-        manifests = corpus_manifests(index, arguments.library or CORPUS, cache)
+        if arguments.update_lock:
+            update_lock(LOCK)
+        lock = load_lock(LOCK)
+        manifests = corpus_manifests(lock, arguments.library or CORPUS, cache)
 
     command = [str(example_binary())]
     for manifest in manifests:
