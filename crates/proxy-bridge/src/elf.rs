@@ -98,7 +98,7 @@ const R_AARCH64_GLOB_DAT: u32 = 1025;
 const R_AARCH64_JUMP_SLOT: u32 = 1026;
 /// `B + A`, the load base plus the addend.
 const R_AARCH64_RELATIVE: u32 = 1027;
-/// Refused: needs a thread pointer, which is v1.1 M3.
+/// Refused: needs a thread pointer, which is v1.1 M5.
 const R_AARCH64_TLS_TPREL64: u32 = 1030;
 /// Refused: the addend is a guest resolver function.
 const R_AARCH64_IRELATIVE: u32 = 1032;
