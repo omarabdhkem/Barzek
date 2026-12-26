@@ -19,12 +19,24 @@ import re
 import sys
 
 ROW = re.compile(r"^\|\s*C-(\d+)\s*\|")
-WORDS = (
-    "zero one two three four five six seven eight nine ten eleven twelve thirteen "
-    "fourteen fifteen sixteen seventeen eighteen nineteen twenty twentyone twentytwo "
-    "twentythree twentyfour twentyfive twentysix twentyseven twentyeight twentynine "
-    "thirty thirtyone thirtytwo thirtythree thirtyfour thirtyfive thirtysix thirtyseven"
-).split()
+def _words() -> list[str]:
+    """Number names for macro suffixes, so the convention does not change at a boundary.
+
+    The pattern is \\claimC plus the number spelled out; a table that silently switched to
+    \\claimC71 at the thirty-eighth row would be a naming convention that changes where nobody
+    is looking.
+    """
+    ones = "zero one two three four five six seven eight nine".split()
+    teens = "ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split()
+    tens = "twenty thirty forty fifty sixty seventy eighty ninety".split()
+    words = ones + teens
+    for ten in tens:
+        words.append(ten)
+        words.extend(ten + one for one in ones[1:])
+    return words
+
+
+WORDS = _words()
 
 
 LATEX_SPECIALS = {
