@@ -33,6 +33,7 @@ the other validation steps on every pull request.
 - [Benchmarks](./BENCHMARKS.md): the speed measurement, its host, and what it does not measure.
 - [Translation model](./TRANSLATION_MODEL.md): what a translated block is, and what the engine guarantees about one.
 - [NativeBridge ABI contract](./NATIVE_BRIDGE_CONTRACT.md): the exported `NativeBridgeItf` surface, the supported entry points, and the safety and compatibility expectations.
+- [Related-work evidence](./RELATED_WORK_EVIDENCE.md): the arm64-to-x86_64 study gathered on 26 December 2026, with a source for every claim and its inferences labelled, read as evidence of what other engines do rather than of what this one does.
 
 ## The research record
 
