@@ -202,9 +202,14 @@ deliberately slow: its job is to notice silence, not to do the work.
 
 1. **CI on the branch in flight.** The three required checks by name. A red check
    is a stop condition only if the revert does not fix it.
-2. **The open PRs and their heads.** `git fetch origin`, then `git rev-parse
-   origin/<branch>` for each. The pull-request list endpoint has served a stale head
-   and a stale body on this repository, so it is not the source of truth.
+2. **The open PRs and their heads.** `git fetch origin
+   refs/heads/<branch>:refs/remotes/origin/<branch>`, then `git rev-parse
+   origin/<branch>` for each. The branch ref is fetched explicitly because a clone
+   whose refspec maps only `main` - this repository's default - updates nothing on
+   a plain `git fetch origin`, and a tracking ref that does not exist or does not
+   update fails silently: the reader concludes the push did not land. The
+   pull-request list endpoint has served a stale head and a stale body on this
+   repository, so it is not the source of truth either.
 3. **The queue item's own next action.** Section 1, the row for the item in flight,
    read as an instruction rather than as a description.
 4. **The numbers against their sources.** The scoreboard's four figures, each
@@ -236,6 +241,13 @@ The daily review's finding goes in one comment in #87 titled with the date, so t
 next reader sees what the day brought without reading GitHub themselves. A day with
 nothing in it is written as a day with nothing in it, not left blank: the
 difference between a quiet repository and an unread one is what the record is for.
+
+**Everything is recorded there; almost nothing is escalated.** The owner hears about
+a day's finding only when it needs him or is worth his eyes: a pull request from
+someone who is not us, immediately; an issue or a comment from a real person; a star
+or a fork from somebody he would recognise or care about. A daily "nothing happened"
+message is not sent. He may be away for a month, and a daily status ping is noise he
+would stop reading, which costs the one day it matters.
 
 ## 8. The release boundary
 
