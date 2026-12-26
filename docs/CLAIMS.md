@@ -58,13 +58,11 @@ in the paper that cites Brossard keeps its id when our census is re-run.
 | id | claim | figure | unit | source | section | expect | carries_at | measured_at | reviewed_by | accepted_by |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | C-01 | functions lowered whole, five-library corpus, unit as `docs/COVERAGE.md` states it | 1,292 of 9,325 (13.9%) | function | `docs/COVERAGE.md` | "Result, measured 2026-12-26" | "total" | `2a7d8c7` | `247ec72` | | |
-| C-02 | instructions inside a lowered function | 9,444 of 514,929 | instruction | `docs/COVERAGE.md` | "Result, measured 2026-12-26" | "9,444" | `2a7d8c7` | `247ec72` | | |
+| C-02 | instructions inside a lowered function | 9,444 of 514,929 (1.8%) | instruction | `docs/COVERAGE.md` | "Result, measured 2026-12-26" | "9,444" | `2a7d8c7` | `247ec72` | | |
 | C-03 | decoder coverage, distinct instruction words | 93,852 of 100,788 | distinct instruction word | `docs/COVERAGE.md` | "Result, measured 2026-12-26" | "Distinct words" | `2a7d8c7` | `247ec72` | | |
 | C-04 | decoder coverage, weighted by how often each word occurs | 493,984 of 514,929 (95.9%) | instruction occurrence | `docs/COVERAGE.md` | "Result, measured 2026-12-26" | "493,984" | `2a7d8c7` | `247ec72` | | |
 
-`C-02` prints no share here: `docs/COVERAGE.md` states the 1.8% on the line after the
-count, and a row is checked against a single line, so the row carries the count and the
-share stays in the document. `C-03` carries no share: `docs/COVERAGE.md` prints the fraction and not a percentage, so
+`C-03` carries no share: `docs/COVERAGE.md` prints the fraction and not a percentage, so
 none is printed here either.
 
 ## The cause census, one row per cause
