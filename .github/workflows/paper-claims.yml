@@ -1,7 +1,9 @@
 name: Paper claims
 
-# Two things a paper needs and this project did not have: every number traceable to a signed
-# row, and a build in the class the paper is actually submitted in. The first job checks the
+# Two things a design record needs and this project did not have: every number traceable to a
+# signed row, and a build in the class the record is actually written in - not the class it is
+# submitted in, because the paper is an internal design record and is not submitted anywhere
+# (docs/DECISIONS.md row 49). The first job checks the
 # register; the second compiles the paper with acmart, so a table that overflows the column is
 # a failing check rather than an estimate. This job is what makes that a rule the repository enforces rather than one the
 # authors remember: it refuses an unsigned row, refuses a row whose figure is not in the

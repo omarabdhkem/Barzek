@@ -34,9 +34,15 @@ the other validation steps on every pull request.
 - [Translation model](./TRANSLATION_MODEL.md): what a translated block is, and what the engine guarantees about one.
 - [NativeBridge ABI contract](./NATIVE_BRIDGE_CONTRACT.md): the exported `NativeBridgeItf` surface, the supported entry points, and the safety and compatibility expectations.
 
-## The paper
+## The research record
 
-- [Research sources](./research/): `paper.tex`, the paper's structure, and `claims.tex`, the number macros generated from [Claims](./CLAIMS.md). `make -f Makefile.paper paper` regenerates the macros and builds the paper, and no digit in it is typed by hand.
+- [Research sources](./research/): `paper.tex`, the structure of the project's design record, and `claims.tex`, the number macros generated from [Claims](./CLAIMS.md). `make -f Makefile.paper paper` regenerates the macros and builds it, and no digit in it is typed by hand.
+
+It is an internal design record and not a submission: it is not submitted anywhere and
+no venue is planned (`docs/DECISIONS.md` row 49). Cutting a release in this repository
+is a different thing and is not publishing outside the project. The numbers section, the claims register, the
+typed-figure gate and the acmart build all stay, because they are the record of what
+the project measured.
 
 ## Scope
 

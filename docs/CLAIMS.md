@@ -17,8 +17,7 @@ for use.
 author has delegated the signature, the cell reads `Omar (delegated, docs/DECISIONS.md row 48,
 26 Dec 2026)`: his name because he is the author, the row because that is where the delegation and
 its scope are written, and the date it was given. The scope matters as much as the fact: row 48
-covers the register and says in the same sentence that it does not cover publishing the paper. A bare name is never a delegation, and no delegation covers publishing the paper
-outside this repository: that still happens on the author's own word. Each name sits on the
+covers the register and says in the same sentence that it does not cover publishing. A bare name is never a delegation, and no delegation covers publishing, because there is no publication to cover: the paper is an internal design record, it is not submitted anywhere and no venue is planned (`docs/DECISIONS.md` row 49). Releases are a separate thing and are unaffected. Each name sits on the
 thing it did: the verifier verified, the author or the delegate took responsibility for the
 number being in the paper. A row enters with both cells empty.
 
@@ -30,7 +29,7 @@ a newer one, so a row's reference has to name the head the row's source was read
 
 There is no acceptance before a verdict, and no verdict without the check that produced
 it. Neither cell records authorship: the author of the work is the owner, agents are
-acknowledged as tools, and the paper is not published without the owner's sign-off.
+acknowledged as tools, and the paper is an internal design record: the owner decided on 26 December 2026 that it is not submitted anywhere and that no venue is planned, which closes the publication question this page used to leave open for the paper. Cutting a release in this repository is not publishing outside it.
 
 **What is enforced, and what is not.** `scripts/check-claims.py` reads this file and, for
 every row that cites a document in this repository, reads that document at the commit the
