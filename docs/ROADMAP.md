@@ -293,6 +293,18 @@ address outside the loaded image is refused by name rather than executed. The
 one-function contract is replaced by a documented call contract, and the
 differential suite covers a fixture where the callee is reached both ways.
 
+### v1.1 M3b: the bitfield family
+
+`SBFM`, `UBFM` and `BFM`, both widths, with the twelve aliases built on them
+(`SXTB` through `BFXIL`, and the immediate shifts). The problem statement, the
+contract and the steps are in [`BITFIELD.md`](BITFIELD.md).
+
+**Pass criterion:** at least 389 of the corpus's functions newly translate,
+function by function, and the report's bitfield row reaches zero sole causes.
+389 is the row's sole count in `docs/COVERAGE.md`, so a family that is fully
+implemented must lower all of them; the floor is fixed before the work starts.
+No function that translated at the branch point may stop translating.
+
 ### v1.1 M4: a syscall surface
 
 Small, and only what a library actually calls: `mmap`, `write`, `exit`, plus
