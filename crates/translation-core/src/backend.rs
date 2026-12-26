@@ -143,6 +143,71 @@ pub trait TranslationBackend: Send + Sync {
     ) -> Result<TranslatedBlock, TranslationError>;
 }
 
+/// A translator that keeps the block it produced for each address it was asked
+/// for.
+///
+/// On-demand translation without a cache keyed by address re-translates a callee
+/// on every call: correct, and wrong at once, because the same body is lowered
+/// again and again and no measure of lowering would see it. A block is cached by
+/// the address it was entered at.
+///
+/// The key is the address alone, so a caller that holds two images in one map
+/// must use one backend per image, or the persistent cache's image digest
+/// (contract item 8) once that lands. A refusal is not cached: an address the
+/// map could not answer is asked again when the map changes.
+#[derive(Debug, Default)]
+pub struct CachedTranslatorBackend {
+    blocks: std::sync::Mutex<std::collections::BTreeMap<u64, TranslatedBlock>>,
+    translations: std::sync::atomic::AtomicUsize,
+}
+
+impl CachedTranslatorBackend {
+    /// Create a backend with an empty cache.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// How many times this backend has actually translated a body.
+    ///
+    /// A cache is only checkable if a hit and a miss are distinguishable from
+    /// outside: this counts the misses, so translating the same address twice and
+    /// reading one here is the evidence that the second call was served from the
+    /// cache rather than lowered again.
+    pub fn translations(&self) -> usize {
+        self.translations.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The addresses this backend has translated, in order.
+    pub fn addresses(&self) -> Vec<u64> {
+        let blocks = self
+            .blocks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        blocks.keys().copied().collect()
+    }
+
+    /// Translate the body at `entry` from `map`, reusing the block already
+    /// produced for that address when there is one.
+    pub fn translate_from_map(
+        &self,
+        map: &CodeMap,
+        entry: u64,
+    ) -> Result<TranslatedBlock, TranslationError> {
+        let mut blocks = self
+            .blocks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(block) = blocks.get(&entry) {
+            return Ok(block.clone());
+        }
+        let block = TranslatorBackend::new().translate_from_map(map, entry)?;
+        self.translations
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        blocks.insert(entry, block.clone());
+        Ok(block)
+    }
+}
+
 /// Deterministic in-process backend for the documented ARM64 subset.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ReferenceBackend;
@@ -741,6 +806,62 @@ mod tests {
                 offset: 0,
             }
         );
+    }
+
+    #[test]
+    fn the_cached_backend_translates_an_address_once() {
+        // The observable the cache is judged by: the second call for the same
+        // address is served from the cache, so the count stays at one while the
+        // block comes back equal.
+        let mut map = CodeMap::new();
+        // stp x29, x30, [sp, #-16]!; bl +12 -> the callee; ldp x29, x30, [sp], #16;
+        // ret; movz x0, #123; ret
+        map.insert(
+            0x1000,
+            [
+                0xa9bf_7bfd_u32,
+                0x9400_0003,
+                0xa8c1_7bfd,
+                0xd65f_03c0,
+                0xd280_0f60,
+                0xd65f_03c0,
+            ]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect(),
+        )
+        .expect("one region");
+
+        let backend = CachedTranslatorBackend::new();
+        let first = backend.translate_from_map(&map, 0x1000).expect("translate");
+        assert_eq!(backend.translations(), 1);
+        let second = backend.translate_from_map(&map, 0x1000).expect("translate");
+        assert_eq!(
+            backend.translations(),
+            1,
+            "the second call for the same address is a cache hit"
+        );
+        assert_eq!(first, second, "and it returns the same block");
+        assert_eq!(backend.addresses(), vec![0x1000]);
+
+        // A different address is a second translation, not a hit.
+        backend.translate_from_map(&map, 0x1010).expect("translate");
+        assert_eq!(backend.translations(), 2);
+        assert_eq!(backend.addresses(), vec![0x1000, 0x1010]);
+    }
+
+    #[test]
+    fn the_cached_backend_does_not_cache_a_refusal() {
+        // A refusal is the map's answer about an address, not a block: caching it
+        // would keep the answer after the map changes.
+        let mut map = CodeMap::new();
+        map.insert(0x1000, vec![0x00, 0x00, 0x00, 0x14, 0xc0, 0x03, 0x5f, 0xd6])
+            .expect("one region");
+        let backend = CachedTranslatorBackend::new();
+        assert!(backend.translate_from_map(&map, 0x9000).is_err());
+        assert!(backend.translate_from_map(&map, 0x9000).is_err());
+        assert_eq!(backend.translations(), 0, "nothing was translated");
+        assert!(backend.addresses().is_empty(), "and nothing was cached");
     }
 
     #[test]
