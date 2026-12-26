@@ -65,8 +65,9 @@ recorded at the same commit; `5474966` cannot run the new harness, because
 `TranslationUnit` and `translate_unit` landed in `d8fb7d8`, which is not an ancestor of
 that tree - so the old baseline stays as the old tool's number and says so.
 
-**Per-library rows under the new instrument**, measured 2026-12-26 with #100's harness at
-`d8fb7d8`, same pinned corpus and lock as every other row:
+**Per-library rows under the new instrument**, measured 2026-12-26 at **`1fb4d3a`**,
+where the engine change and the instrument change are both in the tree, with the same
+pinned corpus and lock as every other row:
 
 | library | lowered | of | share |
 | --- | --- | --- | --- |
@@ -87,18 +88,19 @@ twice: as a body of its own, and as a unit with the function at every direct `bl
 that is a function in the same library, one level deep. A function counts as lowered when
 either offer is accepted."
 
-**Reproduce it:** a worktree at `d8fb7d8` with `crates/proxy-bridge/examples/real_coverage.rs`
-replaced by the version from #100, then
-`python3 scripts/blocker-report.py --json-out /tmp/report-d8-new.json` from that worktree.
+**Reproduce it:** a worktree at `1fb4d3a`, no file substitution because #100 is merged
+there, then `python3 scripts/blocker-report.py --json-out /tmp/report-1fb.json` with the
+same pinned corpus and lock.
+
+**Why `1fb4d3a` and not `d8fb7d8`.** At `d8fb7d8` the harness has to be brought in from
+#100, so the tool and the commit come from different pull requests. At `1fb4d3a` the
+harness is in the tree, and the numbers are identical - compared field by field against
+the two runs' JSON rather than against the printed tables. That is what makes this a
+same-tree measurement rather than a number assembled across two.
 
 **Why the pair differs by exactly one function.** At the same tree the old tool gives
 1,291 with `libc.so.6` at 237 and the other four libraries identical - so the new
-instrument's one function is in `libc.so.6`. The writer also reports the same total and
-split at or after `1fb4d3a`, where the engine change and the instrument change are both in
-the tree; that is reported and not checked here, and the reproduction above is how to
-confirm it. The row's commit stays `d8fb7d8` because that is the tree the run was made at,
-and the tool came from #100 - a row whose tool and commit come from different pull
-requests says so rather than hiding it.
+instrument's one function is in `libc.so.6`.
 
 ### 2b. The cause table
 
