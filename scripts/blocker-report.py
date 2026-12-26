@@ -13,7 +13,9 @@ What it does for each library:
 1. reads the exact version, size and SHA-256 from `scripts/corpus.lock`, which is
    in the repository, so the corpus is pinned rather than "whatever is on the
    mirror today"; the live index is only consulted by `--update-lock`;
-2. downloads the `.deb`, verifies its size and SHA-256, and extracts it;
+2. downloads the `.deb`, verifies its size and SHA-256, and extracts it, writing
+   a marker in the extraction root so a root left by an interrupted extraction is
+   an error rather than a smaller corpus;
 3. lists its defined function symbols with `readelf -sW` and writes a manifest
    of (name, address, offset, size) for the example.
 
@@ -240,9 +242,26 @@ def extract(
     # verified, and print_table would label those stale bytes with the lock's
     # version. Keyed by digest, a new version always extracts into a new root.
     root = cache / "root" / digest
-    if not root.exists():
-        root.mkdir(parents=True, exist_ok=True)
-        run(["dpkg-deb", "-x", str(deb), str(root)])
+    # An existence check is not a completeness check. A root left by an
+    # interrupted extraction is present and incomplete, and measuring it shrinks
+    # the corpus without saying so: one such root reported 21,093 of 228,047
+    # functions and looked like a measurement. The marker is written only after
+    # dpkg-deb returned successfully, and it carries the size and digest this run
+    # verified, so a root is usable only if it was produced from these bytes.
+    marker = root / "barzek-extraction"
+    record = f"size\t{expected_size}\nsha256\t{digest}\n"
+    if root.exists():
+        if not marker.is_file() or marker.read_text() != record:
+            raise SystemExit(
+                f"{package}: the extraction root {root} is incomplete or was not produced "
+                f"from the bytes the lock names (expected a marker for size {expected_size} "
+                f"and sha256 {digest}). Remove that directory and run again; measuring it "
+                f"would report a smaller corpus rather than an error."
+            )
+        return root
+    root.mkdir(parents=True, exist_ok=True)
+    run(["dpkg-deb", "-x", str(deb), str(root)])
+    marker.write_text(record)
     return root
 
 
