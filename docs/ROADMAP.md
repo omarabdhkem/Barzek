@@ -168,7 +168,9 @@ goes in as **M3b, before M4**, because the coverage ranking prices it at +576
 functions against +185 for the syscall surface (`docs/COVERAGE.md`). Nothing in
 this plan named a decoder-coverage milestone; the numbers did, and the owner
 decided the numbers win. Its specification is [`BITFIELD.md`](BITFIELD.md) and
-its pass number is 389 newly translated functions. He also settled what the
+its pass number is 345 newly translated functions, restated from 389 when the
+coverage instrument changed on 26 December 2026; the restatement and its arithmetic
+are recorded at M3b's criterion below. He also settled what the
 release is for, and it is not a comparison with the releases before it: the point
 is what the project does, and the shift it makes. The sections after the
 milestone table are that shift as a number, and the floor that shipping
@@ -195,7 +197,7 @@ until this lands.
 | M1 relocations | **landed** in `d70652b` | 1,156 of `libc.so.6`'s 1,195 fixups apply; 39 are refused, each naming its type and offset: 14 `TLS_TPREL64` (M5), 2 `IRELATIVE` (M5b), 23 against the 22 symbols it imports from `ld.so` (M2). `RELOCATIONS.md` was published as 1,179 applied with the same 23 listed as refused, which summed to 1,218; that record is corrected to 1,156 applied and 39 refused in #98, and the split above is the one it now carries |
 | M2 symbol binding | in progress: refusals name the expected object (`fc57f36`); binding not started | see [`SYMBOLS.md`](SYMBOLS.md) |
 | M3 inter-function calls | not started | |
-| M3b bitfield family | **specified** in #94, not started | [`BITFIELD.md`](BITFIELD.md); pass number 389 newly translated functions, floor fixed before the work |
+| M3b bitfield family | **specified** in #94, not started | [`BITFIELD.md`](BITFIELD.md); pass number 345 newly translated functions, restated from 389, floor fixed before the work |
 | M4 syscall surface | not started | |
 | M5 TLS, the models the corpus uses | not started | initial-exec and `TLSDESC`; both, or `libstdc++` cannot load |
 | M5b ifunc resolvers | not started | owner's decision, 26 December 2026; the beta's library cannot load without it |
@@ -394,15 +396,29 @@ across the corpus, and is published with the commit it was measured at; it does
 not require the number to clear a bar set in advance. If the owner wants a bar as
 well, it is set from the first measured value, not from a guess.
 
-### The floor that shipping already guarantees: 5,052 functions, 54.2%
+### The floor that shipping already guarantees: 5,008 functions, 53.7%
 
 M3's own criterion is at least 50.0% of the corpus, 4,663 functions, and M3b's
-adds at least 389. Both are pass conditions that exist before the work starts, so
-a v1.1 that ships cannot land below their sum: 5,052 of 9,325, which is 54.2%.
+adds at least 345. Both are pass conditions that exist before the work starts, so
+a v1.1 that ships cannot land below their sum: 5,008 of 9,325, which is 53.7%.
 This is not a target chosen for the release; it is arithmetic over two criteria
 that are already fixed, which is why it can be stated before any of the work is
 done. M4's syscall surface adds its own measured effect on top and is not counted
 here, because it has no coverage floor today.
+
+**This sum was 5,052 until 26 December 2026**, when M3b's criterion was restated
+from 389 to 345 because the coverage instrument changed. The 44 difference is not
+functions lost: of the 389, 56 gained another cause and left the sole-cause columns
+and 12 arrived in them from the call cause once the callee was in the unit, which is
+389 - 56 + 12 = 345.
+
+**The floor is a promise about two criteria; the reachable set is a measurement
+about causes, and they answer different questions.** Measured directly, the union of
+functions whose whole cause set sits inside the two milestones' causes is 5,098
+blocked plus the 1,292 that already lower: 6,390 of 9,325, 68.5%, when both land, and
+5,814, 62.3%, with M3 alone. Of the 56 that left the bitfield sole column, 31 still
+need only causes these two milestones fix, so they are inside that reach; 25 need a
+system call or a decoder family and are outside it. None of the 56 lowered.
 
 The baseline it is measured from is 13.8%, and that figure is an **upper bound
 rather than a measurement at the tag**: `docs/COVERAGE.md` and its corpus harness
@@ -466,8 +482,10 @@ function by function, and the report's bitfield row reaches zero sole causes.
 **Restated by decision from 389**, which was the same row's sole count under the
 previous instrument: the change re-attributed causes rather than lowering the bar, so
 the old number is kept beside the new one and the reason is recorded here rather than
-the number being quietly reused. A family that is fully implemented must lower all of
-them. No function that translated at the branch point may stop translating.
+the number being quietly reused. The arithmetic, measured per function: of the 389,
+333 are still sole bitfield, 56 gained at least one more cause so they sit in no sole
+column, and 12 arrived from sole direct call when the callee entered the unit -
+389 - 56 + 12 = 345. A family that is fully implemented must lower all of them. No function that translated at the branch point may stop translating.
 
 ### v1.1 M4: a syscall surface
 
@@ -720,9 +738,11 @@ at or above its mark; and every capability gate passes.
   the pinned corpus.
 
 **A floor counts only if it is a set no other floor counts, and the sets are
-named.** M3's 4,663 and M3b's 389 can be added because they are disjoint: a
+named.** M3's 4,663 and M3b's 345 can be added because they are disjoint: a
 function whose only blocker is the bitfield family does not translate until M3b
-lands, so it cannot be inside the 4,663 that M3's criterion counts. The first
+lands, so it cannot be inside the 4,663 that M3's criterion counts. The two are
+disjoint as sets even though functions move between them: 12 did, in one direction,
+when the instrument change put the callee in the unit. The first
 future milestone with a share floor has to name its set the same way, or its floor
 is counted twice.
 
