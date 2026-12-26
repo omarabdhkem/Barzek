@@ -171,8 +171,9 @@ table at `2a7d8c7` has step 3 at 5,814, step 4 at +576 and step 6 at +383.
 So the citation this page used to make was to the right document at the wrong moment, and
 both numbers are pre-instrument numbers. Neither is quoted here as current. The open
 question is whether 576 survives the new instrument, and it is answered by re-running the
-greedy over the closed corpus with the base printed at every step; until that table is
-reviewed this page quotes no greedy marginal at all, and it justifies M3b in `sole`.
+greedy over the closed corpus with the base printed at every step. Until that table is
+reviewed, no greedy marginal is used on this page as the reason for the order, and M3b is
+justified in `sole`.
 
 A second milestone was added on **26 December 2026**, and the owner took that
 decision: the bitfield family (`SBFM`/`UBFM`/`BFM` and the aliases built on them)
