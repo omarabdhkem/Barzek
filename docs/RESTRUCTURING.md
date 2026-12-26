@@ -22,14 +22,14 @@ What that means in practice, and it is narrower than it sounds:
   does and what it refuses. That is a description of the engine's surface, not a product
   path.
 - **No document claims a consumer.** The roadmap's row and its capability gate are the
-  interface and what it must do, not a path to a device. A page that still names a
-  consumer as a row, a gate or a queue step is a defect against this section, and it is
-  fixed by renaming the row to the interface - not by restoring the claim here. The pages
-  that still do at the time of writing are `AUTONOMY.md`'s queue, `CRITERIA.md`'s M1 note
-  and `TESTING.md`'s introduction; each is renamed in a change of its own, and this
-  section is the standard that change is measured against. A statement of the engine's
-  relation to a consumer - "Android is the first consumer of the engine, not its
-  definition" - is not a claim of this kind and stays.
+  interface and what it must do, not a path to a device (#131), and the three pages that
+  still named a consumer row - `AUTONOMY.md`'s queue, `CRITERIA.md`'s M1 note and
+  `TESTING.md`'s introduction - now name the interface (#133). A page that goes back to
+  naming a consumer as a row, a gate or a queue step is a defect against this section, and
+  it is fixed by renaming the row to the interface - not by restoring the claim here. What
+  may survive is a statement of the engine's relation to a consumer - "Android is the
+  first consumer of the engine, not its definition" - because that is the ruling in one
+  line, not a claim about what the project delivers.
 - **If that work happens, it happens in another project and cites this one.** The engine
   is the deliverable; the paper's payoff is a general translator with a measured blocker
   census, not a device.
@@ -104,15 +104,12 @@ re-run at a named commit, and this page then cites that commit instead of propos
 ## 4. Where the decision appears, and what is left
 
 - [`ROADMAP.md`](ROADMAP.md): the row and the capability gate that called Android the
-  engine's consumer are the interface and what it must do. That change landed before this
-  page. The two tracks above are the order the milestone list already implies; the page
+  engine's consumer are the interface and what it must do (#131). The two tracks above are the order the milestone list already implies; the page
   keeps its list and this page names the two orders.
-- [`AUTONOMY.md`](AUTONOMY.md): two places still name the Android milestone as a
-  consumer's - the queue's step after speed, and the open question about what that
-  milestone is missing. Renaming them to the interface is a change of its own, and
-  section 1 is the standard it is measured against. The question itself does not change
-  with the name: whether the milestone is missing isolation or capability is still open,
-  and still his.
+- [`AUTONOMY.md`](AUTONOMY.md): the queue's step after speed is the bridge interface
+  rather than a consumer (#133). The open question about the Android milestone is
+  unchanged by the rename: whether that milestone is missing isolation or capability is
+  still open, and still his.
 - [`research/paper.tex`](research/paper.tex): nothing to change. It makes no claim about a
   consumer, and the discussion's payoff is the engine and the measured blocker census.
 - The release boundary cites this page for the vendor-ROM exclusion. That page is not in
