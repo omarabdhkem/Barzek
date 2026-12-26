@@ -1,7 +1,7 @@
 # Running the project while the owner is away
 
 **Written 26 December 2026, before he left. Revised the same night, after the
-reviewer ran the first item and could not finish it.** Every state below was read
+reviewer ran the first item and could not finish it, and again when row 0 ran.** Every state below was read
 from the repository or a tool on that date, and each one names where.
 
 ## Goal
@@ -33,6 +33,22 @@ boundary.
 | Why | `word_causes` pushes `CAUSE_CALL_OUTSIDE` for any `BL` whose target lies outside the function's own size, without asking the translator (`crates/proxy-bridge/examples/real_coverage.rs:560`) | the file, read 26 December 2026 |
 | Branch protection on `main` | pull request required, three required checks, administrators included, **zero required approvals** | rule 88366435, recorded in `docs/OWNER.md` |
 | Codespaces | exhausted until the period rolls on 1 January; a Rust toolchain installs per sandbox | `docs/OWNER.md`, verified 26 December 2026 |
+
+**Amended after row 0 ran.** Two rows above are no longer true. The harness can
+now produce its number, because it translates a unit that contains the callee
+instead of declaring the call a cause first, and that number is **1,292 of 9,325,
+13.9%** at `247ec72`, against **1,291, 13.8%** for the previous tool on the same
+tree. The arithmetic in the two paragraphs below — 1,291 plus 2,193 is 3,484 —
+was performed over the previous instrument, which could not see the callee, and
+it does not hold: a unit has to contain the callee's whole body, so the call only
+pays when the callee also lowers. Of the 2,193 functions blocked on a call and
+nothing else, one lowers with the callee present, 363 are re-attributed to a
+blocker inside the callee, and 1,829 have a call whose target has no body to
+include — 71% of the corpus's direct calls go to a PLT stub, which ends in an
+indirect branch. The call mechanism's own share of the corpus is one function,
+and M3's floor is not reachable by the call work. [`COVERAGE.md`](COVERAGE.md)
+carries the numbers, the unit and the two baselines. The queue rows below are
+left as written; which row runs next is set separately.
 
 **The coverage number did not go stale, it stayed put, and that is the worse of
 the two.** The code moved 71 commits and the number did not move at all, because
