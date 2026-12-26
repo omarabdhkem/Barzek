@@ -243,8 +243,8 @@ Instruction occurrences inside the lowered functions: 133,515 of 28,612,770 (0.5
 
 **How much of this block's blockage is structural.** The unit here is the one this page
 defines above, and it is not a single function: each function is offered as its own body and
-as a unit with the function at every direct `bl` target one level deep, and it counts as
-lowered if either offer is accepted. A structural cause in this paragraph is one of three:
+as a unit with the function at every direct `bl` target that is a function in the same
+library, one level deep, and it counts as lowered if either offer is accepted. A structural cause in this paragraph is one of three:
 a direct call whose target has no body in the unit, a direct branch outside the unit, or an
 indirect branch or call. Everything else is an instruction cause, which is the decoder
 refusing an encoding.
