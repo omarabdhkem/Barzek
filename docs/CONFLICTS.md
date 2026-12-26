@@ -27,7 +27,7 @@ below carry the evidence for it.
 | C2 messages at intervals | **open, and his** | left open below; the page does not choose between the two readings |
 | C3 vendor ROMs, vendor UIs, the emulator | **closed** | `docs/RESTRUCTURING.md`, section 1 |
 | C4 the order of the effort | **closed** | `docs/RESTRUCTURING.md`, which states the sequence |
-| C5 his name on the research | **closed** | the authorship rule is in `docs/research/paper.tex`; the publication half is closed by his decision on 26 December that nothing is published, in `docs/DECISIONS.md` row 49 |
+| C5 his name on the research | **closed** | the authorship rule is in `docs/research/paper.tex`; the publication half is closed by his decision on 26 December that the paper is not submitted anywhere and no venue is planned, in `docs/DECISIONS.md` row 49 |
 | C6 the out-of-scope list | **closed** | #125 at `d9de280` and #130 at `6cf9a79` |
 
 | work that went quiet | state | where it is held |
@@ -37,7 +37,7 @@ below carry the evidence for it.
 | D3 a citable archive | **tracked outside the repository, waiting on him** | held as a reminder for him to enable it; his own condition puts it after the first stable |
 | D4 open communities | **tracked outside the repository** | held in the visibility work, which is parked by design rather than abandoned |
 | D5 the restructuring | **closed** | `docs/RESTRUCTURING.md` |
-| D6 where the research is published | **closed** | nowhere: the owner decided on 26 December that nothing from this project is published, and the paper is an internal design record (`docs/DECISIONS.md` row 49) |
+| D6 where the research is published | **closed** | no venue is planned: the owner decided on 26 December that the paper is not submitted anywhere, and it is an internal design record (`docs/DECISIONS.md` row 49). Releases in this repository are unaffected |
 | D7 dependabot | **tracked in the repository** | `docs/OWNER.md` item 9, and the director's rule for closing a superseded pull request in `docs/AUTONOMY.md` §2 |
 
 ## Conflicts
@@ -154,13 +154,15 @@ exact: the owner gave permission for his name to be on the paper and to sign it.
 
 **Whose call.** His, and he has given it. Writing it down is ours.
 
-**Closed, on 26 December 2026.** The owner decided that nothing from this project
-is published - "forget the research paper, nothing of ours gets published", relayed
-by the director and recorded as `docs/DECISIONS.md` row 49. So the half that was open
-is closed rather than answered: there is no authority to submit to record and no venue
-to choose, because there is no submission. The authorship rule stays exactly as it is,
+**Closed, on 26 December 2026.** The owner decided that the paper is not submitted
+anywhere and that no venue is planned - relayed by the director and recorded as
+`docs/DECISIONS.md` row 49, which also says the rendering of his words there is not the
+quote and that his Arabic belongs in that cell verbatim. So the half that was open is
+closed rather than answered: there is no authority to submit to record and no venue to
+choose, because there is no submission. The authorship rule stays exactly as it is,
 because his name is on the record either way, and the paper stays in the repository as
-an internal design record.
+an internal design record. Releases are untouched by this: cutting one here is not
+publishing outside the project.
 
 ### C6. The out-of-scope list still names relocations, dependency resolution and TLS
 
@@ -230,9 +232,10 @@ abandoned.
 [`RESTRUCTURING.md`](RESTRUCTURING.md) carries it, and closes with it.
 
 **D6. Where the research is published.** Asked on 26 December 2026 at 06:08, and
-closed the same day: the owner decided that nothing from this project is published,
-so the question is not where but whether, and the answer is nowhere. The paper is an
-internal design record. See C5 and `docs/DECISIONS.md` row 49.
+closed the same day: the owner decided that the paper is not submitted anywhere and
+that no venue is planned, so the question is not where but whether, and the answer is
+no venue rather than a venue not yet chosen. The paper is an internal design record.
+See C5 and `docs/DECISIONS.md` row 49. Releases in this repository are unaffected.
 
 **D7. Dependabot.** Asked on 25 December 2026 at 22:37, and the answer was that
 Renovate is already the mechanism. This one is tracked: `docs/OWNER.md` item 9

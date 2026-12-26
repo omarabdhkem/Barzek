@@ -38,8 +38,9 @@ the other validation steps on every pull request.
 
 - [Research sources](./research/): `paper.tex`, the structure of the project's design record, and `claims.tex`, the number macros generated from [Claims](./CLAIMS.md). `make -f Makefile.paper paper` regenerates the macros and builds it, and no digit in it is typed by hand.
 
-It is an internal design record and not a submission: nothing from this project is
-published (`docs/DECISIONS.md` row 49). The numbers section, the claims register, the
+It is an internal design record and not a submission: it is not submitted anywhere and
+no venue is planned (`docs/DECISIONS.md` row 49). Cutting a release in this repository
+is a different thing and is not publishing outside the project. The numbers section, the claims register, the
 typed-figure gate and the acmart build all stay, because they are the record of what
 the project measured.
 
