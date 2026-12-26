@@ -36,12 +36,33 @@ than a detail of the tool.
   asked about the call with the callee present, which is what the engine needs to
   accept it.
 - **A call whose target has no body in the measured image is still a cause, and
-  the table names it that way.** Across the corpus, 24,890 of 35,019 direct calls
-  (71%) target a PLT stub, 4,990 target a local function the stripped symbol
-  table does not name, 3,780 (10.8%) target an exported function whose body can be
-  included, and 1,359 land outside the exported function ranges. No body is
-  invented for the first two: a guessed extent would make the number a property
-  of the guess.
+  the table names it that way.** The corpus's 35,019 direct calls have three
+  target kinds, and only the third has a body the harness can hand the translator:
+
+  | target of the call | calls | share | distinct addresses |
+  | --- | --- | --- | --- |
+  | PLT stub, which ends in `br x17` | 24,890 | 71.1% | 2,217 |
+  | code in `.text` the stripped symbol table does not name | 6,349 | 18.1% | 1,118 |
+  | exported function whose body the unit can include | 3,780 | 10.8% | 560 |
+
+  No body is invented for the first two: a guessed extent would make the number a
+  property of the guess.
+
+  **The first version of this census had four rows, and the fourth was a mistake
+  worth recording.** It split the unnamed code into 4,990 calls to addresses
+  inside the window from the lowest exported function start to the highest
+  exported function end, and 1,359 calls to addresses outside that window. The
+  window is a property of the symbol table's range, not of the engine: both sides
+  are the same case, code in `.text` that no symbol names. The 1,359 are 73
+  distinct addresses, every one 4-byte aligned, in `.text`, all of them past the
+  last exported function in libc and libstdc++ or around the ends of libsqlite3
+  and libssl, and the bytes at the first of them in libc read as the
+  single-threaded fast path of an atomic compare-and-swap: a flag load, a branch,
+  an `ldxr`/`stxr` loop and `ret`, 48 bytes each, one every 0x30. A reviewer asked
+  what the fourth row was, and the honest answer is that it was a window drawn
+  around a range and then argued from as though it said something about the
+  engine. Three engine cases, four census rows, and the row that carried no
+  engine meaning was the one drawn around a window.
 - **Including a callee makes the caller pay for the callee's instructions.** A
   function whose only apparent problem was a call lowers only when the callee
   lowers too. This is the engine's rule, not the tool's: `translate_unit` decodes
