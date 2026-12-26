@@ -70,7 +70,7 @@ stable's floor and the stable's list starts from them.
 | 2 | **Booting a full Android app; ART and JNI** | The roadmap's stated non-goal. | [`ROADMAP.md`](ROADMAP.md), "Non-goal" |
 | 3 | **NEON/SVE, atomics, signals** | The same non-goal: they are outside the engine this release is about. | [`ROADMAP.md`](ROADMAP.md), "Non-goal" |
 | 4 | **TLS models the corpus does not use** - local-exec's `TLSLE_*` pair, and general-dynamic through a `__tls_get_addr` call rather than a descriptor | They are refused by name rather than mislowered, which is the requirement; implementing them is not in either tag. | [`ROADMAP.md`](ROADMAP.md), "v1.1 M5" |
-| 5 | **Relocation types outside the five the sequence covers** | Refused with an error naming the type and the offset, which is what the loader does today; the symbol is not in that error yet, and flag (b) below carries that gap rather than this row asserting the code is ahead of itself. A refused type is a stated limit, not a silent gap. | [`CRITERIA.md`](CRITERIA.md), "M1 relocations" |
+| 5 | **Relocation types outside the five the sequence covers** | Refused with an error naming the type, the offset and the symbol, which is what the loader does since #137 merged at `d107d53`; flag (b) below records that gap and how it closed. A refused type is a stated limit, not a silent gap. | [`CRITERIA.md`](CRITERIA.md), "M1 relocations" |
 | 6 | **Syscall numbers outside the supported list** | Refused by name, never reaching the host as an accidental call. Adding one is an edit to [`CRITERIA.md`](CRITERIA.md), which makes the change visible. | [`ROADMAP.md`](ROADMAP.md), "v1.1 M4" |
 | 7 | **Publishing the paper, and any submission under the owner's name** | Not a release item and not delegated: the release is cut in this repository, and publication outside it happens on the owner's own word. | [`CLAIMS.md`](CLAIMS.md), the delegated-signature paragraph: "no delegation covers publishing the paper outside this repository" |
 
@@ -141,16 +141,17 @@ decision is that its outcome settles the criterion, and the beta waits for it.
 The frame forbids one case: something that was in the plan, stopped being mentioned, and
 was never decided either way. This section is the audit for it, and it is not empty.
 
-**M3's depth criterion has no home in the repository.** The roadmap's M3 row states a
-behavioural criterion - a call returns the callee's result, a PLT stub reaches the bound
-address, a call outside the image is refused by name, the call contract is documented -
-and it says nothing about the depth the contract must reach. The measurement that is to fix
-it has no method recorded anywhere: `docs/ROADMAP.md`, `docs/CRITERIA.md` and
-`docs/CALLS.md` do not mention it at all, and its only trace in the repository is a line in
-`docs/research/paper.tex` listing "the depth table at 0, 1, 2" among the results tables the
-paper is to carry. So the one gate that section 5 says the beta waits on is, today, a
-measurement whose depths appear in a paper outline and whose method, command and result
-appear nowhere. That is the item this section exists to surface, and it closes when the
+**M3's depth criterion is stated; the measurement that fixes it is not recorded.** The
+roadmap's M3 row states a behavioural criterion - a call returns the callee's result, a PLT
+stub reaches the bound address, a call outside the image is refused by name, the call
+contract is documented - and it says nothing about the depth the contract must reach. The criterion itself is stated,
+in [`RESTRUCTURING.md`](RESTRUCTURING.md) at :71-73 and three times on this page, and the
+paper's outline lists "the depth table at 0, 1, 2" among the results tables it is to carry.
+What exists nowhere is the measurement: its method, its command and its result. `docs/ROADMAP.md`
+and `docs/CRITERIA.md` do not mention the criterion at all, and `docs/CALLS.md`'s two uses of
+"depth" are a step-budget counter, not this. So the one gate that section 5 says the beta
+waits on is, today, a measurement whose depths appear in an outline and whose method, command
+and result appear nowhere. That is the item this section exists to surface, and it closes when the
 measurement is defined and recorded the way the greedy run was - commit, command, machine,
 and the base at every step.
 
