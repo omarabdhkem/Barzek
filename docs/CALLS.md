@@ -247,11 +247,12 @@ unblocked by fixing one of them.
 measured 2026-12-26 at `247ec72`", produced by `python3 scripts/blocker-report.py`,
 which is the command that page records and the commit it records it at; the figure
 is cited rather than re-measured here because this page cannot run the report. The
-**291** at the top of this page is the same row under the previous instrument,
-which declared a call a cause without asking the translator; `docs/COVERAGE.md`
+**291** is the same row under the previous instrument, which declared a call a
+cause without asking the translator: `docs/COVERAGE.md` carries both rows and
 records the re-attribution that moved the affected column from 828 to 992, and the
-reason. Both are the same row of the same table at different instruments, not two
-claims about the corpus.
+reason. The ten functions between 291 and 281 are that re-attribution's, because a
+function whose callee carried a blocker is no longer sole. Both are the same row
+of the same table at different instruments, not two claims about the corpus.
 
 **The indirect branch is where direct calls go, which is why this row is worth a
 step of its own.** Run at `ee76c6b`, in a directory holding the five objects
@@ -394,9 +395,9 @@ The answer, not only the tooling:
    - **50.0% to 62.3%: passes**, and the shortfall against the 5,814
      three-causes figure is recorded as a finding: it means some of the
      multi-cause functions did not fully unblock. The sole-cause path lands at
-     4,618, inside this band and below the floor's margin, so a result here is a
-     normal outcome that the page states before the work starts rather than a
-     surprise after it.
+     4,618, which is below this band and 45 short of the floor, so a result here
+     means some multi-cause functions unblocked, and the page says before the
+     work starts that the sole-cause path alone does not reach the floor.
    - **Above 62.3%: passes**, and is a finding about the analysis in the other
      direction: some functions the report counted as blocked on something else
      were in fact blocked on a call, so the ranking in `docs/COVERAGE.md` is
