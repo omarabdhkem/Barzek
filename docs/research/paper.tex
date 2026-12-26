@@ -61,6 +61,19 @@
 % Serves P2, P4. What the ranking means for what to build next, and what it does not
 % mean: not app compatibility, not correctness, not speed.
 
+% The two-contract paragraph. Claim ids: the syscall cause is \claimCten, the bitfield
+% cause is \claimCseven; both are sole counts, cited and not typed.
+This translation runs between two contracts, not one. The instruction set is translated by
+lowering: a bitfield move, a conditional select and a pair load are ISA, and each has a
+direct lowering, which is why the bitfield family is the cheapest large cause in the census
+at \claimCseven{} functions solely blocked. The application binary interface is not
+lowered: the calling convention, the thread-local storage layout, the variadic call
+convention and the Linux system call table are ABI, and each needs a runtime component
+that no lowering supplies. The system call instruction is the exception that shows the
+line. Its encoding is ISA and is lowered like any other instruction, but its meaning is
+ABI: the number is mapped between two different tables, so the requirement is one a decoder
+cannot satisfy. The census prices that at \claimCten{} functions solely blocked on it.
+
 \section{Limitations and threats to validity}
 % Serves P3. First row: `sole` means the translator will accept the function, not
 % that it runs correctly. Then the scope limits, then the threats, each with the
