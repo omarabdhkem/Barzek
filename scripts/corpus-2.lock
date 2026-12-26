@@ -10,10 +10,10 @@
 # own ranking of its own official arm64 index. A soname that appears in both
 # blocks is a pair, declared in the paired section at the end of this file.
 #
-# selection: the largest 20 arm64 shared libraries by file size, one per soname,
-# drawn from the 60 packages with the largest Installed-Size among the packages
-# classified Section: libs in the pool named above. Deviations are in
-# scripts/corpus-exceptions.md, one row each.
+# selection: the 20 largest arm64 shared libraries by file size, one per upstream
+# family (see amendment four below), drawn from the 60 packages with the largest
+# Installed-Size among the packages classified Section: libs in the pool named
+# above. Deviations are in scripts/corpus-exceptions.md, one row each.
 #
 # amendment, recorded before any measurement: candidates are restricted to
 # packages with Section: libs before ranking by Installed-Size. The unfiltered
@@ -34,6 +34,13 @@
 # LLVM versions and six GCC Go runtimes holding eleven of noble's twenty slots.
 # Candidates are clustered by family, the largest library of each cluster is kept,
 # clusters are ranked by that library's size, and the top 20 clusters are taken.
+#
+# Amendment four's timing, stated rather than implied: its stated reason is a fact
+# about amendment three's own output - that output put five LLVM versions and six
+# GCC Go runtimes into noble's twenty - so amendment four was made after that
+# selection existed and before any measurement of it. An amendment that reacts to
+# the list, with no figure in existence yet, is still pre-registration; one that
+# reacted to a coverage figure would not be.
 #
 # The sample is not random, and the lock says so: ordering by size favours large
 # libraries, and large libraries carry more functions and more blockers than
