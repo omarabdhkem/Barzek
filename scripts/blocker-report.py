@@ -114,6 +114,61 @@ def load_lock(path: Path) -> dict[str, dict[str, str]]:
     return entries
 
 
+def load_corpus_lock(
+    path: Path,
+) -> tuple[list[str], dict[str, list[dict[str, str]]], dict[str, str]]:
+    """Read a pre-registered corpus lock: one block per distribution, never pooled.
+
+    The rows are distribution, package, version, filename, size, sha256, soname,
+    lib_bytes. The mirrors come from the `# index <distribution>: <url>` header
+    lines, so the archive each row is fetched from is the one recorded when the
+    list was closed.
+    """
+    mirrors: dict[str, str] = {}
+    rows: dict[str, list[dict[str, str]]] = {}
+    order: list[str] = []
+    for line in path.read_text().splitlines():
+        if line.startswith("#"):
+            if line.startswith("# index "):
+                name, _, rest = line[len("# index "):].partition(": ")
+                url = rest.split(" sha256=")[0]
+                if "/dists/" not in url:
+                    raise SystemExit(
+                        f"{path}: index URL for {name.strip()!r} has no /dists/ segment, "
+                        f"so the archive root cannot be derived: {url}"
+                    )
+                mirrors.setdefault(name.strip(), url.split("/dists/")[0])
+            continue
+        if not line.strip():
+            continue
+        fields = line.split("\t")
+        if len(fields) != 8:
+            raise SystemExit(f"{path}: malformed line: {line}")
+        distribution, package, version, filename, size, digest, soname, lib_bytes = fields
+        if distribution not in rows:
+            rows[distribution] = []
+            order.append(distribution)
+        rows[distribution].append(
+            {
+                "Distribution": distribution,
+                "Package": package,
+                "Version": version,
+                "Filename": filename,
+                "Size": size,
+                "SHA256": digest,
+                "Library": soname,
+                "LibraryBytes": lib_bytes,
+            }
+        )
+    for distribution in order:
+        if distribution not in mirrors:
+            raise SystemExit(
+                f"{path}: block {distribution!r} has rows but no `# index {distribution}:` "
+                f"header line, so the archive it was pinned from is unknown"
+            )
+    return order, rows, mirrors
+
+
 def update_lock(path: Path) -> None:
     """Rewrite the lock from the live index. The only thing that may change it."""
     archive = fetch(INDEX, CACHE / "Packages.xz")
@@ -165,10 +220,12 @@ def update_lock(path: Path) -> None:
     print(f"rewrote {path} from the live index", file=sys.stderr)
 
 
-def extract(package: str, fields: dict[str, str], cache: Path) -> Path:
+def extract(
+    package: str, fields: dict[str, str], cache: Path, mirror: str = MIRROR
+) -> Path:
     """Download, verify and extract one package. Returns the extraction root."""
     deb = cache / "debs" / Path(fields["Filename"]).name
-    fetch(f"{MIRROR}/{fields['Filename']}", deb)
+    fetch(f"{mirror}/{fields['Filename']}", deb)
     expected_size = int(fields["Size"])
     if deb.stat().st_size != expected_size:
         raise SystemExit(
@@ -283,6 +340,31 @@ def corpus_manifests(
     return manifests
 
 
+def corpus2_manifests(
+    rows: list[dict[str, str]], mirror: str, cache: Path
+) -> list[Path]:
+    manifests = []
+    for fields in rows:
+        package = fields["Package"]
+        root = extract(package, fields, cache, mirror)
+        library = find_library(root, package, fields["Library"])
+        symbols = function_symbols(library)
+        manifest = write_manifest(
+            cache / f"{package}-{fields['Library']}.manifest",
+            library,
+            fields["Library"],
+            f"{package} {fields['Version']}",
+            fields["SHA256"],
+            symbols,
+        )
+        print(
+            f"{package} {fields['Version']}: {len(symbols)} exported functions in {library.name}",
+            file=sys.stderr,
+        )
+        manifests.append(manifest)
+    return manifests
+
+
 def historical_manifest(image: Path, names: Path, label: str, cache: Path) -> Path:
     symbols = names.read_text().split()
     values = {name: (0, 0) for name in symbols}
@@ -312,7 +394,7 @@ def historical_manifest(image: Path, names: Path, label: str, cache: Path) -> Pa
     )
 
 
-def print_table(report: dict) -> None:
+def print_table(report: dict, label: str = "Debian trixie, arm64") -> None:
     print()
     header = f"{'library':<22}{'lowered':>9}{'total':>8}{'percent':>9}  package"
     print(header)
@@ -329,7 +411,7 @@ def print_table(report: dict) -> None:
         f"{total['percent']:>8.1f}%"
     )
     print()
-    print("corpus pinned by SHA-256 (Debian trixie, arm64):")
+    print(f"corpus pinned by SHA-256 ({label}):")
     for library in report["libraries"]:
         print(f"  {library['name']:<20} {library['deb_sha256']}  {library['package']}")
 
@@ -343,6 +425,14 @@ def main() -> int:
     parser.add_argument("--cache", default=str(CACHE))
     parser.add_argument("--json-out", default=str(CACHE / "blocker-report.json"))
     parser.add_argument("--top", default="10")
+    parser.add_argument(
+        "--lock",
+        help="a pre-registered corpus lock (scripts/corpus-2.lock); needs --distribution",
+    )
+    parser.add_argument(
+        "--distribution",
+        help="which block of --lock to measure; blocks are never pooled",
+    )
     parser.add_argument("--check", action="store_true", help="run the example's self test")
     parser.add_argument(
         "--update-lock",
@@ -353,6 +443,9 @@ def main() -> int:
 
     cache = Path(arguments.cache)
     cache.mkdir(parents=True, exist_ok=True)
+
+    if arguments.distribution and not arguments.lock:
+        parser.error("--distribution needs --lock: a distribution names a block of a lock")
 
     if arguments.check:
         run([str(example_binary()), "--self-test"])
@@ -367,6 +460,19 @@ def main() -> int:
                 Path(arguments.image), Path(arguments.names), arguments.label, cache
             )
         ]
+    elif arguments.lock:
+        if not arguments.distribution:
+            parser.error("--lock needs --distribution")
+        if arguments.json_out == str(CACHE / "blocker-report.json"):
+            arguments.json_out = str(cache / f"blocker-report-{arguments.distribution}.json")
+        order, blocks, mirrors = load_corpus_lock(Path(arguments.lock))
+        if arguments.distribution not in blocks:
+            parser.error(
+                f"{arguments.lock} has no block {arguments.distribution!r}; it has {order}"
+            )
+        manifests = corpus2_manifests(
+            blocks[arguments.distribution], mirrors[arguments.distribution], cache
+        )
     else:
         if arguments.update_lock:
             update_lock(LOCK)
@@ -379,7 +485,22 @@ def main() -> int:
     command += ["--json-out", arguments.json_out, "--top", str(arguments.top)]
     print(run(command).stdout)
     report = json.loads(Path(arguments.json_out).read_text())
-    print_table(report)
+    label = (
+        f"{arguments.distribution}, arm64, pre-registered corpus"
+        if arguments.lock
+        else "Debian trixie, arm64"
+    )
+    if arguments.lock:
+        # The JSON has to say which corpus it measured, or two runs sit side by side
+        # and nothing in the file tells them apart.
+        lock_path = Path(arguments.lock)
+        report["corpus"] = {
+            "lock": str(lock_path),
+            "lock_sha256": sha256(lock_path),
+            "distribution": arguments.distribution,
+        }
+        Path(arguments.json_out).write_text(json.dumps(report, indent=2) + "\n")
+    print_table(report, label)
     print(f"json: {arguments.json_out}")
     return 0
 
