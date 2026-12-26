@@ -9,31 +9,36 @@ lowers, and does a call reach the address it should, and return from it?**
 The report gives two predictions, and they are different numbers because they
 count different things:
 
-- **53.4% — sole cause.** 2,193 functions are blocked on `BL` to another
-  function and nothing else, 1,206 on a branch leaving the function and nothing
-  else, and 291 on `BR`/`BLR` and nothing else: 3,690 functions, 39.6% of the
-  corpus, added to the 1,291 that lower today. Those are the previous
-  instrument's counts; the current one puts the `BR`/`BLR` row at 281 sole and
-  992 affected, and step 1 below says which is which. A working call mechanism should
-  land all of them, because nothing else stands in their way.
-- **67.1% — greedy steps 1 to 3.** The same three causes, but also counting the
-  functions that carry two or three call causes at once. Those only unblock when
-  every call cause is fixed together, which is what this milestone does, so this
-  is where the milestone ends if the mechanism works completely.
+- **49.5%, sole cause, on the instrument this page now cites.** 1,829 functions
+  are blocked on `BL` to another function and nothing else, 1,216 on a branch
+  leaving the function and nothing else, and 281 on `BR`/`BLR` and nothing else:
+  3,326 functions, 35.7% of the corpus, added to the 1,292 that lower. A working
+  call mechanism should land all of them, because nothing else stands in their
+  way. The three counts are `docs/COVERAGE.md`'s cause table at `247ec72`, which
+  `python3 scripts/blocker-report.py` prints.
+- **62.3%, the three call causes together.** The same three causes, but also
+  counting the functions that carry two or three call causes at once, which is
+  the greedy order's step 3: 5,814 functions. Those only unblock when every call
+  cause is fixed together, which is what this milestone does, so this is where
+  the milestone ends if the mechanism works completely.
 
-**The floor sits below the first prediction, not between them.** 50.0% of the
-corpus, 4,663 functions, is the pass condition. It is deliberately under 53.4%
-so that a small shortfall against the sole-cause population is a result rather
-than a failure, and it is far under 67.1% because the gap between the two
-predictions is explained by multi-cause functions rather than by anything the
-milestone is unsure about.
+**The floor sits between the two, and that is a change from what this page said
+before the instrument changed.** 50.0% of the corpus, 4,663 functions, is the pass
+condition. It is 45 functions above the sole-cause path, so a mechanism that lands
+only the sole-cause functions does not reach it, and it is 1,151 below the
+three-causes figure, so what separates the two is the multi-cause population.
+Under the previous instrument the same page put the sole-cause prediction at 53.4%
+and set the floor under it; on the current instrument the sole-cause path is 49.5%
+and the floor is a bar it misses rather than a cushion beneath it. The floor itself
+is unchanged: it was fixed before the work started, and this page does not move it.
 
 ## What exists today, and what each part cannot do
 
 - `crates/translation-core/src/translator.rs`, `discover_basic_blocks` and
   `resolve_branch_target`: every branch, `BL` included, must land inside the body
   being translated. A target outside is `InvalidBranchTarget`. This is why a
-  function that calls anything is refused, and it is the whole of the 2,193.
+  function that calls anything is refused, and it is the whole of the 1,829 that
+  the cause table at `247ec72` attributes to a direct call and nothing else.
 - `crates/translation-core/src/translator.rs`, `emit_return_dispatch` (lines
   1896 to 1915, read from the code, not yet demonstrated by a failing test):
   `RET` is lowered to a dispatch that reads `X30`, leaves to the host when it is
@@ -87,11 +92,13 @@ Nothing is built on top of a broken base:
 1. `cargo test --workspace --locked` green at the branch point, run here rather
    than inferred from CI.
 2. The blocker report reproduces its recorded numbers:
-   `python3 scripts/blocker-report.py --library libc6` gives 237 of 2,683.
+   `python3 scripts/blocker-report.py --library libc6` is the command behind the
+   238 of 2,683 that `docs/COVERAGE.md` records at `247ec72`.
 3. The one-function path still translates: the existing differential fixtures
    pass unchanged, including `NESTED_CALL`.
-4. **The floor is recorded before anything changes:** 1,291 of 9,325 functions
-   lower today, and that number is the line a regression is measured against.
+4. **The baseline is recorded before anything changes:** 1,292 of 9,325 functions
+   lower at `247ec72`, and that number is the line a regression is measured
+   against.
 5. The refusal is confirmed rather than assumed: a two-function object where the
    first calls the second is refused today with `invalid ARM64 branch target`,
    and that refusal is recorded as the before number for step 2.
@@ -327,12 +334,15 @@ libstdc++'s). So an indirect branch sits at the end of 3,247 of the corpus's 3,2
 sixteen-byte `.plt` entries, and 25,060 of the 35,096 distinct direct call sites
 inside an exported function's range reach one of them.
 
-`docs/COVERAGE.md` states the same fact as 24,890 of 35,019, 71.1%. That table
-carries no command and no commit beside it, which is why this page records its own
-run; the two differ by 77 call sites and 170 stubs, and the cause of the
-difference is not established here. Both readings support the same claim, which is
-the one this step depends on: most direct calls end in the indirect branch the
-step decodes.
+`docs/COVERAGE.md` records the same census twice: 35,019 calls counted once per
+measured name, and 31,990 over distinct call-site addresses, the difference
+between those two being symbol aliasing, because a call inside a range two names
+share is counted twice. The count above is a third population: distinct `BL` sites
+that lie inside the bytes of at least one exported symbol, counted once per
+address, by a standalone scan rather than by the report's harness. This page does
+not subtract one from the other or present the difference as a discrepancy; what
+all three support is the claim the step depends on, which is a share rather than a
+count: most direct calls end in the indirect branch the step decodes.
 
 **The tests.** Two that fail before the change and pass after it, and one on the
 record. A decoder test: `arm64::decode(0xd61f0020, 0)` and
@@ -350,8 +360,8 @@ than from a count.
 | step | work | measure |
 | --- | --- | --- |
 | 1 | decode `BR` and `BLR`; keep them refused by the translator until step 3 | the `BR`/`BLR` row leaves the decoder bucket and appears as a translator row; the distinct words added are counted and the cache version is bumped |
-| 2 | code map, on-demand translation, direct call lowering, the return rule, refusal for a target outside the image | corpus functions lowered, before and after, on the five-library corpus, against the 1,291 floor |
-| 3 | indirect call through a resolved GOT slot; refusal for an unresolved one | the functions blocked on `BR`/`BLR` today, named and re-identified, lowered after. **This needs the report to carry per-function identity first:** `blocker-report.json` today has per-cause counts and one example per cause, so the 291 cannot be re-identified as a set, and the row's name changes as soon as the decoder accepts the words. Step 3 therefore starts by adding `(library, symbol, offset, cause set)` per blocked function to the JSON |
+| 2 | code map, on-demand translation, direct call lowering, the return rule, refusal for a target outside the image | corpus functions lowered, before and after, on the five-library corpus, against the 1,292 that lower at `247ec72` |
+| 3 | indirect call through a resolved GOT slot; refusal for an unresolved one | the functions blocked on `BR`/`BLR` at `247ec72`, named and re-identified, lowered after. **This needs the report to carry per-function identity first:** `blocker-report.json` today has per-cause counts and one example per cause, so the 281 cannot be re-identified as a set, and the row's name changes as soon as the decoder accepts the words. Step 3 therefore starts by adding `(library, symbol, offset, cause set)` per blocked function to the JSON |
 | 4 | the shared budget, with the stack guard as the only other bound | a self-call terminates through the budget or a stack-write fault, never by exhausting the host stack, bounded externally by the test so a regression fails instead of hanging |
 | 5 | interpreter parity for all of the above | the differential suite's existing fixtures still pass; the new two-body fixture passes against both backends |
 | 6 | the qemu check: a callee reached directly and through a GOT slot | `scripts/oracle-harness.py` passes on the new fixture, with the same final state on both sides |
@@ -381,14 +391,13 @@ The answer, not only the tooling:
      the corpus was unlucky. The response is to publish the number, diagnose
      which of the two it was, and say so in the PR, never to adjust the corpus,
      the criterion or the corpus's function count after the fact.
-   - **50.0% to 53.4%: passes**, and the shortfall against the sole-cause
-     prediction is recorded as a finding about the analysis.
-   - **53.4% to 67.1%: passes, and is the expected band.** The sole-cause
-     functions landed; the difference up to 67.1% is the functions carrying two
-     or three call causes, and a result here means some of those did not fully
-     unblock. It is a normal outcome to report, not evidence that the ranking is
-     wrong.
-   - **Above 67.1%: passes**, and is a finding about the analysis in the other
+   - **50.0% to 62.3%: passes**, and the shortfall against the 5,814
+     three-causes figure is recorded as a finding: it means some of the
+     multi-cause functions did not fully unblock. The sole-cause path lands at
+     4,618, inside this band and below the floor's margin, so a result here is a
+     normal outcome that the page states before the work starts rather than a
+     surprise after it.
+   - **Above 62.3%: passes**, and is a finding about the analysis in the other
      direction: some functions the report counted as blocked on something else
      were in fact blocked on a call, so the ranking in `docs/COVERAGE.md` is
      wrong in a way worth correcting before the next milestone is chosen. It is
@@ -408,8 +417,8 @@ The answer, not only the tooling:
    requires for a change to the ABI contract or its limits.
 6. A PR states which numbers were measured, on which corpus, at which commit, and
    which of them are predictions that did not come true.
-7. **No regression below the floor.** The 1,291 functions that lower today still
-   lower. A mechanism that works and loses functions it used to translate is a
+7. **No regression below the floor.** The 1,292 functions that lower at
+   `247ec72` still lower after the change. A mechanism that works and loses functions it used to translate is a
    failure, not a trade-off, and the comparison is function by function rather
    than on the total.
 
@@ -423,7 +432,7 @@ The answer, not only the tooling:
 - **Recursion is bounded, not proven.** A recursive fixture must terminate and
   agree with the interpreter; nothing here claims anything about deep recursion,
   stack growth, or a callee that never returns.
-- **The 67.1% prediction assumes every call cause is fixed at once.** If step 2
+- **The 62.3% figure assumes every call cause is fixed at once.** If step 2
   lands and step 3 does not, the honest number to quote is the one measured, and
   the band that matters is the one below it.
 - **Tail calls are resolved, not re-verified.** A `B` outside the body enters the
