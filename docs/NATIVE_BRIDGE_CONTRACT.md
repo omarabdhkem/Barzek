@@ -238,10 +238,14 @@ Supported:
 
 Not supported (explicit errors):
 - ARM32, big-endian, `ET_EXEC`, non-AArch64 machines, `ELFCLASS32`;
-- relocations, `DT_NEEDED` dependency resolution and TLS, as this loader is written
-  today: an image that needs any of them is an explicit error here. They are not
-  permanent non-goals - v1.1's M1, M2 and M5 are exactly that work, and this section
-  states the loader's behaviour until they land, not a refusal to build them;
+- a relocation type outside the five this loader applies (`ABS64`, `GLOB_DAT`,
+  `JUMP_SLOT`, `RELATIVE` and the packed `RELR` table): the type is refused with an
+  error naming it and its offset. Relocations themselves are handled - M1 landed in
+  `d70652b`, and `libc.so.6` applies 1,156 of its 1,195 fixups - so the refusal here is
+  about a type, not about relocation;
+- `DT_NEEDED` dependency resolution and TLS, which are errors here until v1.1's M2 and M5
+  land: they are not permanent non-goals, and this section states the loader's behaviour
+  today rather than a refusal to build them;
 - constructors and destructors, init/fini arrays and `RTLD_*` semantics, which stay
   out: [`SYMBOLS.md`](SYMBOLS.md) records that constructors stay out, and no milestone
   covers them;

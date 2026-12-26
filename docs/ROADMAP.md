@@ -538,13 +538,13 @@ while the corpus was imagined as Android libraries. The translator translates be
 Linux AArch64 and Linux x86-64, so the criterion names that pair.
 
 **Pass criterion:** a guest that calls each supported number returns what the host call
-returns, through the same trap path the translated code uses, with the guest's Linux
-AArch64 number mapped to the host's Linux x86-64 number, the arguments passed in the
-host's registers in the host's order, and the result or negative errno placed in the
-guest's `x0`. An unsupported number returns an explicit error naming it; it never reaches
-the host as an accidental call. The supported set is the list in
-[`NATIVE_BRIDGE_CONTRACT.md`](NATIVE_BRIDGE_CONTRACT.md), and adding a number is an edit to
-that section of that document, so the set has one home.
+returns, through the same trap path the translated code uses, and a call the engine does
+not support returns a named refusal rather than reaching the host as an accidental call.
+The terms a call has to meet - the number mapping, the argument registers, the result
+register and the refusal - are section 11 of
+[`NATIVE_BRIDGE_CONTRACT.md`](NATIVE_BRIDGE_CONTRACT.md) and are not restated here. The
+supported set is the list in that section, and adding a number is an edit to it, so the
+set has one home and the terms have one home beside it.
 
 ### v1.1 M5: thread-local storage, the models the corpus uses
 
