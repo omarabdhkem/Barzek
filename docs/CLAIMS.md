@@ -56,35 +56,36 @@ Nothing here is added to `docs/COVERAGE.md` or `scripts/corpus.lock`.
 moves. `C-20` to `C-34` are external or survey claims and never renumber, so a sentence
 in the paper that cites Brossard keeps its id when our census is re-run.
 
-## Our own figures
-
-| id | claim | figure | unit | source | commit | reviewed_by | accepted_by |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| C-01 | functions lowered whole, five-library corpus, unit as `docs/COVERAGE.md` states it | 1,292 of 9,325 (13.9%) | function | `docs/COVERAGE.md`, "Result, measured 2026-12-26" | `2a7d8c7` | | |
-| C-02 | instructions inside a lowered function | 9,444 of 514,929 (1.8%) | instruction | `docs/COVERAGE.md`, same section | `2a7d8c7` | | |
-| C-03 | decoder coverage, distinct instruction words | 93,852 of 100,788 | distinct instruction word | `docs/COVERAGE.md`, same section | `2a7d8c7` | | |
-| C-04 | decoder coverage, weighted by how often each word occurs | 493,984 of 514,929 (95.9%) | instruction occurrence | `docs/COVERAGE.md`, same section | `2a7d8c7` | | |
+| id | claim | figure | unit | source | section | expect | carries_at | measured_at | reviewed_by | accepted_by |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| C-01 | functions lowered whole, five-library corpus, unit as `docs/COVERAGE.md` states it | 1,292 of 9,325 (13.9%) | function | `docs/COVERAGE.md` | "Result, measured 2026-12-26" | "total" | `2a7d8c7` | `247ec72` | | |
+| C-02 | instructions inside a lowered function | 9,444 of 514,929 (1.8%) | instruction | `docs/COVERAGE.md` | "Result, measured 2026-12-26" | "instructions" | `2a7d8c7` | `247ec72` | | |
+| C-03 | decoder coverage, distinct instruction words | 93,852 of 100,788 | distinct instruction word | `docs/COVERAGE.md` | "Result, measured 2026-12-26" | "Distinct words" | `2a7d8c7` | `247ec72` | | |
+| C-04 | decoder coverage, weighted by how often each word occurs | 493,984 of 514,929 (95.9%) | instruction occurrence | `docs/COVERAGE.md` | "Result, measured 2026-12-26" | "493,984" | `2a7d8c7` | `247ec72` | | |
 
 `C-03` carries no share: `docs/COVERAGE.md` prints the fraction and not a percentage, so
 none is printed here either.
 
 ## The cause census, one row per cause
 
-`docs/COVERAGE.md`, "What to build next, ranked by functions unlocked", read at
-`247ec72`. Unit is a function in the five-library corpus.
+`docs/COVERAGE.md`, section "What to build next, ranked by functions unlocked", read at
+`2a7d8c7`, the commit whose copy of the file carries these counts. The census does not
+exist at `247ec72`, which holds 1,291 and no cause table; the numbers were measured at
+`247ec72` with the harness brought in from #100, and `measured_at` says so. Unit is a
+function in the five-library corpus.
 
-| id | cause | sole | affected | source | commit | reviewed_by | accepted_by |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| C-05 | direct call (`BL`) to a target with no body in the unit | 1,829 | 5,022 | `docs/COVERAGE.md` | `2a7d8c7` | | |
-| C-06 | direct branch (`B`/`B.cond`/`CBZ`/`TBZ`) outside the unit | 1,216 | 2,537 | `docs/COVERAGE.md` | `2a7d8c7` | | |
-| C-07 | decoder refuses: data processing immediate / bitfield | 345 | 952 | `docs/COVERAGE.md` | `2a7d8c7` | | |
-| C-08 | indirect branch or call (`BR`/`BLR`) | 281 | 992 | `docs/COVERAGE.md` | `2a7d8c7` | | |
-| C-09 | decoder refuses: data processing register / conditional select or compare | 201 | 655 | `docs/COVERAGE.md` | `2a7d8c7` | | |
-| C-10 | system call (`SVC`) | 168 | 495 | `docs/COVERAGE.md` | `2a7d8c7` | | |
-| C-11 | decoder refuses: loads and stores / pair | 129 | 335 | `docs/COVERAGE.md` | `2a7d8c7` | | |
-| C-12 | decoder refuses: SIMD and floating point / data processing | 89 | 380 | `docs/COVERAGE.md` | `2a7d8c7` | | |
-| C-13 | decoder refuses: loads and stores / register, unscaled, pre/post-indexed or unprivileged | 83 | 447 | `docs/COVERAGE.md` | `2a7d8c7` | | |
-| C-14 | decoder refuses: data processing register / logical, shifted register | 82 | 196 | `docs/COVERAGE.md` | `2a7d8c7` | | |
+| id | cause | sole | affected | source | section | carries_at | measured_at | reviewed_by | accepted_by |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| C-05 | direct call (`BL`) to a target with no body in the unit | 1,829 | 5,022 | `docs/COVERAGE.md` | "What to build next" | `2a7d8c7` | `247ec72` | | |
+| C-06 | direct branch (`B`/`B.cond`/`CBZ`/`TBZ`) outside the unit | 1,216 | 2,537 | `docs/COVERAGE.md` | "What to build next" | `2a7d8c7` | `247ec72` | | |
+| C-07 | decoder refuses: data processing immediate / bitfield | 345 | 952 | `docs/COVERAGE.md` | "What to build next" | `2a7d8c7` | `247ec72` | | |
+| C-08 | indirect branch or call (`BR`/`BLR`) | 281 | 992 | `docs/COVERAGE.md` | "What to build next" | `2a7d8c7` | `247ec72` | | |
+| C-09 | decoder refuses: data processing register / conditional select or compare | 201 | 655 | `docs/COVERAGE.md` | "What to build next" | `2a7d8c7` | `247ec72` | | |
+| C-10 | system call (`SVC`) | 168 | 495 | `docs/COVERAGE.md` | "What to build next" | `2a7d8c7` | `247ec72` | | |
+| C-11 | decoder refuses: loads and stores / pair | 129 | 335 | `docs/COVERAGE.md` | "What to build next" | `2a7d8c7` | `247ec72` | | |
+| C-12 | decoder refuses: SIMD and floating point / data processing | 89 | 380 | `docs/COVERAGE.md` | "What to build next" | `2a7d8c7` | `247ec72` | | |
+| C-13 | decoder refuses: loads and stores / register, unscaled, pre/post-indexed or unprivileged | 83 | 447 | `docs/COVERAGE.md` | "What to build next" | `2a7d8c7` | `247ec72` | | |
+| C-14 | decoder refuses: data processing register / logical, shifted register | 82 | 196 | `docs/COVERAGE.md` | "What to build next" | `2a7d8c7` | `247ec72` | | |
 
 **The greedy order uses nine of these ten**, and that is a fact about the ordering rather
 than the register's boundary: C-05, C-06, C-08, C-07, C-09, C-10, C-12, C-13, and C-11 at
@@ -103,13 +104,13 @@ lowered is one whose every instruction the translator accepted, not one that run
 These are the numbers the rest of the repository quotes, kept here so that no public
 number lives outside the register. Each keeps the unit it is counted in.
 
-| id | claim | figure | unit | source | commit | reviewed_by | accepted_by |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| C-15 | the roadmap's floor that shipping already guarantees | 5,008 of 9,325 (53.7%) | function | `docs/ROADMAP.md`, "The floor that shipping already guarantees" | `b8aa93f` | | |
-| C-16 | M3's floor, fixed before the work | 4,663 of 9,325 (50.0%) | function | `docs/AUTONOMY.md`, "What exists today, and the thing that is wrong with it" | `247ec72` | | |
-| C-17 | the project's current translation speed, translator divided by the native C reference in the same run | 13.29x, the lowest of the three columns | ratio to native | `docs/BENCHMARKS.md`, the `v1.0.0` column, host `ubuntu-latest` at `876bafd` | `69426d1` | | |
-| C-18 | the interpreter divided by the same native C reference, same run and same table | 24.47x | ratio to native | `docs/BENCHMARKS.md`, the `v1.0.0` column | `69426d1` | | |
-| C-19 | relocations applied in the corpus, and refused | 1,156 of 1,195 applied, 39 refused | relocation | `docs/RELOCATIONS.md`, the four-row sum | `59ac43d` | | |
+| id | claim | figure | unit | source | section | expect | carries_at | measured_at | reviewed_by | accepted_by |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| C-15 | the roadmap's floor that shipping already guarantees | 5,008 of 9,325 (53.7%) | function | `docs/ROADMAP.md` | "The floor that shipping already guarantees" | "5,008" | `b8aa93f` | not recorded | | |
+| C-16 | M3's floor, fixed before the work | 4,663 of 9,325 (50.0%) | function | `docs/AUTONOMY.md` | "What exists today, and the thing that is wrong with it" | "4,663" | `247ec72` | not recorded | | |
+| C-17 | the project's current translation speed: translator divided by the native C reference in the same run | 13.29x, the lowest of the three columns | ratio to native | `docs/BENCHMARKS.md` | "" | "Translator" | `69426d1` | `876bafd` on `ubuntu-latest` | | |
+| C-18 | the interpreter divided by the same native C reference, same run and same table | 24.47x | ratio to native | `docs/BENCHMARKS.md` | "" | "Interpreter" | `69426d1` | `876bafd` on `ubuntu-latest` | | |
+| C-19 | relocations applied in the corpus, and refused | 1,156 of 1,195 applied, 39 refused | relocation | `docs/RELOCATIONS.md` | "" | "1,156" | `59ac43d` | `59ac43d` | | |
 
 `C-19` is counted in relocations, not functions, and the 39 refusals are the same unit:
 14 `TLS_TPREL64`, 2 `IRELATIVE` and 23 against symbols imported from `ld.so`. Mixing them
