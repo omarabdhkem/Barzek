@@ -122,13 +122,14 @@ from an image already on disk:
 python3 scripts/blocker-report.py --image libc.so.6 --names functions.txt --label libc.so.6
 ```
 
-**Figures produced before a driver existed are not reproducible.** Until
-`scripts/blocker-report.py` existed, the corpus was measured by running the
-single-library example once per library and combining the results by hand; at
-`5474966` there is no driver script in the repository at all. The old greedy order
-is therefore history rather than a table anyone can re-run, and the 6,254 that
-propagated into `BITFIELD.md` is the instance: a hand-combined figure with no
-artifact behind it.
+**The old sequence's base comes from a later commit than the counts it is built
+on.** `docs/BITFIELD.md` cites counts measured at `5474966`. At that commit
+`crates/proxy-bridge/examples/real_coverage.rs` contains no greedy code and there is
+no `scripts/blocker-report.py`: the example reports the cause table, not a
+sequence. The greedy order first becomes printable at `0a46ada`, the commit where
+the driver script first appears. So the sequence carrying those counts stands on a
+base produced after the commit the counts come from, and it cannot be reproduced
+from `5474966` alone.
 
 ## Result, measured 2026-12-26 at `247ec72`, unit as stated above
 
