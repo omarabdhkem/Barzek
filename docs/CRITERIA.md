@@ -1,0 +1,113 @@
+# Two criteria that cannot be checked as written
+
+M1 and M4 are the two beta gates that no code can close yet, because their pass
+criteria are worded in terms this engine does not have. Both are wording defects, not
+gaps in the work. This page states the current wording, why it fails, and the wording
+that replaces it. Changing the rows in `docs/ROADMAP.md` is a separate edit, made once
+this wording is agreed.
+
+## M1 relocations
+
+**Current wording** (`docs/ROADMAP.md`, "v1.1 M1"): "an `ET_DYN` object whose
+`.rela.dyn` uses the supported types loads through `loadLibrary`, and every relocated
+word points at the guest address the type says it should."
+
+**Why it cannot be checked.** `loadLibrary` is a member of `NativeBridgeItf`, the Android
+entry point this bridge implements: the struct member is `.loadLibrary =
+oem_nb_load_library` in `crates/proxy-bridge/src/itf/native_bridge_itf.c:57`, the
+implementation is `crates/proxy-bridge/src/native_bridge.rs`, and the struct itself is at
+`crates/proxy-bridge/src/abi.rs:71`. It is not in `abi_bridge.rs`, which is the SysV
+entry-stub module. So the name refers to the ABI a guest runtime would call us through,
+not to how the engine loads anything. An engine-side criterion that names it can only be signed by running under
+ART, which is the Android consumer's milestone and not M1's. Read literally, the gate
+stays open until the Android work lands, which inverts the order of the release.
+
+**The applied types, named here so the criterion can be read without another document.**
+`R_AARCH64_ABS64`, `R_AARCH64_GLOB_DAT`, `R_AARCH64_JUMP_SLOT` and `R_AARCH64_RELATIVE`,
+plus the packed `RELR` table (`apply_relr_table`). Everything else is refused, and the two
+that matter for the corpus are refused by name: `R_AARCH64_TLS_TPREL64` (M5) and
+`R_AARCH64_IRELATIVE` (M5b).
+
+**Rewritten criterion.** An `ET_DYN` object whose `.rela.dyn` and `.relr.dyn` use only
+those types maps through `LoadedLibrary::load` (`crates/proxy-bridge/src/elf.rs`),
+and after `apply_relr_table` and the relocation pass every relocated word holds the
+guest address its type says it should: `RELATIVE` and `RELR` entries at the object's
+own load base plus addend, `GLOB_DAT`, `JUMP_SLOT` and `ABS64` entries at the resolved
+guest address of the named symbol. Every unsupported type is refused with an error
+naming the type, the offset and the symbol.
+
+**What makes it checkable.** Three things, all of which either exist or are named:
+
+1. A fixture per applied type whose expected words are computed from the object's own
+   headers rather than typed by hand.
+2. One real object from the pinned corpus, with the applied and refused counts
+   published against its `sha256` in `scripts/corpus.lock`.
+3. The refusal path: for each unsupported type in the corpus, an error naming type,
+   offset and symbol. A refusal with no name is a failure of the criterion, not a
+   detail of it.
+
+**Where it stands today, and what closing it actually needs.** 1,156 of `libc.so.6`'s
+1,195 fixups apply at `59ac43d`; the 39 refusals are 14 `TLS_TPREL64` (M5), 2 `IRELATIVE`
+(M5b) and 23 against symbols imported from `ld.so` (M2).
+
+Those three groups are other milestones' work. The part that is M1's own is worse than it
+looks: the refusal path at `crates/proxy-bridge/src/elf.rs:800-813` names the type and the
+offset but **not the symbol**, so the criterion above is not met by the code as it stands.
+Closing it needs an error-path change - carrying the symbol index through to the refusal
+and naming the symbol it resolves to - and only then the per-type fixtures. It is a small
+code change plus tests, not a test-only job, and it should be scoped as one.
+
+## M4 syscall surface
+
+**Current wording**, the milestone's own Pass criterion in `docs/ROADMAP.md`: "a guest
+that calls each supported number returns what the host call returns, through the same trap
+path the translated code uses. An unsupported number returns an explicit error naming it;
+it never reaches the host as an accidental call. The supported set is listed in the
+contract."
+
+**What that criterion does establish, and what it does not.** It is a real condition and
+it is checkable in shape: a call returns what the host returns, an unsupported number
+errors by name, and nothing falls through to the host by accident. Two things are missing,
+and neither is pedantry.
+
+It never says which ABI the call is made in on each side. "Returns what the host call
+returns" is ambiguous the moment the two ABIs disagree about the register that carries the
+number, the register that carries the result, or the convention the arguments arrive in,
+and Linux AArch64 and Linux x86-64 disagree about all three. Two implementers can both
+satisfy the sentence above and produce engines that are not the same thing.
+
+And "the supported set is listed in the contract" is not true today:
+`docs/NATIVE_BRIDGE_CONTRACT.md` has no syscall list in it. A criterion that defers its own
+scope to a document that does not contain it cannot be signed, because there is nothing to
+check the implementation against.
+
+**Rewritten criterion.** A syscall made by translated guest code reaches the host
+kernel through the engine's syscall path and returns to the guest in guest ABI terms:
+the guest's Linux AArch64 syscall number is mapped to the host's Linux x86-64 number,
+the arguments are passed in the host's registers in the host's order, the return value
+or negative errno is placed in the guest's `x0`, and a syscall the engine does not
+support returns a named refusal carrying the guest syscall number rather than silently
+returning a host value.
+
+**The list, on this page.** The starting list is what a dynamic loader path needs and
+nothing more: `openat`, `read`, `pread64`, `write`, `close`, `fstat`, `mmap`, `mprotect`,
+`munmap`, `exit_group`. It is **provisional**: the pinned corpus's own `SVC` inventory is
+enumerated at M4's start, and this list is then replaced by the enumerated one in a single
+edit. A syscall not on the list is out of scope by name, and adding one is an edit to this
+page rather than an implementation detail.
+
+**What makes it checkable.** For each syscall on the list, a fixture that makes the call
+from translated code, compared against `qemu-aarch64` running the same call on the same
+host in the same run, plus a refusal test asserting the named error for one number that is
+not on the list.
+
+**Where it stands today.** Not started. The census attributes 168 functions solely to
+`SVC` and 495 with it among their causes. Those counts are carried by
+`docs/COVERAGE.md` at `2a7d8c7`; they were measured at `247ec72`, where that page has no
+cause table at all.
+
+## The order this implies
+
+Neither criterion needs code before it can be agreed, and neither is blocked by the
+other. Agreeing them is what turns two gates from "not started" into "not started, with
+a definition of done".
