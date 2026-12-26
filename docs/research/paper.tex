@@ -155,11 +155,12 @@ lower.
 
 \paragraph{The two orders are not the same.} The unlock sequence fixes the largest remaining
 cause at each step and counts the newly translated functions against the new base. On trixie
-the order is structural first: a direct call whose target has no body in the unit is worth
-40,905 functions, a direct branch outside the unit 34,991, and an indirect branch or call
-17,066, with the decoder families after them between 4,245 and 16,081 each. On noble the
-sequence interleaves: the call step is 590,878, a decoder family is second at 61,018, and the
-indirect and direct-branch steps are third and fourth at 50,238 and 44,936. A single sentence
+the first two steps are structural - a direct call whose target has no body in the unit at
+40,905 functions, then a direct branch outside the unit at 34,991 - after which a decoder
+family is third at 16,081 and the indirect branch or call is fourth at 17,066, with the
+remaining decoder families between 4,245 and 14,697. On noble the sequence interleaves
+differently: the call step is 590,878, a decoder family is second at 61,018, and the indirect
+and direct-branch steps are third and fourth at 50,238 and 44,936. A single sentence
 describing both blocks' order would misdescribe one of them.
 
 \paragraph{Provenance.} Two producers, and the difference between them is stated rather than
