@@ -21,9 +21,17 @@ and covering the whole pull request. A verdict that names an older head does not
 a newer one, so a row's reference has to name the head the row's source was read at.
 
 There is no acceptance before a verdict, and no verdict without the check that produced
-it, and the paper's build gate refuses a claim missing either cell. Neither cell records
-authorship: the author of the work is the owner, agents are acknowledged as tools, and the
-paper is not published without the owner's sign-off.
+it. Neither cell records authorship: the author of the work is the owner, agents are
+acknowledged as tools, and the paper is not published without the owner's sign-off.
+
+**What is enforced, and what is not.** `scripts/check-claims.py` reads this file and, for
+every row that cites a document in this repository, reads that document at the commit the
+row names and fails when a number in the row does not appear in it. That is the check that
+catches a right number attached to the wrong commit, which is the error this register has
+made most often. What does not exist yet is the paper's build gate: there is no macro and
+no workflow that refuses a claim missing a signature, so today the signature rule is a rule
+the authors follow rather than one the repository enforces, and this paragraph says so
+instead of promising otherwise.
 
 **An empty cell means the number is a draft**, whatever its source, and anything quoting
 it says so. Where a row has been signed, both references have to be checkable: a head SHA
@@ -52,10 +60,10 @@ in the paper that cites Brossard keeps its id when our census is re-run.
 
 | id | claim | figure | unit | source | commit | reviewed_by | accepted_by |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| C-01 | functions lowered whole, five-library corpus, unit as `docs/COVERAGE.md` states it | 1,292 of 9,325 (13.9%) | function | `docs/COVERAGE.md`, "Result, measured 2026-12-26" | `247ec72` | | |
-| C-02 | instructions inside a lowered function | 9,444 of 514,929 (1.8%) | instruction | `docs/COVERAGE.md`, same section | `247ec72` | | |
-| C-03 | decoder coverage, distinct instruction words | 93,852 of 100,788 | distinct instruction word | `docs/COVERAGE.md`, same section | `247ec72` | | |
-| C-04 | decoder coverage, weighted by how often each word occurs | 493,984 of 514,929 (95.9%) | instruction occurrence | `docs/COVERAGE.md`, same section | `247ec72` | | |
+| C-01 | functions lowered whole, five-library corpus, unit as `docs/COVERAGE.md` states it | 1,292 of 9,325 (13.9%) | function | `docs/COVERAGE.md`, "Result, measured 2026-12-26" | `2a7d8c7` | | |
+| C-02 | instructions inside a lowered function | 9,444 of 514,929 (1.8%) | instruction | `docs/COVERAGE.md`, same section | `2a7d8c7` | | |
+| C-03 | decoder coverage, distinct instruction words | 93,852 of 100,788 | distinct instruction word | `docs/COVERAGE.md`, same section | `2a7d8c7` | | |
+| C-04 | decoder coverage, weighted by how often each word occurs | 493,984 of 514,929 (95.9%) | instruction occurrence | `docs/COVERAGE.md`, same section | `2a7d8c7` | | |
 
 `C-03` carries no share: `docs/COVERAGE.md` prints the fraction and not a percentage, so
 none is printed here either.
@@ -65,18 +73,18 @@ none is printed here either.
 `docs/COVERAGE.md`, "What to build next, ranked by functions unlocked", read at
 `247ec72`. Unit is a function in the five-library corpus.
 
-| id | cause | sole | affected | reviewed_by | accepted_by |
-| --- | --- | --- | --- | --- | --- |
-| C-05 | direct call (`BL`) to a target with no body in the unit | 1,829 | 5,022 | | |
-| C-06 | direct branch (`B`/`B.cond`/`CBZ`/`TBZ`) outside the unit | 1,216 | 2,537 | | |
-| C-07 | decoder refuses: data processing immediate / bitfield | 345 | 952 | | |
-| C-08 | indirect branch or call (`BR`/`BLR`) | 281 | 992 | | |
-| C-09 | decoder refuses: data processing register / conditional select or compare | 201 | 655 | | |
-| C-10 | system call (`SVC`) | 168 | 495 | | |
-| C-11 | decoder refuses: loads and stores / pair | 129 | 335 | | |
-| C-12 | decoder refuses: SIMD and floating point / data processing | 89 | 380 | | |
-| C-13 | decoder refuses: loads and stores / register, unscaled, pre/post-indexed or unprivileged | 83 | 447 | | |
-| C-14 | decoder refuses: data processing register / logical, shifted register | 82 | 196 | | |
+| id | cause | sole | affected | source | commit | reviewed_by | accepted_by |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| C-05 | direct call (`BL`) to a target with no body in the unit | 1,829 | 5,022 | `docs/COVERAGE.md` | `2a7d8c7` | | |
+| C-06 | direct branch (`B`/`B.cond`/`CBZ`/`TBZ`) outside the unit | 1,216 | 2,537 | `docs/COVERAGE.md` | `2a7d8c7` | | |
+| C-07 | decoder refuses: data processing immediate / bitfield | 345 | 952 | `docs/COVERAGE.md` | `2a7d8c7` | | |
+| C-08 | indirect branch or call (`BR`/`BLR`) | 281 | 992 | `docs/COVERAGE.md` | `2a7d8c7` | | |
+| C-09 | decoder refuses: data processing register / conditional select or compare | 201 | 655 | `docs/COVERAGE.md` | `2a7d8c7` | | |
+| C-10 | system call (`SVC`) | 168 | 495 | `docs/COVERAGE.md` | `2a7d8c7` | | |
+| C-11 | decoder refuses: loads and stores / pair | 129 | 335 | `docs/COVERAGE.md` | `2a7d8c7` | | |
+| C-12 | decoder refuses: SIMD and floating point / data processing | 89 | 380 | `docs/COVERAGE.md` | `2a7d8c7` | | |
+| C-13 | decoder refuses: loads and stores / register, unscaled, pre/post-indexed or unprivileged | 83 | 447 | `docs/COVERAGE.md` | `2a7d8c7` | | |
+| C-14 | decoder refuses: data processing register / logical, shifted register | 82 | 196 | `docs/COVERAGE.md` | `2a7d8c7` | | |
 
 **The greedy order uses nine of these ten**, and that is a fact about the ordering rather
 than the register's boundary: C-05, C-06, C-08, C-07, C-09, C-10, C-12, C-13, and C-11 at
@@ -97,11 +105,11 @@ number lives outside the register. Each keeps the unit it is counted in.
 
 | id | claim | figure | unit | source | commit | reviewed_by | accepted_by |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| C-15 | the roadmap's reachable set, five-library corpus | 5,008 of 9,325 (53.7%) | function | `docs/ROADMAP.md`, "What large means" | `247ec72` | | |
-| C-16 | the autonomy queue's floor figure | 4,663 of 9,325 (50.0%) | function | `docs/AUTONOMY.md`, speed and scope reasoning | `247ec72` | | |
-| C-17 | the project's own translation speed | 13.29x native, worst case | ratio, native baseline | `docs/BENCHMARKS.md`, `README.md` | `876bafd` on `ubuntu-latest` | | |
-| C-18 | the same figure under the corrected instrument | 24.47x native | ratio, native baseline | `docs/BENCHMARKS.md` | `876bafd` on `ubuntu-latest` | | |
-| C-19 | relocations applied in the corpus | 1,156 of 1,195, 39 refused | relocation | `docs/RELOCATIONS.md` | `d70652b` | | |
+| C-15 | the roadmap's floor that shipping already guarantees | 5,008 of 9,325 (53.7%) | function | `docs/ROADMAP.md`, "The floor that shipping already guarantees" | `b8aa93f` | | |
+| C-16 | M3's floor, fixed before the work | 4,663 of 9,325 (50.0%) | function | `docs/AUTONOMY.md`, "What exists today, and the thing that is wrong with it" | `247ec72` | | |
+| C-17 | the project's current translation speed, translator divided by the native C reference in the same run | 13.29x, the lowest of the three columns | ratio to native | `docs/BENCHMARKS.md`, the `v1.0.0` column, host `ubuntu-latest` at `876bafd` | `69426d1` | | |
+| C-18 | the interpreter divided by the same native C reference, same run and same table | 24.47x | ratio to native | `docs/BENCHMARKS.md`, the `v1.0.0` column | `69426d1` | | |
+| C-19 | relocations applied in the corpus, and refused | 1,156 of 1,195 applied, 39 refused | relocation | `docs/RELOCATIONS.md`, the four-row sum | `59ac43d` | | |
 
 `C-19` is counted in relocations, not functions, and the 39 refusals are the same unit:
 14 `TLS_TPREL64`, 2 `IRELATIVE` and 23 against symbols imported from `ld.so`. Mixing them
@@ -116,19 +124,22 @@ when our corpus does.
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | C-20 | Brossard's corpus and pipeline-completion evaluation | 39,364 binaries, eleven distribution releases, five architectures, four translators | binary | Brossard, *Binary Translation for Multi-Architecture Security Analysis*, C&ESAR'26, §3.3 and Table 1. `https://2026.cesar-conference.org/program-media/CESAR-2026_paper-2894.pdf`, retrieved 2026-12-26 | none: a paper, so a locator and retrieval date stand in its place | | |
 | C-21 | RetDec completion on ARM64, and Anvill on the same set | 79.1% and 15.2% of 8,933 | binary | same paper, Table 1, ARM64 row | none | | |
-| C-22 | Anvill on RISC-V, RetDec on RISC-V, both tools on PowerPC64 | 94.1%, 12.3%, 0.0% of 8,134 | binary | same paper, Table 1 | none | | |
+| C-22 | Anvill on RISC-V, RetDec on RISC-V, and both tools on PowerPC64 | 94.1% and 12.3% of 4,952 RISC-V binaries; 0.0% of 8,134 PowerPC64 binaries | binary | same paper, Table 1 | none | | |
 | C-23 | executed translations that matched their original | 58 of 60 | binary | same paper, §3.5, UQBT validation | none | | |
 | C-24 | learned translation rules | no figure registered | - | Wang et al., *Enhancing Cross-ISA DBT Through Automatically Learned Translation Rules*, ASPLOS 2018, DOI `10.1145/3173162.3177160`, DBLP `conf/asplos/WangMZY18`. Index record only | none | | |
 | C-25 | parameterised translation rules | no figure registered | - | Jiang et al., *More with Less: Deriving More Translation Rules with Less Training Data for DBTs Using Parameterization*, MICRO-53 2020, DOI `10.1109/MICRO50266.2020.00043`, `microarch.org/micro53/papers/738300a415.pdf`. Title page and front matter, retrieved 2026-12-26 | none | | |
 | C-26 | learned rules raise dynamic and static coverage, and the speedup they buy | dynamic 55.7% to 69.1%, static 52.2% to 61.8% on SPEC CINT2006; up to 1.65x and 1.19x average speedup | percent of instructions; speedup ratio | Song et al., *Unleashing the Power of Learning: An Enhanced Learning-Based Approach for Dynamic Binary Translation*, USENIX ATC 2019, `usenix.org/system/files/atc19-song_0.pdf`, presentation page `usenix.org/conference/atc19/presentation/song`. Abstract, retrieved 2026-12-26. The earlier characterisation of this work as stating coverage is a fundamental limitation came from the authors' slides, not the paper, and is withdrawn | none | | |
 | C-27 | Digitalis lite tier instruction coverage | about 98% | instruction | Digitalis, `CLAUDE.md` at `github.com/DigitalisX64/digitalis`, branch `android-latest-release`, commit `91ce858703d28950dfe494eb18b6a2058dcd6569`. Repository file read, 2026-12-26. It is a file at a commit, not a claim in a README | none | | |
 | C-28 | SoK on binary lifters, failure statistics per tool | no figure registered | tool | *SoK: Demystifying Binary Lifters Through the Lens of Downstream Applications*, IEEE S&P 2022, DOI `10.1109/SP46214.2022.9833799`. Index record plus an excerpt naming Table V; **the table itself was not read**, and nothing from it is quoted until it is | none | | |
-| C-29 | EFACT mangled-EXF recovery against RetDec and McSema | 96.4% and 97.3% better | function declaration | *EFACT: an External Function Auto-Completion Tool to Strengthen Static Binary Lifting*, `arXiv:2405.09132`, no venue found. Abstract, retrieved 2026-12-26 | none | | |
+| C-29 | EFACT mangled-EXF recovery against RetDec and McSema, and the benchmark gain with McSema | 96.4% and 97.3% better recovery; with McSema, 36.7% more benchmarks correct x86-64 to x86-64 and 93.6% more x86-64 to AArch64 on EEMBC | function declaration; benchmark | *EFACT: an External Function Auto-Completion Tool to Strengthen Static Binary Lifting*, Journal of Systems and Software 215, article 112092, 2024, DBLP `journals/jss/ZhangLWHG24`. The published abstract, not the arXiv version. The ACM landing page shows a 2026 date while the volume and Semantic Scholar give 2024; the row records 2024 and notes the page | none | | |
 | C-30 | enclave binary compatibility syscall coverage | large majority, not all | syscall | Cui, Shinde, Sen, Saxena, *Dynamic Binary Translation for SGX Enclaves*, `arXiv:2103.15289`. Sentence verified in the full text, 2026-12-26 | none | | |
 | C-31 | an instruction-level blocker from real code in the sibling ISA: one-register list for the `POP`/`LDMIA` Thumb32 instruction | no figure registered | instruction | QEMU work item 1799, `gitlab.com/qemu-project/qemu/-/work_items/1799`. Page read, 2026-12-26. **AArch32, not AArch64** - 32-bit Arm code on 64-bit Arm platforms, cited as the same phenomenon in the sibling ISA and never as an ARM64 example | none | | |
 | C-32 | prebuilt APKs through one translator's gate | 135 pass, 2 fail, of 137 | application | Digitalis, `docs/RELEASE_NOTES.md`, entry dated 2026-09-13, commit `91ce858703d28950dfe494eb18b6a2058dcd6569`. File read, 2026-12-26 | none | | |
 | C-33 | per-title performance on one board, posted by a user | no figure registered | title, performance | ptitSeb/box64 issue 3593, "Bunch of game performance tested on rk3588", `github.com/ptitSeb/box64/issues/3593`. Page read, 2026-12-26. It is a performance table, **not a compatibility list**, and is not cited as one | none | | |
-| C-34 | the absence claim itself: no prior per-cause census at function granularity | no figure | - | scope: binary translation, binary lifting, emulation and dynamic compilation literature, and the reference lists of C-20 to C-29, through December 2026. Search strings to be recorded on this row before it is cited | none | | |
+| C-35 | a taxonomy of errors in C decompilers | no figure registered | a discrepancy at an intermediate program state, per program | Sirlanci, Yagemann, Lin, *An Empirical Study of C Decompilers: Performance Metrics and Error Taxonomy*, ASIA CCS 2025, DOI `10.1145/3708821.3733877`. It classifies why decompiled output is **wrong**; this paper classifies why a translation is **refused**, and its subject is decompilers | none | | |
+| C-36 | a taxonomy of reassembly errors, with a detection tool and a benchmark | no figure registered | a reassembly error instance in the rewritten binary | Kim, Kim, Lee, Jee, Cha, *Reassembly is Hard: A Reflection on Challenges and Strategies*, USENIX Security 2023. Taxonomy plus a detector; not a per-cause census over shipped libraries | none | | |
+| C-37 | a comparative evaluation of x86-64 binary rewriters | no figure registered | binary times tool, with rewrite success as the outcome | Schulte, Brown, Folts, *A Broad Comparative Evaluation of x86-64 Binary Rewriters*, CSET 2022, DOI `10.1145/3546096.3546112`. It predicts success from features of the binary; it does not attribute a failure to a cause inside the binary | none | | |
+| C-34 | the absence claim itself: no prior work attributes each blocked unit to its **sole** blocking cause and ranks causes by how many units fixing each would unlock, over shipped libraries, at function granularity, on a pre-registered corpus | no figure | - | scope: binary translation, binary lifting, emulation and dynamic compilation literature, plus error taxonomies for decompilers (C-35), reassembly (C-36) and binary rewriters (C-37), and the reference lists of C-20 to C-29, through December 2026. Search strings to be recorded on this row before it is cited | none | | |
 
 **C-20 to C-23 are read.** I fetched the paper and checked the ARM64 row of Table 1 and
 the UQBT validation paragraph. Two facts about C-20 and C-21 belong beside them wherever
