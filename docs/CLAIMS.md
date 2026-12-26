@@ -9,9 +9,15 @@ table carries the digits.
 **A row is not usable until two fields are filled, in this order.** `reviewed_by` names
 the agent that actually did the check - the reviewer, since it runs the command or reads
 the source - and beside it the verdict reference: **the URL of the verdict comment on the
-pull request, and the head SHA that comment names**, both. `accepted_by` names the
-maintainer, the role `CONTRIBUTING.md` gives the merge, with the date they accepted the
-number for use. Each name sits on the thing it did: the verifier verified, the maintainer
+pull request, and the head SHA that comment names**, both. `accepted_by` names the author,
+or the person the author delegated the signature to, with the date the number was accepted
+for use.
+
+**A delegated signature is marked as one.** Where the author has delegated the signature,
+the cell reads `Omar (delegated, <date>)`: his name because he is the author, the word
+`delegated` because the signature was not made by hand, and the date it was given. A bare
+name is never a delegation, and no delegation covers publishing the paper outside this
+repository: that still happens on the author's own word. Each name sits on the thing it did: the verifier verified, the maintainer
 took responsibility for it being in the paper. A row enters with both cells empty.
 
 What counts as a verdict is not defined here: it is rules 1 to 3 of `CONTRIBUTING.md`'s
@@ -173,3 +179,15 @@ A row is added in the pull request that first uses the figure, not after. It car
 figure as the source states it, the unit, the source, the commit or locator, and both
 name cells empty. If a figure cannot be written without changing `docs/COVERAGE.md` or
 `scripts/corpus.lock`, it is not added here; it waits until the change that owns it lands.
+
+Three cells steer the check, and each fails in its own way:
+
+| cell | what it requires | when it fails |
+| --- | --- | --- |
+| `section` | a heading in the cited document whose text contains this value, matched case-insensitively; the figure is then looked for inside that section only | the heading is not in the document at that commit |
+| `expect` | a literal that appears on the line carrying the figure; the figure's numbers must then appear in order on that line, or on the line after it when neither line is a table row | the literal is absent, or the numbers are not on it in order, or the only place they appear is the next table row |
+| `expect>>column` | the same, with the numbers confined to the cell under the named column of the row carrying the literal; the column must be a header of that row's table | the column is not a header of that table, the literal's line is not in a table, or the cell does not carry the numbers |
+
+`>>` exists because one row can carry the same figure under several releases, and without
+the column a number lifted from the neighbouring column passes. `expect` and
+`expect>>column` are one cell: write one or the other, never both.
