@@ -1,8 +1,11 @@
 # Roadmap
 
-**Last truth pass: 25 December 2026.** This page was written as a plan before
-the work started. It now records what actually shipped, in which tag and with
-which merge commit. Where the prose and the release map disagree, the map wins.
+**This page carries no single date, and that is deliberate.** It was written as a
+plan before the work started, and it now records what actually shipped, in which
+tag and with which merge commit. Each decision on it names the date it was taken.
+A page that holds decisions from more than one day has no one date, and a date at
+the top would vouch for every row written after it. Where the prose and the
+release map disagree, the map wins.
 
 **Goal:** the core of this repository becomes an ARM64 → x86_64 binary
 translator. The interpreter built in v0.4 stays, but only as the correctness
