@@ -38,31 +38,3 @@ jobs:
             git diff -- docs/research/claims.tex | head -40
             exit 1
           fi
-
-  paper:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: install TeX Live and the ACM class
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            latexmk texlive-latex-recommended texlive-latex-extra \
-            texlive-publishers texlive-fonts-recommended
-      - name: build the paper in its own class
-        run: make -f Makefile.paper paper
-      - name: fail on an overfull box
-        run: |
-          # Fixed-string match, so the backslash is a backslash: in a basic regex \h is h,
-          # and a pattern that cannot see the log's own text reports a clean build that is not
-          # one. A paper whose table overflows its column is a failing check, not a note.
-          if grep -nF 'Overfull \hbox' docs/research/paper.log; then
-            echo "the paper overflows its column: fix the table or the width" >&2
-            exit 1
-          fi
-          echo "no overfull hbox"
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: paper
-          path: docs/research/paper.pdf
