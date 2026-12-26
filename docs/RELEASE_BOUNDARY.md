@@ -97,8 +97,8 @@ paragraph under it records what the previous wording was and why it changed.
 **(b) M1's refusal path did not name the symbol, so the restated criterion was not met by
 the code. Closed in #137, merged at `d107d53`.** The refusals now carry the symbol through
 `relocation_symbol_name`, in all three paths a well-formed object can reach - the
-`TLS_TPREL64` arm at `crates/proxy-bridge/src/elf.rs:803`, the `IRELATIVE` arm at `:809`,
-and the generic unknown-type fallthrough at `:814` - and symbol index 0 is reported as
+`TLS_TPREL64` arm, the `IRELATIVE` arm and the generic unknown-type fallthrough, all in
+`crates/proxy-bridge/src/elf.rs` - and symbol index 0 is reported as
 `<none>` rather than omitted, so every refusal says what it had. It was M1's own scope, not
 M2's or M5's, which own the three groups of refusals themselves. Row 1 of the beta can now
 pass on its refusal half.

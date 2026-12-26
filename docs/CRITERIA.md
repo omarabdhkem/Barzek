@@ -12,11 +12,12 @@ separate edit, made once this wording is agreed.
 
 ## M1 relocations
 
-**Current wording** (`docs/ROADMAP.md`, "v1.1 M1"): "an `ET_DYN` object whose
-`.rela.dyn` uses the supported types loads through `loadLibrary`, and every relocated
-word points at the guest address the type says it should."
+**The wording it carried** (`docs/ROADMAP.md`, "v1.1 M1", before that row was
+rewritten): "an `ET_DYN` object whose `.rela.dyn` uses the supported types loads through
+`loadLibrary`, and every relocated word points at the guest address the type says it
+should."
 
-**Why it cannot be checked.** `loadLibrary` is a member of `NativeBridgeItf`, the Android
+**Why it could not be checked.** `loadLibrary` is a member of `NativeBridgeItf`, the Android
 entry point this bridge implements: the struct member is `.loadLibrary =
 oem_nb_load_library` in `crates/proxy-bridge/src/itf/native_bridge_itf.c:57`, the
 implementation is `crates/proxy-bridge/src/native_bridge.rs`, and the struct itself is at
@@ -50,7 +51,7 @@ naming the type, the offset and the symbol.
    offset and symbol. A refusal with no name is a failure of the criterion, not a
    detail of it.
 
-**Where it stands today, and what closing it actually needs.** 1,156 of `libc.so.6`'s
+**Where it stood, and what closing it needed.** 1,156 of `libc.so.6`'s
 1,195 fixups apply at `59ac43d`; the 39 refusals are 14 `TLS_TPREL64` (M5), 2 `IRELATIVE`
 (M5b) and 23 against symbols imported from `ld.so`, which closed in M2 at `41db9b1`:
 those imports bind to the linker's own copies when it is in the directory the caller
@@ -62,7 +63,7 @@ clause, and it was a publication gap rather than a code gap: the counts were pub
 without the hash of the object they were measured on.
 
 The refusal path names the symbol. All three arms carry it - `TLS_TPREL64`, `IRELATIVE`
-and the unknown-type fallthrough, at `crates/proxy-bridge/src/elf.rs:1044-1058` - and that
+and the unknown-type fallthrough, all in `crates/proxy-bridge/src/elf.rs` - and that
 was closed in #137, merged at `d107d53`. The fixtures exist too: one covers the four
 explicit types, one covers the `RELR` bitmap, and each expected word is the loaded base
 plus the fixture's own declared `st_value` or addend rather than a value read back from the
@@ -86,8 +87,8 @@ contract."
 
 **What that criterion does establish, and what it does not.** It is a real condition and
 it is checkable in shape: a call returns what the host returns, an unsupported number
-errors by name, and nothing falls through to the host by accident. Two things are missing,
-and neither is pedantry.
+errors by name, and nothing falls through to the host by accident. One thing is missing,
+and it is not pedantry; a second was missing and it is closed.
 
 It never says which ABI the call is made in on each side. "Returns what the host call
 returns" is ambiguous the moment the two ABIs disagree about the register that carries the
@@ -129,6 +130,7 @@ cause table at all.
 
 ## The order this implies
 
-Neither criterion needs code before it can be agreed, and neither is blocked by the
-other. Agreeing them is what turns two gates from "not started" into "not started, with
-a definition of done".
+Neither criterion needed code before it could be agreed, and neither is blocked by the
+other. M1's is agreed and its row in `docs/ROADMAP.md` is edited; M4's is agreed here and
+its row is not. Agreeing them is what turned two gates from "not started" into "not
+started, with a definition of done".

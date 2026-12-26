@@ -75,8 +75,8 @@ what I would change, and why:
 
 | Milestone | Under the engine framing |
 | --- | --- |
-| M1 relocations | Meaning unchanged. The criterion says "loads through `loadLibrary`", which is a NativeBridge name; under this framing the loader is the engine's own and the criterion should name that API instead. |
-| M2 symbol binding | Unchanged. `DT_NEEDED` and sonames are ELF, not Android. Same `loadLibrary` wording to fix. |
+| M1 relocations | **Applied.** The criterion said "loads through `loadLibrary`", a NativeBridge name; it now names `LoadedLibrary::load`, the engine's own API, and the restatement is recorded in the M1 section below. |
+| M2 symbol binding | Unchanged. `DT_NEEDED` and sonames are ELF, not Android, and M2's criterion never named `loadLibrary`. |
 | M3 inter-function calls | Unchanged. A PLT stub is an ELF/AArch64 construct. |
 | M4 syscall surface | **Changes meaning.** It was written as "what a library actually calls", chosen while looking at an Android libc. Under the engine framing the guest ABI is Linux AArch64 and the host ABI is Linux x86_64, and the criterion should say which ABI it is translating between rather than which library motivated it. Android's syscall numbers are a different table and would be a separate consumer concern. |
 | M5 TLS | Unchanged in meaning, and now covers both models the corpus uses. The TLS models are AArch64/Linux, not Android. |
@@ -598,7 +598,8 @@ has to be translated before it can be called.
 **Why it is in the sequence rather than optional.** Every library in the pinned
 corpus imports from libc, so loading any of them loads libc first, and libc cannot
 finish loading while its two `IRELATIVE` entries are refused
-(`crates/proxy-bridge/src/elf.rs:807`). Without this milestone the beta's floor
+(`crates/proxy-bridge/src/elf.rs`, the `IRELATIVE` arm). Without this milestone the
+beta's floor
 cannot be met at all. And "apply it by skipping it" is not the soft option it
 looks like: the two slots are libc's own GOT entries for `memchr` and `strlen`, an
 unapplied slot holds zero, and a translated libc function that calls either through
