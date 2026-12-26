@@ -19,7 +19,7 @@ implementation is `crates/proxy-bridge/src/native_bridge.rs`, and the struct its
 `crates/proxy-bridge/src/abi.rs:71`. It is not in `abi_bridge.rs`, which is the SysV
 entry-stub module. So the name refers to the ABI a guest runtime would call us through,
 not to how the engine loads anything. An engine-side criterion that names it can only be signed by running under
-ART, which is the Android consumer's milestone and not M1's. Read literally, the gate
+ART, which is the bridge interface's milestone and not M1's. Read literally, the gate
 stays open until the Android work lands, which inverts the order of the release.
 
 **The applied types, named here so the criterion can be read without another document.**
