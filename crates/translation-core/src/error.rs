@@ -40,6 +40,30 @@ pub enum TranslationError {
         /// Resolved target address in bytes.
         target: i64,
     },
+    /// A branch or call through a register, which the engine cannot resolve.
+    #[error(
+        "indirect call `{mnemonic}` through X{register} at code offset {offset}: the engine cannot resolve a register target"
+    )]
+    IndirectCall {
+        /// Mnemonic of the instruction (`BR` or `BLR`).
+        mnemonic: &'static str,
+        /// Register the branch goes through.
+        register: u8,
+        /// Byte offset of the instruction within the input.
+        offset: usize,
+    },
+    /// A branch through a register whose value is outside the body being executed.
+    #[error(
+        "indirect call `{mnemonic}` through X{register} to 0x{target:x}, which is outside the body being executed"
+    )]
+    IndirectCallOutsideBody {
+        /// Mnemonic of the instruction (`BR` or `BLR`).
+        mnemonic: &'static str,
+        /// Register the branch goes through.
+        register: u8,
+        /// Address the register held.
+        target: u64,
+    },
     /// The reference executor exhausted the caller-provided instruction budget.
     #[error("ARM64 execution exceeded max_steps={max_steps}")]
     StepBudgetExceeded {

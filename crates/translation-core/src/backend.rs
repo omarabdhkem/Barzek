@@ -285,9 +285,10 @@ impl TranslationBackend for TranslatorBackend {
 }
 
 /// Uses the translator first and falls back to the bounded interpreter only
-/// when the translator reports an unsupported instruction. Every instruction
-/// the decoder produces is lowered today, so the fallback is reached only for a
-/// word the decoder itself refuses, which the interpreter then refuses too.
+/// when the translator reports an unsupported instruction, which today means a
+/// word the decoder itself refuses. A decoded instruction the translator
+/// refuses on other grounds, such as a branch through a register, is reported
+/// to the caller rather than retried on the interpreter.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct TranslatorInterpreterBackend;
 
@@ -708,7 +709,8 @@ mod tests {
         assert!(branch.code().is_some());
         assert!(branch.execution_plan().is_none());
 
-        // br x0; ret: indirect branches remain unsupported and rejected.
+        // br x0; ret: a branch through a register is still refused, and now the
+        // refusal names the mnemonic and the register.
         let error = backend
             .translate(&TranslationRequest {
                 code: &[0x00, 0x00, 0x1f, 0xd6, 0xc0, 0x03, 0x5f, 0xd6],
@@ -717,8 +719,9 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             error,
-            TranslationError::UnsupportedInstruction {
-                word: 0xd61f_0000,
+            TranslationError::IndirectCall {
+                mnemonic: "BR",
+                register: 0,
                 offset: 0,
             }
         );
@@ -743,14 +746,11 @@ mod tests {
     fn translator_interpreter_backend_reports_a_word_neither_backend_can_decode() {
         // A word the decoder rejects is not a fallback case. The backend does
         // fall back, the interpreter cannot decode it either, and the error has
-        // to reach the caller instead of a block that cannot run. This is the
-        // one refusal a caller can still see now that every decoded variant is
-        // lowered; see the comment on the impl for why the other case, a
-        // decoded instruction the translator refuses, has no instance today.
+        // to reach the caller instead of a block that cannot run.
         let backend = TranslatorInterpreterBackend::new();
         let error = backend
             .translate(&TranslationRequest {
-                code: &[0x00, 0x00, 0x1f, 0xd6], // br x0
+                code: &[0x00, 0x0c, 0xc1, 0x9a], // sdiv x0, x0, x1
                 guest_address: 0,
             })
             .expect_err("an undecodable word must not produce a block");
@@ -758,11 +758,34 @@ mod tests {
             matches!(
                 error,
                 TranslationError::UnsupportedInstruction {
-                    word: 0xd61f_0000,
+                    word: 0x9ac1_0c00,
                     offset: 0
                 }
             ),
             "unexpected error: {error:?}"
+        );
+    }
+
+    #[test]
+    fn translator_interpreter_backend_propagates_the_indirect_call_refusal() {
+        // The fallback exists for words the decoder refuses. A decoded branch
+        // through a register is a different case: the interpreter can run it,
+        // but the body is still refused, so the caller hears the refusal that
+        // names the instruction rather than a block the translator never built.
+        let backend = TranslatorInterpreterBackend::new();
+        let error = backend
+            .translate(&TranslationRequest {
+                code: &[0x00, 0x00, 0x1f, 0xd6], // br x0
+                guest_address: 0,
+            })
+            .expect_err("a refused indirect call must not become a block");
+        assert_eq!(
+            error,
+            TranslationError::IndirectCall {
+                mnemonic: "BR",
+                register: 0,
+                offset: 0,
+            }
         );
     }
 

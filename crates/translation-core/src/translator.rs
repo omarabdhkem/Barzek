@@ -120,6 +120,13 @@ pub(crate) fn translate(code: &[u8], guest_address: u64) -> Result<Vec<u8>, Tran
         let offset = index * 4;
         let word = u32::from_le_bytes(*chunk);
         let instruction = arm64::decode(word, offset)?;
+        if let Some((mnemonic, register)) = indirect_call(instruction) {
+            return Err(TranslationError::IndirectCall {
+                mnemonic,
+                register,
+                offset,
+            });
+        }
         if !is_supported(instruction) {
             return Err(TranslationError::UnsupportedInstruction { word, offset });
         }
@@ -548,6 +555,21 @@ fn patch_unit_fixups(
             .copy_from_slice(&displacement.to_le_bytes());
     }
     Ok(())
+}
+
+/// The mnemonic and register of a branch the engine cannot resolve, if this is
+/// one.
+///
+/// `BR` and `BLR` name themselves in the refusal instead of falling into the
+/// generic unsupported-instruction error, because a register target is a
+/// different fact about a body than an instruction this engine has not learned:
+/// it says the function's control flow leaves the code the instruction carries.
+const fn indirect_call(instruction: Arm64Instruction) -> Option<(&'static str, u8)> {
+    match instruction {
+        Arm64Instruction::BranchRegister { rn } => Some(("BR", rn)),
+        Arm64Instruction::BranchLinkRegister { rn } => Some(("BLR", rn)),
+        _ => None,
+    }
 }
 
 /// Whether the translator lowers this instruction today.
@@ -1798,6 +1820,13 @@ impl Encoder {
                     rel32_offset: rel32,
                     target: FixupTarget::RetDispatch,
                 });
+            }
+            // Refused by `translate` before any block is encoded. If that
+            // refusal ever goes away, this arm stops the body from being lowered
+            // as if the branch were not there.
+            Arm64Instruction::BranchRegister { .. }
+            | Arm64Instruction::BranchLinkRegister { .. } => {
+                unreachable!("BR and BLR are refused before lowering")
             }
         }
     }
@@ -3237,17 +3266,27 @@ mod tests {
     fn rejects_indirect_branches_and_calls() {
         assert_eq!(
             translate_words(&[0xd61f_0000, 0xd65f_03c0]), // br x0; ret
-            Err(TranslationError::UnsupportedInstruction {
-                word: 0xd61f_0000,
+            Err(TranslationError::IndirectCall {
+                mnemonic: "BR",
+                register: 0,
                 offset: 0,
             })
         );
         assert_eq!(
             translate_words(&[0xd63f_0020, 0xd65f_03c0]), // blr x1; ret
-            Err(TranslationError::UnsupportedInstruction {
-                word: 0xd63f_0020,
+            Err(TranslationError::IndirectCall {
+                mnemonic: "BLR",
+                register: 1,
                 offset: 0,
             })
         );
+        // The refusal has to name the mnemonic and the register: a reader of the
+        // error is looking at a body this engine cannot lower and needs to know
+        // which instruction and which register to follow.
+        let rendered = translate_words(&[0xd63f_0020, 0xd65f_03c0])
+            .unwrap_err()
+            .to_string();
+        assert!(rendered.contains("BLR"), "{rendered}");
+        assert!(rendered.contains("X1"), "{rendered}");
     }
 }

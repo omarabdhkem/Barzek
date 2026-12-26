@@ -675,6 +675,16 @@ pub enum Arm64Instruction {
         /// Signed displacement in bytes relative to the current instruction.
         displacement: i64,
     },
+    /// `BR Xn`: branch to the address held in a register.
+    BranchRegister {
+        /// Register holding the target address (`Xn`).
+        rn: u8,
+    },
+    /// `BLR Xn`: branch with link to the address held in a register.
+    BranchLinkRegister {
+        /// Register holding the target address (`Xn`).
+        rn: u8,
+    },
     /// `LDR Xt, [Xn, #offset]` unsigned-offset load.
     Load {
         /// Destination register (`Xt`).
@@ -965,6 +975,16 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
     let rd = (word & 0x1f) as u8;
     let rn = ((word >> 5) & 0x1f) as u8;
     let rm = ((word >> 16) & 0x1f) as u8;
+
+    // BR and BLR: branch to an address the instruction does not carry. Both are
+    // decoded so the interpreter can execute them and so a refusal can name the
+    // mnemonic and the register; neither is lowered.
+    if word & 0xffff_fc1f == 0xd61f_0000 {
+        return Ok(Arm64Instruction::BranchRegister { rn });
+    }
+    if word & 0xffff_fc1f == 0xd63f_0000 {
+        return Ok(Arm64Instruction::BranchLinkRegister { rn });
+    }
 
     // B and BL (signed imm26, relative to the instruction address).
     if word & 0xfc00_0000 == 0x1400_0000 || word & 0xfc00_0000 == 0x9400_0000 {
@@ -1797,6 +1817,25 @@ fn supported_gpr(register: u8) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decodes_branch_through_a_register() {
+        // BR Xn is 0xd61f0020 | Rn << 5 and BLR Xn is 0xd63f0020 | Rn << 5. Both
+        // carry the register the branch goes through, which is the whole of what
+        // the instruction says.
+        assert_eq!(
+            decode(0xd61f_0020, 0),
+            Ok(Arm64Instruction::BranchRegister { rn: 1 })
+        );
+        assert_eq!(
+            decode(0xd63f_0020, 0),
+            Ok(Arm64Instruction::BranchLinkRegister { rn: 1 })
+        );
+        assert_eq!(
+            decode(0xd61f_01e0, 4),
+            Ok(Arm64Instruction::BranchRegister { rn: 15 })
+        );
+    }
 
     #[test]
     fn compare_immediate_decodes_both_flag_setting_encodings() {

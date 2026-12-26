@@ -51,6 +51,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use proxy_bridge::elf::LoadedLibrary;
+use proxy_bridge::report::{BlockedFunction, json_array};
 use translation_core::arm64::{self, Arm64Instruction, SystemRegister};
 use translation_core::{
     TranslationBackend, TranslationError, TranslationRequest, TranslationUnit, TranslatorBackend,
@@ -214,10 +215,20 @@ fn write_reduced(reduced: &Reduced, path: &Path) {
             stat.sole, stat.affected, stat.example
         ));
     }
-    for set in &reduced.blocked_sets {
-        out.push_str(&format!("blocked\t{}", set.len()));
-        for cause in set {
-            out.push('\t');
+    for record in &reduced.blocked_functions {
+        out.push_str(&format!(
+            "blocked\t{}\t{}\t{}\t{}\t",
+            record.causes().len(),
+            record.library(),
+            record.symbol(),
+            record.offset()
+        ));
+        let mut first = true;
+        for cause in record.causes() {
+            if !first {
+                out.push('\t');
+            }
+            first = false;
             out.push_str(cause);
         }
         out.push('\n');
@@ -241,7 +252,7 @@ fn merge_reduced(paths: &[&str]) -> Reduced {
     let mut merged = Reduced {
         tallies: Vec::new(),
         causes: BTreeMap::new(),
-        blocked_sets: Vec::new(),
+        blocked_functions: Vec::new(),
         word_counts: BTreeMap::new(),
         disagreements: Vec::new(),
         skipped: Vec::new(),
@@ -294,12 +305,22 @@ fn merge_reduced(paths: &[&str]) -> Reduced {
                         entry.example = (*example).to_owned();
                     }
                 }
-                ["blocked", count, rest @ ..] => {
+                ["blocked", count, library, symbol, offset, rest @ ..] => {
                     let expected = count.parse::<usize>().unwrap_or(rest.len());
                     if rest.len() == expected {
-                        merged
-                            .blocked_sets
-                            .push(rest.iter().map(|cause| (*cause).to_owned()).collect());
+                        let causes: BTreeSet<String> =
+                            rest.iter().map(|cause| (*cause).to_owned()).collect();
+                        match BlockedFunction::new(
+                            *library,
+                            *symbol,
+                            offset.parse::<u64>().unwrap_or(0),
+                            causes,
+                        ) {
+                            Ok(record) => merged.blocked_functions.push(record),
+                            Err(error) => merged.disagreements.push(format!(
+                                "{library}:{symbol} is blocked but cannot be recorded: {error}"
+                            )),
+                        }
                     }
                 }
                 ["word", word, count] => {
@@ -530,6 +551,7 @@ struct Step {
 struct Report {
     libraries: Vec<LibraryTally>,
     causes: BTreeMap<String, CauseStat>,
+    blocked_functions: Vec<BlockedFunction>,
     steps: Vec<Step>,
     disagreements: Vec<String>,
     skipped: Vec<String>,
@@ -553,7 +575,7 @@ struct Report {
 struct Reduced {
     tallies: Vec<LibraryTally>,
     causes: BTreeMap<String, CauseStat>,
-    blocked_sets: Vec<BTreeSet<String>>,
+    blocked_functions: Vec<BlockedFunction>,
     word_counts: BTreeMap<u32, usize>,
     disagreements: Vec<String>,
     skipped: Vec<String>,
@@ -579,7 +601,7 @@ fn reduce(libraries: &[LibraryImage]) -> Reduced {
         })
         .collect();
     let mut causes: BTreeMap<String, CauseStat> = BTreeMap::new();
-    let mut blocked_sets: Vec<BTreeSet<String>> = Vec::new();
+    let mut blocked_functions: Vec<BlockedFunction> = Vec::new();
     let mut disagreements = Vec::new();
     let mut skipped = Vec::new();
     let mut word_counts: BTreeMap<u32, usize> = BTreeMap::new();
@@ -634,10 +656,27 @@ fn reduce(libraries: &[LibraryImage]) -> Reduced {
                     found.len(),
                     found.keys().cloned().collect::<Vec<_>>().join(", ")
                 )),
-                (Err(error), true) => disagreements.push(format!(
-                    "{}:{} does not lower ({error}), but no single word explains it",
-                    library.name, function.name
-                )),
+                (Err(error), true) => {
+                    disagreements.push(format!(
+                        "{}:{} does not lower ({error}), but no single word explains it",
+                        library.name, function.name
+                    ));
+                    // Blocked with nothing to name: the function still gets a
+                    // record, with an empty cause set, so the record names every
+                    // blocked function and not only the explained ones.
+                    match BlockedFunction::new(
+                        library.name.as_str(),
+                        function.name.as_str(),
+                        function.address,
+                        BTreeSet::new(),
+                    ) {
+                        Ok(record) => blocked_functions.push(record),
+                        Err(error) => disagreements.push(format!(
+                            "{}:{} is blocked but cannot be recorded: {error}",
+                            library.name, function.name
+                        )),
+                    }
+                }
                 (Err(_), false) => {
                     let sole = found.len() == 1;
                     for (cause, example) in &found {
@@ -658,7 +697,20 @@ fn reduce(libraries: &[LibraryImage]) -> Reduced {
                             entry.example = example.clone();
                         }
                     }
-                    blocked_sets.push(found.keys().cloned().collect());
+                    // The record is the identity of this refusal: the row it
+                    // is counted under is not stable, but the function is.
+                    match BlockedFunction::new(
+                        library.name.as_str(),
+                        function.name.as_str(),
+                        function.address,
+                        found.keys().cloned().collect(),
+                    ) {
+                        Ok(record) => blocked_functions.push(record),
+                        Err(error) => disagreements.push(format!(
+                            "{}:{} is blocked but cannot be recorded: {error}",
+                            library.name, function.name
+                        )),
+                    }
                 }
             }
         }
@@ -667,7 +719,7 @@ fn reduce(libraries: &[LibraryImage]) -> Reduced {
     Reduced {
         tallies,
         causes,
-        blocked_sets,
+        blocked_functions,
         word_counts,
         disagreements,
         skipped,
@@ -677,12 +729,16 @@ fn reduce(libraries: &[LibraryImage]) -> Reduced {
 fn report_from(reduced: &Reduced, top: usize) -> Report {
     let backend = TranslatorBackend::new();
     let tallies = reduced.tallies.clone();
-    let blocked_sets = &reduced.blocked_sets;
+    let blocked_functions = reduced.blocked_functions.clone();
+    let blocked_sets: Vec<BTreeSet<String>> = blocked_functions
+        .iter()
+        .map(|record| record.causes().clone())
+        .collect();
     let word_counts = &reduced.word_counts;
     let disagreements = reduced.disagreements.clone();
     let skipped = reduced.skipped.clone();
     let causes = reduced.causes.clone();
-    let steps = greedy(blocked_sets, top);
+    let steps = greedy(&blocked_sets, top);
 
     // Instruction share, weighted by how often each distinct word appears. A
     // word is judged in a two-instruction body so the translator's own decode
@@ -723,6 +779,7 @@ fn report_from(reduced: &Reduced, top: usize) -> Report {
     Report {
         libraries: tallies,
         causes,
+        blocked_functions,
         steps,
         disagreements,
         skipped,
@@ -781,8 +838,13 @@ fn reachable(code: &[u8]) -> Vec<bool> {
         }
         match &instruction {
             Arm64Instruction::Return => {}
-            // An indirect branch or call is refused by the decoder, so it never
-            // reaches here; a call returns, so the next instruction is reached.
+            // A call returns, so the next instruction is reached. An indirect
+            // branch or call used to end the walk here because the decoder
+            // refused the word; now that BR and BLR decode, the walk continues
+            // past them. That is optimistic for a `BR`, which does not fall
+            // through, and it is a change in the instrument's stop condition, not
+            // in the corpus: causes move between rows because the scan now reads
+            // code the earlier scan never looked at.
             _ => stack.push(index + 1),
         }
     }
@@ -986,6 +1048,14 @@ fn word_causes(
         Err(TranslationError::UnsupportedInstruction { .. }) => {
             causes.push(instruction_cause(&instruction));
         }
+        // The translator now refuses these by name instead of calling them an
+        // unsupported word. The cause keeps the name it had while the decoder
+        // refused the word, so the functions move between buckets and the row
+        // that counts them does not change meaning.
+        Err(
+            TranslationError::IndirectCall { .. }
+            | TranslationError::IndirectCallOutsideBody { .. },
+        ) => causes.push(CAUSE_INDIRECT.to_owned()),
         Err(other) => causes.push(format!("other: {other}")),
     }
     causes
@@ -994,6 +1064,12 @@ fn word_causes(
 /// Name the cause of a decoded instruction the translator refuses.
 fn instruction_cause(instruction: &Arm64Instruction) -> String {
     match instruction {
+        // A branch through a register is the same cause it was while the
+        // decoder refused the word: the row moves from the decoder bucket to
+        // the translator bucket, and the functions it counts do not move.
+        Arm64Instruction::BranchRegister { .. } | Arm64Instruction::BranchLinkRegister { .. } => {
+            CAUSE_INDIRECT.to_owned()
+        }
         Arm64Instruction::ReadSystemRegister { register, .. } => match register {
             SystemRegister::ThreadPointerEl0 | SystemRegister::ThreadPointer2El0 => {
                 CAUSE_THREAD_POINTER.to_owned()
@@ -1139,7 +1215,11 @@ fn form_register(word: u32) -> &'static str {
 /// fixed. A cause that unlocks nothing on its own can still matter in a pair,
 /// so when no single cause adds anything the best pair is taken and named.
 fn greedy(blocked: &[BTreeSet<String>], limit: usize) -> Vec<Step> {
-    let mut remaining: Vec<&BTreeSet<String>> = blocked.iter().collect();
+    // A function blocked with no cause cannot be unlocked by fixing anything, so
+    // it stays out of the order: an empty set would otherwise read as a set that
+    // every candidate unlocks.
+    let mut remaining: Vec<&BTreeSet<String>> =
+        blocked.iter().filter(|set| !set.is_empty()).collect();
     let mut fixed: BTreeSet<String> = BTreeSet::new();
     let mut steps = Vec::new();
     let mut lowered = 0usize;
@@ -1417,7 +1497,25 @@ fn write_json(report: &Report, path: &Path) {
             if index + 1 == ranked.len() { "" } else { "," }
         );
     }
-    out.push_str("  ],\n  \"greedy\": [\n");
+    out.push_str("  ],\n  \"blocked_functions_unit\": ");
+    out.push_str(&quote(
+        "one record per blocked function: the library, the symbol, the symbol's address in the \
+         library image, and every cause the report attributes to the refusal. A record is the \
+         identity of the refusal, so a set of blocked functions can be named and re-measured \
+         after the row that counted them has changed",
+    ));
+    out.push_str(",\n  \"blocked_functions_without_cause\": ");
+    out.push_str(
+        &report
+            .blocked_functions
+            .iter()
+            .filter(|record| record.is_unattributed())
+            .count()
+            .to_string(),
+    );
+    out.push_str(",\n  \"blocked_functions\": ");
+    out.push_str(&json_array(&report.blocked_functions));
+    out.push_str(",\n  \"greedy\": [\n");
     for (index, step) in report.steps.iter().enumerate() {
         let causes: Vec<String> = step.causes.iter().map(|cause| quote(cause)).collect();
         let _ = writeln!(
@@ -1593,6 +1691,78 @@ fn self_test() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_blocked_function_has_a_record_with_its_identity_and_cause_set() {
+        let report = analyse(&[synthetic()], 10);
+        assert_eq!(
+            report.total_functions - report.total_lowered,
+            2,
+            "two of the three synthetic functions are blocked"
+        );
+        assert_eq!(
+            report.blocked_functions.len(),
+            2,
+            "one record per blocked function, not one per cause"
+        );
+        for record in &report.blocked_functions {
+            assert!(!record.library().is_empty(), "a record names its library");
+            assert!(!record.symbol().is_empty(), "a record names its symbol");
+            assert!(!record.causes().is_empty(), "a record carries its causes");
+        }
+        let two = report
+            .blocked_functions
+            .iter()
+            .find(|record| record.symbol() == "two_blockers")
+            .expect("the two-cause function is recorded");
+        assert_eq!(two.causes().len(), 2, "both causes, not only the first");
+        assert_eq!(two.offset(), 0, "the record carries the symbol's address");
+    }
+
+    #[test]
+    fn the_json_carries_the_records_and_the_reduction_round_trips_them() {
+        let report = analyse(&[synthetic()], 10);
+        let json_path = std::env::temp_dir().join("barzek-real-coverage-records.json");
+        write_json(&report, &json_path);
+        let json = std::fs::read_to_string(&json_path).expect("the report was written");
+        assert!(json.contains("\"blocked_functions\": ["), "{json}");
+        for record in &report.blocked_functions {
+            assert!(
+                json.contains(record.to_json().trim()),
+                "the record is missing from the JSON: {}",
+                record.to_json()
+            );
+        }
+
+        // The corpus is measured library by library through the reduced form, so
+        // the identity has to survive that round trip or the report from a
+        // merged run would name nothing.
+        let reduced_path = std::env::temp_dir().join("barzek-real-coverage-records.tsv");
+        write_reduced(&reduce(&[synthetic()]), &reduced_path);
+        let merged = merge_reduced(&[reduced_path.to_str().expect("a path")]);
+        assert_eq!(
+            merged.blocked_functions, report.blocked_functions,
+            "the records survive the reduction unchanged"
+        );
+    }
+
+    #[test]
+    fn a_blocked_function_with_no_cause_does_not_count_as_unlocked() {
+        // If an empty set reached the order, every candidate would appear to
+        // unlock it, and the report would credit a fix with a function it cannot
+        // possibly lower.
+        let blocked: Vec<BTreeSet<String>> = vec![
+            BTreeSet::new(),
+            ["a cause".to_owned()].into_iter().collect(),
+        ];
+        let steps = greedy(&blocked, 10);
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0].causes, vec!["a cause".to_owned()]);
+        assert_eq!(
+            steps[0].added, 1,
+            "the unattributed function is not unlocked by fixing the cause"
+        );
+    }
 
     #[test]
     fn two_blocker_function_contributes_no_sole_cause() {
