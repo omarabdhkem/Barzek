@@ -53,6 +53,28 @@ def read_rows(text: str) -> list[dict[str, str]]:
     return rows
 
 
+def section_text(body: str, heading: str) -> str | None:
+    """Return the text of the section whose heading contains `heading`, or None."""
+    lines = body.splitlines()
+    start = None
+    level = 0
+    for index, line in enumerate(lines):
+        if line.lstrip().startswith("#") and heading.lower() in line.lower():
+            start = index + 1
+            level = len(line) - len(line.lstrip("#"))
+            break
+    if start is None:
+        return None
+    end = len(lines)
+    for index in range(start, len(lines)):
+        line = lines[index]
+        if line.lstrip().startswith("#"):
+            if len(line) - len(line.lstrip("#")) <= level:
+                end = index
+                break
+    return "\n".join(lines[start:end])
+
+
 def git_show(repo: str, commit: str, path: str) -> str | None:
     result = subprocess.run(
         ["git", "-C", repo, "show", f"{commit}:{path}"],
@@ -83,7 +105,8 @@ def main() -> int:
         else:
             figure = row.get("figure", "")
         path_match = PATH.search(row.get("source", ""))
-        commit_match = HEX.search(row.get("commit", ""))
+        commit_cell = row.get("carries_at") or row.get("commit", "")
+        commit_match = HEX.search(commit_cell)
         if not path_match or not commit_match:
             skipped += 1
             print(f"SKIP {row_id}: no in-repository path and commit to check")
@@ -95,6 +118,22 @@ def main() -> int:
             failures += 1
             print(f"FAIL {row_id}: {path} does not exist at {commit}")
             continue
+        section = row.get("section", "").strip().strip('"')
+        if section:
+            scoped = section_text(body, section)
+            if scoped is None:
+                failures += 1
+                print(f"FAIL {row_id}: no section headed {section!r} in {path} at {commit}")
+                continue
+            body = scoped
+        expect = row.get("expect", "").strip().strip('"')
+        if expect:
+            tokens = NUM.findall(figure)
+            hit = any(expect in line and any(t in line for t in tokens) for line in body.splitlines())
+            if not hit:
+                failures += 1
+                print(f"FAIL {row_id}: no line in {path} at {commit} carries both {expect!r} and {figure!r}")
+                continue
         missing = [t for t in NUM.findall(figure) if t not in body]
         if missing:
             failures += 1
