@@ -257,6 +257,7 @@ fn merge_reduced(paths: &[&str]) -> Reduced {
         tallies: Vec::new(),
         causes: BTreeMap::new(),
         blocked_functions: Vec::new(),
+        unattributed: Vec::new(),
         word_counts: BTreeMap::new(),
         disagreements: Vec::new(),
         skipped: Vec::new(),
@@ -580,6 +581,7 @@ struct Report {
     causes: BTreeMap<String, CauseStat>,
     blocked_functions: Vec<BlockedFunction>,
     steps: Vec<Step>,
+    unattributed: Vec<String>,
     disagreements: Vec<String>,
     skipped: Vec<String>,
     total_functions: usize,
@@ -603,6 +605,7 @@ struct Reduced {
     tallies: Vec<LibraryTally>,
     causes: BTreeMap<String, CauseStat>,
     blocked_functions: Vec<BlockedFunction>,
+    unattributed: Vec<String>,
     word_counts: BTreeMap<u32, usize>,
     disagreements: Vec<String>,
     skipped: Vec<String>,
@@ -629,6 +632,7 @@ fn reduce(libraries: &[LibraryImage], map_path: bool) -> Reduced {
         .collect();
     let mut causes: BTreeMap<String, CauseStat> = BTreeMap::new();
     let mut blocked_functions: Vec<BlockedFunction> = Vec::new();
+    let mut unattributed: Vec<String> = Vec::new();
     let mut disagreements = Vec::new();
     let mut skipped = Vec::new();
     let mut word_counts: BTreeMap<u32, usize> = BTreeMap::new();
@@ -718,6 +722,25 @@ fn reduce(libraries: &[LibraryImage], map_path: bool) -> Reduced {
                 }
                 (Err(_), false) => {
                     let sole = found.len() == 1;
+                    // The attribution check: a cause has to name a word inside
+                    // this function's own body. A cause whose word is outside
+                    // it, or a record with no cause at all, is a defect in
+                    // attribution rather than a finding about the translator.
+                    let attributed = found.values().any(|example| {
+                        example
+                            .rsplit_once("+0x")
+                            .and_then(|(_, hex)| usize::from_str_radix(hex, 16).ok())
+                            .is_some_and(|offset| offset < function.size)
+                    });
+                    if !attributed {
+                        unattributed.push(format!(
+                            "{}:{} 0x{:x} causes [{}]",
+                            library.name,
+                            function.name,
+                            function.address,
+                            found.keys().cloned().collect::<Vec<_>>().join("; ")
+                        ));
+                    }
                     for (cause, example) in &found {
                         let entry = causes.entry(cause.clone()).or_insert_with(|| CauseStat {
                             affected: 0,
@@ -759,6 +782,7 @@ fn reduce(libraries: &[LibraryImage], map_path: bool) -> Reduced {
         tallies,
         causes,
         blocked_functions,
+        unattributed,
         word_counts,
         disagreements,
         skipped,
@@ -819,6 +843,7 @@ fn report_from(reduced: &Reduced, top: usize) -> Report {
         libraries: tallies,
         causes,
         blocked_functions,
+        unattributed: reduced.unattributed.clone(),
         steps,
         disagreements,
         skipped,
@@ -1552,7 +1577,16 @@ fn write_json(report: &Report, path: &Path) {
             .count()
             .to_string(),
     );
-    out.push_str(",\n  \"blocked_functions\": ");
+    out.push_str(",\n  \"blocked_functions_without_attributed_cause\": ");
+    out.push_str(&report.unattributed.len().to_string());
+    out.push_str(",\n  \"blocked_functions_without_attributed_cause_examples\": [");
+    for (index, example) in report.unattributed.iter().take(20).enumerate() {
+        out.push_str(&quote(example));
+        if index + 1 < report.unattributed.len().min(20) {
+            out.push_str(", ");
+        }
+    }
+    out.push_str("],\n  \"blocked_functions\": ");
     out.push_str(&json_array(&report.blocked_functions));
     out.push_str(",\n  \"greedy\": [\n");
     for (index, step) in report.steps.iter().enumerate() {
