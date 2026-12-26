@@ -102,9 +102,11 @@ Every claim in this section is checkable against the tree at `1b1a1c9`.
   **How these were counted, because an earlier pass in this document got it
   wrong.** The scan deduplicates by symbol name, which reproduces the report's
   9,325 functions exactly. An earlier pass deduplicated by address instead and
-  found 8,268 distinct addresses: the missing 1,057 are alias symbols, 435 in
-  `libc.so.6` and 626 in `libstdc++.so.6`, and dropping them made every
-  per-family count about 11% low. That pass also mixed the two units, quoting a
+  found 8,268 distinct addresses. Counted the way the report counts functions,
+  size above zero, it is 8,264 distinct addresses against 9,325 symbol names, and
+  the missing 1,061 are alias symbols, 435 in `libc.so.6` and 626 in
+  `libstdc++.so.6`. Dropping them made every per-family count about 11% low, and
+  the 8,268 mixed the two sets that sentence was written to separate. That pass also mixed the two units, quoting a
   refused total from one and an opcode split from the other, so the split did not
   sum to the total; the numbers above come from a single run over one function
   set. **All of it is the planner's script over the five `.deb` files whose
@@ -113,6 +115,23 @@ Every claim in this section is checkable against the tree at `1b1a1c9`.
   shape of the population: the family is dominated by the sign and zero extension
   aliases and by field extract and insert, `BFM` is a tenth of it, and `sxtw`
   alone is 39% of the refused words.
+
+  **Two counts of the same population, and why they differ.** A linear scan finds
+  1,167 functions carrying at least one refused family word somewhere in the
+  symbol's byte range. The report's `affected` figure for the same cause is 730,
+  and they are not the same measurement: `word_causes`
+  (`real_coverage.rs:543`) judges each word through the translator inside a
+  two-instruction body, and the report walks only the instructions the translator
+  would reach, so a refused word in dead code is not a blocker (docs/COVERAGE.md
+  says so in its own words), while this scan walks every four-byte word in the
+  range, including padding and jump tables that sit in `.text`. The 437-function
+  difference is therefore dead code and non-code bytes in some proportion **I did
+  not measure**: treat that reconciliation as an explanation, not a result.
+
+  **None of this produces the 389.** The pass number is the report's classifier
+  count at `5474966`, taken from `docs/COVERAGE.md`, and nothing in this
+  document's word counts changes it. The counts are context for what the family
+  contains; the 389 is what the report says is blocked on it and nothing else.
 - **`crates/translation-core/src/arm64.rs:1729`, `decode_logical_immediate(n,
   immr, imms, datasize) -> Option<u64>`** is the ARM `DecodeBitMasks` expansion
   the project already has, for the *immediate* variant, returning only the
@@ -257,7 +276,7 @@ reason, not a restatement of the plan.
    random `immr`/`imms`, so arbitrary field positions are adjudicated by the
    interpreter, the translator and `qemu-aarch64` rather than by the fixture
    author's choice of constants. Reason: a hand-written fixture covers the shapes
-   someone thought of; the corpus's 2,635 refused words are mostly not those
+   someone thought of; the corpus's 2,909 refused words are mostly not those
    shapes.
 9. **The cause name carries the opcode and the width**, so the report's row
    splits into six rows (`SBFM`/`UBFM`/`BFM` × 32/64) and the milestone's own
