@@ -16,8 +16,8 @@ mod translator;
 mod x86_64;
 
 pub use backend::{
-    DynamicBackend, HybridBackend, InterpreterBackend, ReferenceBackend, TranslatedBlock,
-    TranslationBackend, TranslationRequest, TranslationUnit, TranslatorBackend,
+    CachedTranslatorBackend, DynamicBackend, HybridBackend, InterpreterBackend, ReferenceBackend,
+    TranslatedBlock, TranslationBackend, TranslationRequest, TranslationUnit, TranslatorBackend,
     TranslatorInterpreterBackend, UnitBody,
 };
 pub use code_map::{CodeMap, CodeMapError};
