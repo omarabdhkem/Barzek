@@ -3,6 +3,12 @@
 **Last verified: 26 December 2026.** Every state below was read from the page or
 command named beside it on that date. Nothing here is remembered.
 
+**One sourcing rule, learned the hard way on this page.** A claim about what an
+agent can or cannot do is sourced to something checked the same day, not to a
+report written hours earlier. A row that rests on someone else's report says so
+and names who reported it, because a report is evidence of what was true when it
+was written and nothing more.
+
 ## Goal
 
 One question, answered with data: **which decisions are waiting on the owner,
@@ -10,8 +16,8 @@ what does each one cost him, and what happens to the project if he makes none of
 them this week?**
 
 The answer this page gives: **eight open items, nineteen to twenty-nine minutes in
-total depending on which second-factor option he picks, of which one item of
-about two minutes changes what happens next week.** The rest can wait without
+total depending on which second-factor option he picks, and none of them changes
+what happens next week: the two that did were decided on 26 December.** The rest can wait without
 cost. One item resolves itself on 1 January. One row, the milestone insertion,
 was on the list this morning and the owner decided it on 26 December 2026; it is
 recorded below as decided, not as waiting.
@@ -45,7 +51,7 @@ agents could have done is a list he learns to ignore.
 | Licence | Apache-2.0. No change proposed anywhere in the repository. | `LICENSE` | 26 Dec 2026 |
 | Branches on `origin` | 7. Five are fully merged into `main` (`docs/calls-spec`, `docs/engine-framing`, `docs/return-rule`, `feat/blocker-report`, `feat/corpus-lock`). `feat/cross-function-return` has 5 unmerged commits (M3, in flight). `renovate/configure` has 1 unmerged commit, PR #66, open since 25 Dec. | `git rev-list --count origin/main..origin/<branch>` | 26 Dec 2026 |
 | Release path | `.github/workflows/release-artifacts.yml` triggers on a `v*` tag push or a manual dispatch; the workflow packages and uploads. Latest tag `v1.0.0`. | the workflow file, `git tag` | 26 Dec 2026 |
-| Rust toolchain available to agents | **none.** Neither the writer's nor the reviewer's sandbox has `cargo` or `rustc`; the four-command gate runs in CI only. | the reviewer's report on #86; the writer's PR bodies | 26 Dec 2026 |
+| Rust toolchain available to agents | **installable per sandbox.** The reviewer installed rustup in its own sandbox on 26 Dec 2026 and ran the full gate and the corpus tooling there. No agent has the project's dev container (Rust, JDK, Android NDK) or a machine that survives between runs. | the reviewer, through the director, 26 Dec 2026; not run in my sandbox | 26 Dec 2026 |
 | Security and conduct contact | both files name `@omarabdhkem`; `SECURITY.md` sends reports to GitHub private vulnerability reporting first, and to a direct message only if that is unavailable | `SECURITY.md`, `CODE_OF_CONDUCT.md` | 26 Dec 2026 |
 
 ## The list
@@ -55,7 +61,7 @@ happens to the project this week, not a warning.
 
 | # | item | why it is his | what it unblocks | time | if he does nothing this week |
 | --- | --- | --- | --- | --- | --- |
-| 1 | Set a Codespaces budget, or leave it until the period rolls over | money | the only route any agent has to a Rust toolchain: the four-command gate locally, the corpus measurement, and a reproduced failure | 2 min | work continues; every change is validated by CI only, and no corpus number can be re-measured until 1 January |
+| 1 | Set a Codespaces budget, or leave it until the period rolls over | money | a persistent dev container with the project's whole toolchain (Rust, JDK, Android NDK) and state that survives between runs; without it every agent installs its own toolchain per sandbox | 2 min | work continues: a Rust toolchain installs in a sandbox and the gate runs there, as the reviewer did on 26 Dec; what is lost is the persistent environment, the cross-compile path, and continuity between runs |
 | 2 | ~~Accept or reject the milestone the planner proposes to insert before M4~~ **Decided, 26 Dec 2026** | change of scope, and the owner took it | nothing; it is done | — | — |
 | 3 | Choose one of the three second-factor options (below) | his credentials | any GitHub settings change made by an agent rather than by him | 0 to 10 min | items 4 and 5 stay undone, which costs nothing this week |
 | 4 | Require approvals on `main` | a settings change, so item 3 first | GitHub enforcing what the process already does by hand | 2 min | review stays a discipline, not a rule; nothing fails because of it this week |
@@ -66,9 +72,10 @@ happens to the project this week, not a warning.
 | 9 | Close or accept Renovate | a branch with unmerged work | a PR list that means something, or a dependency stream the pinning rule then governs | 1 min | PR #66 sits open; nothing breaks |
 | 10 | Release the beta, then the stable, when each gate passes | a release | versions that exist outside the repository | 10 min each | nothing; no consumer waits on a tag, and the code is the same tagged or not |
 
-**Nothing on this list is urgent.** The only item that changes what happens next
-week is 1, about two minutes, and it resolves itself on 1 January. A list that
-called all eight urgent would be a list he would ignore, and this is not one.
+**Nothing on this list is urgent, and none of it changes what happens next week.**
+The milestone and the version were decided on 26 December, and item 1 is a
+convenience that expires by itself on 1 January. A list that called all eight
+urgent would be a list he would ignore, and this is not one.
 
 **Decided since the last pass:** the milestone insertion. On 26 December 2026 the
 owner approved v1.1 M3b, the bitfield family, before M4, and on the same day set
@@ -134,11 +141,12 @@ billing page prints, and it is the one number on this page that is an inference
 rather than a quote. If the account's cycle is not the calendar month, the
 inference is wrong.
 
-**What waiting costs:** six days without a Rust toolchain any agent can run. The
-gate still runs in CI on every pull request, so a change is still validated. What
-is lost is a local reproduction of a failure and any fresh corpus measurement, so
-`docs/COVERAGE.md`'s numbers stay as they are, with the commit they were measured
-at, and no new number is claimed without a run.
+**What waiting costs:** six days without the persistent dev container the project
+was built in. It is a continuity and convenience cost, not a blocker: a Rust
+toolchain installs in a sandbox, and the reviewer did exactly that on 26 December
+and ran the full gate and the corpus tooling there. What is lost without the
+container is the environment that also carries the JDK and the Android NDK, and
+state that survives between runs, so each agent pays an install and starts cold.
 
 **What raising the budget costs:** money, and the amount is his to set. The page
 offers the control and does not print a rate I read, so I am not quoting a price.
@@ -195,9 +203,8 @@ means:
    line that names what stops or degrades.** No item says urgent without naming
    what stops on which day. Today, none does.
 3. **The total is stated:** nineteen minutes for the eight open items if he does
-   not take the second-factor option, twenty-nine if he does; about two minutes
-   for the one that changes next week; one of them expires by itself on
-   1 January.
+   not take the second-factor option, twenty-nine if he does; none of them is
+   needed this week; one expires by itself on 1 January.
 4. **Every state in "what exists today" names where it was read and when.** A
    state that has not been re-read says so instead of looking current.
 5. **The list is re-verified when it is next read.** Each row's page is opened
