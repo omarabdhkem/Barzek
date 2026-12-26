@@ -162,20 +162,17 @@ needs `BR`, and a `BL` to a sibling function leaves the body. The one-function
 contract refuses both, so M2 alone would bind a symbol and leave it unreachable,
 and a release gate that accepted a leaf function would prove very little.
 
-**The two figures this page used to quote, and where they come from.** 185 and 383 are the
-same quantity - the greedy marginal for the syscall surface - at two instruments. 185 is at
-`docs/COVERAGE.md` step 10 in the pre-instrument run (`247ec72`, running share 8,589 of
-9,325); 383 is at step 6 in the current run (`2a7d8c7`, 7,259 of 9,325). The instrument
-change re-attributed functions into the syscall set, which the affected count shows moving
-from 190 to 495.
+**Both figures this page used to quote come from one commit, and it is not the current
+one.** At `0a46ada`, `docs/COVERAGE.md` carried the whole old greedy table: step 4 at +576
+(running share 6,830 of 9,325) and step 10 at +185 (8,589 of 9,325). `2efd9a6` replaced that
+table with the instrument that offers each function to the translator twice, and the current
+table at `2a7d8c7` has step 3 at 5,814, step 4 at +576 and step 6 at +383.
 
-**The +576 that appears in two tables on two different bases is not reconciled yet, and it
-is recorded here rather than smoothed over.** `docs/COVERAGE.md` at `2a7d8c7` has step 3 at
-5,814 and step 4 at 6,390 (+576, 68.5%). `docs/BITFIELD.md` has step 4 at 6,830 (+576,
-73.2%), which is a base of 6,254, the pre-instrument step 3. The same marginal on two bases
-is either a coincidence of that run or a figure carried across runs, and this page cannot
-tell which without re-running the greedy over the closed corpus and printing the base at
-every step. That re-run is the action; until it lands neither figure is quoted as current.
+So the citation this page used to make was to the right document at the wrong moment, and
+both numbers are pre-instrument numbers. Neither is quoted here as current. The open
+question is whether 576 survives the new instrument, and it is answered by re-running the
+greedy over the closed corpus with the base printed at every step; until that table is
+reviewed this page quotes no greedy marginal at all, and it justifies M3b in `sole`.
 
 A second milestone was added on **26 December 2026**, and the owner took that
 decision: the bitfield family (`SBFM`/`UBFM`/`BFM` and the aliases built on them)
