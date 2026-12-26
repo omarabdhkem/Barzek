@@ -4,10 +4,15 @@ Every number this project states in public - in a paper, an issue, a pull reques
 a release note - has a row here before it is used. One claim, one row: the figure, the
 source it comes from, the commit that source was measured at, and who has checked it.
 
-**A row is not usable until `reviewed_by` names a person.** An agent may write a row, and
-may run the measurement a row records. An agent may not sign one. The author of the work
-is Omar; agents are acknowledged as tools, and a claim goes into a paper only when his
-name is in `reviewed_by`. Until then the row is a draft, and anything quoting it says so.
+**A row is not usable until `reviewed_by` carries a verdict.** An agent may write a row,
+and may run the measurement a row records; an agent may not sign one. Signing works like
+this: a row enters with the cell empty, the reviewer posts a verdict on that number, and
+then the director of the project - not the author of the row and not its measurer -
+fills the cell with their identity and the verdict reference, the reviewer's head or the
+date the verdict was posted. Never before the verdict, and never for a number the
+reviewer has not checked. The cell records technical review, not authorship: the author
+of the work is Omar, agents are acknowledged as tools, and the paper is not published
+without his sign-off.
 
 **What this file is not.** It holds no method and owns no number. Every row cites a
 document or a publication as its source; where the source is a document in this
