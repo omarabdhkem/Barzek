@@ -2,10 +2,10 @@
 
 This directory contains the project documentation for `Barzek`. The pages that
 carry rules or numbers come first, because those are the ones a reader is held to.
-Every file in the directory is listed below except this index itself: twenty
-pages, and the two paper sources under `research/`. This sentence is a claim about a set, so
-it is written by walking the directory, and the check that fails when a page is left unlisted
-is named in the workflow once it lands; until then it is walked by hand.
+Every file in the directory is listed below except this index itself, the two paper
+sources under `research/` included. This sentence is a claim about a set, so it is a command:
+`python3 scripts/check-docs-index.py` fails when a file here is not listed, and it runs with
+the other validation steps on every pull request.
 
 ## The pages that own something
 
