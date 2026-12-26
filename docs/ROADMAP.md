@@ -139,11 +139,11 @@ Two facts this table exists to correct:
 
 ## v1.1: from a subset to a real library
 
-Eight milestones, in this order, with no release until all eight are done. The
-owner asked for a sequence rather than a trail of small tags, so there is no
-`v1.1.0-alpha` halfway through: the version appears when the last criterion is
-met. The loader work sits at the front, where a library's first instruction
-depends on it, and the release gate sits last.
+Eight milestones, in this order. They ship as two releases rather than a trail of
+small tags: a beta when the seven mechanism milestones are done, and the stable
+when M7 is, so the version appears twice rather than at every milestone. The loader work sits at
+the front, where a library's first instruction depends on it, and the
+real-library gate sits last.
 
 One milestone was added after a review of this plan, and the reason is worth
 keeping: binding a symbol is useless if nothing can call it. On AArch64 a call to
@@ -158,55 +158,11 @@ goes in as **M3b, before M4**, because the coverage ranking prices it at +576
 functions against +185 for the syscall surface (`docs/COVERAGE.md`). Nothing in
 this plan named a decoder-coverage milestone; the numbers did, and the owner
 decided the numbers win. Its specification is [`BITFIELD.md`](BITFIELD.md) and
-its pass number is 389 newly translated functions. In his words: everything goes
-inside this release, this release is the big one, and it is meant to be bigger
-than the eleven releases before it put together. The next section is what that
-last sentence means as a number.
-
-### The release target: what "bigger than the eleven before it" means
-
-"Bigger" is not checkable, so the release carries three numbers with three
-different jobs. All three are on the corpus `docs/COVERAGE.md` pins in
-`scripts/corpus.lock`: 9,325 exported functions across five Debian `trixie` arm64
-libraries.
-
-1. **The outweighs test — 2,583 functions, 27.7%.** The eleven releases before
-   this one took the share from nothing to 13.8%. v1.1 alone must add more than
-   they did together, which means more than double: at least 2,583 of 9,325. This
-   is the literal reading of "bigger than the eleven put together", and it is the
-   number that answers it.
-2. **The floor the milestone criteria already guarantee — 5,052 functions,
-   54.2%.** M3's own criterion is at least 50.0% (4,663 functions) and M3b's adds
-   at least 389. Both are pass conditions that exist before the work, so a v1.1
-   that ships cannot land below their sum. M4's syscall surface adds its own
-   measured effect on top; it has no coverage floor today, which is why it is not
-   counted here.
-3. **The target the milestone list predicts — 7,015 functions, 75.2%.** M3 at
-   67.1%, M3b at +6.2 points, M4 at +2.0 points, from the greedy order in
-   `docs/COVERAGE.md`. This one is a **prediction**, labelled as one: the release
-   does not ship below it unless the owner restates the target with the measured
-   shortfall in front of him. If M3 lands at its floor rather than its prediction,
-   numbers 1 and 2 are still reachable and this one is not; that outcome is a
-   conversation with the owner, not a quiet re-basing.
-
-The starting figure, 13.8%, is an **upper bound rather than a measurement at the
-tag**: `docs/COVERAGE.md` and its corpus harness were created after `v1.0.0` was
-tagged, and the only change to what the translator accepts between the tag and
-the measurement commit is the compare family, worth three functions on
-`libc.so.6` (234 before, 237 after, both recorded in `docs/COVERAGE.md`). So
-v1.0.0 shipped at 13.8% or slightly below, which makes the gain number 1 requires
-slightly understated rather than overstated.
-
-**What none of these three numbers captures.** Coverage counts functions that
-translate. It does not count the engine's foundation — the persistent cache, the
-differential harness, the randomized oracle, relocations — which is most of what
-the eleven releases built, and it does not count a function that runs. M7 already
-requires "the share of functions that run end to end", and nothing measures that
-today. v1.1 must build that harness and fix that number before it ships. It
-cannot be higher than the coverage share, and it is the number that says whether
-the release moved the engine or only the translator's table.
-
-This target is v1.1's. It is not a standing rule for later releases.
+its pass number is 389 newly translated functions. He also settled what the
+release is for, and it is not a comparison with the releases before it: the point
+is what the project does, and the shift it makes. The sections after the
+milestone table are that shift as a number, and the floor that shipping
+guarantees.
 
 | Milestone | State | Evidence |
 | --- | --- | --- |
@@ -218,6 +174,92 @@ This target is v1.1's. It is not a standing rule for later releases.
 | M5 TLS, initial-exec | not started | |
 | M6 register allocation | not started | |
 | M7 a real library runs unmodified | not started | |
+
+### Two releases: a beta, then the stable
+
+v1.1 is not one tag. What is being built now comes out as a beta, and a stable
+version of it follows. The split follows the criteria that already exist rather
+than a new plan:
+
+| release | contains | what its gate proves |
+| --- | --- | --- |
+| beta | M1 relocations, M2 symbol binding, M3 inter-function calls, M3b the bitfield family, M4 syscall surface, M5 TLS, M6 register allocation | each mechanism, proved on a synthetic fixture or a benchmark, with the corpus coverage number moving |
+| stable | M7 a real library runs unmodified | the claim itself: a named library from the pinned corpus loads unmodified, a named function that calls another returns the same result as `qemu-aarch64`, and the share of functions that run end to end is measured and published |
+
+The beta's gate is a strict subset of the stable's. Every milestone criterion the
+beta carries is one the stable has to meet as well, and the stable adds the
+real-library claim, the run-share harness and the re-measurement. Nothing in the
+beta's gate is dropped for the stable.
+
+The beta's tag name is not fixed here, because it depends on the version question
+below, and the owner decides both together.
+
+### The shift, and the number that has to exist to prove it
+
+The eleven releases built a translator that refuses most of a real library: 1,291
+of 9,325 functions translate, and no library in the pinned corpus loads at all,
+because a real object needs relocations, symbol binding, calls, a syscall surface
+and TLS before its first instruction runs. v1.1 is meant to be the release where
+a real library runs. That is a different kind of claim from a coverage
+percentage, and it needs a different number under it.
+
+**That number does not exist yet.** M7 already requires "the share of functions
+that run end to end", and nothing measures it: there is no harness that enters a
+function through a loaded object, lets it run, and compares the result with
+`qemu-aarch64`. Building that harness is part of the shift rather than paperwork
+around it, and until it exists, any sentence about v1.1 running a real library is
+a claim with no evidence under it.
+
+What the harness has to show before its number counts:
+
+1. A function counts only if it is entered from outside the object, returns, and
+   its result matches `qemu-aarch64` on the same inputs. A function that lowers
+   but is never entered does not count.
+2. The number is reported per library and for the corpus, with the digests from
+   `scripts/corpus.lock` and the commit it was measured at, the way
+   `docs/COVERAGE.md` reports coverage.
+3. It cannot exceed the coverage share. A run share above the translate share is
+   a bug in the harness, not a result.
+
+**The value of that number is not fixed here, and inventing one would be worse
+than leaving it open.** No measurement exists to set it from, and a threshold
+picked before the harness exists is a number the project would then work
+backwards from. M7's criterion already fixes the checkable part: a named library
+loads unmodified, and a named function that calls another returns the same result
+as `qemu-aarch64`. The share is a result the release publishes, not a threshold
+it promises in advance. If the owner wants a threshold, it is set from the first
+measured value, not from a guess.
+
+### The floor that shipping already guarantees: 5,052 functions, 54.2%
+
+M3's own criterion is at least 50.0% of the corpus, 4,663 functions, and M3b's
+adds at least 389. Both are pass conditions that exist before the work starts, so
+a v1.1 that ships cannot land below their sum: 5,052 of 9,325, which is 54.2%.
+This is not a target chosen for the release; it is arithmetic over two criteria
+that are already fixed, which is why it can be stated before any of the work is
+done. M4's syscall surface adds its own measured effect on top and is not counted
+here, because it has no coverage floor today.
+
+The baseline it is measured from is 13.8%, and that figure is an **upper bound
+rather than a measurement at the tag**: `docs/COVERAGE.md` and its corpus harness
+were created after `v1.0.0` was tagged, and the only change to what the translator
+accepts between the tag and the measurement commit is the compare family, worth
+three functions on `libc.so.6` (234 before, 237 after, both recorded in
+`docs/COVERAGE.md`). So v1.0.0 shipped at 13.8% or slightly below.
+
+Coverage is not the shift, and this section is not a substitute for the one
+above: a function that translates is not a function that runs, and a release that
+moves the first number without moving the second has not done what it says.
+
+### The version question, stated so it is not decided by accident
+
+The owner's version for the stable is **1.1.0.0**. Cargo's `version` field must be
+a valid three-component semantic version, so the tag and the crates cannot both
+read 1.1.0.0: either the tag is `v1.1.0.0` and the crates carry `1.1.0`, or both
+read `1.1.0`. That is the owner's choice and this page does not make it. The
+crates are at 0.6.0 today, so whichever way it goes there is a bump to do, and it
+is the same bump either way.
+
 
 ### v1.1 M1: relocations
 
