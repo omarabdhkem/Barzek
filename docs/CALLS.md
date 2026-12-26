@@ -130,11 +130,24 @@ it replaces a contract the whole engine currently assumes.
 
 The answer, not only the tooling:
 
-1. **The share is measured and recorded.** On the five-library corpus, the
-   functions that previously failed on a call and now lower are counted, and the
-   floor to beat is the report's own prediction: 3,690 functions whose only
-   blocker was a call, 13.8% to 53.4%, with the greedy prediction of 67.1%
-   recorded next to the actual number.
+1. **The share is measured against a number fixed before the work starts:
+   at least 50.0% of the corpus, 4,663 of 9,325 functions, must lower.** That is
+   the pass condition, and it is chosen now rather than after the measurement.
+   The report predicts 3,690 functions whose only blocker is a call; added to the
+   1,291 already lowering that is 4,981, or 53.4%. The pass number sits below the
+   prediction on purpose, so that a small shortfall is a result rather than a
+   failure.
+   - Landing between 50.0% and 53.4% passes, and the shortfall is recorded as a
+     finding about the analysis.
+   - Landing below 50.0% does not pass. That is a legitimate outcome of a
+     measurement: it means the analysis or the implementation is wrong, not that
+     the corpus was unlucky. The response is to publish the number, diagnose
+     which of the two it was, and say so in the PR, never to adjust the corpus,
+     the criterion or the corpus's function count after the fact.
+   - The greedy figure of 67.1% is a projection over steps that come after this
+     milestone - bitfields, conditional select, SIMD. It is not part of this pass
+     condition and is not a target; it appears only to show what the later steps
+     are worth.
 2. **At least one function reaches an imported symbol through a PLT stub and
    returns the right value under `qemu-aarch64-static`**, with the callee entered
    both directly and through the resolved GOT slot.
