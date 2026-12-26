@@ -8,6 +8,9 @@ who wants the full measurement, the corpus table or the raw run goes there, and 
 who wants to know what the number is today comes here. Other documents reference a number
 by name and point here; where one must print a value to be readable, it carries the
 commit and the tool beside it, so a reader can tell at a glance whether it is current.
+Where a record document names a different commit for the same measurement, this file says
+which of the two is the row of record, so that two commits with one value cannot read as
+two values.
 
 **Why it lives in the repository rather than in issue #87.** The scoreboard was an issue
 body until 26 December 2026. That day an edit to it was accepted by the web editor and
@@ -50,6 +53,17 @@ first is not counted as fixed.
 **Provenance:** measured at `5474966` on 2026-12-26 by the *pre-instrument* harness, with
 `python3 scripts/blocker-report.py` against the corpus pinned in `scripts/corpus.lock`.
 `docs/COVERAGE.md` is the record; this table quotes it.
+
+**The row of record for this figure is `docs/COVERAGE.md` at `247ec72`.** That document
+carries the run's unit statement and the paired previous-tool figure beside it, which is
+what a reader needs to check the number rather than take it. The reproduce command below
+names `1fb4d3a` instead, because the harness is in the tree there and a worktree at that
+commit needs no file substitution; the numbers at the two commits are identical, field by
+field. So the two commits are a labelling difference, not a disagreement: `247ec72` is
+where the measurement is recorded, `1fb4d3a` is where it can be re-run, and the value
+here is the same 1,292 of 9,325 either way. `scripts/corpus.lock` is unchanged by this
+and keeps `247ec72` in its header, because the corpus it pins is the same five libraries
+at both commits.
 
 **"Translates" means every instruction in the function lowers.** It does not mean the
 function runs and it does not mean it gives the right result: imports, relocations,
