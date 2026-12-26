@@ -147,8 +147,11 @@ The instruction vocabulary is therefore not the constraint. What stops whole-fun
 translation is structural, and the derived row makes the size of that explicit on the unit
 defined above: of the 227,799 functions the census attributes on trixie, 155,273 carry at
 least one structural cause -- a direct call whose target has no body in the unit, a direct
-branch outside the unit, or an indirect branch or call -- and 51,384 are blocked only by
-causes the decoder refuses, with the remaining 21,142 being the functions that lower.
+branch outside the unit, or an indirect branch or call -- and 51,384 are blocked, on this
+block, only by instruction causes: the decoder refusing an encoding, since the instrument's
+other instruction causes - a refused register outside the supported subset, a thread pointer
+access, a translator refusal - do not occur here. The remaining 21,142 are the functions that
+lower.
 
 \paragraph{The two orders are not the same.} The unlock sequence fixes the largest remaining
 cause at each step and counts the newly translated functions against the new base. On trixie
