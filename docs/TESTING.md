@@ -2,8 +2,8 @@
 
 This document describes the verification and measurement environment of the
 workspace: what is covered today, how to reproduce it locally, and which
-categories remain out of reach until the bridge runs on a real Android
-runtime.
+categories remain out of reach until the interface is exercised by a real
+runtime rather than a simulated one.
 
 ## CI layout
 

@@ -308,8 +308,8 @@ should rise, and that is not being asked now.
 
 **The queue does not end at its last row.** The ten milestones are the floor of the
 release, not the whole of it, and `docs/ROADMAP.md` carries the order for what
-comes after: a real program runs, then speed, then the Android consumer, then
-whatever earns its place by a measured number. Each new item enters this table the
+comes after: a real program runs, then speed, then the bridge interface on the
+engine's own terms, then whatever earns its place by a measured number. Each new item enters this table the
 same way, with a criterion fixed before its branch opens. The table does not stop
 at a release either; section 8 says what happens at the boundary.
 
