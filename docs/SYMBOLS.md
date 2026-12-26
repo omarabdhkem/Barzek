@@ -123,5 +123,9 @@ turn a missing dependency into a crash far from its cause.
    The classification is the evidence here, not a load. `libc.so.6` still stops at
    its 14 `TLS_TPREL64` relocations, refused by name exactly as M1 left them;
    binding their symbols is not this milestone, and TLS is M5.
+
+   The test that counts the 22 returns without asserting anything when `/tmp/libc6`
+   is not on the machine, and no workflow extracts the corpus there, so the number
+   is what a run with the corpus reports rather than something CI proves.
 5. **No regression.** The M1 relocation tests, the differential suite and the
    coverage numbers are unchanged.
