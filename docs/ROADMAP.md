@@ -751,11 +751,13 @@ this:
    workload, recorded the way `docs/BENCHMARKS.md` records it now. No target is
    fixed here, because a target picked before the measurement is a number the
    work would then be aimed at backwards.
-3. **The Android consumer.** `proxy-bridge` doing what it exists for, on top of
-   an engine that does not need it, which is the point of keeping the engine free
-   of Android in the first place. Its first work is a contract rather than a device:
-   the namespace version the runtime actually uses, because the load path reaches
-   the bridge's namespace callbacks before it reaches a translated function.
+3. **The bridge interface, on the engine's own terms.** `proxy-bridge` implements
+   `NativeBridgeItf`, and what this project owes is the interface: its callbacks behave
+   as [`NATIVE_BRIDGE_CONTRACT.md`](NATIVE_BRIDGE_CONTRACT.md) says they do, including
+   the namespace callbacks the load path reaches before it reaches a translated
+   function. This row claims no consumer: [`RESTRUCTURING.md`](RESTRUCTURING.md)
+   records that a vendor ROM, a vendor UI and running a vendor OS on a PC are out of
+   the project, and the interface is the surface that stays.
 4. **Whatever else earns its place.** The test is the one M3b passed: a measured
    number ranked against the alternatives, in `docs/COVERAGE.md` or a successor,
    rather than a preference.
