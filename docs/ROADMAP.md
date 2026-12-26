@@ -140,12 +140,12 @@ Two facts this table exists to correct:
 ## v1.1: from a subset to a real library
 
 Nine milestones, in this order. They ship as two releases rather than a trail of
-small tags: a beta when the seven mechanism milestones and the harness are done,
-and the stable when M7 is, so the version appears twice rather than at every
-milestone. The loader work sits at the front, where a library's first instruction
-depends on it; the instrument the stable's gate rests on is built as soon as every
-mechanism it needs exists, so that the milestones after it are read through it;
-and the real-library gate sits last.
+small tags: a beta through M6b, and a stable when M6 and M7 are done, so the
+version appears twice rather than at every milestone. The loader work sits at the
+front, where a library's first instruction depends on it; the instrument the
+stable's gate rests on is built as soon as every mechanism it needs exists, so
+that the milestones after it are read through it; and the real-library gate sits
+last.
 
 One milestone was added after a review of this plan, and the reason is worth
 keeping: binding a symbol is useless if nothing can call it. On AArch64 a call to
@@ -182,7 +182,7 @@ engine is small enough to tell whose fault a failure is.
 | M3b bitfield family | **specified** in #94, not started | [`BITFIELD.md`](BITFIELD.md); pass number 389 newly translated functions, floor fixed before the work |
 | M4 syscall surface | not started | |
 | M5 TLS, initial-exec | not started | |
-| M6b the run-share harness | not started | required before M6, so that M6 and M7 are both read through it; the number it produces is the stable's gate |
+| M6b the run-share harness | not started | required before M6; the number it produces is the stable's gate |
 | M6 register allocation | not started | |
 | M7 a real library runs unmodified | not started | |
 
@@ -194,14 +194,23 @@ is a pre-release of the other.
 
 | release | tag | contains | gate |
 | --- | --- | --- | --- |
-| beta | `v1.1.0-beta` | M1 relocations, M2 symbol binding, M3 inter-function calls, M3b the bitfield family, M4 syscall surface, M5 TLS, M6b the run-share harness, M6 register allocation | every one of those milestones' pass conditions met, and one real library doing one real thing: a named library from the pinned corpus loads through the engine and a named function in it that calls another returns what `qemu-aarch64` returns. Evidence, not elapsed time |
-| stable | `v1.1.0` | M7 a real library runs unmodified | the evidence the beta produced, every part of it checkable: a named library from the pinned corpus loads unmodified and a named function that calls another returns what `qemu-aarch64` returns; the share of functions that run end to end is measured by that harness across the corpus the coverage harness uses, and published with the commit it was measured at; and zero `wrong-result` issues opened between the beta tag and the stable tag are still open, counted at the stable tag commit by someone who is not the person cutting the release |
+| beta | `v1.1.0-beta` | M1 relocations, M2 symbol binding, M3 inter-function calls, M3b the bitfield family, M4 syscall surface, M5 TLS, M6b the run-share harness | every one of those milestones' pass conditions met, and one real library doing one real thing: a named library from the pinned corpus loads through the engine, a named function in it that calls another returns what `qemu-aarch64` returns, and the harness reports it running. Evidence, not elapsed time |
+| stable | `v1.1.0` | M6 register allocation, M7 a real library runs unmodified | the beta's evidence re-proved on the release; M6's own criterion met; the share of functions that run end to end measured by the harness the beta shipped, across the corpus the coverage harness uses, and published with the commit it was measured at; and zero `wrong-result` issues opened between the beta tag and the stable tag still open, counted at the stable tag commit by someone who is not the person cutting the release |
+
+**The split has a meaning, not a date.** The beta is the release that shows the
+thing works at all: the engine loads a real library, enters a real function in
+it, and the harness can see it happen. The stable is the release that says how
+much of the corpus runs, measured by the instrument the beta already shipped.
+That is a division a reader can hold in his head: one library working, then the
+share of everything.
 
 **The two differ by known defects, not by features.** The beta is the thing you
-break; the stable is the thing that survived being broken. No engine feature is
-added between them: what the stable adds is the demonstration M7 names and the
-re-measurement that goes with it, and the code it carries is the beta's with the
-label's defects closed and the same claims re-proved on the release.
+break; the stable is the thing that survived being broken. No new capability is
+added between them: register allocation changes how fast the same code runs, not
+what it can do, and M7 re-proves the demonstration the beta already gated and
+measures the corpus with the harness the beta already shipped. The code the
+stable carries is the beta's, with the label's defects closed and the same claims
+re-proved on the release.
 
 **What exists for that gate, and what does not.** The qemu adjudication in
 `scripts/oracle-harness.py` runs fixture *bodies*: it builds a static aarch64 ELF
@@ -394,24 +403,46 @@ rather than a clause inside M7 so that a harness which does not exist is a
 milestone that has not landed, instead of a gate discovered to be unmeetable on
 release day.
 
-**What it will report at this point, said before it is built.** A share near
-zero, because most of the engine does not work yet: no library in the pinned
-corpus loads, so almost nothing can be entered. A near-zero number from a new
-harness cannot be told apart from a broken harness, which is why the pass
-criterion carries a control set rather than a share.
+**What it will report at this point, said before it is built.** A share well below
+the translate share, and possibly at or near zero: lowering a function is not
+running it, one library loading is one library, and most of the corpus has not
+been entered yet. A low number from a new harness cannot be told apart from a
+broken harness, which is why the pass criterion carries a control set rather than
+a share. The harness has to show a non-zero result on functions that are known to
+run before its verdict on the corpus means anything.
 
-**Pass criterion:** the harness reports as running a hand-picked control set of
-functions that are known to run end to end at the commit it lands on, each named
-in the harness itself, and it attempts every function in the pinned corpus that
-`docs/COVERAGE.md` counts, from the `.deb` files pinned in `scripts/corpus.lock`.
-It reports per library and for the corpus: the functions entered from outside the
-object, the functions that returned and matched `qemu-aarch64`, the functions
-that lowered but were never entered, each with its reason, and the share that ran
-end to end, with the corpus digests and the commit it was measured at. A harness
-that reports zero on its control set fails, whatever it says about the corpus. A
-reported share above the same commit's translate share in `docs/COVERAGE.md` is a
-harness bug, not a result, and also fails the milestone. The share itself is
-published, not compared with a threshold fixed in advance.
+**Pass criterion:** the harness reports as running the control set named below,
+through its own enter-and-compare path, and it attempts every function in the
+pinned corpus that `docs/COVERAGE.md` counts, from the `.deb` files pinned in
+`scripts/corpus.lock`. It reports per library and for the corpus: the functions
+entered from outside the object, the functions that returned and matched
+`qemu-aarch64`, the functions that lowered but were never entered, each with its
+reason, and the share that ran end to end, with the corpus digests and the commit
+it was measured at. A harness that reports zero on its control set fails, whatever
+it says about the corpus. A reported share above the same commit's translate share
+in `docs/COVERAGE.md` is a harness bug, not a result, and also fails the
+milestone. The share itself is published, not compared with a threshold fixed in
+advance.
+
+**The control set, named.** Five function bodies the differential suite already
+runs through the translator today, so that the harness is proved to produce a
+non-zero result before its verdict on the corpus means anything:
+
+| body | what it exercises | where it is defined |
+| --- | --- | --- |
+| `sum-six` | a leaf that reads its arguments and returns | `crates/translation-core/tests/differential.rs`, `fixtures()` |
+| `nested-call` | a call that leaves the body and returns | same |
+| `memory-copy` | loads and stores against the guest stack | same |
+| `bit-branches` | conditional branches and flag reads | same |
+| `condition-matrix` | `CSEL` on all four condition classes | same |
+
+Each is proven to run today by `cargo test --test differential`, in
+`every_fixture_is_translated` and `backends_agree_on_every_fixture_case`. They are
+bodies rather than functions inside a loaded object, which is exactly why they are
+the right control: the harness has to enter them through the same path it will
+enter a corpus function, and if it cannot, the harness is wrong and the corpus
+number is worthless. The beta's named library and named function join the set when
+the beta's own gate lands, and this page records them then.
 
 ### v1.1 M6: register allocation
 
@@ -423,16 +454,21 @@ milestone and this page records it.
 
 ### v1.1 M7: a real aarch64 library runs unmodified, and everything is re-measured
 
-**Pass criterion:** a named library from the Debian corpus loads unmodified, and
-a named function returns the same result as the same function under
-`qemu-aarch64`. The function must **call at least one other function**, so the
-gate cannot be met with a leaf that calls nothing: the call path is the thing
-M2 and M3 exist to make work, and a leaf would prove neither.
+This milestone does not introduce a new demonstration. The beta already gated one:
+a named library loads through the engine and a named function in it that calls
+another returns what `qemu-aarch64` returns. M7 re-proves that demonstration on
+the release, after the beta's defects are closed, and adds the measurement the
+beta's harness exists to produce.
 
-The share of functions that run end to end is part of the criterion, measured on
-the same corpus the coverage harness uses, with the same definition of "runs end
-to end" that `docs/COVERAGE.md` uses today. That number is what says whether v1.1
-moved the engine or only the demonstration.
+**Pass criterion:** the beta's demonstration passes again on the stable's code,
+with the function still **calling at least one other function**, so the gate cannot
+be met with a leaf that calls nothing: the call path is the thing M2 and M3 exist
+to make work, and a leaf would prove neither.
+
+The share of functions that run end to end is the part M7 adds, measured by the
+harness the beta shipped, on the same corpus the coverage harness uses, with the
+same definition of "runs end to end" that `docs/COVERAGE.md` uses today. That
+number is what says whether v1.1 moved the engine or only the demonstration.
 
 The coverage harness, the benchmark table and the contract are re-measured and
 published together, each labelled with its host.
