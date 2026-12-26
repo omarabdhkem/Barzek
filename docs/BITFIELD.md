@@ -7,8 +7,8 @@ planner's own and are labelled where they appear.
 
 **Added later the same day: this document is the pre-instrument specification.**
 The coverage instrument changed on 26 December 2026 - it now translates a unit
-containing the callee - and the current numbers are in `docs/COVERAGE.md`: 1,292 of
-9,325 lower, and the bitfield row is **345 sole, 952 affected**. The tables and
+containing the callee - and the current numbers are in `docs/COVERAGE.md` at
+`2a7d8c7`: 1,292 of 9,325 lower, and the bitfield row is **345 sole, 952 affected**. The tables and
 arithmetic below are kept as the measurement this analysis was written against,
 because what changed is the instrument's counting, not the family: the instruction
 list, the twelve aliases and the classifier this specification defines are the same
@@ -19,8 +19,9 @@ says 389 it is quoting the old measurement, not setting the current bar.
 **The pick, in one line:** v1.1 M3b, the bitfield family (`SBFM`/`UBFM`/`BFM`
 and the twelve aliases built on them), because the coverage ranking prices it at
 **+576 functions** and prices the roadmap's next milestone, M4 syscalls, at
-**+185** — the roadmap order and the numbers disagree, and this plan follows the
-numbers. **The owner decided the insertion on 26 December 2026**, so this is not
+**+383** (`docs/COVERAGE.md` at `2a7d8c7`; the pre-instrument run at `0a46ada`
+priced the same two at +576 and +185) — the roadmap order and the numbers
+disagree, and this plan follows the numbers. **The owner decided the insertion on 26 December 2026**, so this is not
 a proposal waiting on anyone: M3b is in v1.1, before M4.
 
 ## Why this one, and where the roadmap disagrees with the ranking
@@ -34,15 +35,32 @@ plan either, and the roadmap says so.
 The ranking in `docs/COVERAGE.md` ("What to build next, ranked by functions
 unlocked") says, after the three call causes that M3 removes:
 
+**These two rows are the current instrument's, and they are the ones this page cites.**
+They are `docs/COVERAGE.md` at `2a7d8c7`, the commit where that table lives. The
+pre-instrument run at `0a46ada` carried the same two causes at +576 to 6,830 (73.2%) and
++185 to 8,589 (92.1%); **those two rows are withdrawn**, and no page here cites them. The
+bitfield marginal is +576 in both runs, and what moved is the base it is added to, 6,254 at
+`0a46ada` against 5,814 at `2a7d8c7`, because the two instruments disagree from their first
+step (3,484 against 3,121). Which cause accounts for that difference is unresolved: no run
+is recorded in this repository beyond the table at `2a7d8c7` itself, so the figures this page
+quotes are what that commit prints, not a new measurement.
+
 | greedy step | cause | functions added | running share |
 | --- | --- | --- | --- |
-| 4 | decoder refuses: data processing immediate / bitfield | +576 | 6,830 of 9,325 (73.2%) |
-| 10 | system call (`SVC`) | +185 | 8,589 of 9,325 (92.1%) |
+| 4 | decoder refuses: data processing immediate / bitfield | +576 | 6,390 of 9,325 (68.5%) |
+| 6 | system call (`SVC`) | +383 | 7,259 of 9,325 (77.8%) |
 
-576 against 185 is 3.1×. The argument for taking the bitfield family first:
+**The argument is made in `sole`, not in the greedy order.** In the census, 345 functions
+are blocked solely by the bitfield family and 168 solely by the system call surface, so the
+family is worth 2.1× the milestone the roadmap orders next on the measure that does not
+depend on an order. The greedy marginals above are not the argument: a marginal
+computed in a sequence cannot justify the sequence, which is why the roadmap states this
+choice in `sole` too.
 
-1. **It is worth 3.1× the milestone the roadmap orders next**, on the corpus the
-   project already measures, by the ranking the project already publishes.
+The rest of the case for taking the bitfield family first:
+
+1. **It is worth 2.1× the milestone the roadmap orders next** in sole, on the corpus the
+   project already measures, by the census the project already publishes.
 2. **It is cheaper than M4.** The family needs a decoder case, an interpreter
    case and a lowering path built from primitives the encoder already has
    (`shift_immediate`, `and_immediate`, `mov_imm64`, `alu_register`). M4 needs a
@@ -164,9 +182,12 @@ Every claim in this section is checkable against the tree at `1b1a1c9`.
   word. The row cannot be split by opcode or width today, and `blocker-report.json`
   carries one example symbol per cause and no per-function identity
   (`:997-1030`), so the 389 sole-cause functions cannot be listed as a set.
-- **`docs/COVERAGE.md`** records the measurement: 1,291 of 9,325 functions lower
+- **`docs/COVERAGE.md`** records the measurement, and the figures in this bullet
+  are the pre-instrument ones at `0a46ada`: 1,291 of 9,325 functions lower
   (13.8%); the bitfield row is 389 sole, 730 affected; greedy step 4 adds 576 to
-  reach 6,830 (73.2%). Its own caveat stands: this counts functions that
+  reach 6,830 (73.2%), the base withdrawn above. At `2a7d8c7` the same file
+  records 1,292 of 9,325 (13.9%), a bitfield row of 345 sole and 952 affected,
+  and step 4 at +576 to 6,390. Its own caveat stands: this counts functions that
   translate, not functions that run.
 
 ## Scope
@@ -213,8 +234,14 @@ stop and report it rather than adjusting the milestone.
 2. `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked
    -- -D warnings` and `cargo bench --workspace --no-run --locked` green. If any
    fails, fix it in its own commit before the first change here.
-3. `python3 scripts/blocker-report.py` reproduces the recorded table: 1,291 of
-   9,325, and the bitfield row at 389 sole / 730 affected. **If the numbers moved
+3. `python3 scripts/blocker-report.py` reproduces the pre-instrument cause table
+   recorded at `0a46ada`: 1,291 of 9,325, and the bitfield row at 389 sole / 730
+   affected. The greedy sequence beside that table needs
+   `crates/proxy-bridge/examples/real_coverage.rs`, which prints it with a running
+   share at every step from `0a46ada` onward. The counts this milestone restates
+   were measured at `5474966`, where that example carries no greedy code and
+   `scripts/` holds no `blocker-report.py`, so the base the old sequence stands on
+   was produced after the commit the counts come from. **If the numbers moved
    because M3 landed, that is expected**: record the new table as the base, and
    record the difference as a finding, not as a new criterion. **If they moved
    with no merge to explain it, stop**: the corpus or the tool is not
@@ -343,16 +370,23 @@ this specification was written against.)
 
 The arithmetic, so it can be checked rather than trusted:
 
-- 389 is the row's sole count in `docs/COVERAGE.md` at `5474966`. A sole cause is
-  the only thing blocking that function, so implementing the family must lower
-  all 389. 389 of 9,325 is **4.17%**, so the corpus share must rise by at least
-  4.1 points.
-- 576 is the greedy step-4 figure, and it is larger because it also counts
-  functions that carry a bitfield word **and** a call cause: they unblock only if
-  M3 has landed too. 6,254 + 576 = 6,830, which is 73.24% of 9,325 — the figure
-  `docs/COVERAGE.md` prints.
-- **389 does not depend on M3's result; 576 does.** That is why the floor is 389
-  and not something between.
+- 389 is the row's sole count in the pre-instrument table at `5474966`, and 345 is
+  the same row at `2a7d8c7`; 345 is the pass number this page sets. A sole cause
+  is the only thing blocking that function, so implementing the family must lower
+  every function in that set. 389 of 9,325 is **4.17%** of the corpus, so against
+  the old count the share must rise by at least 4.1 points.
+- 576 is the greedy step-4 figure in both runs, and it is larger than either sole
+  count because it also counts functions that carry a bitfield word **and** a call
+  cause: those unblock only when the call cause is also fixed. It is added to
+  5,814 at `2a7d8c7` and reaches 6,390 of 9,325 (68.5%), which is the figure
+  `docs/COVERAGE.md` prints at that commit; the 6,254 + 576 = 6,830 of the
+  pre-instrument run is withdrawn with the base it stands on.
+- **The sole count does not depend on M3's result; 576 does.** That is why the
+  floor is the sole count and not something between.
+- **What this page does not claim.** Both tables are quoted from the commits that
+  carry them; the reason the two instruments differ from their first step is
+  unresolved in the repository, and this specification does not name a cause for
+  it.
 
 What each outcome means:
 
