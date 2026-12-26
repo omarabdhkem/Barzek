@@ -77,6 +77,8 @@ jobs:
         run: cargo bench --no-run --locked
       - name: Check decoder coverage
         run: python3 scripts/check-coverage.py
+      - name: Check the documentation index
+        run: python3 scripts/check-docs-index.py
 
   differential:
     name: Differential interpreter vs translator
