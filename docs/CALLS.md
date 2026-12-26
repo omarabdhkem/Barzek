@@ -195,9 +195,9 @@ it replaces a contract the whole engine currently assumes.
    mislabelled, which is worse than the fault it replaces.
 7. **Tail calls are resolved by the same mechanism.** A `B` whose target is
    outside the body enters the target block without writing `LR`. They are in
-   scope because the report shows 1,206 functions blocked on them and because
-   leaving them out would leave the second-largest cause untouched while the
-   machinery for it is already there.
+   scope because the report's cause table at `247ec72` puts 1,216 functions on
+   that cause and nothing else, and because leaving them out would leave the
+   second-largest cause untouched while the machinery for it is already there.
 8. **The cache key includes the code map.** A block lowered for one image is not
    valid for another; the persistent cache key gains the image digest it was
    lowered against.
@@ -258,8 +258,8 @@ of the same table at different instruments, not two claims about the corpus.
 
 **The row moves when these words decode, and the page records the movement rather
 than the older figure alone.** On the code branch that decodes them, at
-`1f7f342`, the head of the branch #156 merged, which is an ancestor of main, the
-same instrument reads **260 sole and 992 affected** for this row,
+`1f7f342`, the head of the branch #156 merged, which is an ancestor of main and
+not its tip, the same instrument reads **260 sole and 992 affected** for this row,
 and eleven other rows' affected counts rise with it. The mechanism is the
 instrument's own stop condition: `reachable()` in
 `crates/proxy-bridge/examples/real_coverage.rs` stops walking a body at a word the
@@ -439,7 +439,7 @@ than from a count.
 | step | work | measure |
 | --- | --- | --- |
 | 1 | decode `BR` and `BLR`; keep them refused by the translator until step 3 | the `BR`/`BLR` row leaves the decoder bucket and appears as a translator row; the two mnemonics are decoded, and the corpus holds 33 distinct encodings of them, 8 `BR` and 25 `BLR`, counted by the command in step 1. No cache version is bumped here: `TRANSLATOR_CACHE_VERSION` is for a lowering change, and this step adds no lowering |
-| 2 | code map; on-demand translation cached by address; direct call lowering; a direct branch to another function's entry; the return rule; and both halves of the outside-image refusal, `CallTargetOutsideImage { target }` at translation time and a runtime refusal naming the address when it is only known then. The chain budget is step 4's, not this step's: the contract's item 6 is what makes a recursive chain terminate, so this step's fixtures are non-recursive | corpus functions lowered, before and after, on the five-library corpus, against the 1,292 that lower at `247ec72` |
+| 2 | code map; on-demand translation cached by address; direct call lowering; a direct branch to another function's entry; the return rule; and both halves of the outside-image refusal, `CallTargetOutsideImage { target }` at translation time and a runtime refusal naming the address when it is only known then. The chain budget is step 4's, not this step's: the contract's item 6 is what makes a recursive chain terminate, so this step's fixtures are non-recursive | corpus functions lowered, before and after, on the five-library corpus, against the 1,292 that lower at `247ec72`. This step builds two of the three call causes, the direct call at 1,829 sole and the direct branch at 1,216 sole, so the number it can produce is 4,337; the indirect call's 281 is step 3's, which is where 4,618 comes from, and neither reaches the floor of 4,663 on the sole population |
 | 3 | indirect call through a resolved GOT slot; refusal for an unresolved one | the functions blocked on `BR`/`BLR` at `247ec72`, named and re-identified from the per-function record step 1 adds, lowered after. **The record is step 1's, not this step's:** it lands with the decode, because the row stops being a decoder row the moment the words are accepted and the functions can no longer be re-identified, and this step is where the record is used |
 | 4 | the shared budget, with the stack guard as the only other bound | a self-call terminates through the budget or a stack-write fault, never by exhausting the host stack, bounded externally by the test so a regression fails instead of hanging |
 | 5 | interpreter parity for all of the above, the decoded indirect branch included | the differential suite's existing fixtures still pass; the new two-body fixture passes against both backends; and a fixture that reaches a callee through a register passes against both, which is the parity ground rule 1 requires for the words step 1 decoded. That fixture is this step's, not step 1's: step 1 refuses the words and cannot exercise them |
