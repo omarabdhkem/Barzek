@@ -162,10 +162,28 @@ needs `BR`, and a `BL` to a sibling function leaves the body. The one-function
 contract refuses both, so M2 alone would bind a symbol and leave it unreachable,
 and a release gate that accepted a leaf function would prove very little.
 
+**The old figures this page used to quote come from `0a46ada`, and the current ones from
+`2a7d8c7`.** At `0a46ada`, `docs/COVERAGE.md` carried the whole pre-instrument greedy table:
+step 4 at +576 (running share 6,830 of 9,325) and step 10 at +185 (8,589 of 9,325).
+`2efd9a6` replaced that table with the instrument that offers each function to the translator
+twice, and the current table at `2a7d8c7` has step 3 at 5,814, step 4 at +576 and step 6 at
++383.
+
+Both figures this page used to cite were the right document at the wrong commit, and neither
+is quoted here as current. The +576 is the bitfield marginal in both runs, so the marginal
+survives the instrument change; what moved is the base it is added to, 6,254 at `0a46ada`
+against 5,814 at `2a7d8c7`, and the two runs disagree from their first step (3,484 against
+3,121). Which cause accounts for that is unresolved in the repository, and this page names
+none. No greedy marginal is used on
+this page as the reason for the order, M3b is justified in `sole`, and the 6,830 the old run
+printed is withdrawn with the base it stands on.
+
 A second milestone was added on **26 December 2026**, and the owner took that
 decision: the bitfield family (`SBFM`/`UBFM`/`BFM` and the aliases built on them)
-goes in as **M3b, before M4**, because the coverage ranking prices it at +576
-functions against +185 for the syscall surface (`docs/COVERAGE.md`). Nothing in
+goes in as **M3b, before M4**, because the census attributes **345 functions solely to the
+bitfield family against 168 solely to the syscall surface** (`docs/COVERAGE.md` at
+`2a7d8c7`). The argument is made in `sole`, not in the greedy order: a greedy marginal
+depends on the order it is computed in, so it cannot be the reason for that order. Nothing in
 this plan named a decoder-coverage milestone; the numbers did, and the owner
 decided the numbers win. Its specification is [`BITFIELD.md`](BITFIELD.md) and
 its pass number is 345 newly translated functions, restated from 389 when the
@@ -493,13 +511,27 @@ them. No function that translated at the branch point may stop translating.
 
 ### v1.1 M4: a syscall surface
 
-Small, and only what a library actually calls: `mmap`, `write`, `exit`, plus
-whatever the first real library turns out to need.
+**The instruction is ISA and the meaning is ABI.** `SVC` decodes and is lowered like any
+other instruction: the decoder sees it, the translator emits the host's trap path, and
+nothing about the encoding is in question. What the instruction *means* is the operating
+system's contract, and that contract differs on the two sides: the number, the registers
+that carry the arguments, the register that carries the result, the numbering table
+itself, and the structure layouts the calls read and write all differ between Linux
+AArch64 and Linux x86-64. No lowering bridges that, because nothing in the guest
+instruction says what the host's number for the same operation is. M4 is therefore a
+runtime requirement, and the criterion is written to say so.
 
-**Pass criterion:** a guest that calls each supported number returns what the
-host call returns, through the same trap path the translated code uses. An
-unsupported number returns an explicit error naming it; it never reaches the
-host as an accidental call. The supported set is listed in the contract.
+**Scope, and why it is not "what a library actually calls".** That phrasing was written
+while the corpus was imagined as Android libraries. The translator translates between
+Linux AArch64 and Linux x86-64, so the criterion names that pair.
+
+**Pass criterion:** a guest that calls each supported number returns what the host call
+returns, through the same trap path the translated code uses, with the guest's Linux
+AArch64 number mapped to the host's Linux x86-64 number, the arguments passed in the
+host's registers in the host's order, and the result or negative errno placed in the
+guest's `x0`. An unsupported number returns an explicit error naming it; it never reaches
+the host as an accidental call. The supported set is the list on
+[`CRITERIA.md`](CRITERIA.md), and adding a number is an edit to that page.
 
 ### v1.1 M5: thread-local storage, the models the corpus uses
 
