@@ -192,8 +192,9 @@ in the same run is 74% on `bcrypt` and 16% on `pcre2`.
 | M6 register allocation | not started | behind the timed-path row and the first-gear work |
 | M7 the library runs unmodified | not started | depends on M3 |
 
-**2 of 7 v1.1 milestones pass their criterion as written.** M1's is met at `d70652b` and
-M2's at `41db9b1`; the rest are not. The count is over the seven
+**2 of 7 v1.1 milestones pass their criterion as written.** M1's code half is met at
+`d70652b` and its counts now carry the `sha256` of the object `scripts/corpus.lock` pins;
+M2's is met at `41db9b1`. The rest are not. The count is over the seven
 that carry a pass criterion in `docs/ROADMAP.md`; M3b and M5b were added later and carry
 their own.
 

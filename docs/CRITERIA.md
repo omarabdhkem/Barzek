@@ -1,10 +1,14 @@
-# Two criteria that cannot be checked as written
+# The criterion that cannot be checked as written
 
-M1 and M4 are the two beta gates that no code can close yet, because their pass
-criteria are worded in terms this engine does not have. Both are wording defects, not
-gaps in the work. This page states the current wording, why it fails, and the wording
-that replaces it. Changing the rows in `docs/ROADMAP.md` is a separate edit, made once
-this wording is agreed.
+M1 and M4 were the two beta gates whose pass criteria were worded in terms this engine
+did not have. Both were wording defects rather than gaps in the work, and this page states
+the wording each carried, why it failed, and the wording that replaced it.
+
+**M1 is closed.** Its criterion was rewritten, the code half was met at `d70652b` with the
+refusals naming the symbol from `d107d53`, and the publication half - the counts published
+against the `sha256` of the object `scripts/corpus.lock` pins - is met. **M4 is the one
+still open**, for the reason its section gives. Changing M4's row in `docs/ROADMAP.md` is a
+separate edit, made once this wording is agreed.
 
 ## M1 relocations
 
