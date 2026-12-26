@@ -184,7 +184,7 @@ until this lands.
 
 | Milestone | State | Evidence |
 | --- | --- | --- |
-| M1 relocations | **landed** in `d70652b` | 1179 of 1195 fixups in `libc.so.6` apply; 14 refused for TLS, 2 as `IRELATIVE`, 23 for undefined symbols, each naming its type and offset |
+| M1 relocations | **landed** in `d70652b` | 1,156 of `libc.so.6`'s 1,195 fixups apply; 39 are refused, each naming its type and offset: 14 `TLS_TPREL64` (M5), 2 `IRELATIVE` (M5b), 23 against the 23 symbols it imports from `ld.so` (M2). `RELOCATIONS.md` states 1,179 applied and also lists the 23 as refused, which sums to 1,218; the split above is the one that adds up, and that record needs the same correction |
 | M2 symbol binding | in progress: refusals name the expected object (`fc57f36`); binding not started | see [`SYMBOLS.md`](SYMBOLS.md) |
 | M3 inter-function calls | not started | |
 | M3b bitfield family | **specified** in #94, not started | [`BITFIELD.md`](BITFIELD.md); pass number 389 newly translated functions, floor fixed before the work |
@@ -241,7 +241,7 @@ paperwork around it.
 
 | library | fixups the sequence covers | fixups no milestone assigns | imports from libc |
 | --- | --- | --- | --- |
-| `libc.so.6` | 18 `JUMP_SLOT`, 59 `GLOB_DAT`, 8 `ABS64` | 2 `IRELATIVE` (M5b) | — |
+| `libc.so.6` | 1,094 `RELATIVE` (RELR), 50 `GLOB_DAT`, 5 `JUMP_SLOT`, 7 `ABS64` apply today — 1,156 of 1,195. The other 39 are assigned rather than refused forever: 23 against the symbols it imports from `ld.so` (M2), 14 `TLS_TPREL64` (M5), 2 `IRELATIVE` (M5b) | — | — |
 | `libz.so.1.3.1` | 50 `JUMP_SLOT`, 29 `RELATIVE`, 5 `GLOB_DAT` | — | 50 `JUMP_SLOT` |
 | `libsqlite3.so.0.8.6` | 1,331 `JUMP_SLOT`, 1,532 `RELATIVE`, 326 `ABS64`, 55 `GLOB_DAT` | — | 1,331 `JUMP_SLOT` |
 | `libssl.so.3` | 770 `JUMP_SLOT`, 2,533 `RELATIVE`, 28 `ABS64`, 16 `GLOB_DAT` | — | 770 `JUMP_SLOT` |
@@ -250,6 +250,17 @@ paperwork around it.
 `TLS_TPREL64` is M5's, and libc's 14 are the reason M5 has to come before the
 resolvers: a resolver is translated code, so it needs the TLS model to exist.
 `TLSDESC` is M5's too, for `libstdc++`. `IRELATIVE` is M5b's.
+
+**The libc row is where the arithmetic lives, and it used to be short by 1,094.**
+`readelf -rW` lists 101 explicit relocations in `libc.so.6`; the rest of its 1,195
+fixups are the 1,094 `RELATIVE` entries packed into `.relr.dyn`, which the loader
+decodes and applies (`apply_relr_table`). A table that counted only the explicit
+ones would describe the beta's named library at 8.5% of its fixups. The 23 is a count
+of relocations rather than of symbols, though here the two happen to be equal: 13
+`JUMP_SLOT`, 9 `GLOB_DAT` and 1 `ABS64` against the 23 symbols libc imports from
+`ld.so` (`_dl_argv`, `__rseq_offset`, `__stack_chk_guard` and the rest). They are
+refused until M2 binds them, and the M1 record lists them as refused while its
+applied count still contains them, which is the 1,179 against the 1,156 above.
 
 Every library but libc imports from libc, so loading any of them loads libc first.
 That is why libc is the beta's named library: it is the one that has to load for
@@ -304,6 +315,18 @@ thing that proves the loader, the binding, the call path and the syscall surface
 work together, and it is a floor, not the whole claim. No library in the corpus
 can load until M5b lands, which is why M5b is in the sequence before the beta; the
 counts are in this section.
+
+**The function and its callee, named.** The gate names `netname2host` in
+`libc.so.6`, and `strncpy`, which it calls. Why that one: it is refused at
+`5474966` by exactly one word, `sxtw x2, w20`, a bitfield-family alias the decoder
+refuses, so it is not a function that already worked, and a gate met with it is a
+gate the translator had to move to reach. It returns 0 or 1, so a return-value
+comparison with `qemu-aarch64` is possible; the obvious neighbour, `thrd_exit`,
+calls `pthread_exit` and never returns, which is why it is not the pick. It reaches
+no syscall, no TLS and no vector register, so what it exercises is the loader, the
+binding and the call path, which is what the beta exists to prove; and its callees
+are pure string functions rather than the hard part. The report at the tag commit
+confirms both ends, and this page records that confirmation when it happens.
 
 The stable has to show the share of functions that run end to end, measured on
 the same corpus the coverage harness uses, which is what M7's criterion says and
@@ -568,8 +591,23 @@ only relocations are relative ones, so it can load before `IRELATIVE` exists. If
 the control needed a relocation the engine cannot apply, it would inherit the
 blocker it exists to detect.
 - Built by `scripts/build-control-lib.sh` with the toolchain the corpus harness
-pins, and the `.so` and its SHA-256 checked in, so the harness needs no compiler
-at run time.
+pins. The script asserts the property instead of this page claiming it: it fails if
+`readelf -d` shows any `DT_NEEDED`, if any relocation is a TLS model, or if any
+relocation type is outside `RELATIVE`, `ABS64`, `GLOB_DAT` and `JUMP_SLOT`. A
+reviewer without an aarch64 toolchain cannot check that by reading, so the build
+checks it.
+- The `.so` and its SHA-256 are checked in, so the harness needs no compiler at run
+time.
+
+**Why a `.so` is committed when the corpus rule says binaries are not.**
+`scripts/blocker-report.py` says binaries are never committed, and that rule is
+about the corpus: the `.deb` files are downloaded, digest-verified and cached, never
+checked in. A test fixture built from a source in this repository is a different
+kind of file, and the repository already has one:
+`crates/translation-core/tests/fixtures/coverage/coverage_fixture.aarch64.so` sits
+beside its `coverage_fixture.c` and its README. The control library follows that
+pattern — source, build script, committed object, digest — and the corpus rule keeps
+its meaning.
 - The harness loads it through the engine, resolves each of the five from
 `.dynsym` by name, enters it with fixed arguments, and compares the result with a
 host program linked against the same object under `qemu-aarch64`.
