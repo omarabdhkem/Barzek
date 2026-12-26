@@ -2,8 +2,8 @@
 
 This directory contains the project documentation for `Barzek`. The pages that
 carry rules or numbers come first, because those are the ones a reader is held to.
-Every file in the directory is listed below except this index itself: eighteen
-pages, and the two paper sources under `research/`.
+Every file in the directory is listed below except this index itself, and
+`python3 scripts/check-docs-index.py` fails when that stops being true.
 
 ## The pages that own something
 
@@ -15,6 +15,8 @@ pages, and the two paper sources under `research/`.
 - [Owner](./OWNER.md): the decisions only the owner can make, what each costs, and what happens if none is made.
 - [Decisions](./DECISIONS.md): the ledger of what was decided in the conversation with the owner, each row with the date it was taken and the place here that carries it, and the corrections that are settled.
 - [Conflicts](./CONFLICTS.md): the audit of that conversation against this repository: what the documents contradict, what was decided and never written, and what work stopped being mentioned.
+- [Release boundary](./RELEASE_BOUNDARY.md): what ships in the beta with the gate each item passes, what the stable adds, and what is out of both with the decision that put it out.
+- [Restructuring](./RESTRUCTURING.md): the scope decision that put a vendor ROM, a vendor UI and a consumer out of the project, and the two tracks that follow from it.
 
 ## The problem statements and the methods
 
