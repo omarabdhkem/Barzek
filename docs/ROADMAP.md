@@ -226,6 +226,40 @@ and the qemu toolchain are in the repository; the harnesses are the work, they
 are M6b in the sequence above, and they are part of the shift rather than
 paperwork around it.
 
+**What the beta's named library can be today: nothing in the pinned corpus.**
+Counted with `readelf -rW` over the five `.deb` files pinned in
+`scripts/corpus.lock`, on 26 December 2026:
+
+| library | relocations no milestone assigns | imports from libc |
+| --- | --- | --- |
+| `libc.so.6` | 2 `IRELATIVE`, 14 `TLS_TPREL64` | — |
+| `libz.so.1.3.1` | — | 50 `JUMP_SLOT` |
+| `libsqlite3.so.0.8.6` | — | 1,331 `JUMP_SLOT` |
+| `libssl.so.3` | — | 770 `JUMP_SLOT` |
+| `libstdc++.so.6.0.33` | 3 `TLSDESC` | 1,076 `JUMP_SLOT` |
+
+`TLS_TPREL64` is M5's. `TLSDESC` is no milestone's. `IRELATIVE` is refused by the
+loader today (`crates/proxy-bridge/src/elf.rs:807`) and none of the nine milestones
+assigns it. Every library but libc imports from libc, so loading any of them loads
+libc first, and libc cannot finish loading while its own two `IRELATIVE` entries
+are refused. Those two are the ifunc resolvers for `memchr` and `strlen`: the
+relocation addends `0x9bf40` and `0x9f840` are those two symbols in libc's own
+symbol table.
+
+The one object in the corpus with no `DT_NEEDED` at all is
+`ld-linux-aarch64.so.1`. It is the dynamic linker, not one of the five libraries
+the coverage table counts; its single `GLOB_DAT` names `__stack_chk_guard`, a
+symbol it defines itself, and its relative relocations are in the RELR format the
+loader already applies (`apply_relr_table`). Whether it loads today is unmeasured,
+and entering a function in the dynamic linker is not the demonstration this
+release is for.
+
+So the beta's floor has one blocker, and it is not a documentation problem: a scope
+decision. Until an `IRELATIVE` milestone exists, no library in the pinned corpus
+can load, and the beta cannot ship the thing its gate names. The next section is
+what such a milestone would have to contain; whether it is added is the owner's
+call and this page does not take it.
+
 **The defect count is generated from the label, not written by the person cutting
 the release, and this page names the window and the runner.** A checklist in the
 release notes is not a gate: it is written on the morning of the release, by the
@@ -253,7 +287,9 @@ gate.** The beta has to show one real library doing one real thing: a named
 library from the pinned corpus loaded through the engine, and a named function in
 it that calls another returning what `qemu-aarch64` returns. That is the smallest
 thing that proves the loader, the binding, the call path and the syscall surface
-work together, and it is a floor, not the whole claim.
+work together, and it is a floor, not the whole claim. As the corpus stands, no
+library in it can load, and the counts are in this section: that is a scope
+question sitting in front of the beta's gate, not a reason to move the gate.
 
 The stable has to show the share of functions that run end to end, measured on
 the same corpus the coverage harness uses, which is what M7's criterion says and
@@ -268,6 +304,42 @@ about the release date, not about what the release has to prove.
 
 The crates are at 0.6.0 today and move to 1.1.0 in the release that creates the
 tag.
+
+### If the owner adds it: what an `IRELATIVE` milestone would contain
+
+Not in the sequence, not counted in the nine, and not scheduled here. This is the
+content, so that the decision is about work rather than a word.
+
+**What applying it means.** `R_AARCH64_IRELATIVE` names no symbol: its addend is
+the address, inside the object being loaded, of a resolver function. Applying it
+means calling that resolver during load and writing what it returns into the slot.
+In `libc.so.6` that is two slots and two resolvers, `memchr` and `strlen`.
+
+**What it has to do, in order.** The resolver is guest code, so it must be
+translated before it is called, which means the object's own text runs while the
+object is still being relocated. Every `RELATIVE`, `ABS64`, `GLOB_DAT` and
+`JUMP_SLOT` in the object is applied first; the `IRELATIVE` slots are applied
+last, so a resolver that reads a pointer out of the object's data sees the
+relocated value. A resolver that faults, or returns an address outside the loaded
+image and the known host stubs, fails the load with an error naming the slot, the
+resolver's address and the returned address; the object is not left half-relocated
+and the load is not retried.
+
+**The safety argument it has to carry.** It runs guest code during load, on the
+loading thread, before the object is complete: exactly what the loader's design
+deliberately does not do today, and the reason `RELOCATIONS.md` files it as a
+different milestone with a different safety argument. So the milestone would have
+to bound the resolver with the step budget the translated code already uses
+(`STEP_BUDGET_FAULT`), keep W^X by translating the resolver into an executable page
+the object's text does not own, refuse re-entry when a resolver triggers another
+load of the same object rather than recursing, and prove the ordering with a
+fixture whose resolver's result depends on a relocated pointer. Without those
+four, `IRELATIVE` is a way to run guest code before any of the engine's invariants
+are established.
+
+**What it would not change.** M1's pass criterion stays as written. This would be
+its own milestone with its own criterion, and the beta's library floor would sit
+behind it.
 
 ### The shift, and the number that has to exist to prove it
 
@@ -406,46 +478,54 @@ rather than a clause inside M7 so that a harness which does not exist is a
 milestone that has not landed, instead of a gate discovered to be unmeetable on
 release day.
 
-**What it will report at this point, said before it is built.** A share well below
-the translate share, and possibly at or near zero: lowering a function is not
-running it, one library loading is one library, and most of the corpus has not
-been entered yet. A low number from a new harness cannot be told apart from a
-broken harness, which is why the pass criterion carries a control set rather than
-a share. The harness has to show a non-zero result on functions that are known to
-run before its verdict on the corpus means anything.
+**What it will report at this point, said before it is built.** A share of exactly
+zero for the corpus, and a non-zero result only for the control library below.
+That is not pessimism: as the corpus stands, nothing in it loads until an
+`IRELATIVE` milestone exists, and the reasons are counted further down this
+section. A zero from a new harness cannot be told apart from a broken harness,
+which is why the pass criterion carries a control rather than a share: the
+harness has to show a non-zero result on something known to run before its
+verdict on the corpus means anything.
 
-**Pass criterion:** the harness reports as running the control set named below,
-through its own enter-and-compare path, and it attempts every function in the
-pinned corpus that `docs/COVERAGE.md` counts, from the `.deb` files pinned in
+**Pass criterion:** the harness reports as running the control library named
+below, through its own enter-and-compare path, and it attempts every function in
+the pinned corpus that `docs/COVERAGE.md` counts, from the `.deb` files pinned in
 `scripts/corpus.lock`. It reports per library and for the corpus: the functions
 entered from outside the object, the functions that returned and matched
 `qemu-aarch64`, the functions that lowered but were never entered, each with its
 reason, and the share that ran end to end, with the corpus digests and the commit
-it was measured at. A harness that reports zero on its control set fails, whatever
-it says about the corpus. A reported share above the same commit's translate share
-in `docs/COVERAGE.md` is a harness bug, not a result, and also fails the
-milestone. The share itself is published, not compared with a threshold fixed in
-advance.
+it was measured at. A harness that reports zero on its control library fails,
+whatever it says about the corpus. A reported share above the same commit's
+translate share in `docs/COVERAGE.md` is a harness bug, not a result, and also
+fails the milestone. The share itself is published, not compared with a threshold
+fixed in advance.
 
-**The control set, named.** Five function bodies the differential suite already
-runs through the translator today, so that the harness is proved to produce a
-non-zero result before its verdict on the corpus means anything:
+**The control, as a control library.** Five bodies in a test file are not a control
+for this harness. They are `code: &'static [u32]` plus a memory map, which is the
+shape `scripts/oracle-harness.py` already enters, so a harness with only a body
+path would pass them before any loaded-object work existed. The control has to be
+the same shape as the thing measured: an object, loaded, entered by symbol.
 
-| body | what it exercises | where it is defined |
-| --- | --- | --- |
-| `sum-six` | a leaf that reads its arguments and returns | `crates/translation-core/tests/differential.rs`, `fixtures()` |
-| `nested-call` | a call that leaves the body and returns | same |
-| `memory-copy` | loads and stores against the guest stack | same |
-| `bit-branches` | conditional branches and flag reads | same |
-| `condition-matrix` | `CSEL` on all four condition classes | same |
+- One C source, `crates/translation-core/tests/fixtures/control-lib/control.c`,
+exporting five functions with the same shapes the differential fixtures cover:
+`control_sum_six`, `control_nested_call`, `control_memory_copy`,
+`control_bit_branches`, `control_condition_matrix`.
+- Built `-nostdlib -shared` for aarch64: no libc dependency, no TLS, no ifunc. Its
+only relocations are relative ones, so it can load before `IRELATIVE` exists. If
+the control needed a relocation the engine cannot apply, it would inherit the
+blocker it exists to detect.
+- Built by `scripts/build-control-lib.sh` with the toolchain the corpus harness
+pins, and the `.so` and its SHA-256 checked in, so the harness needs no compiler
+at run time.
+- The harness loads it through the engine, resolves each of the five from
+`.dynsym` by name, enters it with fixed arguments, and compares the result with a
+host program linked against the same object under `qemu-aarch64`.
 
-Each is proven to run today by `cargo test --test differential`, in
-`every_fixture_is_translated` and `backends_agree_on_every_fixture_case`. They are
-bodies rather than functions inside a loaded object, which is exactly why they are
-the right control: the harness has to enter them through the same path it will
-enter a corpus function, and if it cannot, the harness is wrong and the corpus
-number is worthless. The beta's named library and named function join the set when
-the beta's own gate lands, and this page records them then.
+A harness that can only run bodies fails this control, which is what a control is
+for. The five differential fixture bodies stay where they are, in the differential
+suite, and they are not the control any more. The beta's named library and named
+function join the control when the beta's own gate lands, and this page records
+them then.
 
 ### v1.1 M6: register allocation
 
