@@ -36,6 +36,7 @@ boundary.
 | A call into a body that starts below the caller | **refused, and it is a translator defect, not a filter**: `translator.rs:259` computes the target as `(index as i64) * 4 + displacement`, body-relative, rejects it when negative, then tests `has_address(base + target)`; the same arithmetic is at `:401` in block discovery and at `:1159` in the fixup, where `base + target` as `u64` overflows. `libc.so.6`'s `cnd_init` (0x8fa00) calling `pthread_cond_init` (0x84e60) prints as -0xaba0, and `wcscspn` (0xa73a0) calling `wcschr` (0xa6540) as -0xe60. The scan judged both correctly: the target is inside the image and inside the unit | the reviewer, traced 26 December 2026; two corpus functions |
 | M3's floor | 4,663 of 9,325, 50.0%, fixed before the work, and M3 is defined over all three call causes, not the direct call alone (`docs/CALLS.md:12-15`, `:23`); the corrected attribution makes the same work larger, measured on affected counts - branch 2,328 to 2,537, indirect 828 to 992 - while the sole-cause count for indirect fell, 291 to 281 | `docs/CALLS.md`, the measurement above |
 | M3b's criterion | **restated by decision, 26 December 2026**: old 389 sole, new 345 sole, because the instrument change at `d8fb7d8` re-attributed causes; `docs/ROADMAP.md` M3b carries the new number and the old one beside it | `docs/ROADMAP.md`, the measurement above |
+| The only speed number | 13.29x native, on one synthetic array sum, on a GitHub Actions `ubuntu-latest` runner; the native reference alone moved 1.50x between hosts, so it does not travel. **Not a translation number:** the timed path includes a fresh 64 KiB guest-memory allocation per call (`create_translated_trampoline` to `translated_guest_memory`, `DEFAULT_STACK_SIZE`), which the interpreter does not pay, and the `-O2` reference is probably vectorised (0.243 ns per element is about 0.75 cycles) | `docs/BENCHMARKS.md`, the arithmetic, and `translated_trampoline_allocates_fresh_guest_memory_per_call` |
 | Branch protection on `main` | pull request required, three required checks, administrators included, **zero required approvals** | rule 88366435, recorded in `docs/OWNER.md` |
 | Codespaces | exhausted until the period rolls on 1 January; a Rust toolchain installs per sandbox | `docs/OWNER.md`, verified 26 December 2026 |
 
@@ -105,8 +106,12 @@ reader checks, not what the worker claims.
 | 7 | M5, TLS in the models the corpus uses | implement initial-exec, then `TLSDESC` | `libstdc++` loads with no refused fixup of a type the sequence covers, a function reading and writing a thread-local through a `TLSDESC` descriptor returns what `qemu-aarch64` returns, and an initial-exec value survives a call boundary |
 | 8 | M5b, ifunc resolvers | implement `R_AARCH64_IRELATIVE` per its section in `docs/ROADMAP.md` | `libc.so.6` loads with no refused fixup of a covered type, and a call through each of the `memchr` and `strlen` slots returns what `qemu-aarch64` returns, with the ordering fixture green |
 | 9 | M6b, the run-share harness | build the control library and the two halves of the harness | the harness reports the control library running, attempts every function the coverage harness counts, and publishes a share per library and for the corpus with its commit |
-| 10 | M6, register allocation | measure first, then change the allocator if the measurement says allocation is where the gap is | the `backend_comparison` translator row improves on the same host and the same fixture, with the differential suite unchanged and coverage not lower |
-| 11 | M7, the library runs unmodified | re-prove the beta's demonstration on the stable's code and publish the corpus-wide share | the named library and the named function that calls another return what `qemu-aarch64` returns, and the share is published with its commit |
+| 10 | The benchmark suite | an **instrument** row, not an optimisation row: adopt BTBench - the binary-translation suite published at ISPASS 2024, with a working implementation at `github.com/rrwhx/btbench` whose `btbench.py` takes a command prefix so a translator is run by passing its invocation, over workload groups `c`, `cpp`, `go`, `js`, `php`, `php_jit`, `python`, `rust`, `jit` and `no_jit` - unless a stated reason rules it out, and measure the native denominator on the same machine in the same run | the suite's output states each workload, the native denominator measured beside it, and the commit - so a later change is compared against a record rather than a memory - and the published figure is in a unit the other engines publish in, not one synthetic case |
+| 11 | The bench record | an **instrument** row: every benchmark run writes a machine-readable record carrying the commit, the CPU model, the core count, the kernel and the rustc beside the numbers, and the published table is generated from the most recent records rather than typed by hand | no published number is separated from its machine: the table in `docs/BENCHMARKS.md` is generated from records, and a record missing any of the five fields is a failed run rather than a number |
+| 12 | The claims register | an **instrument** row for the research the owner has directed half the effort to: one data file where every claim the project rests on is one entry, marked quoted, derived or inference, with a source URL, retrieval time, a hash of the fetched bytes, a locator and a short excerpt - and for measurements the workload and the host | the field table and the research document are generated from the register, so a claim and its presentation cannot disagree; the reviewer fills a dispute field with its own evidence rather than deleting an entry; and a claim not re-verified in ninety days fails the gate instead of rotting quietly |
+| 13 | The timed path | an **instrument** row and the first speed row: take the per-call guest-memory allocation out of the timed path. `create_translated_trampoline` calls `translated_guest_memory`, which builds a fresh 64 KiB `GuestMemory` (`DEFAULT_STACK_SIZE`) and frees it on every call, while the block uses caller-owned memory anyway | a benchmark run's timed path contains no allocation the translated block does not use, and the interpreter and the translator are timed on the same terms. About a day's work, and it comes before any codegen row because every speed number is downstream of it |
+| 14 | M6, register allocation and the speed work | measure first, then change the allocator if the measurement says allocation is where the gap is. One candidate is named for the speed gap: **HQEMU** runs the translator and the optimiser on separate threads and cores, taking translation cost off the guest's critical path - a 2012 design on multicore x86, and its payoff depends on how much of 13.29 is translation rather than execution, which row 10 is what tells us | the `backend_comparison` translator row improves on the same host and the same fixture, with the differential suite unchanged and coverage not lower |
+| 15 | M7, the library runs unmodified | re-prove the beta's demonstration on the stable's code and publish the corpus-wide share | the named library and the named function that calls another return what `qemu-aarch64` returns, and the share is published with its commit |
 
 **Why the instrument came before the milestone.** M3's criterion is 4,663
 functions, and the only tool that could produce a number for it could not see the
@@ -155,6 +160,122 @@ where its bodies happen to sit. It shipped in #91, and the instrument change is 
 found it - which is the honest account of how a directional assumption survived a
 merged pull request with 194 green tests: the fixture put the callee above the
 caller.
+
+**Row 10 is an instrument row, and it is there because the speed goal has no
+instrument.** The numbers quoted in this section are owned by `docs/SCOREBOARD.md`, which
+carries each with its commit and its host; they appear here with the same labels because
+the argument needs them, and the scoreboard is where they change. The only published
+speed number is 13.29x native on one synthetic array sum (`docs/BENCHMARKS.md`), which is a worst case for per-block overhead and is not
+comparable with what other engines publish: Digitalis reports 162 records over 23
+workloads against a native denominator, box64 about 85% of native on a game benchmark,
+FEX 10% to 30% slower than native. 13.29 times native is 7.5% of native, and the
+closest published numbers in this direction - AArch64 guest on an x86-64 host - are
+mc2llvm at 47% of natively compiled x86-64 on statically translated EEMBC and 24.5% on
+dynamically translated SPEC CINT2006, box64 at 53% of native on 7-zip and 27% on dav1d
+on a Raspberry Pi 400, FEX 10% to 30% slower. Rosetta 2's 76% of native on an M1 is not
+evidence here, because a substantial part of it is bought in hardware Apple controls;
+and the figures above 75% in the literature come from source-guided hybridisation or
+from native library calls, not from better instruction selection.
+
+**The target is a distribution, not a number.** Digitalis's table carries ten rows with
+a native baseline, and translated as a share of native they run from **15.6% to 74.2%
+with a median of 28.7%**. The spread is the information: the same translator in the
+same run is 74% of native on `bcrypt` and 16% on `pcre2`, so the cost tracks code
+shape. A single target number would hide exactly the thing this project most needs to
+know, so the page records the distribution and the reason for the spread rather than a
+bar set on someone else's architecture.
+
+**Those numbers are not points on one scale, and the sentence that joins them has to
+say so.** mc2llvm's 24.5% is SPEC CINT2006 on an Intel i7-6700, dynamically
+translated, against a natively compiled x86-64 binary; this project's 13.29 times
+native is an array-sum microbenchmark on a GitHub Actions runner; and the Digitalis
+distribution is a third measurement again. Worse, the 24.5%
+appears in mc2llvm's abstract and nowhere else - Figure 12 covers CFP2006 only, and
+the body carries no CINT2006 table or figure - so it is the paper's own abstract claim
+rather than a measured table entry, and a reader who goes looking for the table will
+find nothing. The row says that rather than presenting it as a table value.
+
+**Both of this project's speed numbers are contaminated, and the page says so.**
+`create_translated_trampoline` calls `translated_guest_memory`, which calls
+`GuestMemory::new` and `Box::new` on every call and frees it afterwards, with
+`DEFAULT_STACK_SIZE` at 64 KiB; the benchmark's wrapper substitutes the memory pointer
+into the `GuestContext` only while the block runs, so the block uses caller-owned memory
+and the allocation still happens inside the timed path. The test
+`translated_trampoline_allocates_fresh_guest_memory_per_call` says so in its name, and
+the interpreter path pays none of it. So 13.29 is not a translation number, 7.5% is not
+this project's starting point, and 1.84 - 6.100598 microseconds interpreter against
+3.314313 translator in the same run on the same host, which is 1.841 and matches the
+file's derived rows - is a **lower bound** on the translator's advantage rather than a
+measurement of it. The 13.29 should also never be quoted as a speedup:
+`docs/BENCHMARKS.md` itself warns that the third column's lower ratios are a host
+effect.
+
+**The first moves, in the order the evidence puts them.**
+1. **Take the per-call allocation out of the timed path.** About a day's work, and it
+   comes before any codegen row, because a measurement whose timed path includes an
+   allocation the work does not use is not a measurement - and every number the speed
+   work steers by is downstream of this one.
+2. **Find what makes a single-pass translator 15 to 60 times faster than an
+   interpreter.** Digitalis's rungs are measured: interpreter to lite is 14.9x to
+   63.5x, and lite to a second gear is 1.0x to 1.6x on real workloads. This project is
+   at 1.84x over its own interpreter, so what it is missing is not an optimiser - it is
+   whatever carries the first gear. That is the order of magnitude, and it sits before
+   any of the moves below.
+3. **Block chaining, and a guest-to-host address map.** Near zero on the current
+   fixture and an order of magnitude on real code - and the same missing piece that
+   leaves `BR` and `BLR` unsupported.
+4. **The optimiser rung: registers in host registers inside a block, spilling the
+   rest.** Bounded by the measured 1.0x to 1.6x, not by the 3 to 3.5x this page
+   predicted earlier from architecture alone: that figure was an estimate about how
+   much per-block overhead could be removed, not a rung anyone measured. The premise
+   still needs correcting before the work starts - the host is register-poor, 15
+   allocatable general registers against the guest's 31, so the win is that the engine
+   uses none of them today, not that there is room.
+
+After those: flag residency, small on this fixture because the loop branches on `CBZ`
+and moderate on real integer code; then region shaping from measured edges at gear-up
+rather than a plain invocation count, copying Dynamo literally, which crossed calls and
+returns where these regions end at calls.
+
+**The headline internal metric is translator over interpreter, not over native.** It
+needs no new machine and cannot be flattered by a vectorised native baseline. This
+translator is **1.84 times** its own interpreter - a lower bound, for the reason above
+- against a measured first-gear rung of 14.9x to 63.5x. A translator that beats its own
+interpreter by less than twice is still paying per-instruction costs, so the first gear
+is what is missing, and that dimensionless ratio is the first number to move.
+
+**The suite is BTBench before it is anything invented, and it already exists in
+runnable form.** The paper is the argument - CPU benchmarks measure inner loops and
+therefore hide the overheads that matter to a translator, translation cost and
+code-cache lookup - and the repository is the implementation: `github.com/rrwhx/btbench`,
+Apache-2.0, `btbench.py` taking a command prefix so any translator is run by passing
+its invocation, with workloads grouped by language. Two caveats belong in the row
+rather than in a later surprise: it is a small project - four stars, two forks, one
+open issue, last pushed October 2024 and marked "under updating" - so adopting it may
+mean contributing the workloads it lacks rather than consuming it, and its groups
+include dynamic-language runtimes this engine has no story for yet. A suite invented
+here would be shaped by what the engine already does well, which is the wrong shape
+for a measurement; adopting one is the row's first choice, and inventing is what
+happens only if a stated reason rules it out.
+
+So the row is placed immediately before M6, whose own next action is "measure first",
+because a measurement whose unit and workload are unstated is not a number. The
+owner's goal for the product - faster than the phone it came from - is a speed claim
+the project currently cannot support or refute, and the queue owes the instrument
+rather than the argument.
+
+**Rows 11 and 12 are instrument rows, and the evidence for each is a defect this
+project has already produced.** The bench record exists because a number was published
+with no machine attached: the v0.9.0 row was mislabelled as a runner measurement and
+corrected by hand, and a number separated from its machine is the same defect as a
+number separated from its tool - which is the defect the rest of this page was written
+to stop. The claims register exists because half the effort now goes to research and to
+research method rather than to reading, and because tonight's failures were claims
+living in more than one place: 389 and 345, 2,537 and 5,022. A register with a source,
+a hash and a retrieval time is what makes a claim checkable rather than remembered, and
+generating the field table from it is what stops a claim and its presentation from
+disagreeing. The research role's estimate is **roughly half a day of the writer's time
+for both together**, and that is the number the rows carry so nobody is surprised.
 
 **A row that misses its own floor is not done, and it is worked on.** It is built
 and short, which is neither a milestone nor an unbuilt row: the answer is more work
@@ -220,6 +341,7 @@ covered it.
 | Anything needing his second factor: approvals on `main`, private vulnerability reporting, account or security settings | his credentials; `docs/OWNER.md` carries the list and what each one takes |
 | A defect that changes what a milestone means, including a milestone that lands below its floor | it is a scope decision wearing a bug's clothes |
 | A question the repository cannot answer | it needs his judgement, and guessing produces a plausible wrong answer |
+| Whether this engine will ever call host libraries directly instead of translating them | box64's author calls native library wrapping the strength of his project, and Berberis does the same through proxy libraries; it is an architectural choice worth more than any single lowering, with evidence on both sides and nothing in the repository to settle it |
 | What the Android milestone is missing | `libnativebridge`'s gating is verified from its source; what ART does after a namespace getter returns null is not, and this bridge forwards a load whose namespace is NULL, so the milestone may be missing isolation rather than capability. Which claim it makes is his |
 
 ## 3. When the loop stops
@@ -283,6 +405,14 @@ quiet week from a stalled one: a report with nothing in line 1 and nothing in li
   loop. The next release starts under the same rules, and no criterion from the
   last one is inherited without being re-read, re-dated and, where its tool has
   changed, restated.
+- **A branch is not the agents' to delete.** Not a stray one, not a merged one, not
+  one an agent created itself, and not by a text-anchored lookup or a control read off
+  a page. If a branch should go, the agent names it and the reason, and the owner or
+  the director names it back before anything happens. A branch is the only thing in
+  this repository whose loss a revert cannot undo, which is why the unrecoverable
+  things get a person in front of them. Learned twice on 26 December: once by
+  deleting a branch to amend a commit, which closed an open pull request, and once by
+  a lookup that matched the wrong row and deleted a live branch instead of a stray one.
 - **Deleting a branch to amend a commit on an open pull request.** Deleting it
   closes the pull request, and GitHub will not reopen it: the button stays disabled
   however many times it is pressed. The amendment is a force-push, or a new commit
