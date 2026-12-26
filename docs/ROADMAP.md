@@ -207,9 +207,12 @@ share of everything.
 **The two differ by known defects, not by features.** The beta is the thing you
 break; the stable is the thing that survived being broken. No new capability is
 added between them: register allocation changes how fast the same code runs, not
-what it can do, and M7 re-proves the demonstration the beta already gated and
-measures the corpus with the harness the beta already shipped. The code the
-stable carries is the beta's, with the label's defects closed and the same claims
+what it can do, and a reader can check that by asking whether the stable's engine
+can do anything the beta's cannot. It belongs in the stable rather than the beta
+for that reason: it is a speed change, and the stable is the release where the
+measured claims live. M7 re-proves the demonstration the beta already gated and
+measures the corpus with the harness the beta already shipped. The code the stable
+carries is the beta's, with the label's defects closed and the same claims
 re-proved on the release.
 
 **What exists for that gate, and what does not.** The qemu adjudication in
