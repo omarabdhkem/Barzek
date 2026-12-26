@@ -19,8 +19,12 @@ Barzek is a general-purpose AArch64 to x86_64 binary translation engine.
 `translation-core` is the engine, and it must not depend on Android or
 NativeBridge concepts: it is meant to be usable as a library on its own, in a
 program that has never heard of ART. `proxy-bridge` is one integration on top of
-it, the Android `NativeBridgeItf` consumer. Android is the first consumer of the
-engine, not its definition.
+it: it implements the `NativeBridgeItf` interface, and
+[`NATIVE_BRIDGE_CONTRACT.md`](NATIVE_BRIDGE_CONTRACT.md) states what that
+interface does and what it refuses. **The interface is one surface of the engine;
+this project does not ship a consumer.** A vendor ROM, a vendor UI and running a
+vendor OS on a PC are out of the project, and [`RESTRUCTURING.md`](RESTRUCTURING.md)
+records that decision and its reasons.
 
 That is the intent. The rest of this section is the check, because a sentence
 about what the code does not depend on is a claim about the code.

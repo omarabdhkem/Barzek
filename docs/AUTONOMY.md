@@ -308,8 +308,10 @@ should rise, and that is not being asked now.
 
 **The queue does not end at its last row.** The ten milestones are the floor of the
 release, not the whole of it, and `docs/ROADMAP.md` carries the order for what
-comes after: a real program runs, then speed, then the Android consumer, then
-whatever earns its place by a measured number. Each new item enters this table the
+comes after: a real program runs, then speed, then whatever earns its place by a
+measured number. A consumer is not on that list: `docs/RESTRUCTURING.md` records
+that a vendor ROM, a vendor UI and running a vendor OS on a PC are out of the
+project, and the Android-facing surface stays as an interface the engine exposes. Each new item enters this table the
 same way, with a criterion fixed before its branch opens. The table does not stop
 at a release either; section 8 says what happens at the boundary.
 
@@ -343,7 +345,7 @@ covered it.
 | A defect that changes what a milestone means, including a milestone that lands below its floor | it is a scope decision wearing a bug's clothes |
 | A question the repository cannot answer | it needs his judgement, and guessing produces a plausible wrong answer |
 | Whether this engine will ever call host libraries directly instead of translating them | box64's author calls native library wrapping the strength of his project, and Berberis does the same through proxy libraries; it is an architectural choice worth more than any single lowering, with evidence on both sides and nothing in the repository to settle it |
-| What the Android milestone is missing | `libnativebridge`'s gating is verified from its source; what ART does after a namespace getter returns null is not, and this bridge forwards a load whose namespace is NULL, so the milestone may be missing isolation rather than capability. Which claim it makes is his |
+| What the interface does when a namespace getter returns null | `libnativebridge`'s gating is verified from its source; what a runtime does after a namespace getter returns null is not, and this bridge forwards a load whose namespace is NULL, so the interface may be handing over isolation rather than capability. Which claim the contract makes about that is his |
 
 ## 3. When the loop stops
 
