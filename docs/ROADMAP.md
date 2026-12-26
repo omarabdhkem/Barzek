@@ -75,8 +75,8 @@ what I would change, and why:
 
 | Milestone | Under the engine framing |
 | --- | --- |
-| M1 relocations | Meaning unchanged. The criterion says "loads through `loadLibrary`", which is a NativeBridge name; under this framing the loader is the engine's own and the criterion should name that API instead. |
-| M2 symbol binding | Unchanged. `DT_NEEDED` and sonames are ELF, not Android. Same `loadLibrary` wording to fix. |
+| M1 relocations | **Applied.** The criterion said "loads through `loadLibrary`", a NativeBridge name; it now names `LoadedLibrary::load`, the engine's own API, and the restatement is recorded in the M1 section below. |
+| M2 symbol binding | Unchanged. `DT_NEEDED` and sonames are ELF, not Android, and M2's criterion never named `loadLibrary`. |
 | M3 inter-function calls | Unchanged. A PLT stub is an ELF/AArch64 construct. |
 | M4 syscall surface | **Changes meaning.** It was written as "what a library actually calls", chosen while looking at an Android libc. Under the engine framing the guest ABI is Linux AArch64 and the host ABI is Linux x86_64, and the criterion should say which ABI it is translating between rather than which library motivated it. Android's syscall numbers are a different table and would be a separate consumer concern. |
 | M5 TLS | Unchanged in meaning, and now covers both models the corpus uses. The TLS models are AArch64/Linux, not Android. |
@@ -219,8 +219,8 @@ until this lands.
 | Milestone | State | Evidence |
 | --- | --- | --- |
 | M1 relocations | **landed** in `d70652b` | 1,156 of `libc.so.6`'s 1,195 fixups apply; 39 are refused, each naming its type and offset: 14 `TLS_TPREL64` (M5), 2 `IRELATIVE` (M5b), 23 against the 22 symbols it imports from `ld.so` (M2). `RELOCATIONS.md` was published as 1,179 applied with the same 23 listed as refused, which summed to 1,218; that record is corrected to 1,156 applied and 39 refused in #98, and the split above is the one it now carries |
-| M2 symbol binding | in progress: refusals name the expected object (`fc57f36`); binding not started | see [`SYMBOLS.md`](SYMBOLS.md) |
-| M3 inter-function calls | not started | |
+| M2 symbol binding | **landed** in `41db9b1` | an import binds to the defining object's copy, `DT_NEEDED` dependencies are loaded by soname from one directory, and an import nothing defines is refused with the symbol and the offset, and the soname when the version-need table names one; `libc.so.6`'s 22 imports are classified and reported. See [`SYMBOLS.md`](SYMBOLS.md) |
+| M3 inter-function calls | **part landed**, `d8fb7d8` | the call mechanism merged; by its own done-when the milestone is not met - the instrument now sees it (1,292), and the branch and indirect remainders are unbuilt |
 | M3b bitfield family | **specified** in #94, not started | [`BITFIELD.md`](BITFIELD.md); pass number 345 newly translated functions, restated from 389, floor fixed before the work |
 | M4 syscall surface | not started | |
 | M5 TLS, the models the corpus uses | not started | initial-exec and `TLSDESC`; both, or `libstdc++` cannot load |
@@ -279,7 +279,7 @@ paperwork around it.
 
 | library | fixups the sequence covers | fixups no milestone assigns | imports from libc |
 | --- | --- | --- | --- |
-| `libc.so.6` | 1,094 `RELATIVE` (RELR), 50 `GLOB_DAT`, 5 `JUMP_SLOT`, 7 `ABS64` apply today — 1,156 of 1,195. The other 39 are assigned rather than refused forever: 23 against the symbols it imports from `ld.so` (M2), 14 `TLS_TPREL64` (M5), 2 `IRELATIVE` (M5b) | — | — |
+| `libc.so.6` | 1,094 `RELATIVE` (RELR), 50 `GLOB_DAT`, 5 `JUMP_SLOT`, 7 `ABS64` applied at `d70652b` — 1,156 of 1,195. The other 39 are assigned rather than refused forever: 23 against the symbols it imports from `ld.so`, which M2 binds when the linker is in the directory, 14 `TLS_TPREL64` (M5), 2 `IRELATIVE` (M5b) | — | — |
 | `libz.so.1.3.1` | 50 `JUMP_SLOT`, 29 `RELATIVE`, 5 `GLOB_DAT` | — | 50 `JUMP_SLOT` |
 | `libsqlite3.so.0.8.6` | 1,331 `JUMP_SLOT`, 1,532 `RELATIVE`, 326 `ABS64`, 55 `GLOB_DAT` | — | 1,331 `JUMP_SLOT` |
 | `libssl.so.3` | 770 `JUMP_SLOT`, 2,533 `RELATIVE`, 28 `ABS64`, 16 `GLOB_DAT` | — | 770 `JUMP_SLOT` |
@@ -295,8 +295,9 @@ fixups are the 1,094 `RELATIVE` entries packed into `.relr.dyn`, which the loade
 decodes and applies (`apply_relr_table`). A table that counted only the explicit
 ones would describe the beta's named library at 8.5% of its fixups. The 23 is a count
 of relocations: 13 `JUMP_SLOT`, 9 `GLOB_DAT` and 1 `ABS64`, naming 22 distinct
-symbols because `_rtld_global` takes two, one of each. They are refused until M2
-binds them, and the M1 record listed them as refused while its applied count still
+symbols because `_rtld_global` takes two, one of each. They are bound by M2 when the
+object that defines them is in the directory the caller names, and refused by name
+when it is not; the M1 record listed them as refused while its applied count still
 contained them, which was the 1,179 against the 1,156 above; that record now says
 1,156 applied and 39 refused.
 
@@ -597,7 +598,8 @@ has to be translated before it can be called.
 **Why it is in the sequence rather than optional.** Every library in the pinned
 corpus imports from libc, so loading any of them loads libc first, and libc cannot
 finish loading while its two `IRELATIVE` entries are refused
-(`crates/proxy-bridge/src/elf.rs:807`). Without this milestone the beta's floor
+(`crates/proxy-bridge/src/elf.rs`, the `IRELATIVE` arm). Without this milestone the
+beta's floor
 cannot be met at all. And "apply it by skipping it" is not the soft option it
 looks like: the two slots are libc's own GOT entries for `memchr` and `strlen`, an
 unapplied slot holds zero, and a translated libc function that calls either through

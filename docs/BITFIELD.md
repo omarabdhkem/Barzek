@@ -26,8 +26,8 @@ a proposal waiting on anyone: M3b is in v1.1, before M4.
 
 ## Why this one, and where the roadmap disagrees with the ranking
 
-`docs/ROADMAP.md` orders v1.1: M1 relocations (landed), M2 symbol binding (in
-progress), M3 inter-function calls (in flight), M4 syscall surface, M5 TLS, M6
+`docs/ROADMAP.md` orders v1.1: M1 relocations (landed), M2 symbol binding (landed,
+`41db9b1`), M3 inter-function calls (in flight), M4 syscall surface, M5 TLS, M6
 register allocation, M7 a real library runs unmodified. Nothing in that list is a
 decoder-coverage milestone; the coverage work of v0.6 through v0.9 was not in the
 plan either, and the roadmap says so.

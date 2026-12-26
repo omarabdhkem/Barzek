@@ -243,9 +243,10 @@ Not supported (explicit errors):
   error naming it and its offset. Relocations themselves are handled - M1 landed in
   `d70652b`, and `libc.so.6` applies 1,156 of its 1,195 fixups - so the refusal here is
   about a type, not about relocation;
-- `DT_NEEDED` dependency resolution and TLS, which are errors here until v1.1's M2 and M5
-  land: they are not permanent non-goals, and this section states the loader's behaviour
-  today rather than a refusal to build them;
+- `DT_NEEDED` dependency resolution, which was an error here until v1.1's M2 landed
+  in `41db9b1`, and TLS, which still is until M5: neither is a permanent non-goal, and
+  this section states the loader's behaviour today rather than a refusal to build
+  them;
 - constructors and destructors, init/fini arrays and `RTLD_*` semantics, which stay
   out: [`SYMBOLS.md`](SYMBOLS.md) records that constructors stay out, and no milestone
   covers them;

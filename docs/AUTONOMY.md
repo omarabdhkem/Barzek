@@ -476,6 +476,20 @@ same pass, because the statements that go stale are never the ones in front of y
 boundary is that instance too: its row 5 and its flag (b) were both true when written and both
 false by the time it merged, and neither was in the diff that made them false.
 
+**Sweep by tense, not by file.** The second half is applied by reading for present tense rather
+than by opening the files a diff touched, and the distinction is the reviewer's: a row that
+carries its commit is a measurement and stays frozen, while a sentence that says "today", "as
+it stands", "is still" or "is not met" is a claim about the current tree and is swept whatever
+file it lives in. Applied by file the rule rewrites history; applied by tense it keeps the
+history and corrects the present. `docs/CRITERIA.md` is the worked example. It is a page about
+M1's criterion, and its measurement - 1,156 of 1,195 fixups at `59ac43d` - is frozen and
+correct, while the sentence beside it, saying the refusal path does not name the symbol, had
+been false since #137 at `d107d53`, a commit that never touched that page. Two statements in
+one paragraph, and only one of them was stale. A status row is a claim about the tree too, and
+the sweep covers it: `docs/ROADMAP.md`'s M3 row sat beside the M2 row the sweep was editing and
+still said "not started" long after the call mechanism merged at `d8fb7d8`, and it was missed by
+everyone editing that table until someone read for it.
+
 **A check that finds nothing changed does not report.** The record is the
 scoreboard, not a stream of "no change". A check that finds a stop condition
 records it and then picks up the next item that does not depend on it.

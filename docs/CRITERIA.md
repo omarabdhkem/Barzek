@@ -1,18 +1,23 @@
-# Two criteria that cannot be checked as written
+# The criterion that cannot be checked as written
 
-M1 and M4 are the two beta gates that no code can close yet, because their pass
-criteria are worded in terms this engine does not have. Both are wording defects, not
-gaps in the work. This page states the current wording, why it fails, and the wording
-that replaces it. Changing the rows in `docs/ROADMAP.md` is a separate edit, made once
-this wording is agreed.
+M1 and M4 were the two beta gates whose pass criteria were worded in terms this engine
+did not have. Both were wording defects rather than gaps in the work, and this page states
+the wording each carried, why it failed, and the wording that replaced it.
+
+**M1 is closed.** Its criterion was rewritten, the code half was met at `d70652b` with the
+refusals naming the symbol from `d107d53`, and the publication half - the counts published
+against the `sha256` of the object `scripts/corpus.lock` pins - is met. **M4 is the one
+still open**, for the reason its section gives. Changing M4's row in `docs/ROADMAP.md` is a
+separate edit, made once this wording is agreed.
 
 ## M1 relocations
 
-**Current wording** (`docs/ROADMAP.md`, "v1.1 M1"): "an `ET_DYN` object whose
-`.rela.dyn` uses the supported types loads through `loadLibrary`, and every relocated
-word points at the guest address the type says it should."
+**The wording it carried** (`docs/ROADMAP.md`, "v1.1 M1", before that row was
+rewritten): "an `ET_DYN` object whose `.rela.dyn` uses the supported types loads through
+`loadLibrary`, and every relocated word points at the guest address the type says it
+should."
 
-**Why it cannot be checked.** `loadLibrary` is a member of `NativeBridgeItf`, the Android
+**Why it could not be checked.** `loadLibrary` is a member of `NativeBridgeItf`, the Android
 entry point this bridge implements: the struct member is `.loadLibrary =
 oem_nb_load_library` in `crates/proxy-bridge/src/itf/native_bridge_itf.c:57`, the
 implementation is `crates/proxy-bridge/src/native_bridge.rs`, and the struct itself is at
@@ -46,16 +51,31 @@ naming the type, the offset and the symbol.
    offset and symbol. A refusal with no name is a failure of the criterion, not a
    detail of it.
 
-**Where it stands today, and what closing it actually needs.** 1,156 of `libc.so.6`'s
+**Where it stood, and what closing it needed.** 1,156 of `libc.so.6`'s
 1,195 fixups apply at `59ac43d`; the 39 refusals are 14 `TLS_TPREL64` (M5), 2 `IRELATIVE`
-(M5b) and 23 against symbols imported from `ld.so` (M2).
+(M5b) and 23 against symbols imported from `ld.so`, which closed in M2 at `41db9b1`:
+those imports bind to the linker's own copies when it is in the directory the caller
+names, and are refused by name when it is not, so the count above is the M1 record
+rather than the loader's present state.
 
-Those three groups are other milestones' work. The part that is M1's own is worse than it
-looks: the refusal path at `crates/proxy-bridge/src/elf.rs:800-813` names the type and the
-offset but **not the symbol**, so the criterion above is not met by the code as it stands.
-Closing it needs an error-path change - carrying the symbol index through to the refusal
-and naming the symbol it resolves to - and only then the per-type fixtures. It is a small
-code change plus tests, not a test-only job, and it should be scoped as one.
+Those three groups are other milestones' work. What M1 had left was the second checkable
+clause, and it was a publication gap rather than a code gap: the counts were published
+without the hash of the object they were measured on.
+
+The refusal path names the symbol. All three arms carry it - `TLS_TPREL64`, `IRELATIVE`
+and the unknown-type fallthrough, all in `crates/proxy-bridge/src/elf.rs` - and that
+was closed in #137, merged at `d107d53`. The fixtures exist too: one covers the four
+explicit types, one covers the `RELR` bitmap, and each expected word is the loaded base
+plus the fixture's own declared `st_value` or addend rather than a value read back from the
+loader.
+
+"The applied and refused counts published against its `sha256` in
+`scripts/corpus.lock`" is met now that `RELOCATIONS.md` names the object the lock pins,
+`libc6 2.41-12+deb13u5` at
+`0966fc3da1a26cc57647c68b5736f791b6e7eb498173a7993f63b6c89b4ed4f5`, beside the counts,
+and records that the same counts hold in the `2.41-12+deb13u6` the page used to name. Both
+objects were counted separately and agree on every row, so the numbers reproduce from the
+locked object and not only from the one that was on hand when they were recorded.
 
 ## M4 syscall surface
 
@@ -67,8 +87,8 @@ contract."
 
 **What that criterion does establish, and what it does not.** It is a real condition and
 it is checkable in shape: a call returns what the host returns, an unsupported number
-errors by name, and nothing falls through to the host by accident. Two things are missing,
-and neither is pedantry.
+errors by name, and nothing falls through to the host by accident. One thing is missing,
+and it is not pedantry; a second was missing and it is closed.
 
 It never says which ABI the call is made in on each side. "Returns what the host call
 returns" is ambiguous the moment the two ABIs disagree about the register that carries the
@@ -76,10 +96,11 @@ number, the register that carries the result, or the convention the arguments ar
 and Linux AArch64 and Linux x86-64 disagree about all three. Two implementers can both
 satisfy the sentence above and produce engines that are not the same thing.
 
-And "the supported set is listed in the contract" is not true today:
-`docs/NATIVE_BRIDGE_CONTRACT.md` has no syscall list in it. A criterion that defers its own
-scope to a document that does not contain it cannot be signed, because there is nothing to
-check the implementation against.
+And "the supported set is listed in the contract" was not true when this page was
+written: `docs/NATIVE_BRIDGE_CONTRACT.md` had no syscall list in it. A criterion that
+defers its own scope to a document that does not contain it cannot be signed, because
+there is nothing to check the implementation against. The contract carries the list now,
+in section 11, and the criterion points there.
 
 **Rewritten criterion.** A syscall made by translated guest code reaches the host kernel
 through the engine's syscall path and returns to the guest in guest ABI terms. The terms
@@ -109,6 +130,7 @@ cause table at all.
 
 ## The order this implies
 
-Neither criterion needs code before it can be agreed, and neither is blocked by the
-other. Agreeing them is what turns two gates from "not started" into "not started, with
-a definition of done".
+Neither criterion needed code before it could be agreed, and neither is blocked by the
+other. M1's is agreed and its row in `docs/ROADMAP.md` is edited; M4's is agreed here and
+its row is not. Agreeing them is what turned two gates from "not started" into "not
+started, with a definition of done".
