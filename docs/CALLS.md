@@ -32,14 +32,15 @@ milestone is unsure about.
   `resolve_branch_target`: every branch, `BL` included, must land inside the body
   being translated. A target outside is `InvalidBranchTarget`. This is why a
   function that calls anything is refused, and it is the whole of the 2,193.
-- `crates/translation-core/src/translator.rs`, `emit_return_dispatch`: `RET` is
-  lowered to a single dispatch that reads `X30` and either leaves to the host
-  when it is zero or jumps to a label inside the *same* block when it matches one.
-  A callee in another block therefore has nowhere to return to: its `X30` names
-  an address no label in the caller's block carries, and the dispatch falls
-  through to the branch-target fault. This is the fact the call contract has to
-  change, and it is why the first callee that returns would otherwise exit the
-  whole translated function.
+- `crates/translation-core/src/translator.rs`, `emit_return_dispatch` (lines
+  1896 to 1915, read from the code, not yet demonstrated by a failing test):
+  `RET` is lowered to a dispatch that reads `X30`, leaves to the host when it is
+  zero, and otherwise jumps to whichever label in the *same* block carries that
+  offset. That is the right rule for a call that stays inside one body, and it is
+  what `NESTED_CALL` exercises. Its limit is scope, not correctness: the dispatch
+  resolves an offset inside one body, so a return from a *different* translated
+  body has no resolution today — the address names no label in the callee's own
+  block, and the dispatch falls through to the branch-target fault.
 - `crates/translation-core/src/interpreter.rs`: `BranchLink` writes `LR` and
   validates the target against the instruction count of the single function it
   was handed. It carries the same one-function assumption, so it cannot be the
@@ -117,13 +118,20 @@ it replaces a contract the whole engine currently assumes.
    is the bound one. A GOT slot that is still zero is refused by name:
    `UnresolvedCallTarget { slot }`. Lazy binding through `_dl_runtime_resolve`
    is out of scope and is refused, not emulated.
-5. **A callee's return goes back to the caller, not to the host.** `RET`, and
-   `BR X30`, pop the call record pushed at the call, restore the caller's saved
-   `LR`, and continue at the instruction after the call inside the caller's
-   block. Only a return with no call record on the frame — the outermost one —
-   exits to the host. A refusal or a budget fault raised inside a callee
-   propagates back to the host as a value, never as a jump into the caller's
-   code, so the caller cannot resume at an address it did not reach.
+5. **The return rule, and how it resolves across bodies.** A callee's `RET`, or
+   `BR X30`, returns to the caller, and the contract has to say how that is
+   resolved when the caller is a *different* translated body rather than an
+   offset in the same one, which is all today's dispatch knows. The rule:
+   - a call pushes a call record holding the caller's block and the address to
+     return to;
+   - `RET` and `BR X30` pop that record, restore the caller's saved `LR`, and
+     continue at the recorded address in the caller's block — resolved by block
+     address, not by offset inside the callee;
+   - with no record on the frame, the return is the outermost one and leaves to
+     the host, which is the `X30 == 0` case the dispatch already handles;
+   - a refusal or a budget fault raised inside a callee propagates back to the
+     host as a value, never as a jump into the caller's code, so a caller cannot
+     resume at an address it never reached.
 6. **One budget for the whole call chain.** The step budget is not re-issued on
    entry to a callee: nested entries share the budget of the call chain that
    entered them, so recursion cannot refresh its allowance per level. A depth
