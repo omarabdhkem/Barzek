@@ -726,11 +726,17 @@ fn reduce(libraries: &[LibraryImage], map_path: bool) -> Reduced {
                     // this function's own body. A cause whose word is outside
                     // it, or a record with no cause at all, is a defect in
                     // attribution rather than a finding about the translator.
+                    // The example names the symbol the word was found in, so the
+                    // symbol has to be this function as well as the offset being
+                    // inside its size: a callee's word inside the caller's size
+                    // range is still the callee's word.
                     let attributed = found.values().any(|example| {
-                        example
-                            .rsplit_once("+0x")
-                            .and_then(|(_, hex)| usize::from_str_radix(hex, 16).ok())
-                            .is_some_and(|offset| offset < function.size)
+                        let Some((symbol, hex)) = example.rsplit_once("+0x") else {
+                            return false;
+                        };
+                        symbol == function.name
+                            && usize::from_str_radix(hex, 16)
+                                .is_ok_and(|offset| offset < function.size)
                     });
                     if !attributed {
                         unattributed.push(format!(
