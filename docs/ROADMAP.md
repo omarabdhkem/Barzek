@@ -191,8 +191,11 @@ beta carries is one the stable has to meet as well, and the stable adds the
 real-library claim, the run-share harness and the re-measurement. Nothing in the
 beta's gate is dropped for the stable.
 
-The beta's tag name is not fixed here, because it depends on the version question
-below, and the owner decides both together.
+The stable is `v1.1.0`, and its tag and the crate version read the same, as every
+tag before it did. The crates are at 0.6.0 today and move to 1.1.0 in the release
+that creates the tag. The beta's tag is a proposal rather than a decision: follow
+the existing convention (`v0.5.0-alpha`, `v0.6.0-alpha`) and call it
+`v1.1.0-beta`, named for good when it is cut.
 
 ### The shift, and the number that has to exist to prove it
 
@@ -250,17 +253,6 @@ three functions on `libc.so.6` (234 before, 237 after, both recorded in
 Coverage is not the shift, and this section is not a substitute for the one
 above: a function that translates is not a function that runs, and a release that
 moves the first number without moving the second has not done what it says.
-
-### The version question, stated so it is not decided by accident
-
-The owner's version for the stable is **1.1.0.0**. Cargo's `version` field must be
-a valid three-component semantic version, so the tag and the crates cannot both
-read 1.1.0.0: either the tag is `v1.1.0.0` and the crates carry `1.1.0`, or both
-read `1.1.0`. That is the owner's choice and this page does not make it. The
-crates are at 0.6.0 today, so whichever way it goes there is a bump to do, and it
-is the same bump either way.
-
-
 ### v1.1 M1: relocations
 
 The loader applies relocations, so a real library's data resolves before any
