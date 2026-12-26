@@ -1,0 +1,12 @@
+# Paper build. Regenerates the claim macros from the register first, then compiles from
+# docs/research, which is where paper.tex inputs claims.tex and the bibliography.
+# `make -f Makefile.paper paper` is the only supported entry point: a PDF built without
+# the regeneration step could carry a stale number.
+
+paper: claims
+	cd docs/research && latexmk -pdf -interaction=nonstopmode paper.tex
+
+claims:
+	python3 scripts/gen-claims-tex.py --strict
+
+.PHONY: paper claims
