@@ -35,9 +35,10 @@ and the old row stays with its commit.
 The `wrong-result` label is the stable's gate: a symptom that is a wrong answer, a wrong
 address or a silent bad value takes it when filed, and this count is the number of open
 issues carrying it. Until the label exists, the count is **open issues that are not the
-scoreboard issue** - one of those is #87 itself, which is not a bug and stays open - so
-the honest number is zero wrong-result bugs against one open issue that is not one. A bug closed without a test that failed
-first is not counted as fixed.
+scoreboard issue**. `is:issue is:open` returns one issue, #87, which is the scoreboard
+issue itself and stays open by design, so the count of open issues that are not it is
+zero: zero wrong-result bugs, against one open issue that is not a bug. A bug closed
+without a test that failed first is not counted as fixed.
 
 ## 2. Coverage: functions that translate, per library in the pinned corpus
 
@@ -54,16 +55,16 @@ first is not counted as fixed.
 `python3 scripts/blocker-report.py` against the corpus pinned in `scripts/corpus.lock`.
 `docs/COVERAGE.md` is the record; this table quotes it.
 
-**The row of record for this figure is `docs/COVERAGE.md` at `247ec72`.** That document
-carries the run's unit statement and the paired previous-tool figure beside it, which is
-what a reader needs to check the number rather than take it. The reproduce command below
-names `1fb4d3a` instead, because the harness is in the tree there and a worktree at that
-commit needs no file substitution; the numbers at the two commits are identical, field by
-field. So the two commits are a labelling difference, not a disagreement: `247ec72` is
-where the measurement is recorded, `1fb4d3a` is where it can be re-run, and the value
-here is the same 1,292 of 9,325 either way. `scripts/corpus.lock` is unchanged by this
-and keeps `247ec72` in its header, because the corpus it pins is the same five libraries
-at both commits.
+**Where the figure is recorded, and where it can be re-run.** `docs/COVERAGE.md` records
+it at `247ec72`, measured with #100's harness brought into that tree, and that is the row
+of record: it carries the run's unit statement and the paired previous-tool figure beside
+the number, which is what a reader needs to check it rather than take it. The reproduce
+command below names `1fb4d3a` instead, where the harness is already in the tree and a
+worktree needs no file substitution. Both are legitimate measurements and they agree
+field by field, so this is not a disagreement about the value: it is one figure with a
+record commit and a rerun commit, and a reader who wants to check the number rather than
+the label can use either. `scripts/corpus.lock` is unchanged by this and keeps `247ec72`
+in its header, because it pins the same five libraries at both commits.
 
 **"Translates" means every instruction in the function lowers.** It does not mean the
 function runs and it does not mean it gives the right result: imports, relocations,
@@ -110,11 +111,13 @@ either offer is accepted."
 there, then `python3 scripts/blocker-report.py --json-out /tmp/report-1fb.json` with the
 same pinned corpus and lock.
 
-**Why `1fb4d3a` and not `d8fb7d8`.** At `d8fb7d8` the harness has to be brought in from
-#100, so the tool and the commit come from different pull requests. At `1fb4d3a` the
-harness is in the tree, and the numbers are identical - compared field by field against
-the two runs' JSON rather than against the printed tables. That is what makes this a
-same-tree measurement rather than a number assembled across two.
+**Why the reproduce command names `1fb4d3a`.** It is the commit where the harness is
+already in the tree, so one command in a plain worktree reproduces the row with no file
+substitution. The same numbers come out at `247ec72` with #100's harness brought in, and
+the two runs were compared field by field against their JSON rather than against the
+printed tables. `d8fb7d8` produces the same pair again; it is not quoted here because it
+is neither the record nor the rerun point, and naming three commits for one figure asks
+the reader to work out which is current.
 
 **Why the pair differs by exactly one function.** At the same tree the old tool gives
 1,291 with `libc.so.6` at 237 and the other four libraries identical - so the new
