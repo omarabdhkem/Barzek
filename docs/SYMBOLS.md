@@ -64,10 +64,11 @@ The rules, in order:
    Binding to one would produce a wrong program silently instead of a refusal, which
    is the failure mode this milestone exists to remove.
 
-   A `STB_GNU_UNIQUE` definition is refused rather than bound, and the refusal
-   names the symbol. Unification is a process-wide rule: the loader keeps one
-   instance of such a symbol for every object in the process, and makes it visible
-   even when the object declares it hidden. This loader does not implement that, and
+   A `STB_GNU_UNIQUE` definition is refused wherever it is reached - in another
+   object, and in the object's own relocation against its own definition - and the
+   refusal names the symbol. Unification is a process-wide rule: the loader keeps
+   one instance of such a symbol for every object in the process, and makes it
+   visible even when the object declares it hidden. This loader does not implement that, and
    binding the first definition it finds would approximate it, so it refuses
    instead. The first library that needs one gets a named refusal, and implementing
    unification properly is a milestone with a reason rather than a surprise.
@@ -76,8 +77,12 @@ The rules, in order:
    one, for example:
 
 ```
-undefined symbol `__stack_chk_guard`, needed from ld-linux-aarch64.so.1, at relocation offset 0x1afe00
+undefined symbol `__stack_chk_guard`, needed from ld-linux-aarch64.so.1, at relocation offset <offset>
 ```
+
+The offset is the place of the relocation in the object, so it differs from one
+object and one relocation to the next: the line above shows where it goes rather
+than quoting a number from one build.
 
 The soname appears when the version-need table names one, because that table is
 the only thing in the object that says which object was expected to supply a
