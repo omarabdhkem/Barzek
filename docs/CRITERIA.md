@@ -59,15 +59,27 @@ code change plus tests, not a test-only job, and it should be scoped as one.
 
 ## M4 syscall surface
 
-**Current wording**: the milestone is "what a library actually calls", written while
-the corpus was imagined as Android libraries.
+**Current wording**, the milestone's own Pass criterion in `docs/ROADMAP.md`: "a guest
+that calls each supported number returns what the host call returns, through the same trap
+path the translated code uses. An unsupported number returns an explicit error naming it;
+it never reaches the host as an accidental call. The supported set is listed in the
+contract."
 
-**Why it cannot be checked.** It names a motivation rather than a condition. "What a
-library calls" is satisfied by any list of calls, and the criterion does not say which
-ABI the call is made in on the guest side or which one it is delivered in on the host
-side, so two people can agree the milestone is done and mean different things. It also
-leaves Android's syscall table ambiguous with Linux's, which use different numbers for
-different calls.
+**What that criterion does establish, and what it does not.** It is a real condition and
+it is checkable in shape: a call returns what the host returns, an unsupported number
+errors by name, and nothing falls through to the host by accident. Two things are missing,
+and neither is pedantry.
+
+It never says which ABI the call is made in on each side. "Returns what the host call
+returns" is ambiguous the moment the two ABIs disagree about the register that carries the
+number, the register that carries the result, or the convention the arguments arrive in,
+and Linux AArch64 and Linux x86-64 disagree about all three. Two implementers can both
+satisfy the sentence above and produce engines that are not the same thing.
+
+And "the supported set is listed in the contract" is not true today:
+`docs/NATIVE_BRIDGE_CONTRACT.md` has no syscall list in it. A criterion that defers its own
+scope to a document that does not contain it cannot be signed, because there is nothing to
+check the implementation against.
 
 **Rewritten criterion.** A syscall made by translated guest code reaches the host
 kernel through the engine's syscall path and returns to the guest in guest ABI terms:
@@ -90,7 +102,9 @@ host in the same run, plus a refusal test asserting the named error for one numb
 not on the list.
 
 **Where it stands today.** Not started. The census attributes 168 functions solely to
-`SVC` and 495 with it among their causes, at `247ec72`.
+`SVC` and 495 with it among their causes. Those counts are carried by
+`docs/COVERAGE.md` at `2a7d8c7`; they were measured at `247ec72`, where that page has no
+cause table at all.
 
 ## The order this implies
 
