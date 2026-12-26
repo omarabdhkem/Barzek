@@ -12,8 +12,42 @@ permissions:
   contents: read
 
 jobs:
+  paper:
+    # Branch protection cannot be edited from an agent session: the settings form discards the
+    # save. So the required job waits on this one instead. A failed paper leaves the required
+    # check skipped, and a skipped required check blocks a merge - the gate lives in the CI
+    # config rather than in a setting nobody can verify.
+    name: paper
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: install TeX Live and the ACM class
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            latexmk texlive-latex-recommended texlive-latex-extra \
+            texlive-publishers texlive-fonts-recommended
+      - name: build the paper in its own class
+        run: make -f Makefile.paper paper
+      - name: fail on an overfull box
+        run: |
+          if [ ! -f docs/research/paper.log ]; then
+            echo "no paper.log: the build did not run, which is not a clean build" >&2
+            exit 1
+          fi
+          if grep -nF 'Overfull \hbox' docs/research/paper.log; then
+            echo "the paper overflows its column: fix the table or the width" >&2
+            exit 1
+          fi
+          echo "no overfull hbox"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: paper
+          path: docs/research/paper.pdf
+
   validate:
     name: Validate Rust workspace
+    needs: paper
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -43,6 +77,8 @@ jobs:
         run: cargo bench --no-run --locked
       - name: Check decoder coverage
         run: python3 scripts/check-coverage.py
+      - name: Check the documentation index
+        run: python3 scripts/check-docs-index.py
 
   differential:
     name: Differential interpreter vs translator
