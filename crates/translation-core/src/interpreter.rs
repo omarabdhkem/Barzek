@@ -3,6 +3,7 @@
 use crate::arm64::{
     AddressMode, Arm64Instruction as I, CompareOperation, Condition, SelectOp, Shift, decode,
 };
+use crate::code_map::CodeMap;
 use crate::{GuestMemory, TranslationError};
 
 /// Hard ceiling applied even if a caller supplies a larger execution budget.
@@ -187,6 +188,17 @@ impl ReferenceInterpreter {
             unit_bodies: Some(unit_bodies),
             unit_return_addresses: Some(unit_return_addresses),
         })
+    }
+
+    /// Decode the bodies reachable from `entry` in a code map.
+    ///
+    /// The interpreter walks the same closure the translator does, through the
+    /// same method on the map, so the two backends cannot disagree about which
+    /// bodies a unit contains. An address outside every region is refused here
+    /// with the same `CallTargetOutsideImage` the translator returns.
+    pub fn compile_from_map(map: &CodeMap, entry: u64) -> Result<Self, TranslationError> {
+        let bodies = map.bodies(entry)?;
+        Self::compile_unit(&bodies, entry)
     }
 
     /// The guest address of the instruction at `pc`.
@@ -1302,6 +1314,48 @@ mod tests {
                 register: 1,
                 target: 2,
             })
+        );
+    }
+
+    fn map_of(address: u64, words: &[u32]) -> CodeMap {
+        let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let mut map = CodeMap::new();
+        map.insert(address, bytes).expect("one region");
+        map
+    }
+
+    #[test]
+    fn the_interpreter_runs_a_call_into_a_body_the_map_holds_elsewhere() {
+        // The same fixture the translator's map path is tested with, through the
+        // interpreter: stp x29, x30, [sp, #-16]!; bl +12; ldp x29, x30, [sp], #16;
+        // ret, then movz x0, #123; ret.
+        let map = map_of(
+            0x1000,
+            &[
+                0xa9bf_7bfd,
+                0x9400_0003,
+                0xa8c1_7bfd,
+                0xd65f_03c0,
+                0xd280_0f60,
+                0xd65f_03c0,
+            ],
+        );
+        let function =
+            ReferenceInterpreter::compile_from_map(&map, 0x1000).expect("compile from the map");
+        assert_eq!(
+            function
+                .execute([0; 6], &mut GuestMemory::new().unwrap(), 100)
+                .unwrap(),
+            123
+        );
+    }
+
+    #[test]
+    fn the_interpreter_refuses_a_call_outside_every_region_with_the_same_error() {
+        let map = map_of(0x1000, &[0x9400_2000, 0xd65f_03c0]);
+        assert_eq!(
+            ReferenceInterpreter::compile_from_map(&map, 0x1000),
+            Err(TranslationError::CallTargetOutsideImage { target: 0x9000 })
         );
     }
 

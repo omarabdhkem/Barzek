@@ -11,8 +11,6 @@
 //! instruction runs, because that is the only moment the guest `X0..=X5` are
 //! known to be where the caller put them.
 
-use std::collections::BTreeSet;
-
 use crate::arm64::{self, Arm64Instruction};
 use crate::code_map::CodeMap;
 use crate::error::TranslationError;
@@ -229,86 +227,12 @@ pub(crate) struct UnitBody<'a> {
 /// instruction address in the unit unique, which is what the branch resolution
 /// below depends on.
 pub(crate) fn translate_from_map(map: &CodeMap, entry: u64) -> Result<Vec<u8>, TranslationError> {
-    let starts = call_closure(map, entry)?;
-    let mut bodies: Vec<UnitBody<'_>> = Vec::with_capacity(starts.len());
-    for (index, start) in starts.iter().enumerate() {
-        let (region_start, offset) = map
-            .region_of(*start)
-            .ok_or(TranslationError::CallTargetOutsideImage { target: *start })?;
-        let region = map
-            .body_at(region_start)
-            .ok_or(TranslationError::CallTargetOutsideImage { target: *start })?;
-        let end = starts
-            .get(index + 1)
-            .and_then(|next| {
-                map.region_of(*next)
-                    .filter(|(next_region, _)| *next_region == region_start)
-                    .map(|(_, next_offset)| next_offset)
-            })
-            .unwrap_or(region.len());
-        let end = end.min(region.len());
-        if end <= offset {
-            return Err(TranslationError::CallTargetOutsideImage { target: *start });
-        }
-        bodies.push(UnitBody {
-            address: *start,
-            code: &region[offset..end],
-        });
-    }
+    let bodies: Vec<UnitBody<'_>> = map
+        .bodies(entry)?
+        .into_iter()
+        .map(|(address, code)| UnitBody { address, code })
+        .collect();
     translate_unit(&bodies, entry)
-}
-
-/// Every address a body reachable from `entry` calls or branches to, including
-/// `entry`, in address order.
-///
-/// A target outside every mapped region is refused here, at translation time,
-/// with the address: that is the contract's first half of the out-of-image
-/// refusal, and it is a value rather than a jump.
-fn call_closure(map: &CodeMap, entry: u64) -> Result<Vec<u64>, TranslationError> {
-    map.region_of(entry)
-        .ok_or(TranslationError::CallTargetOutsideImage { target: entry })?;
-
-    let mut starts: BTreeSet<u64> = [entry].into_iter().collect();
-    let mut worklist: Vec<u64> = vec![entry];
-    while let Some(start) = worklist.pop() {
-        let (body_region, offset) = map
-            .region_of(start)
-            .ok_or(TranslationError::CallTargetOutsideImage { target: start })?;
-        let code = map
-            .body_at(body_region)
-            .ok_or(TranslationError::CallTargetOutsideImage { target: start })?;
-        for (index, chunk) in code[offset..].as_chunks::<4>().0.iter().enumerate() {
-            let word = u32::from_le_bytes(*chunk);
-            let Ok(instruction) = arm64::decode(word, index * 4) else {
-                // A word this engine cannot decode is the translator's own
-                // refusal, not a target problem: the unit translation reports it
-                // with the offset when it decodes this body for real.
-                continue;
-            };
-            let Some(displacement) = branch_displacement(instruction) else {
-                continue;
-            };
-            if !matches!(
-                instruction,
-                Arm64Instruction::Branch { .. } | Arm64Instruction::BranchLink { .. }
-            ) {
-                continue;
-            }
-            let here = start + (index as u64) * 4;
-            let target = here as i64 + displacement;
-            if target < 0 {
-                continue;
-            }
-            let target = target as u64;
-            if !map.contains(target) {
-                return Err(TranslationError::CallTargetOutsideImage { target });
-            }
-            if starts.insert(target) {
-                worklist.push(target);
-            }
-        }
-    }
-    Ok(starts.into_iter().collect())
 }
 
 pub(crate) fn translate_unit(

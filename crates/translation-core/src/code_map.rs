@@ -15,8 +15,11 @@
 //! questions about them: whether a body starts here, whether an address is
 //! covered by any region, and which region covers an address and at what offset.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+
+use crate::arm64::{self, Arm64Instruction};
+use crate::error::TranslationError;
 
 /// Why a region could not be added to a [`CodeMap`].
 ///
@@ -109,6 +112,89 @@ impl CodeMap {
         } else {
             None
         }
+    }
+
+    /// The addresses of every body reachable from `entry`, including `entry`,
+    /// in address order.
+    ///
+    /// A body reaches the bodies its direct calls and branches name. A target
+    /// outside every region is refused here, at translation time, with the
+    /// address: that is the contract's first half of the out-of-image refusal,
+    /// and it is a value rather than a jump. Both the translator and the
+    /// interpreter walk the closure through this method, so the two cannot
+    /// disagree about which bodies a unit contains.
+    pub(crate) fn call_closure(&self, entry: u64) -> Result<Vec<u64>, TranslationError> {
+        self.region_of(entry)
+            .ok_or(TranslationError::CallTargetOutsideImage { target: entry })?;
+
+        let mut starts: BTreeSet<u64> = [entry].into_iter().collect();
+        let mut worklist: Vec<u64> = vec![entry];
+        while let Some(start) = worklist.pop() {
+            let (region_start, offset) = self
+                .region_of(start)
+                .ok_or(TranslationError::CallTargetOutsideImage { target: start })?;
+            let code = self
+                .body_at(region_start)
+                .ok_or(TranslationError::CallTargetOutsideImage { target: start })?;
+            for (index, chunk) in code[offset..].as_chunks::<4>().0.iter().enumerate() {
+                let word = u32::from_le_bytes(*chunk);
+                let Ok(instruction) = arm64::decode(word, index * 4) else {
+                    // A word this engine cannot decode is the translator's own
+                    // refusal with the offset, reported when it decodes the body.
+                    continue;
+                };
+                let displacement = match instruction {
+                    Arm64Instruction::Branch { displacement }
+                    | Arm64Instruction::BranchLink { displacement } => displacement,
+                    _ => continue,
+                };
+                let here = start + (index as u64) * 4;
+                let target = here as i64 + displacement;
+                if target < 0 {
+                    continue;
+                }
+                let target = target as u64;
+                if !self.contains(target) {
+                    return Err(TranslationError::CallTargetOutsideImage { target });
+                }
+                if starts.insert(target) {
+                    worklist.push(target);
+                }
+            }
+        }
+        Ok(starts.into_iter().collect())
+    }
+
+    /// The bodies reachable from `entry`, each running from its address to the
+    /// next body's start or to the end of its region.
+    ///
+    /// Trimming keeps every instruction address in the unit unique, which is what
+    /// both backends' branch resolution depends on.
+    pub(crate) fn bodies(&self, entry: u64) -> Result<Vec<(u64, &[u8])>, TranslationError> {
+        let starts = self.call_closure(entry)?;
+        let mut bodies = Vec::with_capacity(starts.len());
+        for (index, start) in starts.iter().enumerate() {
+            let (region_start, offset) = self
+                .region_of(*start)
+                .ok_or(TranslationError::CallTargetOutsideImage { target: *start })?;
+            let region = self
+                .body_at(region_start)
+                .ok_or(TranslationError::CallTargetOutsideImage { target: *start })?;
+            let end = starts
+                .get(index + 1)
+                .and_then(|next| {
+                    self.region_of(*next)
+                        .filter(|(next_region, _)| *next_region == region_start)
+                        .map(|(_, next_offset)| next_offset)
+                })
+                .unwrap_or(region.len())
+                .min(region.len());
+            if end <= offset {
+                return Err(TranslationError::CallTargetOutsideImage { target: *start });
+            }
+            bodies.push((*start, &region[offset..end]));
+        }
+        Ok(bodies)
     }
 
     /// Whether two regions would overlap.
