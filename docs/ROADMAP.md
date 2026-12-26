@@ -139,7 +139,7 @@ Two facts this table exists to correct:
 
 ## v1.1: from a subset to a real library
 
-Seven milestones, in this order, with no release until all seven are done. The
+Eight milestones, in this order, with no release until all eight are done. The
 owner asked for a sequence rather than a trail of small tags, so there is no
 `v1.1.0-alpha` halfway through: the version appears when the last criterion is
 met. The loader work sits at the front, where a library's first instruction
@@ -152,11 +152,68 @@ needs `BR`, and a `BL` to a sibling function leaves the body. The one-function
 contract refuses both, so M2 alone would bind a symbol and leave it unreachable,
 and a release gate that accepted a leaf function would prove very little.
 
+A second milestone was added on **26 December 2026**, and the owner took that
+decision: the bitfield family (`SBFM`/`UBFM`/`BFM` and the aliases built on them)
+goes in as **M3b, before M4**, because the coverage ranking prices it at +576
+functions against +185 for the syscall surface (`docs/COVERAGE.md`). Nothing in
+this plan named a decoder-coverage milestone; the numbers did, and the owner
+decided the numbers win. Its specification is [`BITFIELD.md`](BITFIELD.md) and
+its pass number is 389 newly translated functions. In his words: everything goes
+inside this release, this release is the big one, and it is meant to be bigger
+than the eleven releases before it put together. The next section is what that
+last sentence means as a number.
+
+### The release target: what "bigger than the eleven before it" means
+
+"Bigger" is not checkable, so the release carries three numbers with three
+different jobs. All three are on the corpus `docs/COVERAGE.md` pins in
+`scripts/corpus.lock`: 9,325 exported functions across five Debian `trixie` arm64
+libraries.
+
+1. **The outweighs test — 2,583 functions, 27.7%.** The eleven releases before
+   this one took the share from nothing to 13.8%. v1.1 alone must add more than
+   they did together, which means more than double: at least 2,583 of 9,325. This
+   is the literal reading of "bigger than the eleven put together", and it is the
+   number that answers it.
+2. **The floor the milestone criteria already guarantee — 5,052 functions,
+   54.2%.** M3's own criterion is at least 50.0% (4,663 functions) and M3b's adds
+   at least 389. Both are pass conditions that exist before the work, so a v1.1
+   that ships cannot land below their sum. M4's syscall surface adds its own
+   measured effect on top; it has no coverage floor today, which is why it is not
+   counted here.
+3. **The target the milestone list predicts — 7,015 functions, 75.2%.** M3 at
+   67.1%, M3b at +6.2 points, M4 at +2.0 points, from the greedy order in
+   `docs/COVERAGE.md`. This one is a **prediction**, labelled as one: the release
+   does not ship below it unless the owner restates the target with the measured
+   shortfall in front of him. If M3 lands at its floor rather than its prediction,
+   numbers 1 and 2 are still reachable and this one is not; that outcome is a
+   conversation with the owner, not a quiet re-basing.
+
+The starting figure, 13.8%, is an **upper bound rather than a measurement at the
+tag**: `docs/COVERAGE.md` and its corpus harness were created after `v1.0.0` was
+tagged, and the only change to what the translator accepts between the tag and
+the measurement commit is the compare family, worth three functions on
+`libc.so.6` (234 before, 237 after, both recorded in `docs/COVERAGE.md`). So
+v1.0.0 shipped at 13.8% or slightly below, which makes the gain number 1 requires
+slightly understated rather than overstated.
+
+**What none of these three numbers captures.** Coverage counts functions that
+translate. It does not count the engine's foundation — the persistent cache, the
+differential harness, the randomized oracle, relocations — which is most of what
+the eleven releases built, and it does not count a function that runs. M7 already
+requires "the share of functions that run end to end", and nothing measures that
+today. v1.1 must build that harness and fix that number before it ships. It
+cannot be higher than the coverage share, and it is the number that says whether
+the release moved the engine or only the translator's table.
+
+This target is v1.1's. It is not a standing rule for later releases.
+
 | Milestone | State | Evidence |
 | --- | --- | --- |
 | M1 relocations | **landed** in `d70652b` | 1179 of 1195 fixups in `libc.so.6` apply; 14 refused for TLS, 2 as `IRELATIVE`, 23 for undefined symbols, each naming its type and offset |
 | M2 symbol binding | in progress: refusals name the expected object (`fc57f36`); binding not started | see [`SYMBOLS.md`](SYMBOLS.md) |
 | M3 inter-function calls | not started | |
+| M3b bitfield family | **specified** in #94, not started | [`BITFIELD.md`](BITFIELD.md); pass number 389 newly translated functions, floor fixed before the work |
 | M4 syscall surface | not started | |
 | M5 TLS, initial-exec | not started | |
 | M6 register allocation | not started | |
