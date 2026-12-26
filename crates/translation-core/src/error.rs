@@ -3,7 +3,7 @@
 use thiserror::Error;
 
 /// Errors produced while translating or executing ARM64 code.
-#[derive(Debug, Error, PartialEq, Eq)]
+#[derive(Clone, Debug, Error, PartialEq, Eq)]
 pub enum TranslationError {
     /// The input contained an ARM64 instruction outside the documented
     /// supported subset.
