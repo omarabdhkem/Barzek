@@ -24,6 +24,11 @@
 # two pools are then comparable in kind. Both changes were made before a single
 # figure existed.
 #
+# amendment three, recorded before any measurement: at most one selected soname
+# per source package, so a project that ships several sonames contributes once,
+# through its largest. Without it, size ordering collected several sonames from
+# one project and the list was a handful of projects rather than 20 libraries.
+#
 # The sample is not random, and the lock says so: ordering by size favours large
 # libraries, and large libraries carry more functions and more blockers than
 # small ones, so a share computed over this list describes this list.
@@ -52,11 +57,11 @@ debian-trixie	libllvm17t64	1:17.0.6-22+b2	pool/main/l/llvm-toolchain-17/libllvm1
 debian-trixie	libllvm18	1:18.1.8-18+b1	pool/main/l/llvm-toolchain-18/libllvm18_18.1.8-18+b1_arm64.deb	22388128	7adfb5026ed4fa4ee419b3a388d5421050732c75a05521f7fbad0cd87b2c1c04	libLLVM-18.so.18.1	118009744
 debian-trixie	libwpewebkit-2.0-1	2.48.3-1	pool/main/w/wpewebkit/libwpewebkit-2.0-1_2.48.3-1_arm64.deb	30593548	fbd92fae61ed7fc06c00b7ff6d92ca3a988412ecba23d803d763758da455e2ef	libWPEWebKit-2.0.so.1	115849336
 debian-trixie	libfaust2t64	2.79.3+ds-2	pool/main/f/faust/libfaust2t64_2.79.3+ds-2_arm64.deb	21518280	cba12d14610528a99ee36da48b830ef5bd2a2b73285d02961c995b4ef88d2200	libfaust.so.2	114827352
-debian-trixie	libmlir-22	1:22.1.8-1~deb13u5	pool/main/l/llvm-toolchain-22/libmlir-22_22.1.8-1~deb13u5_arm64.deb	15646372	773c20aa922c1ad6cf56fd20864526ee0b40c4a0051372ec25264b50af073513	libMLIR.so.22.1	108007560
 debian-trixie	libwebkit2gtk-4.1-0	2.52.6-1~deb13u1	pool/main/w/webkit2gtk/libwebkit2gtk-4.1-0_2.52.6-1~deb13u1_arm64.deb	22193504	6b979316beb0b582ae513999a70353db1c917e2c3a25366182fc54a199e52d4a	libwebkit2gtk-4.1.so.0	97031256
-debian-trixie	libwebkitgtk-6.0-4	2.52.6-1~deb13u1	pool/main/w/webkit2gtk/libwebkitgtk-6.0-4_2.52.6-1~deb13u1_arm64.deb	21986148	06e095db00a6b6e09796a84ff9af10d42a3348282edb93cea3236ad2e214c582	libwebkitgtk-6.0.so.4	95786072
 debian-trixie	libstd-rust-web-1.96	1.96.0+dfsg1-1~deb13u1+b1	pool/main/r/rustc-web/libstd-rust-web-1.96_1.96.0+dfsg1-1~deb13u1+b1_arm64.deb	18967728	2a868c98376f61b7e253226f9ffdc738ac099c5ed61313928af90b097d398855	librustc_driver-9ebdff2db9a0848c.so	87602936
 debian-trixie	libstd-rust-1.85	1.85.1+dfsg1-1+deb13u1	pool/main/r/rustc/libstd-rust-1.85_1.85.1+dfsg1-1+deb13u1_arm64.deb	16981260	e3edb07a8e8f6e428f07bf366f1006f00223d204a5ff9938675ff192e9dde3a7	librustc_driver-b0bb38b25ccad7b1.so	76792200
+debian-trixie	libmupdf25.1	1.25.1+ds1-6+deb13u1	pool/main/m/mupdf/libmupdf25.1_1.25.1+ds1-6+deb13u1_arm64.deb	30518288	011f807040c884882da3fab68fca0a9002c9336451934c89c3e8309f9682ebb7	libmupdf.so.25.1	71014688
+debian-trixie	libamd-comgr2	6.0+git20231212.4510c28+dfsg-3+b2	pool/main/r/rocm-compilersupport/libamd-comgr2_6.0+git20231212.4510c28+dfsg-3+b2_arm64.deb	12057764	c8e5a5edc8825ac96430d047b6e1c14046ff651a720ac6fb2be3bc22882fe50f	libamd_comgr.so.2	61967128
 ubuntu-noble	libdeal.ii-9.5.1	9.5.1-2build3	pool/universe/d/deal.ii/libdeal.ii-9.5.1_9.5.1-2build3_arm64.deb	86235110	54e2332ad6da006086a48980ebc2578aa4e9bfa44fdf79066d90309ee5ca6d2c	libdeal.ii.g.so.9.5.1	584666896
 ubuntu-noble	libgraphblas7	7.4.0+dfsg-1build1	pool/universe/s/suitesparse-graphblas/libgraphblas7_7.4.0+dfsg-1build1_arm64.deb	23679476	30aa29586e4afb5dc35a8707bda365f7509c7dae6b2434159b28619699b49a3f	libgraphblas.so.7	147851888
 ubuntu-noble	libqt6webenginecore6	6.4.2-final+dfsg-12ubuntu9	pool/universe/q/qt6-webengine/libqt6webenginecore6_6.4.2-final+dfsg-12ubuntu9_arm64.deb	46836846	794269fb4ea54df4210df8b0fc6088b831b92d01dd717ce8d13b38592b55daf6	libQt6WebEngineCore.so.6	145833216
@@ -68,18 +73,18 @@ ubuntu-noble	libllvm18	1:18.1.3-1	pool/main/l/llvm-toolchain-18/libllvm18_18.1.3
 ubuntu-noble	libllvm15t64	1:15.0.7-14build3	pool/universe/l/llvm-toolchain-15/libllvm15t64_15.0.7-14build3_arm64.deb	24396202	be03535c7b350f0854777c673260ae945bb23d90e4e1991913d1da4966d96130	libLLVM-15.so.1	114448720
 ubuntu-noble	libllvm14t64	1:14.0.6-19build4	pool/universe/l/llvm-toolchain-14/libllvm14t64_14.0.6-19build4_arm64.deb	22772818	631b04160007da8591d204cf7c1de8ccd18e6f0ae1503890b86c18209d6cb499	libLLVM-14.so.1	104698800
 ubuntu-noble	libwebkit2gtk-4.1-0	2.44.0-2	pool/main/w/webkit2gtk/libwebkit2gtk-4.1-0_2.44.0-2_arm64.deb	22745584	22536f06b9de149c7457da6ab1c8b4af303af9fbd9a566d12d3138b561322dfe	libwebkit2gtk-4.1.so.0	78908160
-ubuntu-noble	libwebkitgtk-6.0-4	2.44.0-2	pool/main/w/webkit2gtk/libwebkitgtk-6.0-4_2.44.0-2_arm64.deb	22485122	f61c8adb55f83ba73f201ead7812c06525bf0aa96b267a7c0af02acc42dcead4	libwebkitgtk-6.0.so.4	77532072
-ubuntu-noble	libmlir-18	1:18.1.3-1	pool/universe/l/llvm-toolchain-18/libmlir-18_18.1.3-1_arm64.deb	11727656	74e69afeddcd897965a8d3125b96296a18da96784b2a0c9c30febc74ce09d0aa	libMLIR.so.18.1	66405328
-ubuntu-noble	libclang-cpp18	1:18.1.3-1	pool/main/l/llvm-toolchain-18/libclang-cpp18_18.1.3-1_arm64.deb	13139912	654e5442b784924325236af37e5ea9d8d088ea94728c8b025392fb5df2406bbb	libclang-cpp.so.18.1	64791680
 ubuntu-noble	libstd-rust-1.75	1.75.0+dfsg0ubuntu1-0ubuntu7	pool/main/r/rustc/libstd-rust-1.75_1.75.0+dfsg0ubuntu1-0ubuntu7_arm64.deb	18609238	8f70a414e93e6b6b98414050dcbcd03eb2b996337de1e187d4637ecc8101f041	librustc_driver-a5a0b7023ef860c2.so	63146752
-ubuntu-noble	libclang-cpp17t64	1:17.0.6-9ubuntu1	pool/universe/l/llvm-toolchain-17/libclang-cpp17t64_17.0.6-9ubuntu1_arm64.deb	12671180	f70998844b089ef792f573d90e756dbc342784bc16452737b955554f811d69af	libclang-cpp.so.17	62824512
 ubuntu-noble	libamd-comgr2	6.0+git20231212.4510c28+dfsg-3build2	pool/universe/r/rocm-compilersupport/libamd-comgr2_6.0+git20231212.4510c28+dfsg-3build2_arm64.deb	14114920	f63069b48ec350ed3771e254bcabdad1ade1a14918a0125c0c1405a1373e8cdf	libamd_comgr.so.2	62622408
-ubuntu-noble	libclang-cpp16t64	1:16.0.6-23ubuntu4	pool/universe/l/llvm-toolchain-16/libclang-cpp16t64_16.0.6-23ubuntu4_arm64.deb	12307074	c41233805d68c4ad6316430485a021237136070bfdaaf40d2012e71ebfded262	libclang-cpp.so.16	62234048
-ubuntu-noble	libclang-cpp15t64	1:15.0.7-14build3	pool/universe/l/llvm-toolchain-15/libclang-cpp15t64_15.0.7-14build3_arm64.deb	12388272	7401c3dc40e417ad066319c823a1280f9a462717a0f990331349fc35d9cab5b5	libclang-cpp.so.15	61708024
 ubuntu-noble	libgo22	13.2.0-23ubuntu4	pool/main/g/gcc-13/libgo22_13.2.0-23ubuntu4_arm64.deb	14094468	e9661d41af01fd963af5a34147a148f1d0668d868dd9665eda8ac8bbae313f5a	libgo.so.22	60021680
+ubuntu-noble	libgo23	14-20240412-0ubuntu1	pool/main/g/gcc-14/libgo23_14-20240412-0ubuntu1_arm64.deb	14026506	164a3aba5e5be1f40e542dfee3be197480f8ff603d9117689700793b5dc86a3d	libgo.so.23	59618536
+ubuntu-noble	libgo21	12.3.0-17ubuntu1	pool/universe/g/gcc-12/libgo21_12.3.0-17ubuntu1_arm64.deb	13981908	e18c8fbd939d8127eeb21731d6339cd2a79fa77a4c1b773f00dd30aafc771c8c	libgo.so.21	59353408
+ubuntu-noble	libgo16	10.5.0-4ubuntu2	pool/universe/g/gcc-10/libgo16_10.5.0-4ubuntu2_arm64.deb	11969668	16da211bc00c2c093cdcce8ad32d322008d0300e9d6fed8279448425031c60d6	libgo.so.16	56086376
+ubuntu-noble	libgo19	11.4.0-9ubuntu1	pool/universe/g/gcc-11/libgo19_11.4.0-9ubuntu1_arm64.deb	12762382	f7a4261545c2c1292e888133f054bdc9d291295fa2d8193b897d73d553550e80	libgo.so.19	54008032
+ubuntu-noble	libgo14	9.5.0-6ubuntu2	pool/universe/g/gcc-9/libgo14_9.5.0-6ubuntu2_arm64.deb	11241770	98a060483441ade3f295e15d4ae931b6873194a0ee5cf01cfc2665d7abf7d74c	libgo.so.14	52511816
+ubuntu-noble	libqt5webkit5	5.212.0~alpha4-36	pool/universe/q/qtwebkit-opensource-src/libqt5webkit5_5.212.0~alpha4-36_arm64.deb	11930624	f933b9203482d6da843c1dbf77256b32802196bb031b1634fffe3589fa05e762	libQt5WebKit.so.5	44548352
 #
 # paired sonames, present in both distributions' lists. The pairing is declared
 # here, in the lock, before any run; it is reported as a pair and never as one
 # pooled number.
 #
-# paired	libLLVM-17.so.1, libQt5WebEngineCore.so.5, libQt6WebEngineCore.so.6, libgraphblas.so.7, libwebkit2gtk-4.1.so.0, libwebkitgtk-6.0.so.4
+# paired	libLLVM-17.so.1, libQt5WebEngineCore.so.5, libQt6WebEngineCore.so.6, libamd_comgr.so.2, libgraphblas.so.7, libwebkit2gtk-4.1.so.0

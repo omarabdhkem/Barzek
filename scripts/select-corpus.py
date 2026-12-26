@@ -114,6 +114,7 @@ DISTRIBUTIONS = [
 ]
 
 CANDIDATES = 60
+EXTENDED = 100
 TAKE = 20
 WORKERS = 4
 CACHE = Path("/tmp/barzek-select-corpus")
@@ -125,6 +126,7 @@ REASON_DUPLICATE = "the soname duplicates one already taken"
 REASON_NOT_ELF = "the file is not ELF"
 REASON_NO_EXPORTS = "the .so has no exported function symbols"
 REASON_ABSENT = "the package is absent from the index"
+REASON_SAME_SOURCE = "the source package already contributes a soname"
 REASON_NO_SHARED_OBJECT = "the package ships no file matching *.so*"
 NOTE_NO_SHARED_OBJECT = (
     "sixth reason, noted rather than allowed: the stage-2 ranking only ranks shared "
@@ -177,13 +179,13 @@ def parse_index(path: Path) -> dict[str, dict[str, str]]:
     return packages
 
 
-def stage_one(packages: dict[str, dict[str, str]]) -> list[dict[str, str]]:
-    """Top CANDIDATES packages by Installed-Size, package name ascending on a tie."""
+def stage_one(packages: dict[str, dict[str, str]], size: int) -> list[dict[str, str]]:
+    """Top `size` packages by Installed-Size, package name ascending on a tie."""
     ranked = sorted(
         packages.values(),
         key=lambda fields: (-int(fields.get("Installed-Size", "0")), fields["Package"]),
     )
-    return ranked[:CANDIDATES]
+    return ranked[:size]
 
 
 def extract_shared_objects(deb: Path, destination: Path) -> None:
@@ -321,6 +323,7 @@ def inspect(distribution: dict[str, str], fields: dict[str, str], position: int)
                 "library": str(candidate.relative_to(root)),
                 "lib_size": str(size),
                 "installed_size": fields.get("Installed-Size", "0"),
+                "source": fields.get("Source", package).split(" ")[0].split("(")[0],
                 "position": str(position),
             }
     finally:
@@ -362,7 +365,20 @@ def select_for(distribution: dict[str, str]) -> tuple[list[dict[str, str]], list
     library_packages = {
         package: fields for package, fields in packages.items() if section(fields) == "libs"
     }
-    candidates = stage_one(library_packages)
+    def sources(rows: list[dict[str, str]]) -> set[str]:
+        return {
+            fields.get("Source", fields["Package"]).split(" ")[0].split("(")[0]
+            for fields in rows
+        }
+
+    candidates = stage_one(library_packages, CANDIDATES)
+    extended = False
+    if len(sources(candidates)) < TAKE:
+        # Amendment three: one soname per source package. If 60 candidates cannot
+        # reach 20 distinct source packages, the candidate set is extended to 100 and
+        # the reason is recorded in the lock header.
+        candidates = stage_one(library_packages, EXTENDED)
+        extended = True
     print(
         f"{name}: {len(packages)} packages in the pool, {len(library_packages)} in "
         f"Section: libs, "
@@ -387,6 +403,31 @@ def select_for(distribution: dict[str, str]) -> tuple[list[dict[str, str]], list
 
     # Two packages shipping the same soname: keep the one whose package ranks higher
     # by Installed-Size, then package name ascending.
+    # Amendment three: at most one selected soname per source package, so a project
+    # that ships several sonames contributes once, through its largest.
+    by_source: dict[str, dict] = {}
+    for entry in sorted(
+        libraries, key=lambda row: (-int(row["lib_size"]), str(row["package"]))
+    ):
+        source = str(entry.get("source", entry["package"]))
+        if source in by_source:
+            keep = by_source[source]
+            deviations.append(
+                {
+                    "distribution": name,
+                    "package": str(entry["package"]),
+                    "soname": str(entry["soname"]),
+                    "position": str(entry["position"]),
+                    "installed_size": str(entry["installed_size"]),
+                    "reason": REASON_SAME_SOURCE,
+                    "detail": f"source package {source} already contributes "
+                    f"{keep['soname']} from {keep['package']}, which is larger",
+                }
+            )
+            continue
+        by_source[source] = entry
+    libraries = list(by_source.values())
+
     by_soname: dict[str, dict] = {}
     for entry in sorted(
         libraries, key=lambda row: (-int(row["installed_size"]), str(row["package"]))
@@ -427,6 +468,7 @@ def select_for(distribution: dict[str, str]) -> tuple[list[dict[str, str]], list
         "library_packages": len(library_packages),
         "candidates": len(candidates),
         "selected": len(chosen),
+        "extended": extended,
     }
     return chosen, deviations, facts
 
@@ -459,6 +501,11 @@ def write_lock(results: list[tuple]) -> None:
         "# two pools are then comparable in kind. Both changes were made before a single",
         "# figure existed.",
         "#",
+        "# amendment three, recorded before any measurement: at most one selected soname",
+        "# per source package, so a project that ships several sonames contributes once,",
+        "# through its largest. Without it, size ordering collected several sonames from",
+        "# one project and the list was a handful of projects rather than 20 libraries.",
+        "#",
         "# The sample is not random, and the lock says so: ordering by size favours large",
         "# libraries, and large libraries carry more functions and more blockers than",
         "# small ones, so a share computed over this list describes this list.",
@@ -472,6 +519,12 @@ def write_lock(results: list[tuple]) -> None:
         )
         for url in distribution["indexes"]:
             lines.append(f"# index {distribution['name']}: {url}")
+        if facts.get("extended"):
+            lines.append(
+                f"# {distribution['name']}: the candidate set was extended from "
+                f"{CANDIDATES} to {EXTENDED} packages, because {CANDIDATES} candidates "
+                f"did not reach {TAKE} distinct source packages"
+            )
         lines.append(
             f"# {distribution['name']}: {facts['index_packages']} packages in the pool, "
             f"{facts['library_packages']} of them Section: libs, "

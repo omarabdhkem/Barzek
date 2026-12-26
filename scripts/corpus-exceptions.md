@@ -8,7 +8,7 @@ library chosen by hand.
 
 ## debian-trixie
 
-60 candidates from the index, 20 selected, 14 deviation(s).
+60 candidates from the index, 20 selected, 24 deviation(s).
 
 | package | soname | reason | detail | replaced by |
 | --- | --- | --- | --- | --- |
@@ -18,13 +18,23 @@ library chosen by hand.
 | `openkim-models` | `-` | the file is not ELF | 551 file(s) not ELF or without SONAME, 0 without exported function symbols | `libtorch2.6` (libtorch_cpu.so.2.6) |
 | `swe-sat-data` | `-` | the package ships no file matching *.so* | 0 file(s) not ELF or without SONAME, 0 without exported function symbols | `libqt6webenginecore6` (libQt6WebEngineCore.so.6) |
 | `agda-stdlib` | `-` | the package ships no file matching *.so* | 0 file(s) not ELF or without SONAME, 0 without exported function symbols | `libqt6webenginecore6` (libQt6WebEngineCore.so.6) |
-| `libdlib-data` | `-` | the package ships no file matching *.so* | 0 file(s) not ELF or without SONAME, 0 without exported function symbols | `libwebkitgtk-6.0-4` (libwebkitgtk-6.0.so.4) |
+| `libmlir-22` | `libMLIR.so.22.1` | the source package already contributes a soname | source package llvm-toolchain-22 already contributes libLLVM.so.22.1 from libllvm22, which is larger | `libwebkit2gtk-4.1-0` (libwebkit2gtk-4.1.so.0) |
+| `libdlib-data` | `-` | the package ships no file matching *.so* | 0 file(s) not ELF or without SONAME, 0 without exported function symbols | `libstd-rust-web-1.96` (librustc_driver-9ebdff2db9a0848c.so) |
+| `libwebkitgtk-6.0-4` | `libwebkitgtk-6.0.so.4` | the source package already contributes a soname | source package webkit2gtk already contributes libwebkit2gtk-4.1.so.0 from libwebkit2gtk-4.1-0, which is larger | `libstd-rust-web-1.96` (librustc_driver-9ebdff2db9a0848c.so) |
 | `snowball-data` | `-` | the package ships no file matching *.so* | 0 file(s) not ELF or without SONAME, 0 without exported function symbols | `libstd-rust-1.85` (librustc_driver-b0bb38b25ccad7b1.so) |
 | `libclc-19` | `-` | the package ships no file matching *.so* | 0 file(s) not ELF or without SONAME, 0 without exported function symbols | `libstd-rust-1.85` (librustc_driver-b0bb38b25ccad7b1.so) |
 | `libclc-18` | `-` | the package ships no file matching *.so* | 0 file(s) not ELF or without SONAME, 0 without exported function symbols | `libstd-rust-1.85` (librustc_driver-b0bb38b25ccad7b1.so) |
 | `libclc-17` | `-` | the package ships no file matching *.so* | 0 file(s) not ELF or without SONAME, 0 without exported function symbols | `libstd-rust-1.85` (librustc_driver-b0bb38b25ccad7b1.so) |
-| `swe-extra-data` | `-` | the package ships no file matching *.so* | 0 file(s) not ELF or without SONAME, 0 without exported function symbols | - |
+| `mesa-vulkan-drivers` | `libvulkan_nouveau.so` | the source package already contributes a soname | source package mesa already contributes libRusticlOpenCL.so.1 from mesa-opencl-icd, which is larger | `libamd-comgr2` (libamd_comgr.so.2) |
+| `swe-extra-data` | `-` | the package ships no file matching *.so* | 0 file(s) not ELF or without SONAME, 0 without exported function symbols | `libamd-comgr2` (libamd_comgr.so.2) |
+| `libclang-cpp19` | `libclang-cpp.so.19.1` | the source package already contributes a soname | source package llvm-toolchain-19 already contributes libLLVM.so.19.1 from libllvm19, which is larger | `libamd-comgr2` (libamd_comgr.so.2) |
+| `libmlir-19` | `libMLIR.so.19.1` | the source package already contributes a soname | source package llvm-toolchain-19 already contributes libLLVM.so.19.1 from libllvm19, which is larger | `libamd-comgr2` (libamd_comgr.so.2) |
+| `libmlir-18` | `libMLIR.so.18.1` | the source package already contributes a soname | source package llvm-toolchain-18 already contributes libLLVM-18.so.18.1 from libllvm18, which is larger | `libamd-comgr2` (libamd_comgr.so.2) |
+| `libclang-cpp18` | `libclang-cpp.so.18.1` | the source package already contributes a soname | source package llvm-toolchain-18 already contributes libLLVM-18.so.18.1 from libllvm18, which is larger | `libamd-comgr2` (libamd_comgr.so.2) |
+| `libclang-cpp17t64` | `libclang-cpp.so.17` | the source package already contributes a soname | source package llvm-toolchain-17 already contributes libLLVM-17.so.1 from libllvm17t64, which is larger | `libamd-comgr2` (libamd_comgr.so.2) |
+| `libclang-cpp22` | `libclang-cpp.so.22.1` | the source package already contributes a soname | source package llvm-toolchain-22 already contributes libLLVM.so.22.1 from libllvm22, which is larger | - |
 | `libqt6webengine6-data` | `-` | the package ships no file matching *.so* | 0 file(s) not ELF or without SONAME, 0 without exported function symbols | - |
+| `libmlir-17t64` | `libMLIR.so.17` | the source package already contributes a soname | source package llvm-toolchain-17 already contributes libLLVM-17.so.1 from libllvm17t64, which is larger | - |
 | `libgtksourceview-5-tests` | `-` | the package ships no file matching *.so* | 0 file(s) not ELF or without SONAME, 0 without exported function symbols | - |
 
 ### Components and sections not in the pool
@@ -36,7 +46,7 @@ library chosen by hand.
 
 ## ubuntu-noble
 
-60 candidates from the index, 20 selected, 15 deviation(s).
+60 candidates from the index, 20 selected, 25 deviation(s).
 
 | package | soname | reason | detail | replaced by |
 | --- | --- | --- | --- | --- |
@@ -49,11 +59,21 @@ library chosen by hand.
 | `snowball-data` | `-` | the package ships no file matching *.so* | 0 file(s) not ELF or without SONAME, 0 without exported function symbols | `libwebkit2gtk-4.1-0` (libwebkit2gtk-4.1.so.0) |
 | `libclc-14` | `-` | the package ships no file matching *.so* | 0 file(s) not ELF or without SONAME, 0 without exported function symbols | `libwebkit2gtk-4.1-0` (libwebkit2gtk-4.1.so.0) |
 | `libclc-18` | `-` | the package ships no file matching *.so* | 0 file(s) not ELF or without SONAME, 0 without exported function symbols | `libwebkit2gtk-4.1-0` (libwebkit2gtk-4.1.so.0) |
-| `libclc-15` | `-` | the package ships no file matching *.so* | 0 file(s) not ELF or without SONAME, 0 without exported function symbols | `libwebkitgtk-6.0-4` (libwebkitgtk-6.0.so.4) |
-| `libclc-16` | `-` | the package ships no file matching *.so* | 0 file(s) not ELF or without SONAME, 0 without exported function symbols | `libwebkitgtk-6.0-4` (libwebkitgtk-6.0.so.4) |
-| `libclc-17` | `-` | the package ships no file matching *.so* | 0 file(s) not ELF or without SONAME, 0 without exported function symbols | `libwebkitgtk-6.0-4` (libwebkitgtk-6.0.so.4) |
-| `swe-extra-data` | `-` | the package ships no file matching *.so* | 0 file(s) not ELF or without SONAME, 0 without exported function symbols | `libmlir-18` (libMLIR.so.18.1) |
-| `libpinyin-data` | `-` | the package ships no file matching *.so* | 0 file(s) not ELF or without SONAME, 0 without exported function symbols | - |
+| `libclc-15` | `-` | the package ships no file matching *.so* | 0 file(s) not ELF or without SONAME, 0 without exported function symbols | `libstd-rust-1.75` (librustc_driver-a5a0b7023ef860c2.so) |
+| `libclc-16` | `-` | the package ships no file matching *.so* | 0 file(s) not ELF or without SONAME, 0 without exported function symbols | `libstd-rust-1.75` (librustc_driver-a5a0b7023ef860c2.so) |
+| `libclc-17` | `-` | the package ships no file matching *.so* | 0 file(s) not ELF or without SONAME, 0 without exported function symbols | `libstd-rust-1.75` (librustc_driver-a5a0b7023ef860c2.so) |
+| `libwebkitgtk-6.0-4` | `libwebkitgtk-6.0.so.4` | the source package already contributes a soname | source package webkit2gtk already contributes libwebkit2gtk-4.1.so.0 from libwebkit2gtk-4.1-0, which is larger | `libstd-rust-1.75` (librustc_driver-a5a0b7023ef860c2.so) |
+| `swe-extra-data` | `-` | the package ships no file matching *.so* | 0 file(s) not ELF or without SONAME, 0 without exported function symbols | `libamd-comgr2` (libamd_comgr.so.2) |
+| `libmlir-18` | `libMLIR.so.18.1` | the source package already contributes a soname | source package llvm-toolchain-18 already contributes libLLVM.so.18.1 from libllvm18, which is larger | `libamd-comgr2` (libamd_comgr.so.2) |
+| `libclang-cpp18` | `libclang-cpp.so.18.1` | the source package already contributes a soname | source package llvm-toolchain-18 already contributes libLLVM.so.18.1 from libllvm18, which is larger | `libamd-comgr2` (libamd_comgr.so.2) |
+| `libclang-cpp17t64` | `libclang-cpp.so.17` | the source package already contributes a soname | source package llvm-toolchain-17 already contributes libLLVM-17.so.1 from libllvm17t64, which is larger | `libamd-comgr2` (libamd_comgr.so.2) |
+| `libclang-cpp16t64` | `libclang-cpp.so.16` | the source package already contributes a soname | source package llvm-toolchain-16 already contributes libLLVM-16.so.1 from libllvm16t64, which is larger | `libgo22` (libgo.so.22) |
+| `libclang-cpp15t64` | `libclang-cpp.so.15` | the source package already contributes a soname | source package llvm-toolchain-15 already contributes libLLVM-15.so.1 from libllvm15t64, which is larger | `libgo22` (libgo.so.22) |
+| `libmlir-17t64` | `libMLIR.so.17` | the source package already contributes a soname | source package llvm-toolchain-17 already contributes libLLVM-17.so.1 from libllvm17t64, which is larger | `libgo16` (libgo.so.16) |
+| `libclang-cpp14t64` | `libclang-cpp.so.14` | the source package already contributes a soname | source package llvm-toolchain-14 already contributes libLLVM-14.so.1 from libllvm14t64, which is larger | `libgo16` (libgo.so.16) |
+| `libpinyin-data` | `-` | the package ships no file matching *.so* | 0 file(s) not ELF or without SONAME, 0 without exported function symbols | `libqt5webkit5` (libQt5WebKit.so.5) |
+| `libgccjit0` | `libgccjit.so.0` | the source package already contributes a soname | source package gcc-14 already contributes libgo.so.23 from libgo23, which is larger | `libqt5webkit5` (libQt5WebKit.so.5) |
+| `libmlir-16t64` | `libMLIR.so.16` | the source package already contributes a soname | source package llvm-toolchain-16 already contributes libLLVM-16.so.1 from libllvm16t64, which is larger | - |
 | `vulkan-validationlayers` | `-` | the file is not ELF | 1 file(s) not ELF or without SONAME, 0 without exported function symbols | - |
 
 ### Components and sections not in the pool
