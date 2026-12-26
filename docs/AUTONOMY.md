@@ -485,7 +485,10 @@ history and corrects the present. `docs/CRITERIA.md` is the worked example. It i
 M1's criterion, and its measurement - 1,156 of 1,195 fixups at `59ac43d` - is frozen and
 correct, while the sentence beside it, saying the refusal path does not name the symbol, had
 been false since #137 at `d107d53`, a commit that never touched that page. Two statements in
-one paragraph, and only one of them was stale.
+one paragraph, and only one of them was stale. A status row is a claim about the tree too, and
+the sweep covers it: `docs/ROADMAP.md`'s M3 row sat beside the M2 row the sweep was editing and
+still said "not started" long after the call mechanism merged at `d8fb7d8`, and it was missed by
+everyone editing that table until someone read for it.
 
 **A check that finds nothing changed does not report.** The record is the
 scoreboard, not a stream of "no change". A check that finds a stop condition
