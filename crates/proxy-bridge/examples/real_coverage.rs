@@ -656,10 +656,27 @@ fn reduce(libraries: &[LibraryImage]) -> Reduced {
                     found.len(),
                     found.keys().cloned().collect::<Vec<_>>().join(", ")
                 )),
-                (Err(error), true) => disagreements.push(format!(
-                    "{}:{} does not lower ({error}), but no single word explains it",
-                    library.name, function.name
-                )),
+                (Err(error), true) => {
+                    disagreements.push(format!(
+                        "{}:{} does not lower ({error}), but no single word explains it",
+                        library.name, function.name
+                    ));
+                    // Blocked with nothing to name: the function still gets a
+                    // record, with an empty cause set, so the record names every
+                    // blocked function and not only the explained ones.
+                    match BlockedFunction::new(
+                        library.name.as_str(),
+                        function.name.as_str(),
+                        function.address,
+                        BTreeSet::new(),
+                    ) {
+                        Ok(record) => blocked_functions.push(record),
+                        Err(error) => disagreements.push(format!(
+                            "{}:{} is blocked but cannot be recorded: {error}",
+                            library.name, function.name
+                        )),
+                    }
+                }
                 (Err(_), false) => {
                     let sole = found.len() == 1;
                     for (cause, example) in &found {
@@ -821,8 +838,13 @@ fn reachable(code: &[u8]) -> Vec<bool> {
         }
         match &instruction {
             Arm64Instruction::Return => {}
-            // An indirect branch or call is refused by the decoder, so it never
-            // reaches here; a call returns, so the next instruction is reached.
+            // A call returns, so the next instruction is reached. An indirect
+            // branch or call used to end the walk here because the decoder
+            // refused the word; now that BR and BLR decode, the walk continues
+            // past them. That is optimistic for a `BR`, which does not fall
+            // through, and it is a change in the instrument's stop condition, not
+            // in the corpus: causes move between rows because the scan now reads
+            // code the earlier scan never looked at.
             _ => stack.push(index + 1),
         }
     }
@@ -1193,7 +1215,11 @@ fn form_register(word: u32) -> &'static str {
 /// fixed. A cause that unlocks nothing on its own can still matter in a pair,
 /// so when no single cause adds anything the best pair is taken and named.
 fn greedy(blocked: &[BTreeSet<String>], limit: usize) -> Vec<Step> {
-    let mut remaining: Vec<&BTreeSet<String>> = blocked.iter().collect();
+    // A function blocked with no cause cannot be unlocked by fixing anything, so
+    // it stays out of the order: an empty set would otherwise read as a set that
+    // every candidate unlocks.
+    let mut remaining: Vec<&BTreeSet<String>> =
+        blocked.iter().filter(|set| !set.is_empty()).collect();
     let mut fixed: BTreeSet<String> = BTreeSet::new();
     let mut steps = Vec::new();
     let mut lowered = 0usize;
@@ -1478,6 +1504,15 @@ fn write_json(report: &Report, path: &Path) {
          identity of the refusal, so a set of blocked functions can be named and re-measured \
          after the row that counted them has changed",
     ));
+    out.push_str(",\n  \"blocked_functions_without_cause\": ");
+    out.push_str(
+        &report
+            .blocked_functions
+            .iter()
+            .filter(|record| record.is_unattributed())
+            .count()
+            .to_string(),
+    );
     out.push_str(",\n  \"blocked_functions\": ");
     out.push_str(&json_array(&report.blocked_functions));
     out.push_str(",\n  \"greedy\": [\n");
@@ -1708,6 +1743,24 @@ mod tests {
         assert_eq!(
             merged.blocked_functions, report.blocked_functions,
             "the records survive the reduction unchanged"
+        );
+    }
+
+    #[test]
+    fn a_blocked_function_with_no_cause_does_not_count_as_unlocked() {
+        // If an empty set reached the order, every candidate would appear to
+        // unlock it, and the report would credit a fix with a function it cannot
+        // possibly lower.
+        let blocked: Vec<BTreeSet<String>> = vec![
+            BTreeSet::new(),
+            ["a cause".to_owned()].into_iter().collect(),
+        ];
+        let steps = greedy(&blocked, 10);
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0].causes, vec!["a cause".to_owned()]);
+        assert_eq!(
+            steps[0].added, 1,
+            "the unattributed function is not unlocked by fixing the cause"
         );
     }
 
