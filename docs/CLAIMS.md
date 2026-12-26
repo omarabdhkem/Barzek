@@ -107,8 +107,8 @@ number lives outside the register. Each keeps the unit it is counted in.
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | C-15 | the roadmap's floor that shipping already guarantees | 5,008 of 9,325 (53.7%) | function | `docs/ROADMAP.md` | "The floor that shipping already guarantees" | "5,008" | `b8aa93f` | not recorded | | |
 | C-16 | M3's floor, fixed before the work | 4,663 of 9,325 (50.0%) | function | `docs/AUTONOMY.md` | "What exists today, and the thing that is wrong with it" | "4,663" | `247ec72` | not recorded | | |
-| C-17 | the project's current translation speed: translator divided by the native C reference in the same run | 13.29x, the lowest of the three columns | ratio to native | `docs/BENCHMARKS.md` | "" | "Translator" | `69426d1` | `876bafd` on `ubuntu-latest` | | |
-| C-18 | the interpreter divided by the same native C reference, same run and same table | 24.47x | ratio to native | `docs/BENCHMARKS.md` | "" | "Interpreter" | `69426d1` | `876bafd` on `ubuntu-latest` | | |
+| C-17 | the project's current translation speed: translator divided by the native C reference in the same run | 13.29x, the lowest of the three columns | ratio to native | `docs/BENCHMARKS.md` | "" | "Translator ÷ native C, same run>>v1.0.0" | `69426d1` | `876bafd` on `ubuntu-latest` | | |
+| C-18 | the interpreter divided by the same native C reference, same run and same table | 24.47x | ratio to native | `docs/BENCHMARKS.md` | "" | "Interpreter ÷ native C, same run>>v1.0.0" | `69426d1` | `876bafd` on `ubuntu-latest` | | |
 | C-19 | relocations applied in the corpus, and refused | 1,156 applied, 39 refused, 1,195 fixups | relocation | `docs/RELOCATIONS.md` | "" | "1,156" | `59ac43d` | `59ac43d` | | |
 
 `C-19` is counted in relocations, not functions, and the 39 refusals are the same unit:
