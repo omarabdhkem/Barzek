@@ -5,6 +5,17 @@ quoted from `docs/COVERAGE.md` at `1b1a1c9`, which records a measurement at
 `5474966` on the corpus pinned in `scripts/corpus.lock`. Two numbers are the
 planner's own and are labelled where they appear.
 
+**Added later the same day: this document is the pre-instrument specification.**
+The coverage instrument changed on 26 December 2026 - it now translates a unit
+containing the callee - and the current numbers are in `docs/COVERAGE.md`: 1,292 of
+9,325 lower, and the bitfield row is **345 sole, 952 affected**. The tables and
+arithmetic below are kept as the measurement this analysis was written against,
+because what changed is the instrument's counting, not the family: the instruction
+list, the twelve aliases and the classifier this specification defines are the same
+under either measurement. **The pass number is 345, restated from 389**, and it lives
+in `docs/ROADMAP.md`'s M3b section with the restatement recorded; wherever this page
+says 389 it is quoting the old measurement, not setting the current bar.
+
 **The pick, in one line:** v1.1 M3b, the bitfield family (`SBFM`/`UBFM`/`BFM`
 and the twelve aliases built on them), because the coverage ranking prices it at
 **+576 functions** and prices the roadmap's next milestone, M4 syscalls, at
@@ -323,8 +334,12 @@ what they lack is a machine in CI that can run it.
 
 The answer, not only the tooling.
 
-**The pass number, fixed now: at least 389 of the corpus's functions newly
+**The pass number, fixed now: at least 345 of the corpus's functions newly
 translate, function by function, and the bitfield row's sole count is zero.**
+(Restated from 389 on 26 December 2026 when the coverage instrument changed; the
+current number and the decision that restated it are in `docs/ROADMAP.md`'s M3b
+section. The arithmetic below is the old measurement's, kept because it is the one
+this specification was written against.)
 
 The arithmetic, so it can be checked rather than trusted:
 

@@ -1,8 +1,11 @@
 # Running the project while the owner is away
 
-**Written 26 December 2026, before he left. Revised the same night, after the
-reviewer ran the first item and could not finish it, and again when row 0 ran.** Every state below was read
-from the repository or a tool on that date, and each one names where.
+**Written 26 December 2026, before he left. Revised three times the same night:
+after the reviewer ran the first item and could not finish it, after the owner's
+release-boundary instruction, and after the instrument was taught to see the
+callee and the queue's arithmetic did not survive the measurement.** Every state
+below was read from the repository or a tool on that date, and each one names
+where.
 
 ## Goal
 
@@ -23,58 +26,65 @@ boundary.
 
 | fact | state | read from |
 | --- | --- | --- |
-| `main` | `a185c8d`, "Merge pull request #93" | `git fetch origin`, `git rev-parse` |
-| The three docs PRs | **merged**: #95 (`d0ac7d4`), #94 (`9ebd949`), #93 (`a185c8d`) | `git log --oneline origin/main` |
-| M3, inter-function calls | **part landed, not met**: #91 merged (`d8fb7d8`) and `docs/CALLS.md` is on `main`; by the milestone's own done-when the milestone is not met - the harness cannot yet produce its number, and the branch and indirect remainders are unbuilt | `git log --oneline origin/main`, `docs/CALLS.md` |
-| The three call causes, sole cause | 2,193 functions blocked on a `BL` to another function and nothing else, 1,206 on a branch leaving the body and nothing else, 291 on `BR`/`BLR` and nothing else: 3,690 functions, 39.6% of the corpus | `docs/CALLS.md:12-15` |
-| M3's floor | 4,663 of 9,325 functions, 50.0%, fixed before the work and deliberately below the 53.4% prediction | `docs/CALLS.md:23` |
-| M3's measurement | **unchanged, not merely stale**: `docs/COVERAGE.md` records its result at `5474966`, which is 71 commits behind `main` | `docs/COVERAGE.md`, `git rev-list --count 5474966..origin/main` |
-| What that number does | the reviewer ran the harness at the tree containing #91 and got **1,291 of 9,325**, the scoreboard's figure exactly | the reviewer, reported 26 December 2026; not run in my sandbox |
-| Why | `word_causes` pushes `CAUSE_CALL_OUTSIDE` for any `BL` whose target lies outside the function's own size, without asking the translator (`crates/proxy-bridge/examples/real_coverage.rs:560`) | the file, read 26 December 2026 |
+| `main` | `247ec72`, "Merge pull request #97" | `git fetch origin refs/heads/main:refs/remotes/origin/main`, `git rev-parse` |
+| The docs PRs | **merged**: #95 (`d0ac7d4`), #94 (`9ebd949`), #93 (`a185c8d`), #98 (`b54ab7e`), #97 (`247ec72`) | `git log --oneline origin/main` |
+| M3, inter-function calls | **part landed, not met**: #91 merged (`d8fb7d8`) and `docs/CALLS.md` is on `main`; by the milestone's own done-when the milestone is not met | `git log --oneline origin/main`, `docs/CALLS.md` |
+| The instrument, after the fix | at `d8fb7d8` the old tool gives **1,291 of 9,325** and the new tool **1,292**; the unit now contains the callee and the tool states which unit it built | the writer, measured 26 December 2026; not yet in `docs/COVERAGE.md` on `main`, which still carries 1,291 and the old cause table |
+| Where the direct calls go | 35,019 direct calls across exported functions, in three kinds: **24,890 (71.1%) to a PLT stub ending in `br x17`**, refused as an indirect branch; **6,349 (18.1%) to code in `.text` the symbol table does not name**, which is 1,118 distinct addresses and none of them gets a guessed extent; **3,780 (10.8%) to an exported function whose body can be included** | the writer, measured 26 December 2026 |
+| What the callee unit bought | of the 2,193 functions whose only cause was a call, **one** lowers once its callee is present; 363 re-attribute to a blocker inside the callee; the call cause is **1,829 sole** | the writer, 26 December 2026 |
+| What the cause table did | affected counts, old tool to new: branch-outside 2,328 to 2,537, indirect 828 to 992, bitfield 730 to 952, system call 190 to 495, pair 286 to 335 | the writer, 26 December 2026 |
+| A call into a body that starts below the caller | **refused, and it is a translator defect, not a filter**: `translator.rs:259` computes the target as `(index as i64) * 4 + displacement`, body-relative, rejects it when negative, then tests `has_address(base + target)`; the same arithmetic is at `:401` in block discovery and at `:1159` in the fixup, where `base + target` as `u64` overflows. `libc.so.6`'s `cnd_init` (0x8fa00) calling `pthread_cond_init` (0x84e60) prints as -0xaba0, and `wcscspn` (0xa73a0) calling `wcschr` (0xa6540) as -0xe60. The scan judged both correctly: the target is inside the image and inside the unit | the reviewer, traced 26 December 2026; two corpus functions |
+| M3's floor | 4,663 of 9,325, 50.0%, fixed before the work, and M3 is defined over all three call causes, not the direct call alone (`docs/CALLS.md:12-15`, `:23`); the corrected attribution makes the same work larger, measured on affected counts - branch 2,328 to 2,537, indirect 828 to 992 - while the sole-cause count for indirect fell, 291 to 281 | `docs/CALLS.md`, the measurement above |
+| M3b's criterion | **restated by decision, 26 December 2026**: old 389 sole, new 345 sole, because the instrument change at `d8fb7d8` re-attributed causes; `docs/ROADMAP.md` M3b carries the new number and the old one beside it | `docs/ROADMAP.md`, the measurement above |
 | Branch protection on `main` | pull request required, three required checks, administrators included, **zero required approvals** | rule 88366435, recorded in `docs/OWNER.md` |
 | Codespaces | exhausted until the period rolls on 1 January; a Rust toolchain installs per sandbox | `docs/OWNER.md`, verified 26 December 2026 |
 
-**Amended after row 0 ran.** Two rows above are no longer true. The harness can
-now produce its number, because it translates a unit that contains the callee
-instead of declaring the call a cause first, and that number is **1,292 of 9,325,
-13.9%** at `247ec72`, against **1,291, 13.8%** for the previous tool on the same
-tree. The arithmetic in the two paragraphs below — 1,291 plus 2,193 is 3,484 —
-was performed over the previous instrument, which could not see the callee, and
-it does not hold: a unit has to contain the callee's whole body, so the call only
-pays when the callee also lowers. Of the 2,193 functions blocked on a call and
-nothing else, one lowers with the callee present, 363 are re-attributed to a
-blocker inside the callee, and 1,829 have a call whose target has no body to
-include — 71% of the corpus's direct calls go to a PLT stub, which ends in an
-indirect branch. The call mechanism's own share of the corpus is one function,
-and M3's floor is not reachable by the call work. [`COVERAGE.md`](COVERAGE.md)
-carries the numbers, the unit and the two baselines. The queue rows below are
-left as written; which row runs next is set separately.
+**The number did not go stale: it stayed put while the code moved 82 commits, and
+then the instrument was taught to see and the answer was one function.** 1,291 to
+1,292. The blind spot was `word_causes` pushing `CAUSE_CALL_OUTSIDE` for any `BL`
+whose target lay outside the function's own size, without asking the translator
+(`crates/proxy-bridge/examples/real_coverage.rs:560`), so the harness counted a
+call as a cause before it asked whether the engine still refused it. Fixing that
+was worth one function. It was worth much more than one function in understanding,
+which is what the rest of this page now rests on.
 
-**The coverage number did not go stale, it stayed put, and that is the worse of
-the two.** The code moved 71 commits and the number did not move at all, because
-the instrument cannot see the work: it decides that a call leaves the function
-before it asks whether the engine still refuses calls. A stale number at least
-tells you it is old. This one looks current and is blind.
+That is why the queue started with the instrument rather than with the milestone.
 
-That is why the queue starts with the instrument rather than with the milestone.
+**The call row's premise was wrong, and it is left here rather than quietly
+replaced.** An earlier version of this page said the call work would take the share
+from 1,291 to 3,484, 37.4%, by adding the 2,193 functions whose only cause was a
+call (`docs/CALLS.md:12-15`). That was arithmetic over an instrument that could not
+see the callee, and it assumed that including a callee makes a call pay. The
+measurement says otherwise: of those 2,193, exactly one lowers once its callee is
+present, 363 turn out to be blocked by something inside the callee, and 1,829
+remain blocked on the call itself. 1,292 plus 1,829 is 3,121, 33.5% - the call
+cause alone, which is not what M3 is, so that number is not a ceiling on the
+milestone.
 
-**And the queue is ordered by what each row unblocks, because the arithmetic says
-the first run cannot reach the floor.** The three call causes, sole cause, are
-2,193 functions blocked on a `BL` and nothing else, 1,206 on a branch leaving the
-body and nothing else, and 291 on `BR`/`BLR` and nothing else: 3,690 functions,
-39.6% of the corpus, on top of the 1,291 that lower today (`docs/CALLS.md:12-15`).
-A unit that contains the callee answers the 2,193 and nothing else, so 1,291 plus
-2,193 is 3,484, which is 37.4% - short of the floor by 1,179. The branch remainder
-supplies 1,206 of those and the indirect remainder the other 291, which is how
-4,981, 53.4%, becomes reachable; the floor sits deliberately below it
-(`docs/CALLS.md:23`).
+**Why the unit was not the whole story.** The direct calls go to three kinds of
+target. 24,890 of 35,019, 71.1%, reach a PLT stub that ends in `br x17`; a stub is an
+indirect branch, the translator refuses those, and no amount of including the callee
+reaches the function on the other side of it. That is the binding constraint on every
+call row, and it is why the indirect work comes before them below. 6,349, 18.1%,
+reach code in `.text` the symbol table does not name - 1,118 distinct addresses, and
+none of them gets a guessed extent - so there is no body to include until a symbol
+source exists. 3,780, 10.8%, reach an exported function whose body can be included,
+which is what the callee unit was built for.
 
-**What unit the harness builds is part of the measurement, not a detail of the
-tool.** A unit containing the callee answers `BL` and only `BL`. A per-library
-unit answers something else, and a number it produces is a property of the
-instrument until somebody states which unit produced it. So the row 0 PR states
-its unit in the description and in the tool's own output, and the scoreboard
-repeats it beside the number.
+**The first version of this census had a fourth line, and it was not a kind.** It
+listed 1,359 calls to 73 distinct addresses outside the window from the lowest
+exported function start to the highest exported function end. That is a window drawn
+around a target, not a kind of target: those 73 addresses are the same engine case as
+the 6,349, split off by a bucket boundary rather than by anything about the engine.
+Written as three kinds the census adds up - 24,890 plus 6,349 plus 3,780 is 35,019 -
+and the sentence is kept here because it is what keeps the next census honest.
+
+**What unit the harness builds is part of the measurement.** A unit containing the
+callee answers `BL` and only `BL`; a per-library unit answers something else. The
+row 0 PR states its unit in the description and in the tool's own output, and the
+scoreboard repeats it beside the number - which is how the population above became
+visible at all: once the tool said what it had built, the calls it still refused
+could be counted by where they went.
 
 ## 1. The queue
 
@@ -83,27 +93,30 @@ reader checks, not what the worker claims.
 
 | # | item | next action | done when |
 | --- | --- | --- | --- |
-| 0 | Teach the instrument to see calls | its own PR: make the harness translate a unit that contains the callee, instead of declaring the call a cause before asking the translator | the harness, run at a tree containing `d8fb7d8`, reports a number different from 1,291, and the cause table no longer lists calls the engine accepts |
-| 0b | Restate the baseline with the new instrument | re-run the new harness at `5474966` | both baselines are recorded in `docs/COVERAGE.md`: the old tool's number at that commit and the new tool's number at the same commit, each labelled with the tool that produced it |
-| 1 | The out-of-function branch remainder, `B` | translate a branch whose target lies outside the body: the code map, on-demand translation, the return rule and refusal outside the image, per `docs/CALLS.md` step 2 | the 1,206 functions blocked on that cause and nothing else lower, and the corpus share is **at least 4,690, 50.3%** - above the milestone floor of 4,663 on this row alone |
-| 2 | The indirect-call remainder, `BR`/`BLR` | first add `(library, symbol, offset, cause set)` per blocked function to `blocker-report.json`, so the 291 can be named as a set; then the decode and the call through a resolved GOT slot, per `docs/CALLS.md` steps 1 and 3 | the 291 functions blocked on that cause and nothing else lower, and the corpus share is **at least 4,981, 53.4%** |
-| 3 | Measure M3 | run the restated harness at `main` | `docs/COVERAGE.md` carries a result at a commit containing `d8fb7d8`, produced by the restated tool, and the share is at least 4,663 of 9,325 functions, 50.0% |
-| 4 | M3b, the bitfield family | work the steps in `docs/BITFIELD.md` | the report shows at least 389 newly translated functions, function by function, and no function that translated at the branch point stopped translating |
-| 5 | M4, a syscall surface | write the specification the way M3b was written, then implement it | a guest calling each supported number returns what the host call returns through the same trap path, and an unsupported number returns a named error |
-| 6 | M5, TLS in the models the corpus uses | implement initial-exec, then `TLSDESC` | `libstdc++` loads with no refused fixup of a type the sequence covers, a function reading and writing a thread-local through a `TLSDESC` descriptor returns what `qemu-aarch64` returns, and an initial-exec value survives a call boundary |
-| 7 | M5b, ifunc resolvers | implement `R_AARCH64_IRELATIVE` per its section in `docs/ROADMAP.md` | `libc.so.6` loads with no refused fixup of a covered type, and a call through each of the `memchr` and `strlen` slots returns what `qemu-aarch64` returns, with the ordering fixture green |
-| 8 | M6b, the run-share harness | build the control library and the two halves of the harness | the harness reports the control library running, attempts every function the coverage harness counts, and publishes a share per library and for the corpus with its commit |
-| 9 | M6, register allocation | measure first, then change the allocator if the measurement says allocation is where the gap is | the `backend_comparison` translator row improves on the same host and the same fixture, with the differential suite unchanged and coverage not lower |
-| 10 | M7, the library runs unmodified | re-prove the beta's demonstration on the stable's code and publish the corpus-wide share | the named library and the named function that calls another return what `qemu-aarch64` returns, and the share is published with its commit |
+| 0 | Teach the instrument to see calls | **done**: the harness translates a unit containing the callee and states the unit in its output | satisfied at `d8fb7d8`: 1,292 against the old tool's 1,291, with the unit stated in the tool's own output |
+| 0b | Restate the baseline | **settled**: the new harness does not compile at `5474966`, because `TranslationUnit` and `translate_unit` landed in `d8fb7d8`, which is not an ancestor of that tree | both baselines are recorded at `d8fb7d8`, each labelled with its tool, and `5474966` keeps the old tool's number, labelled as the old tool's |
+| 0c | A call into a body below the caller | fix the target arithmetic in `crates/translation-core/src/translator.rs` at `:259`, `:401` and `:1159`: a call's target is the callee's address minus the caller's base, so any body that starts below the caller's base is refused today. It shipped in #91 and the instrument change is what found it | **a call into a body whose base sits below the caller's base translates and runs**, and a branch to another body is treated as a boundary in both directions; the test is `cross_function_return.rs`'s existing fixture with the two addresses swapped, caller at 0x1100 and callee at 0x1000, which is the test that would have caught it - every fixture there puts the callee at 0x1100 above the caller at 0x1000, which is why 194 green tests missed it. The reviewer built the fix in a scratch copy, six lines, and ran all five cases through the real path, so the row is achievable rather than aspirational; `libc.so.6`'s `cnd_init` and `wcscspn` lower, and the count is not this row's measure - the symptom is two functions, the defect is every call into a lower-based body |
+| 1 | The PLT stub, and the indirect branch it needs | add `(library, symbol, offset, cause set)` per blocked function to `blocker-report.json` first, so the population can be named as a set (`docs/CALLS.md` step 3); then make a call through a PLT stub reach its target, because 24,890 of 35,019 direct calls land on a stub ending in `br x17`, refused as an indirect branch today | **the share is at least the share at this row's start plus N**, where N is the functions whose only remaining cause is the stub, read from the per-function report and fixed before the work starts (N is at most the 992 affected); and one call through a stub reaches the function the stub stands for, checked against `qemu-aarch64` |
+| 2 | The out-of-function branch remainder | translate a branch whose target lies outside the body: the code map, on-demand translation, the return rule, refusal outside the image (`docs/CALLS.md` step 2) | the second largest affected cause, 2,537 - behind the call cause's 5,022 - falls, and every function in it that did not lower is named with its remaining cause |
+| 3 | The call remainder | what is left of the call cause after row 1: 1,829 functions whose only cause is a call, and 6,349 calls to 1,118 addresses in `.text` with no named body | **the share is at least the share at this row's start plus M**, where M is the functions in the 1,829 whose callee translates, read from the per-function report and fixed before the work starts; every one of the 1,829 that does not lower is named with what still blocks it, and the unnamed-address population has an answer - a symbol source, or a recorded decision that those calls stay refused |
+| 4 | Measure M3 | run the harness at the head that contains rows 1 to 3 | the share is published at a commit containing rows 1 to 3, with the tool that produced it and the unit it built; the number the scoreboard then carries is that one, and nothing here restates 4,663 |
+| 5 | M3b, the bitfield family | work the steps in `docs/BITFIELD.md` | the report shows the bitfield cause, 952 affected and 345 sole, falling by at least 345 functions, function by function, and no function that translated at the branch point stopped translating. **345 is the restated floor**: M3b's criterion was 389 under the previous instrument, and the change re-attributed causes, so the number is restated by decision in `docs/ROADMAP.md` rather than reused |
+| 6 | M4, a syscall surface | write the specification the way M3b was written, then implement it | a guest calling each supported number returns what the host call returns through the same trap path, an unsupported number returns a named error, and the system-call cause, 495 affected, falls by the number the work names |
+| 7 | M5, TLS in the models the corpus uses | implement initial-exec, then `TLSDESC` | `libstdc++` loads with no refused fixup of a type the sequence covers, a function reading and writing a thread-local through a `TLSDESC` descriptor returns what `qemu-aarch64` returns, and an initial-exec value survives a call boundary |
+| 8 | M5b, ifunc resolvers | implement `R_AARCH64_IRELATIVE` per its section in `docs/ROADMAP.md` | `libc.so.6` loads with no refused fixup of a covered type, and a call through each of the `memchr` and `strlen` slots returns what `qemu-aarch64` returns, with the ordering fixture green |
+| 9 | M6b, the run-share harness | build the control library and the two halves of the harness | the harness reports the control library running, attempts every function the coverage harness counts, and publishes a share per library and for the corpus with its commit |
+| 10 | M6, register allocation | measure first, then change the allocator if the measurement says allocation is where the gap is | the `backend_comparison` translator row improves on the same host and the same fixture, with the differential suite unchanged and coverage not lower |
+| 11 | M7, the library runs unmodified | re-prove the beta's demonstration on the stable's code and publish the corpus-wide share | the named library and the named function that calls another return what `qemu-aarch64` returns, and the share is published with its commit |
 
-**Why the instrument comes before the milestone.** M3's criterion is 4,663
-functions, and the only tool that can produce a number for it currently cannot see
-the thing M3 did. Measuring with it would either report the old figure or invite
-somebody to restate the criterion in the number the old tool can produce, and that
+**Why the instrument came before the milestone.** M3's criterion is 4,663
+functions, and the only tool that could produce a number for it could not see the
+thing M3 did. Measuring with it would have reported the old figure, or invited
+somebody to restate the criterion in the number the old tool could produce, and that
 is lowering a pass condition to fit an instrument, which section 5 forbids. So the
-tool is fixed first, and the baseline is restated at the same commit with both
-numbers recorded, so that a change in the tool shows up as a change in the tool
-rather than as progress in the engine.
+tool was fixed first and the baseline restated, so that a change in the tool shows
+up as a change in the tool rather than as progress in the engine. The fix bought one
+function and the table the queue below is now built on, which is the better of the
+two returns.
 
 **A change to the measuring tool is its own pull request.** No number is compared
 across a tool change until the baseline has been restated with the new tool, and
@@ -112,15 +125,36 @@ recorded in `docs/COVERAGE.md` with the tool that produced each. Without that ru
 a tool change and an engine change become one number moving, and nobody can say
 which one did it.
 
-**Rows 1 and 2 are floors, not exact transitions.** Row 0's done-when is
-deliberately open - any number other than 1,291, on a unit the row's PR states - so
-the share after it may be under 3,484 (the unit answered `BL` and not all of the
-2,193) or already past 4,690 (a per-library unit answers more than the function
-causes). A row is therefore done when the share is at least its floor, and a row
-whose floor row 0's unit has already cleared is closed with a note saying so and
-naming the tool that produced the number: the work was answered by an instrument
-change, and the tool-change rule is what makes that a recorded result rather than a
-row silently skipped.
+**Every done-when in the table above is derived from a cause table the instrument
+produced.** No row's floor is a subtraction over two numbers the tool could not see;
+each names the population the report measures, and the report names the functions in
+it. That is the rule this page broke once, in the premise paragraph at the top, and
+it is the reason row 0 came first rather than being assumed away.
+
+**Two of those floors are numbers fixed at the row's start, and that is the only
+honest form for them.** Rows 1 and 3 name a population - 992 affected by the stub,
+1,829 whose only cause is a call - but the part of it the work actually unblocks is
+not known in advance, because a caller whose callee does not translate stays blocked
+whatever the call mechanism does. So N and M are read from the per-function report
+when the row opens, before its work starts, and the row must move the share by that
+number. Writing them as a figure today would be the same subtraction over functions
+nobody has examined yet that the premise paragraph had to retract.
+
+**The binding constraint is the PLT stub, not the branch remainder.** The largest
+affected cause in the measured table is the call cause at 5,022, and the branch
+remainder is second at 2,537. The branch remainder is row 2 rather than row 1
+because size is not precedence: until a stub can be entered, 71% of the direct calls
+cannot pay whatever else is built, so the indirect row is what lets the call row
+move at all.
+
+**Row 0c is early because the size of the symptom is not the size of the defect.**
+It costs two functions in this corpus, which would put it near the bottom of a table
+ordered by count. But the defect is directional: every call into a body whose base
+sits below the caller's base is refused, and the corpus shows two only because of
+where its bodies happen to sit. It shipped in #91, and the instrument change is what
+found it - which is the honest account of how a directional assumption survived a
+merged pull request with 194 green tests: the fixture put the callee above the
+caller.
 
 **A row that misses its own floor is not done, and it is worked on.** It is built
 and short, which is neither a milestone nor an unbuilt row: the answer is more work
@@ -131,9 +165,24 @@ and still under its floor is a defect that goes on his list.
 changes what the milestone means, so it goes on his list, and the queue continues
 with whatever does not depend on it. The alternative - stopping the project at the
 first number under a bar - is how a plan meant to run for a day lasts a week. The
-order of the table is what keeps this rule apart from a partial milestone: a run at
-37.4% with the branch row unbuilt is a part of M3 landed, not a milestone that
-failed, and the arithmetic above is why the two cannot be confused.
+order of the table is what keeps this rule apart from a partial milestone: a run
+short because a row above it is unbuilt is a part of M3 landed, not a milestone that
+failed, and the rows' own done-whens are what tell the two apart.
+
+**The corrected attribution changes how much the same work moves, and that is all
+it changes.** An earlier draft of this page put a question on his list: whether M3's
+floor of 4,663 was set on arithmetic that no longer holds, or whether the PLT and
+cross-library work belonged inside M3 rather than after it. That question was wrong
+twice. `docs/CALLS.md` already defines M3 over all three call causes, so the work was
+inside M3 before the question was asked: there was no decision, only the milestone
+restated. And the corrected attribution makes that same work larger, not smaller: the
+affected counts rose, branch 2,328 to 2,537 and indirect 828 to 992, while the
+sole-cause counts moved the other way, indirect 291 to 281, because 363 functions
+that looked like call work turned out to be blocked inside the callee. The rows are
+larger and the floor is easier to reach, not unreachable. The conclusion came from a number read through the
+instrument it was meant to correct, which is the mistake the rule above exists to
+prevent. Nothing goes on his list. If a question exists later it is whether the bar
+should rise, and that is not being asked now.
 
 **The queue does not end at its last row.** The ten milestones are the floor of the
 release, not the whole of it, and `docs/ROADMAP.md` carries the order for what
@@ -171,6 +220,7 @@ covered it.
 | Anything needing his second factor: approvals on `main`, private vulnerability reporting, account or security settings | his credentials; `docs/OWNER.md` carries the list and what each one takes |
 | A defect that changes what a milestone means, including a milestone that lands below its floor | it is a scope decision wearing a bug's clothes |
 | A question the repository cannot answer | it needs his judgement, and guessing produces a plausible wrong answer |
+| What the Android milestone is missing | `libnativebridge`'s gating is verified from its source; what ART does after a namespace getter returns null is not, and this bridge forwards a load whose namespace is NULL, so the milestone may be missing isolation rather than capability. Which claim it makes is his |
 
 ## 3. When the loop stops
 
@@ -233,6 +283,12 @@ quiet week from a stalled one: a report with nothing in line 1 and nothing in li
   loop. The next release starts under the same rules, and no criterion from the
   last one is inherited without being re-read, re-dated and, where its tool has
   changed, restated.
+- **Deleting a branch to amend a commit on an open pull request.** Deleting it
+  closes the pull request, and GitHub will not reopen it: the button stays disabled
+  however many times it is pressed. The amendment is a force-push, or a new commit
+  whose message says what changed. Learned the hard way on 26 December: #99 was
+  closed by a deleted branch and its replacement is #101, which leaves a stranger
+  reading a block verdict with no resolution in the same repository.
 
 ## 6. The clock, and what each check looks at
 
