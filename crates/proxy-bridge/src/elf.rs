@@ -4,9 +4,10 @@
 //! least one `PT_LOAD` segment and a dynamic symbol table (`.dynsym` /
 //! `.dynstr`, located through `PT_DYNAMIC` or section headers). Relocations are
 //! applied for the types listed in [`apply_rela_table`]; every other type is
-//! refused by name. TLS, constructors, and dependency resolution are not
-//! implemented: the guest image is treated as data and never executed
-//! directly.
+//! refused by name. `DT_NEEDED` dependencies are loaded by soname from the one
+//! directory the caller names, and an import is bound to the object that
+//! defines it (see [`LibrarySet`]); TLS and constructors are not implemented,
+//! and the guest image is treated as data and never executed directly.
 //!
 //! The loaded image lives in ordinary anonymous Rust memory (read/write,
 //! never executable), preserving W^X. Translated code is the only executable
@@ -38,6 +39,26 @@ const SHT_STRTAB: u32 = 3;
 const SHT_DYNSYM: u32 = 11;
 const SHN_UNDEF: u16 = 0;
 
+/// Symbol binding `STB_GLOBAL`, which a dynamic lookup accepts.
+const STB_GLOBAL: u8 = 1;
+/// Symbol binding `STB_WEAK`, which a dynamic lookup accepts and which an
+/// unresolved import is allowed to be.
+const STB_WEAK: u8 = 2;
+/// Symbol visibility `STV_PROTECTED`, which a dynamic lookup accepts.
+const STV_PROTECTED: u8 = 3;
+
+/// Symbol binding `STB_GNU_UNIQUE`: one instance per process, forced visible.
+///
+/// Refused by name rather than bound. glibc unifies these through a
+/// process-wide table; binding one to whichever object the load order reaches
+/// first would be right by accident in the simple case and would share or fail
+/// to share state across objects in the case that matters. A named refusal is
+/// the honest answer until that unification is implemented.
+const STB_GNU_UNIQUE: u8 = 10;
+
+/// How many `DT_NEEDED` levels the loader follows before it stops.
+const MAX_DEPENDENCY_DEPTH: usize = 8;
+
 const DT_NULL: i64 = 0;
 const DT_NEEDED: i64 = 1;
 const DT_PLTRELSZ: i64 = 2;
@@ -57,6 +78,7 @@ const DT_RELRENT: i64 = 37;
 const DT_VERSYM: i64 = 0x6fff_fff0;
 const DT_VERNEED: i64 = 0x6fff_fffe;
 const DT_VERNEEDNUM: i64 = 0x6fff_ffff;
+const DT_SONAME: i64 = 14;
 
 /// Size of one `Elf64_Verneed` entry.
 const VERNEED_ENTRY_LEN: usize = 16;
@@ -133,6 +155,10 @@ pub struct LoadedLibrary {
     string_table: usize,
     string_table_size: usize,
     symbol_count: usize,
+    soname: Option<String>,
+    needed: Vec<String>,
+    version_sources: Vec<(u16, String)>,
+    version_symbols: Option<usize>,
 }
 
 impl std::fmt::Debug for LoadedLibrary {
@@ -142,6 +168,8 @@ impl std::fmt::Debug for LoadedLibrary {
             .field("base", &format_args!("0x{:x}", self.base))
             .field("image_len", &self.image.len())
             .field("symbol_count", &self.symbol_count)
+            .field("soname", &self.soname)
+            .field("needed", &self.needed)
             .finish()
     }
 }
@@ -154,6 +182,15 @@ impl LoadedLibrary {
     /// Returns [`ElfError`] when the file cannot be read or is not a supported
     /// ARM64 shared object.
     pub fn load(path: &Path) -> Result<Self, ElfError> {
+        Self::from_bytes(&read_object_file(path)?)
+    }
+}
+/// Read an object file, refusing an oversized one before allocating for it.
+///
+/// Cap the read first: a hostile library file must not be able to make the
+/// host read it whole and find out afterwards.
+fn read_object_file(path: &Path) -> Result<Vec<u8>, ElfError> {
+    {
         // Cap the read before allocating: a hostile library file must not be
         // able to make the host read it whole and find out afterwards.
         let len = std::fs::metadata(path)
@@ -185,9 +222,11 @@ impl LoadedLibrary {
                 bytes.len()
             )));
         }
-        Self::from_bytes(&bytes)
+        Ok(bytes)
     }
+}
 
+impl LoadedLibrary {
     /// Map an in-memory ARM64 shared object.
     ///
     /// # Errors
@@ -195,195 +234,319 @@ impl LoadedLibrary {
     /// Returns [`ElfError`] when the bytes are malformed or outside the
     /// supported ARM64 shared-object subset.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, ElfError> {
-        let elf_digest = ElfDigest::from_elf(bytes);
-        let header = Header::parse(bytes)?;
+        let mut object = parse_object(bytes)?;
+        // A single object is its own scope: nothing else can define an import,
+        // so an import it does not define is refused by name rather than bound
+        // to zero.
+        let plan = plan_relocations(&object, &[&object])?;
+        object.write(plan)?;
+        object.write_relr()?;
+        Ok(object.into_library())
+    }
+}
+/// One parsed object, before its fixups are applied.
+///
+/// The image, its tables and the sonames it needs are kept together because
+/// binding needs all of them at once: an import is resolved against every
+/// object the set loaded, and a refusal names the object it was expected from.
+struct RawObject {
+    elf_digest: ElfDigest,
+    image: Box<[u8]>,
+    base: u64,
+    symbol_table: usize,
+    string_table: usize,
+    string_table_size: usize,
+    symbol_count: usize,
+    soname: Option<String>,
+    needed: Vec<String>,
+    dynamic: DynamicEntries,
+    version_sources: Vec<(u16, String)>,
+    version_symbols: Option<usize>,
+}
 
-        let mut loads = Vec::new();
-        let mut dynamic = None;
-        for index in 0..header.program_header_count {
-            let entry_offset = index
-                .checked_mul(header.program_header_entry_size)
-                .ok_or_else(|| ElfError::Malformed("program header offset overflow".into()))?;
-            let offset = header
-                .program_header_offset
-                .checked_add(entry_offset)
-                .ok_or_else(|| ElfError::Malformed("program header offset overflow".into()))?;
-            let entry = bytes
-                .get(offset..offset + PROGRAM_HEADER_LEN)
-                .ok_or_else(|| ElfError::Malformed("program header is outside the file".into()))?;
-            let kind = u32_at(entry, 0)?;
-            match kind {
-                PT_LOAD => {
-                    let file_offset = usize_at(entry, 8)?;
-                    let virtual_address = u64_at(entry, 16)?;
-                    let file_size = usize_at(entry, 32)?;
-                    let memory_size = usize_at(entry, 40)?;
-                    let alignment = u64_at(entry, 48)?;
-                    loads.push(LoadSegment {
-                        file_offset,
-                        virtual_address,
-                        file_size,
-                        memory_size,
-                        alignment,
-                    });
-                }
-                PT_DYNAMIC => {
-                    dynamic = Some(LoadSegment {
-                        file_offset: usize_at(entry, 8)?,
-                        virtual_address: u64_at(entry, 16)?,
-                        file_size: usize_at(entry, 32)?,
-                        memory_size: usize_at(entry, 40)?,
-                        alignment: u64_at(entry, 48)?,
-                    });
-                }
-                _ => {}
-            }
+impl RawObject {
+    /// The symbol-table facts a relocation of this object needs.
+    fn tables(&self) -> RelocationTables<'_> {
+        RelocationTables {
+            symbol_table: self.symbol_table,
+            symbol_count: self.symbol_count,
+            string_table: self.string_table,
+            string_table_size: self.string_table_size,
+            version_symbols: self.version_symbols,
+            version_sources: &self.version_sources,
         }
-
-        if loads.is_empty() {
-            return Err(ElfError::Unsupported("no PT_LOAD segments".into()));
-        }
-
-        let mut image_len = 0usize;
-        for segment in &loads {
-            if segment.file_size > segment.memory_size {
-                return Err(ElfError::Malformed(
-                    "PT_LOAD file size exceeds memory size".into(),
-                ));
-            }
-            let file_end = segment
-                .file_offset
-                .checked_add(segment.file_size)
-                .ok_or_else(|| ElfError::Malformed("PT_LOAD file range overflow".into()))?;
-            if file_end > bytes.len() {
-                return Err(ElfError::Malformed(
-                    "PT_LOAD file range is outside the file".into(),
-                ));
-            }
-            if segment.alignment > 1
-                && segment.virtual_address % segment.alignment
-                    != segment.file_offset as u64 % segment.alignment
-            {
-                return Err(ElfError::Malformed(
-                    "PT_LOAD offset and address are not congruent modulo alignment".into(),
-                ));
-            }
-            let memory_end = usize::try_from(segment.virtual_address)
-                .ok()
-                .and_then(|start| start.checked_add(segment.memory_size))
-                .ok_or_else(|| ElfError::Unsupported("PT_LOAD address is too large".into()))?;
-            image_len = image_len.max(memory_end);
-        }
-        if image_len > MAX_IMAGE_SIZE {
-            return Err(ElfError::Unsupported(format!(
-                "guest image of {image_len} bytes exceeds the {MAX_IMAGE_SIZE}-byte limit"
-            )));
-        }
-
-        let mut image = vec![0u8; image_len];
-        for segment in &loads {
-            let start = usize::try_from(segment.virtual_address)
-                .map_err(|_| ElfError::Unsupported("PT_LOAD address is too large".into()))?;
-            image[start..start + segment.file_size].copy_from_slice(
-                &bytes[segment.file_offset..segment.file_offset + segment.file_size],
-            );
-        }
-        let base = image.as_ptr() as u64;
-
-        let dynamic_entries = match dynamic {
-            Some(segment) => DynamicEntries::parse(bytes, &segment)?,
-            None => DynamicEntries::default(),
-        };
-        let sections = SectionHeaders::parse(bytes, &header)?;
-
-        let symbol_table = dynamic_entries
-            .symbol_table
-            .or(sections.dynamic_symbol_table)
-            .ok_or_else(|| {
-                ElfError::Unsupported(
-                    "no dynamic symbol table (DT_SYMTAB or .dynsym) was found".into(),
-                )
-            })?;
-        let string_table = dynamic_entries
-            .string_table
-            .or(sections.dynamic_string_table)
-            .ok_or_else(|| {
-                ElfError::Unsupported(
-                    "no dynamic string table (DT_STRTAB or .dynstr) was found".into(),
-                )
-            })?;
-        let string_table_size = dynamic_entries
-            .string_table_size
-            .or(sections.dynamic_string_table_size)
-            .ok_or_else(|| ElfError::Unsupported("dynamic string table size is unknown".into()))?;
-        let symbol_count = match dynamic_entries.hash_table {
-            Some(hash_address) => {
-                let offset = guest_address_to_offset(hash_address, &image)?;
-                // SysV hash header: nbucket (u32), nchain (u32). nchain is
-                // the number of dynamic symbols.
-                u32_at(&image, offset + 4)? as usize
-            }
-            None => sections.dynamic_symbol_count.ok_or_else(|| {
-                ElfError::Unsupported(
-                    "dynamic symbol count is unknown (no DT_HASH and no .dynsym section)".into(),
-                )
-            })?,
-        };
-
-        let symbol_table = guest_address_to_offset(symbol_table, &image)?;
-        let string_table = guest_address_to_offset(string_table, &image)?;
-        let symbol_table_bytes = symbol_count
-            .checked_mul(SYMBOL_ENTRY_LEN)
-            .ok_or_else(|| ElfError::Malformed("symbol table size overflow".into()))?;
-        let symbol_table_end = symbol_table
-            .checked_add(symbol_table_bytes)
-            .ok_or_else(|| ElfError::Malformed("symbol table range overflow".into()))?;
-        if symbol_table_end > image.len() {
-            return Err(ElfError::Malformed(
-                "dynamic symbol table is outside the loaded image".into(),
-            ));
-        }
-        let string_table_end = string_table
-            .checked_add(string_table_size)
-            .ok_or_else(|| ElfError::Malformed("string table range overflow".into()))?;
-        if string_table_end > image.len() {
-            return Err(ElfError::Malformed(
-                "dynamic string table is outside the loaded image".into(),
-            ));
-        }
-
-        let version_sources =
-            version_need_sources(&image, &dynamic_entries, string_table, string_table_size)?;
-        let version_symbols = dynamic_entries
-            .version_symbols
-            .map(|address| guest_address_to_offset(address, &image))
-            .transpose()?;
-
-        apply_relocations(
-            &mut image,
-            base,
-            &dynamic_entries,
-            RelocationTables {
-                symbol_table,
-                symbol_count,
-                string_table,
-                string_table_size,
-                version_symbols,
-                version_sources: &version_sources,
-            },
-        )?;
-
-        Ok(Self {
-            elf_digest,
-            image: image.into_boxed_slice(),
-            base,
-            symbol_table,
-            string_table,
-            string_table_size,
-            symbol_count,
-        })
     }
 
+    /// The value and binding of a definition this object exports.
+    ///
+    /// The ABI's dynamic lookup considers global and weak symbols with default
+    /// or protected visibility. A local or hidden definition is not exported to
+    /// another object, so it does not satisfy an import: binding one would
+    /// produce a wrong program silently, which is the defect class this loader
+    /// exists to refuse.
+    fn exported_symbol(&self, name: &[u8]) -> Result<Option<(u64, u8)>, ElfError> {
+        for index in 0..self.symbol_count {
+            let entry = self.symbol_table + index * SYMBOL_ENTRY_LEN;
+            let name_offset = u32_at(&self.image, entry)? as usize;
+            if name_offset == 0 {
+                continue;
+            }
+            let candidate = c_string_at(
+                &self.image,
+                self.string_table,
+                self.string_table_size,
+                name_offset,
+            )?;
+            if candidate != name {
+                continue;
+            }
+            if u16_at(&self.image, entry + 6)? == SHN_UNDEF {
+                continue;
+            }
+            let Some(binding) = exported_binding(&self.image, entry)? else {
+                continue;
+            };
+            return Ok(Some((u64_at(&self.image, entry + 8)?, binding)));
+        }
+        Ok(None)
+    }
+
+    /// Write the planned `Elf64_Rela` fixups into the image.
+    fn write(&mut self, plan: Vec<(usize, u64)>) -> Result<(), ElfError> {
+        for (place, value) in plan {
+            let end = place
+                .checked_add(8)
+                .ok_or_else(|| ElfError::Malformed("relocation place overflow".into()))?;
+            let word = self.image.get_mut(place..end).ok_or_else(|| {
+                ElfError::Malformed("relocation place is outside the image".into())
+            })?;
+            word.copy_from_slice(&value.to_le_bytes());
+        }
+        Ok(())
+    }
+
+    /// Apply this object's `.relr.dyn` table, whose entries are packed
+    /// `R_AARCH64_RELATIVE` fixups.
+    fn write_relr(&mut self) -> Result<(), ElfError> {
+        let (Some(table), Some(size)) = (self.dynamic.relr_table, self.dynamic.relr_size) else {
+            return Ok(());
+        };
+        let base = self.base;
+        apply_relr_table(&mut self.image, base, table, size)
+    }
+
+    fn into_library(self) -> LoadedLibrary {
+        LoadedLibrary {
+            elf_digest: self.elf_digest,
+            image: self.image,
+            base: self.base,
+            symbol_table: self.symbol_table,
+            string_table: self.string_table,
+            string_table_size: self.string_table_size,
+            symbol_count: self.symbol_count,
+            soname: self.soname,
+            needed: self.needed,
+            version_sources: self.version_sources,
+            version_symbols: self.version_symbols,
+        }
+    }
+}
+
+/// Parse one object: map its `PT_LOAD` segments and read its tables, without
+/// applying a single fixup.
+fn parse_object(bytes: &[u8]) -> Result<RawObject, ElfError> {
+    let elf_digest = ElfDigest::from_elf(bytes);
+    let header = Header::parse(bytes)?;
+
+    let mut loads = Vec::new();
+    let mut dynamic = None;
+    for index in 0..header.program_header_count {
+        let entry_offset = index
+            .checked_mul(header.program_header_entry_size)
+            .ok_or_else(|| ElfError::Malformed("program header offset overflow".into()))?;
+        let offset = header
+            .program_header_offset
+            .checked_add(entry_offset)
+            .ok_or_else(|| ElfError::Malformed("program header offset overflow".into()))?;
+        let entry = bytes
+            .get(offset..offset + PROGRAM_HEADER_LEN)
+            .ok_or_else(|| ElfError::Malformed("program header is outside the file".into()))?;
+        let kind = u32_at(entry, 0)?;
+        match kind {
+            PT_LOAD => {
+                let file_offset = usize_at(entry, 8)?;
+                let virtual_address = u64_at(entry, 16)?;
+                let file_size = usize_at(entry, 32)?;
+                let memory_size = usize_at(entry, 40)?;
+                let alignment = u64_at(entry, 48)?;
+                loads.push(LoadSegment {
+                    file_offset,
+                    virtual_address,
+                    file_size,
+                    memory_size,
+                    alignment,
+                });
+            }
+            PT_DYNAMIC => {
+                dynamic = Some(LoadSegment {
+                    file_offset: usize_at(entry, 8)?,
+                    virtual_address: u64_at(entry, 16)?,
+                    file_size: usize_at(entry, 32)?,
+                    memory_size: usize_at(entry, 40)?,
+                    alignment: u64_at(entry, 48)?,
+                });
+            }
+            _ => {}
+        }
+    }
+
+    if loads.is_empty() {
+        return Err(ElfError::Unsupported("no PT_LOAD segments".into()));
+    }
+
+    let mut image_len = 0usize;
+    for segment in &loads {
+        if segment.file_size > segment.memory_size {
+            return Err(ElfError::Malformed(
+                "PT_LOAD file size exceeds memory size".into(),
+            ));
+        }
+        let file_end = segment
+            .file_offset
+            .checked_add(segment.file_size)
+            .ok_or_else(|| ElfError::Malformed("PT_LOAD file range overflow".into()))?;
+        if file_end > bytes.len() {
+            return Err(ElfError::Malformed(
+                "PT_LOAD file range is outside the file".into(),
+            ));
+        }
+        if segment.alignment > 1
+            && segment.virtual_address % segment.alignment
+                != segment.file_offset as u64 % segment.alignment
+        {
+            return Err(ElfError::Malformed(
+                "PT_LOAD offset and address are not congruent modulo alignment".into(),
+            ));
+        }
+        let memory_end = usize::try_from(segment.virtual_address)
+            .ok()
+            .and_then(|start| start.checked_add(segment.memory_size))
+            .ok_or_else(|| ElfError::Unsupported("PT_LOAD address is too large".into()))?;
+        image_len = image_len.max(memory_end);
+    }
+    if image_len > MAX_IMAGE_SIZE {
+        return Err(ElfError::Unsupported(format!(
+            "guest image of {image_len} bytes exceeds the {MAX_IMAGE_SIZE}-byte limit"
+        )));
+    }
+
+    let mut image = vec![0u8; image_len];
+    for segment in &loads {
+        let start = usize::try_from(segment.virtual_address)
+            .map_err(|_| ElfError::Unsupported("PT_LOAD address is too large".into()))?;
+        image[start..start + segment.file_size]
+            .copy_from_slice(&bytes[segment.file_offset..segment.file_offset + segment.file_size]);
+    }
+    let base = image.as_ptr() as u64;
+
+    let dynamic_entries = match dynamic {
+        Some(segment) => DynamicEntries::parse(bytes, &segment)?,
+        None => DynamicEntries::default(),
+    };
+    let sections = SectionHeaders::parse(bytes, &header)?;
+
+    let symbol_table = dynamic_entries
+        .symbol_table
+        .or(sections.dynamic_symbol_table)
+        .ok_or_else(|| {
+            ElfError::Unsupported("no dynamic symbol table (DT_SYMTAB or .dynsym) was found".into())
+        })?;
+    let string_table = dynamic_entries
+        .string_table
+        .or(sections.dynamic_string_table)
+        .ok_or_else(|| {
+            ElfError::Unsupported("no dynamic string table (DT_STRTAB or .dynstr) was found".into())
+        })?;
+    let string_table_size = dynamic_entries
+        .string_table_size
+        .or(sections.dynamic_string_table_size)
+        .ok_or_else(|| ElfError::Unsupported("dynamic string table size is unknown".into()))?;
+    let symbol_count = match dynamic_entries.hash_table {
+        Some(hash_address) => {
+            let offset = guest_address_to_offset(hash_address, &image)?;
+            // SysV hash header: nbucket (u32), nchain (u32). nchain is
+            // the number of dynamic symbols.
+            u32_at(&image, offset + 4)? as usize
+        }
+        None => sections.dynamic_symbol_count.ok_or_else(|| {
+            ElfError::Unsupported(
+                "dynamic symbol count is unknown (no DT_HASH and no .dynsym section)".into(),
+            )
+        })?,
+    };
+
+    let symbol_table = guest_address_to_offset(symbol_table, &image)?;
+    let string_table = guest_address_to_offset(string_table, &image)?;
+    let symbol_table_bytes = symbol_count
+        .checked_mul(SYMBOL_ENTRY_LEN)
+        .ok_or_else(|| ElfError::Malformed("symbol table size overflow".into()))?;
+    let symbol_table_end = symbol_table
+        .checked_add(symbol_table_bytes)
+        .ok_or_else(|| ElfError::Malformed("symbol table range overflow".into()))?;
+    if symbol_table_end > image.len() {
+        return Err(ElfError::Malformed(
+            "dynamic symbol table is outside the loaded image".into(),
+        ));
+    }
+    let string_table_end = string_table
+        .checked_add(string_table_size)
+        .ok_or_else(|| ElfError::Malformed("string table range overflow".into()))?;
+    if string_table_end > image.len() {
+        return Err(ElfError::Malformed(
+            "dynamic string table is outside the loaded image".into(),
+        ));
+    }
+
+    let version_sources =
+        version_need_sources(&image, &dynamic_entries, string_table, string_table_size)?;
+    let version_symbols = dynamic_entries
+        .version_symbols
+        .map(|address| guest_address_to_offset(address, &image))
+        .transpose()?;
+
+    let needed = dynamic_entries
+        .needed
+        .iter()
+        .map(|offset| {
+            c_string_at(&image, string_table, string_table_size, *offset)
+                .map(|name| String::from_utf8_lossy(name).into_owned())
+        })
+        .collect::<Result<Vec<_>, ElfError>>()?;
+    let soname = dynamic_entries
+        .soname
+        .map(|offset| {
+            c_string_at(&image, string_table, string_table_size, offset)
+                .map(|name| String::from_utf8_lossy(name).into_owned())
+        })
+        .transpose()?;
+
+    Ok(RawObject {
+        elf_digest,
+        image: image.into_boxed_slice(),
+        base,
+        symbol_table,
+        string_table,
+        string_table_size,
+        symbol_count,
+        soname,
+        needed,
+        dynamic: dynamic_entries,
+        version_sources,
+        version_symbols,
+    })
+}
+
+impl LoadedLibrary {
     /// Return the SHA-256 digest of the ELF bytes this image was loaded from.
     pub fn elf_digest(&self) -> ElfDigest {
         self.elf_digest
@@ -392,6 +555,56 @@ impl LoadedLibrary {
     /// Base address of the mapped image in host memory.
     pub fn base(&self) -> u64 {
         self.base
+    }
+
+    /// The soname the object records, when it records one.
+    pub fn soname(&self) -> Option<&str> {
+        self.soname.as_deref()
+    }
+
+    /// The sonames this object's `DT_NEEDED` entries name, in order.
+    pub fn needed(&self) -> &[String] {
+        &self.needed
+    }
+
+    /// The `st_value` and binding of a definition this object exports.
+    /// Section index 0 means undefined, which is not a definition.
+    fn exported_symbol(&self, name: &str) -> Result<Option<(u64, u8)>, ElfError> {
+        for index in 0..self.symbol_count {
+            let entry = self.symbol_table + index * SYMBOL_ENTRY_LEN;
+            let name_offset = u32_at(&self.image, entry)? as usize;
+            if name_offset == 0 {
+                continue;
+            }
+            let candidate = c_string_at(
+                &self.image,
+                self.string_table,
+                self.string_table_size,
+                name_offset,
+            )?;
+            if candidate != name.as_bytes() {
+                continue;
+            }
+            if u16_at(&self.image, entry + 6)? == SHN_UNDEF {
+                continue;
+            }
+            let Some(binding) = exported_binding(&self.image, entry)? else {
+                continue;
+            };
+            return Ok(Some((u64_at(&self.image, entry + 8)?, binding)));
+        }
+        Ok(None)
+    }
+
+    /// The object an imported symbol was expected from, when the version-need
+    /// table names one.
+    fn import_source(&self, symbol_index: usize) -> Option<String> {
+        let symbols = self.version_symbols?;
+        let version = u16_at(&self.image, symbols.checked_add(symbol_index * 2)?).ok()? & 0x7fff;
+        self.version_sources
+            .iter()
+            .find(|(index, _)| *index == version)
+            .map(|(_, soname)| soname.clone())
     }
 
     /// Look up an exported function symbol by name.
@@ -553,6 +766,7 @@ struct DynamicEntries {
     version_symbols: Option<u64>,
     version_needs: Option<u64>,
     version_need_count: Option<usize>,
+    soname: Option<usize>,
     needed: Vec<usize>,
 }
 
@@ -620,6 +834,11 @@ impl DynamicEntries {
                         ElfError::Malformed("DT_VERNEEDNUM does not fit in usize".into())
                     })?)
                 }
+                DT_SONAME => {
+                    entries.soname = Some(usize::try_from(value).map_err(|_| {
+                        ElfError::Malformed("DT_SONAME does not fit in usize".into())
+                    })?)
+                }
                 DT_NEEDED => {
                     entries.needed.push(usize::try_from(value).map_err(|_| {
                         ElfError::Malformed("DT_NEEDED does not fit in usize".into())
@@ -671,18 +890,39 @@ impl RelocationTables<'_> {
 /// words are still the file's zeros until this runs. Skipping a fixup is never
 /// safe: a zero `.got` slot is an address that jumps nowhere, so an unknown
 /// type is an error that names the type, the offset and the symbol.
-fn apply_relocations(
-    image: &mut [u8],
-    base: u64,
-    dynamic: &DynamicEntries,
-    tables: RelocationTables,
-) -> Result<(), ElfError> {
-    if let (Some(table), Some(size)) = (dynamic.rela_table, dynamic.rela_size) {
-        apply_rela_table(image, base, table, size, tables)?;
+/// Plan every fixup the object carries, against the objects it can bind to.
+///
+/// The loader copies `PT_LOAD` segments verbatim, so a shared object's pointer
+/// words are still the file's zeros until this runs. Skipping a fixup is never
+/// safe: a zero `.got` slot is an address that jumps nowhere, so an unknown
+/// type is an error that names the type, the offset and the symbol. Planning
+/// before writing keeps the scope readable while nothing is mutated.
+fn plan_relocations(
+    object: &RawObject,
+    scope: &[&RawObject],
+) -> Result<Vec<(usize, u64)>, ElfError> {
+    let tables = object.tables();
+    let mut plan = Vec::new();
+    if let (Some(table), Some(size)) = (object.dynamic.rela_table, object.dynamic.rela_size) {
+        plan.extend(plan_rela_table(
+            &object.image,
+            object.base,
+            table,
+            size,
+            tables,
+            scope,
+        )?);
     }
-    if let (Some(table), Some(size)) = (dynamic.jump_table, dynamic.jump_size) {
-        match dynamic.plt_relocation_kind {
-            Some(DT_RELA_KIND) | None => apply_rela_table(image, base, table, size, tables)?,
+    if let (Some(table), Some(size)) = (object.dynamic.jump_table, object.dynamic.jump_size) {
+        match object.dynamic.plt_relocation_kind {
+            Some(DT_RELA_KIND) | None => plan.extend(plan_rela_table(
+                &object.image,
+                object.base,
+                table,
+                size,
+                tables,
+                scope,
+            )?),
             Some(other) => {
                 return Err(ElfError::Unsupported(format!(
                     "DT_PLTREL of {other} is not Elf64_Rela ({DT_RELA_KIND})"
@@ -690,10 +930,7 @@ fn apply_relocations(
             }
         }
     }
-    if let (Some(table), Some(size)) = (dynamic.relr_table, dynamic.relr_size) {
-        apply_relr_table(image, base, table, size)?;
-    }
-    Ok(())
+    Ok(plan)
 }
 
 /// Read `.gnu.version_r` and return `(version index, soname)` for every
@@ -755,13 +992,15 @@ fn version_need_sources(
 }
 
 /// Apply one `Elf64_Rela` table: `.rela.dyn` or `.rela.plt`.
-fn apply_rela_table(
-    image: &mut [u8],
+/// Plan one `Elf64_Rela` table: `.rela.dyn` or `.rela.plt`.
+fn plan_rela_table(
+    image: &[u8],
     base: u64,
     table: u64,
     size: usize,
     tables: RelocationTables,
-) -> Result<(), ElfError> {
+    scope: &[&RawObject],
+) -> Result<Vec<(usize, u64)>, ElfError> {
     if !size.is_multiple_of(RELA_ENTRY_LEN) {
         return Err(ElfError::Malformed(format!(
             "relocation table size {size} is not a multiple of {RELA_ENTRY_LEN}"
@@ -777,6 +1016,7 @@ fn apply_rela_table(
         ));
     }
 
+    let mut plan = Vec::with_capacity(size / RELA_ENTRY_LEN);
     for index in 0..size / RELA_ENTRY_LEN {
         let entry = start + index * RELA_ENTRY_LEN;
         let offset = u64_at(image, entry)?;
@@ -791,13 +1031,14 @@ fn apply_rela_table(
                 ElfError::Malformed("relative relocation overflows the address space".into())
             })?,
             R_AARCH64_ABS64 => {
-                let symbol = relocation_symbol_address(image, base, tables, symbol_index, offset)?;
+                let symbol =
+                    relocation_symbol_address(image, base, tables, symbol_index, offset, scope)?;
                 symbol.checked_add(addend).ok_or_else(|| {
                     ElfError::Malformed("absolute relocation overflows the address space".into())
                 })?
             }
             R_AARCH64_GLOB_DAT | R_AARCH64_JUMP_SLOT => {
-                relocation_symbol_address(image, base, tables, symbol_index, offset)?
+                relocation_symbol_address(image, base, tables, symbol_index, offset, scope)?
             }
             R_AARCH64_TLS_TPREL64 => {
                 let symbol = relocation_symbol_name(image, tables, symbol_index, offset)?;
@@ -818,9 +1059,9 @@ fn apply_rela_table(
                 )));
             }
         };
-        image[place..place + 8].copy_from_slice(&value.to_le_bytes());
+        plan.push((place, value));
     }
-    Ok(())
+    Ok(plan)
 }
 
 /// Apply a `.relr.dyn` table, whose entries are packed `R_AARCH64_RELATIVE`
@@ -936,12 +1177,21 @@ fn relocation_symbol_name(
 /// A symbol this object does not define has no address: `DT_NEEDED` is not
 /// resolved, so binding it to zero would be the silent wrong answer this
 /// milestone exists to remove.
+/// Resolve a relocation's symbol to an address.
+///
+/// The order is the one the ABI uses. A symbol this object defines is bound to
+/// this object's copy. Otherwise every object the loader loaded is searched in
+/// load order, and the fixup is bound to the defining object's copy:
+/// `S = base_of_defining_object + st_value`. An undefined weak symbol binds to
+/// zero, which is what the ABI says it means; a strong one is refused with the
+/// symbol, the soname it was expected from and the offset, never bound to zero.
 fn relocation_symbol_address(
     image: &[u8],
     base: u64,
     tables: RelocationTables,
     symbol_index: u32,
     offset: u64,
+    scope: &[&RawObject],
 ) -> Result<u64, ElfError> {
     if symbol_index == 0 {
         return Ok(0);
@@ -962,6 +1212,13 @@ fn relocation_symbol_address(
     )?;
     let section = u16_at(image, entry + 6)?;
     if section == SHN_UNDEF {
+        if let Some(address) = resolve_import(name, scope)? {
+            return Ok(address);
+        }
+        let info = u8::try_from(u16_at(image, entry + 4)? & 0xff).unwrap_or(0);
+        if info >> 4 == STB_WEAK {
+            return Ok(0);
+        }
         let name = String::from_utf8_lossy(name);
         let wanted = tables
             .import_source(image, index)
@@ -972,8 +1229,236 @@ fn relocation_symbol_address(
         )));
     }
     let value = u64_at(image, entry + 8)?;
+    // Rule 1 is not exempt: an object that defines a `STB_GNU_UNIQUE` symbol
+    // and relocates against it would bind its own copy, and two objects doing
+    // that would each keep private state the real loader unifies. Refusing it
+    // here as well keeps the refusal a property of the binding, not of which
+    // path reached it.
+    let info = u8::try_from(u16_at(image, entry + 4)? & 0xff).unwrap_or(0);
+    if info >> 4 == STB_GNU_UNIQUE {
+        return Err(ElfError::Unsupported(format!(
+            "symbol `{}` has STB_GNU_UNIQUE binding ({STB_GNU_UNIQUE}); unique binding is not supported, at relocation offset 0x{offset:x}",
+            String::from_utf8_lossy(name)
+        )));
+    }
     base.checked_add(value)
         .ok_or_else(|| ElfError::Malformed("symbol address overflows the address space".into()))
+}
+
+/// The binding of a definition this symbol table entry exports, if any.
+///
+/// Visibility must be default or protected: a local or hidden entry is not
+/// visible outside its own object, so it cannot satisfy another object's
+/// import. Binding is returned rather than judged, because `STB_GNU_UNIQUE` is
+/// visible and is still not something this loader will bind.
+fn exported_binding(image: &[u8], entry: usize) -> Result<Option<u8>, ElfError> {
+    let info = u8::try_from(u16_at(image, entry + 4)? & 0xff).unwrap_or(0);
+    let other = u8::try_from(u16_at(image, entry + 4)? >> 8).unwrap_or(0);
+    let binding = info >> 4;
+    let visibility = other & 0x3;
+    if visibility != 0 && visibility != STV_PROTECTED {
+        return Ok(None);
+    }
+    match binding {
+        STB_GLOBAL | STB_WEAK | STB_GNU_UNIQUE => Ok(Some(binding)),
+        _ => Ok(None),
+    }
+}
+
+/// Find a definition of `name` in the loaded objects, in load order.
+///
+/// The address returned is the defining object's base plus its `st_value`,
+/// which is the only address the fixup may carry: an address in the importing
+/// object would point at that object's zero-filled slot.
+fn resolve_import(name: &[u8], scope: &[&RawObject]) -> Result<Option<u64>, ElfError> {
+    for object in scope {
+        let Some((value, binding)) = object.exported_symbol(name)? else {
+            continue;
+        };
+        if binding == STB_GNU_UNIQUE {
+            return Err(ElfError::Unsupported(format!(
+                "symbol `{}` in {} has STB_GNU_UNIQUE binding ({STB_GNU_UNIQUE}); unique binding is not supported",
+                String::from_utf8_lossy(name),
+                object.soname.as_deref().unwrap_or("<no soname>")
+            )));
+        }
+        let address = object.base.checked_add(value).ok_or_else(|| {
+            ElfError::Malformed("symbol address overflows the address space".into())
+        })?;
+        return Ok(Some(address));
+    }
+    Ok(None)
+}
+
+/// One imported symbol of the root object and what became of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Import {
+    /// Symbol name as recorded in the root object's dynamic string table.
+    pub name: String,
+    /// The soname the version-need table says should supply it, when it says.
+    pub wanted_from: Option<String>,
+    /// The soname of the object that defines it, when one does.
+    pub resolved_in: Option<String>,
+    /// The address the fixup would carry, when the import resolves.
+    pub address: Option<u64>,
+}
+
+/// The object the caller asked for, and the objects its `DT_NEEDED` names.
+///
+/// Dependencies are loaded by soname from the directory the caller names and
+/// from nowhere else: no `LD_LIBRARY_PATH`, no `ld.so.cache`, no host library
+/// directories, because the host's libraries are not guest objects. A needed
+/// object that is not in that directory is not an error on its own; the
+/// imports that wanted it are refused by name, which is the list this
+/// milestone reports.
+pub struct LibrarySet {
+    objects: Vec<LoadedLibrary>,
+}
+
+impl std::fmt::Debug for LibrarySet {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("LibrarySet")
+            .field("objects", &self.objects)
+            .finish()
+    }
+}
+
+impl LibrarySet {
+    /// Load `path` and the objects its `DT_NEEDED` entries name, then apply
+    /// every fixup.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ElfError`] when an object cannot be read or parsed, or when a
+    /// strong import no loaded object defines cannot be bound.
+    pub fn load(path: &Path, directory: &Path) -> Result<Self, ElfError> {
+        Self::collect(path, directory, true)
+    }
+
+    /// Parse `path` and its dependencies without applying any fixup, so that an
+    /// object that cannot bind all its imports can still have them listed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ElfError`] when an object cannot be read or parsed.
+    pub fn inspect(path: &Path, directory: &Path) -> Result<Self, ElfError> {
+        Self::collect(path, directory, false)
+    }
+
+    fn collect(path: &Path, directory: &Path, apply: bool) -> Result<Self, ElfError> {
+        let mut objects = vec![parse_object(&read_object_file(path)?)?];
+        let mut loaded: Vec<String> = Vec::new();
+        if let Some(soname) = objects[0].soname.clone() {
+            loaded.push(soname);
+        }
+        let mut queue = std::collections::VecDeque::from([(0usize, 0usize)]);
+        while let Some((index, depth)) = queue.pop_front() {
+            if depth >= MAX_DEPENDENCY_DEPTH {
+                continue;
+            }
+            for soname in objects[index].needed.clone() {
+                if loaded.iter().any(|name| name == &soname) {
+                    continue;
+                }
+                let candidate = directory.join(&soname);
+                if !candidate.is_file() {
+                    // Not a parse error: the imports that wanted this object are
+                    // refused by name, one refusal per symbol rather than one per
+                    // missing file.
+                    continue;
+                }
+                let object = parse_object(&read_object_file(&candidate)?)?;
+                loaded.push(soname);
+                let at = objects.len();
+                objects.push(object);
+                queue.push_back((at, depth + 1));
+            }
+        }
+        if apply {
+            let plans = {
+                let scope: Vec<&RawObject> = objects.iter().collect();
+                let mut plans = Vec::with_capacity(objects.len());
+                for object in &objects {
+                    plans.push(plan_relocations(object, &scope)?);
+                }
+                plans
+            };
+            for (object, plan) in objects.iter_mut().zip(plans) {
+                object.write(plan)?;
+                object.write_relr()?;
+            }
+        }
+        Ok(Self {
+            objects: objects.into_iter().map(RawObject::into_library).collect(),
+        })
+    }
+
+    /// The object the caller asked for.
+    pub fn root(&self) -> &LoadedLibrary {
+        &self.objects[0]
+    }
+
+    /// Every loaded object, root first, then dependencies in load order.
+    pub fn objects(&self) -> &[LoadedLibrary] {
+        &self.objects
+    }
+
+    /// Every symbol the root object imports, with where it resolves.
+    ///
+    /// This does not stop at the first refusal: an object whose imports cannot
+    /// all be bound is exactly the case that needs the complete list.
+    pub fn imports(&self) -> Vec<Import> {
+        let root = self.root();
+        let mut imports = Vec::new();
+        for index in 0..root.symbol_count {
+            let entry = root.symbol_table + index * SYMBOL_ENTRY_LEN;
+            let Ok(name_offset) = u32_at(&root.image, entry) else {
+                continue;
+            };
+            if name_offset == 0 {
+                continue;
+            }
+            let Ok(name) = c_string_at(
+                &root.image,
+                root.string_table,
+                root.string_table_size,
+                name_offset as usize,
+            ) else {
+                continue;
+            };
+            let Ok(section) = u16_at(&root.image, entry + 6) else {
+                continue;
+            };
+            if section != SHN_UNDEF {
+                continue;
+            }
+            let name = String::from_utf8_lossy(name).into_owned();
+            let wanted_from = root.import_source(index);
+            let mut resolved_in = None;
+            let mut address = None;
+            for other in &self.objects {
+                let Ok(Some((value, binding))) = other.exported_symbol(&name) else {
+                    continue;
+                };
+                if binding == STB_GNU_UNIQUE {
+                    // Visible, but not a definition this loader binds, so the
+                    // report must not count it as resolved.
+                    break;
+                }
+                resolved_in = Some(other.soname().unwrap_or("<no soname>").to_owned());
+                address = other.base.checked_add(value);
+                break;
+            }
+            imports.push(Import {
+                name,
+                wanted_from,
+                resolved_in,
+                address,
+            });
+        }
+        imports
+    }
 }
 
 #[derive(Default)]
@@ -1433,5 +1918,548 @@ mod tests {
     #[test]
     fn is_supported_rejects_missing_files() {
         assert!(!is_supported(Path::new("/nonexistent/library.so")));
+    }
+}
+
+#[cfg(test)]
+mod binding_tests {
+    //! M2: binding an import to the object that defines it, and refusing one
+    //! that nothing defines. Every case here is built from bytes, so the test
+    //! computes the expected address independently of the loader.
+
+    use super::*;
+
+    /// One synthetic object: its soname, the sonames it needs, its dynamic
+    /// symbols and its relocations.
+    struct ObjectSpec<'a> {
+        soname: Option<&'a str>,
+        needed: &'a [&'a str],
+        /// `(name, st_info, st_shndx, st_value, st_size)`; the first entry is
+        /// the null symbol and carries an empty name.
+        symbols: &'a [(&'a str, u8, u16, u64, u64)],
+        /// `(place, type, symbol index, addend)`
+        rela: &'a [(u64, u32, u32, u64)],
+        /// Version index to give each symbol, paired with the soname its
+        /// version-need entry names. Empty means no version tables.
+        version: Option<(u16, &'a str)>,
+        /// Symbols to mark `STV_HIDDEN`, which a dynamic lookup must ignore.
+        hidden: &'a [&'a str],
+    }
+
+    const IMAGE: usize = 0x800;
+    const DYNSTR: usize = 0x0b0;
+    const DYNSYM: usize = 0x180;
+    const HASH: usize = 0x280;
+    const VERSYM: usize = 0x2a0;
+    const VERNEED: usize = 0x2c0;
+    const RELA: usize = 0x340;
+    const DATA: u64 = 0x500;
+    const DYNAMIC: usize = 0x600;
+
+    fn build_object(spec: &ObjectSpec<'_>) -> Vec<u8> {
+        let mut strings = vec![0u8];
+        let mut name_offsets = Vec::new();
+        for (name, ..) in spec.symbols {
+            if name.is_empty() {
+                name_offsets.push(0u32);
+                continue;
+            }
+            name_offsets.push(u32::try_from(strings.len()).unwrap());
+            strings.extend_from_slice(name.as_bytes());
+            strings.push(0);
+        }
+        let soname_offset = spec.soname.map(|soname| {
+            let at = u32::try_from(strings.len()).unwrap();
+            strings.extend_from_slice(soname.as_bytes());
+            strings.push(0);
+            at
+        });
+        let mut needed_offsets = Vec::new();
+        for soname in spec.needed {
+            let at = u32::try_from(strings.len()).unwrap();
+            strings.extend_from_slice(soname.as_bytes());
+            strings.push(0);
+            needed_offsets.push(at);
+        }
+        let version_soname_offset = spec.version.map(|(_, soname)| {
+            let at = u32::try_from(strings.len()).unwrap();
+            strings.extend_from_slice(soname.as_bytes());
+            strings.push(0);
+            at
+        });
+        assert!(
+            DYNSTR + strings.len() < DYNSYM,
+            "string table overlaps .dynsym"
+        );
+
+        let mut bytes = vec![0u8; IMAGE];
+        bytes[..4].copy_from_slice(&ELF_MAGIC);
+        bytes[4] = ELFCLASS64;
+        bytes[5] = ELFDATA2LSB;
+        bytes[6] = 1;
+        bytes[16..18].copy_from_slice(&ET_DYN.to_le_bytes());
+        bytes[18..20].copy_from_slice(&EM_AARCH64.to_le_bytes());
+        bytes[20..24].copy_from_slice(&1u32.to_le_bytes());
+        bytes[32..40].copy_from_slice(&(ELF_HEADER_LEN as u64).to_le_bytes());
+        bytes[52..54].copy_from_slice(&(ELF_HEADER_LEN as u16).to_le_bytes());
+        bytes[54..56].copy_from_slice(&(PROGRAM_HEADER_LEN as u16).to_le_bytes());
+        bytes[56..58].copy_from_slice(&2u16.to_le_bytes());
+        let ph = ELF_HEADER_LEN;
+        for (index, kind) in [(0usize, PT_LOAD), (1usize, PT_DYNAMIC)] {
+            let at = ph + index * PROGRAM_HEADER_LEN;
+            bytes[at..at + 4].copy_from_slice(&kind.to_le_bytes());
+            let (offset, size) = if kind == PT_LOAD {
+                (0u64, IMAGE as u64)
+            } else {
+                (DYNAMIC as u64, (IMAGE - DYNAMIC) as u64)
+            };
+            bytes[at + 8..at + 16].copy_from_slice(&offset.to_le_bytes());
+            bytes[at + 16..at + 24].copy_from_slice(&offset.to_le_bytes());
+            bytes[at + 32..at + 40].copy_from_slice(&size.to_le_bytes());
+            bytes[at + 40..at + 48].copy_from_slice(&size.to_le_bytes());
+            bytes[at + 48..at + 56].copy_from_slice(&1u64.to_le_bytes());
+        }
+        bytes[DYNSTR..DYNSTR + strings.len()].copy_from_slice(&strings);
+
+        for (index, (_, info, section, value, size)) in spec.symbols.iter().enumerate() {
+            let at = DYNSYM + index * SYMBOL_ENTRY_LEN;
+            bytes[at..at + 4].copy_from_slice(&name_offsets[index].to_le_bytes());
+            bytes[at + 4] = *info;
+            if spec.hidden.contains(&spec.symbols[index].0) {
+                bytes[at + 5] = 2; // STV_HIDDEN
+            }
+            bytes[at + 6..at + 8].copy_from_slice(&section.to_le_bytes());
+            bytes[at + 8..at + 16].copy_from_slice(&value.to_le_bytes());
+            bytes[at + 16..at + 24].copy_from_slice(&size.to_le_bytes());
+        }
+        bytes[HASH..HASH + 4].copy_from_slice(&1u32.to_le_bytes());
+        bytes[HASH + 4..HASH + 8].copy_from_slice(&(spec.symbols.len() as u32).to_le_bytes());
+        for (index, (place, kind, symbol, addend)) in spec.rela.iter().enumerate() {
+            let at = RELA + index * RELA_ENTRY_LEN;
+            bytes[at..at + 8].copy_from_slice(&place.to_le_bytes());
+            let info = (u64::from(*symbol) << 32) | u64::from(*kind);
+            bytes[at + 8..at + 16].copy_from_slice(&info.to_le_bytes());
+            bytes[at + 16..at + 24].copy_from_slice(&addend.to_le_bytes());
+        }
+
+        if let Some((version, _)) = spec.version {
+            for index in 0..spec.symbols.len() {
+                let at = VERSYM + index * 2;
+                bytes[at..at + 2].copy_from_slice(&1u16.to_le_bytes());
+            }
+            let imported = u16::try_from(spec.symbols.len() - 1).unwrap();
+            let at = VERSYM + imported as usize * 2;
+            bytes[at..at + 2].copy_from_slice(&version.to_le_bytes());
+            bytes[VERNEED..VERNEED + 2].copy_from_slice(&1u16.to_le_bytes());
+            bytes[VERNEED + 2..VERNEED + 4].copy_from_slice(&1u16.to_le_bytes());
+            bytes[VERNEED + 4..VERNEED + 8]
+                .copy_from_slice(&version_soname_offset.unwrap().to_le_bytes());
+            bytes[VERNEED + 8..VERNEED + 12]
+                .copy_from_slice(&(VERNEED_ENTRY_LEN as u32).to_le_bytes());
+            let aux = VERNEED + VERNEED_ENTRY_LEN;
+            bytes[aux + 4..aux + 6].copy_from_slice(&0u16.to_le_bytes());
+            bytes[aux + 6..aux + 8].copy_from_slice(&version.to_le_bytes());
+            bytes[aux + 8..aux + 12].copy_from_slice(&version_soname_offset.unwrap().to_le_bytes());
+        }
+
+        let mut at = DYNAMIC;
+        let mut push = |tag: i64, value: u64| {
+            bytes[at..at + 8].copy_from_slice(&tag.to_le_bytes());
+            bytes[at + 8..at + 16].copy_from_slice(&value.to_le_bytes());
+            at += DYNAMIC_ENTRY_LEN;
+        };
+        push(DT_HASH, HASH as u64);
+        push(DT_STRTAB, DYNSTR as u64);
+        push(DT_SYMTAB, DYNSYM as u64);
+        push(DT_STRSZ, strings.len() as u64);
+        push(DT_SYMENT, SYMBOL_ENTRY_LEN as u64);
+        if let Some(offset) = soname_offset {
+            push(DT_SONAME, u64::from(offset));
+        }
+        for offset in &needed_offsets {
+            push(DT_NEEDED, u64::from(*offset));
+        }
+        if spec.version.is_some() {
+            push(DT_VERSYM, VERSYM as u64);
+            push(DT_VERNEED, VERNEED as u64);
+            push(DT_VERNEEDNUM, 1);
+        }
+        if !spec.rela.is_empty() {
+            push(DT_RELA, RELA as u64);
+            push(DT_RELASZ, (spec.rela.len() * RELA_ENTRY_LEN) as u64);
+            push(DT_RELAENT, RELA_ENTRY_LEN as u64);
+        }
+        push(DT_NULL, 0);
+        bytes
+    }
+
+    fn word_at(library: &LoadedLibrary, offset: u64) -> u64 {
+        let offset = usize::try_from(offset).unwrap();
+        u64::from_le_bytes(library.image[offset..offset + 8].try_into().unwrap())
+    }
+
+    /// A provider that defines a data symbol and a function.
+    fn provider() -> Vec<u8> {
+        build_object(&ObjectSpec {
+            soname: Some("libprov.so.1"),
+            needed: &[],
+            symbols: &[
+                ("", 0, 0, 0, 0),
+                ("shared_data", 0x11, 1, 0x200, 8),
+                ("shared_fn", 0x12, 1, 0x210, 8),
+            ],
+            rela: &[],
+            version: None,
+            hidden: &[],
+        })
+    }
+
+    /// A consumer that imports both, one through `GLOB_DAT` and one through
+    /// `JUMP_SLOT`, and needs the provider by soname.
+    fn consumer(
+        extra: &[(&'static str, u8, u16, u64, u64)],
+        rela: &[(u64, u32, u32, u64)],
+    ) -> Vec<u8> {
+        consumer_versioned(extra, rela, None)
+    }
+
+    fn consumer_versioned(
+        extra: &[(&'static str, u8, u16, u64, u64)],
+        rela: &[(u64, u32, u32, u64)],
+        version: Option<(u16, &'static str)>,
+    ) -> Vec<u8> {
+        let mut symbols = vec![
+            ("", 0u8, 0u16, 0u64, 0u64),
+            ("shared_data", 0x10, 0, 0, 0),
+            ("shared_fn", 0x10, 0, 0, 0),
+        ];
+        symbols.extend_from_slice(extra);
+        build_object(&ObjectSpec {
+            soname: None,
+            needed: &["libprov.so.1"],
+            symbols: &symbols,
+            rela,
+            version,
+            hidden: &[],
+        })
+    }
+
+    #[test]
+    fn binds_an_import_to_the_defining_objects_copy() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("libprov.so.1"), provider()).unwrap();
+        std::fs::write(
+            directory.path().join("libconsumer.so"),
+            consumer(
+                &[],
+                &[
+                    (DATA, R_AARCH64_GLOB_DAT, 1, 0),
+                    (DATA + 8, R_AARCH64_JUMP_SLOT, 2, 0),
+                ],
+            ),
+        )
+        .unwrap();
+
+        let set = LibrarySet::load(&directory.path().join("libconsumer.so"), directory.path())
+            .expect("the consumer must load against its provider");
+        let consumer = set.root();
+        let provider = set
+            .objects()
+            .iter()
+            .find(|object| object.soname() == Some("libprov.so.1"))
+            .expect("the provider must be loaded");
+
+        // Computed here from the provider's own base, not read back from the
+        // loader: 0x200 is `shared_data`'s st_value and 0x210 `shared_fn`'s.
+        assert_eq!(word_at(consumer, DATA), provider.base() + 0x200);
+        assert_eq!(word_at(consumer, DATA + 8), provider.base() + 0x210);
+        assert_ne!(
+            word_at(consumer, DATA),
+            consumer.base() + 0x200,
+            "a fixup bound to the consumer's own zero-filled slot is the bug"
+        );
+    }
+
+    #[test]
+    fn refuses_an_import_no_loaded_object_defines() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("libprov.so.1"), provider()).unwrap();
+        // The version-need table names the provider, so the refusal says where
+        // the symbol was expected from.
+        std::fs::write(
+            directory.path().join("libconsumer.so"),
+            consumer_versioned(
+                &[("missing", 0x10, 0, 0, 0)],
+                &[(DATA, R_AARCH64_GLOB_DAT, 3, 0)],
+                Some((2, "libprov.so.1")),
+            ),
+        )
+        .unwrap();
+
+        let message = LibrarySet::load(&directory.path().join("libconsumer.so"), directory.path())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            message.contains("`missing`"),
+            "the refusal must name the symbol, got `{message}`"
+        );
+        assert!(
+            message.contains("needed from libprov.so.1"),
+            "the refusal must name the soname it wanted, got `{message}`"
+        );
+        assert!(
+            message.contains("0x500"),
+            "the refusal must name the relocation offset, got `{message}`"
+        );
+    }
+
+    #[test]
+    fn a_weak_import_no_object_defines_binds_to_zero() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("libprov.so.1"), provider()).unwrap();
+        std::fs::write(
+            directory.path().join("libconsumer.so"),
+            consumer(
+                &[("weak_missing", 0x20, 0, 0, 0)],
+                &[(DATA, R_AARCH64_GLOB_DAT, 3, 0)],
+            ),
+        )
+        .unwrap();
+        let set = LibrarySet::load(&directory.path().join("libconsumer.so"), directory.path())
+            .expect("an unresolved weak import must not fail the load");
+        assert_eq!(word_at(set.root(), DATA), 0);
+    }
+
+    #[test]
+    fn a_missing_needed_object_leaves_the_imports_refused_by_name() {
+        let directory = tempfile::tempdir().unwrap();
+        // The provider is deliberately absent from the directory.
+        let bytes = consumer_versioned(
+            &[("missing", 0x10, 0, 0, 0)],
+            &[(DATA, R_AARCH64_GLOB_DAT, 3, 0)],
+            Some((2, "libprov.so.1")),
+        );
+        std::fs::write(directory.path().join("libconsumer.so"), bytes).unwrap();
+        let set = LibrarySet::inspect(&directory.path().join("libconsumer.so"), directory.path())
+            .expect("inspecting must not require the dependency to be present");
+        let imports = set.imports();
+        assert_eq!(imports.len(), 3, "the consumer imports three symbols");
+        let missing = imports
+            .iter()
+            .find(|import| import.name == "missing")
+            .expect("the missing import must be listed");
+        assert_eq!(missing.wanted_from.as_deref(), Some("libprov.so.1"));
+        assert!(missing.resolved_in.is_none());
+        assert!(missing.address.is_none());
+        assert!(
+            set.objects().len() == 1,
+            "a dependency that is not there is not loaded"
+        );
+    }
+
+    #[test]
+    fn classifies_a_real_objects_imports() {
+        // A real object, when the corpus is on this machine: every import is
+        // listed with the soname it was expected from, whether or not the
+        // object that supplies it is available.
+        let path = std::path::Path::new("/tmp/libc6/usr/lib/aarch64-linux-gnu/libc.so.6");
+        if !path.is_file() {
+            return;
+        }
+        let set = LibrarySet::inspect(path, path.parent().unwrap()).expect("libc.so.6 must parse");
+        let imports = set.imports();
+        assert_eq!(imports.len(), 22, "libc.so.6 imports 22 symbols");
+        for import in &imports {
+            assert_eq!(
+                import.wanted_from.as_deref(),
+                Some("ld-linux-aarch64.so.1"),
+                "`{}` must name the object it was expected from",
+                import.name
+            );
+        }
+        for import in &imports {
+            println!(
+                "{:30} wanted_from={:?} resolved_in={:?} address={:?}",
+                import.name, import.wanted_from, import.resolved_in, import.address
+            );
+        }
+    }
+
+    /// A provider whose definition of `shared_data` is `STV_HIDDEN`.
+    fn hidden_provider() -> Vec<u8> {
+        build_object(&ObjectSpec {
+            soname: Some("libhidden.so.1"),
+            needed: &[],
+            symbols: &[("", 0, 0, 0, 0), ("shared_data", 0x11, 1, 0x200, 8)],
+            rela: &[],
+            version: None,
+            hidden: &["shared_data"],
+        })
+    }
+
+    /// A provider whose definition of `shared_data` is global and default.
+    fn global_provider() -> Vec<u8> {
+        build_object(&ObjectSpec {
+            soname: Some("libglobal.so.1"),
+            needed: &[],
+            symbols: &[("", 0, 0, 0, 0), ("shared_data", 0x11, 1, 0x300, 8)],
+            rela: &[],
+            version: None,
+            hidden: &[],
+        })
+    }
+
+    #[test]
+    fn a_hidden_definition_does_not_satisfy_an_import() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("libhidden.so.1"), hidden_provider()).unwrap();
+        std::fs::write(directory.path().join("libglobal.so.1"), global_provider()).unwrap();
+        std::fs::write(
+            directory.path().join("libconsumer.so"),
+            build_object(&ObjectSpec {
+                soname: None,
+                needed: &["libhidden.so.1", "libglobal.so.1"],
+                symbols: &[("", 0, 0, 0, 0), ("shared_data", 0x10, 0, 0, 0)],
+                rela: &[(DATA, R_AARCH64_GLOB_DAT, 1, 0)],
+                version: None,
+                hidden: &[],
+            }),
+        )
+        .unwrap();
+
+        let set = LibrarySet::load(&directory.path().join("libconsumer.so"), directory.path())
+            .expect("the consumer must load against the global definition");
+        let global = set
+            .objects()
+            .iter()
+            .find(|object| object.soname() == Some("libglobal.so.1"))
+            .expect("the global provider must be loaded");
+        let hidden = set
+            .objects()
+            .iter()
+            .find(|object| object.soname() == Some("libhidden.so.1"))
+            .expect("the hidden provider must be loaded");
+        assert_eq!(
+            word_at(set.root(), DATA),
+            global.base() + 0x300,
+            "the import must bind to the global definition, not the hidden one in the object loaded first"
+        );
+        assert_ne!(
+            word_at(set.root(), DATA),
+            hidden.base() + 0x200,
+            "a hidden definition is not exported to another object"
+        );
+    }
+
+    #[test]
+    fn refuses_an_import_without_a_version_need_entry() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("libprov.so.1"), provider()).unwrap();
+        std::fs::write(
+            directory.path().join("libconsumer.so"),
+            consumer(
+                &[("missing", 0x10, 0, 0, 0)],
+                &[(DATA, R_AARCH64_GLOB_DAT, 3, 0)],
+            ),
+        )
+        .unwrap();
+
+        let message = LibrarySet::load(&directory.path().join("libconsumer.so"), directory.path())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            message.contains("`missing`"),
+            "the refusal must name the symbol without a version-need entry too, got `{message}`"
+        );
+        assert!(
+            message.contains("0x500"),
+            "the refusal must name the relocation offset, got `{message}`"
+        );
+        assert!(
+            !message.contains("needed from"),
+            "no version-need entry names an object, so the message must not invent one, got `{message}`"
+        );
+    }
+
+    #[test]
+    fn refuses_a_gnu_unique_definition_by_name() {
+        let directory = tempfile::tempdir().unwrap();
+        // `unique_data` is STB_GNU_UNIQUE (binding 10) and OBJECT (type 1), so
+        // st_info is 0xA1. glibc unifies such a symbol across the process;
+        // this loader refuses it rather than approximating that rule.
+        std::fs::write(
+            directory.path().join("libunique.so.1"),
+            build_object(&ObjectSpec {
+                soname: Some("libunique.so.1"),
+                needed: &[],
+                symbols: &[("", 0, 0, 0, 0), ("unique_data", 0xA1, 1, 0x200, 8)],
+                rela: &[],
+                version: None,
+                hidden: &[],
+            }),
+        )
+        .unwrap();
+        std::fs::write(
+            directory.path().join("libconsumer.so"),
+            build_object(&ObjectSpec {
+                soname: None,
+                needed: &["libunique.so.1"],
+                symbols: &[("", 0, 0, 0, 0), ("unique_data", 0x10, 0, 0, 0)],
+                rela: &[(DATA, R_AARCH64_GLOB_DAT, 1, 0)],
+                version: None,
+                hidden: &[],
+            }),
+        )
+        .unwrap();
+
+        let message = LibrarySet::load(&directory.path().join("libconsumer.so"), directory.path())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            message.contains("`unique_data`"),
+            "the refusal must name the symbol, got `{message}`"
+        );
+        assert!(
+            message.contains("STB_GNU_UNIQUE")
+                && message.contains("unique binding is not supported"),
+            "the refusal must say what it refuses and why, got `{message}`"
+        );
+        assert!(
+            message.contains("libunique.so.1"),
+            "the refusal must name the object that defines it, got `{message}`"
+        );
+    }
+
+    #[test]
+    fn refuses_a_unique_definition_the_object_makes_itself() {
+        // One object, defining `unique_data` as STB_GNU_UNIQUE and relocating
+        // against it through its own GOT slot. Rule 1 would bind this to the
+        // object's own copy without consulting the dynamic lookup, and two
+        // such objects would each keep a copy the real loader unifies.
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(
+            directory.path().join("libself.so.1"),
+            build_object(&ObjectSpec {
+                soname: Some("libself.so.1"),
+                needed: &[],
+                symbols: &[("", 0, 0, 0, 0), ("unique_data", 0xA1, 1, 0x200, 8)],
+                rela: &[(DATA, R_AARCH64_GLOB_DAT, 1, 0)],
+                version: None,
+                hidden: &[],
+            }),
+        )
+        .unwrap();
+
+        let message = LibrarySet::load(&directory.path().join("libself.so.1"), directory.path())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            message.contains("`unique_data`"),
+            "the refusal must name the symbol, got `{message}`"
+        );
+        assert!(
+            message.contains("unique binding is not supported"),
+            "the refusal must say what it refuses, got `{message}`"
+        );
     }
 }
