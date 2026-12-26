@@ -124,6 +124,8 @@ python3 scripts/blocker-report.py --image libc.so.6 --names functions.txt --labe
 
 ## Result, measured 2026-12-26 at `247ec72`, unit as stated above
 
+**1,292 of 9,325 functions lower, 13.9%.** Per library:
+
 | library | functions lowered | of | share |
 | --- | --- | --- | --- |
 | `libc.so.6` | 238 | 2,683 | 8.9% |
