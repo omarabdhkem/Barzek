@@ -27,12 +27,20 @@ before extracting it; no binary is committed and the live Debian index is not
 consulted for a measurement. `--update-lock` is the only thing that may change
 the lock, and it says so in the diff.
 
-**Which version produced the 13.8% below:** the run that produced it used
-`libc6 2.41-12+deb13u5`, the version the lock pins. The earlier single-library
-measurement of 234, and its reproduction at 237 on `2.41-12+deb13u6`, are the
-historical row at the bottom of this page, not this table. If the mirror stops
-serving a pinned file, the script fails and names it; it does not substitute the
-current version, because that is how a number stops being reproducible.
+**Which version produced the 13.8% below:** `libc6 2.41-12+deb13u5`, the version
+the lock pins. The `libc.so.6` row in the table — 237 of 2,683 — is that build
+with today's translator.
+
+The earlier single-library page recorded **234** on `2.41-12+deb13u6`. Running
+this tool against the tree at that commit reproduces 234 exactly, and today's
+translator gives **237 on that same u6 build**, because PR #71 landed thirteen
+minutes after the measurement. So the difference between the two pages is the
+translator, not the libc version: today's code counts 237 on both builds, and the
+number that moved is 234 to 237.
+
+If the mirror stops serving a pinned file, the script fails and names it; it does
+not substitute the current version, because that is how a number stops being
+reproducible.
 
 | library | package | SHA-256 of the `.deb` | functions measured |
 | --- | --- | --- | --- |
