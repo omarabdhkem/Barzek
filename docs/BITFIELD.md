@@ -34,7 +34,7 @@ plan either, and the roadmap says so.
 The ranking in `docs/COVERAGE.md` ("What to build next, ranked by functions
 unlocked") says, after the three call causes that M3 removes:
 
-**Both rows in this table are from the pre-instrument run** (`247ec72`): step 4's 6,830 is
+**Both rows in this table are from the pre-instrument run** (`0a46ada`, replaced by `2efd9a6`): step 4's 6,830 is
 6,254 plus 576, and 6,254 was step 3 before the instrument change. The current table in
 `docs/COVERAGE.md` at `2a7d8c7` has step 3 at 5,814 and step 4 at 6,390. Which marginal is
 current is unresolved - the same +576 on two bases needs a re-run of the greedy with the
@@ -45,10 +45,17 @@ base printed at every step - so this table is labelled rather than quoted as cur
 | 4 | decoder refuses: data processing immediate / bitfield | +576 | 6,830 of 9,325 (73.2%) |
 | 10 | system call (`SVC`) | +185 | 8,589 of 9,325 (92.1%) |
 
-576 against 185 is 3.1×. The argument for taking the bitfield family first:
+**The argument is made in `sole`, not in the greedy order.** In the census, 345 functions
+are blocked solely by the bitfield family and 168 solely by the system call surface, so the
+family is worth 2.1× the milestone the roadmap orders next on the measure that does not
+depend on an order. The greedy marginals above are pre-instrument figures and are not the
+argument: a marginal computed in a sequence cannot justify the sequence, which is why the
+roadmap states this choice in `sole` too.
 
-1. **It is worth 3.1× the milestone the roadmap orders next**, on the corpus the
-   project already measures, by the ranking the project already publishes.
+The rest of the case for taking the bitfield family first:
+
+1. **It is worth 2.1× the milestone the roadmap orders next** in sole, on the corpus the
+   project already measures, by the census the project already publishes.
 2. **It is cheaper than M4.** The family needs a decoder case, an interpreter
    case and a lowering path built from primitives the encoder already has
    (`shift_immediate`, `and_immediate`, `mov_imm64`, `alu_register`). M4 needs a
