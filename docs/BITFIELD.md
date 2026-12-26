@@ -34,6 +34,12 @@ plan either, and the roadmap says so.
 The ranking in `docs/COVERAGE.md` ("What to build next, ranked by functions
 unlocked") says, after the three call causes that M3 removes:
 
+**Both rows in this table are from the pre-instrument run** (`247ec72`): step 4's 6,830 is
+6,254 plus 576, and 6,254 was step 3 before the instrument change. The current table in
+`docs/COVERAGE.md` at `2a7d8c7` has step 3 at 5,814 and step 4 at 6,390. Which marginal is
+current is unresolved - the same +576 on two bases needs a re-run of the greedy with the
+base printed at every step - so this table is labelled rather than quoted as current.
+
 | greedy step | cause | functions added | running share |
 | --- | --- | --- | --- |
 | 4 | decoder refuses: data processing immediate / bitfield | +576 | 6,830 of 9,325 (73.2%) |
