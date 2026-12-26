@@ -156,6 +156,63 @@ translation or execution:
    followed by a commit. Capture the test exit status explicitly, or run the
    pipeline under `set -o pipefail`.
 
+## Merge rules
+
+A merge is valid only when all four of these hold, and each one is checkable by
+reading the pull request.
+
+1. **The verdict comes before the merge.** The reviewer's verdict is a comment on
+   the pull request, posted before the merge, never after it. A review that
+   arrives after the merge it approved is not a review of that merge.
+2. **An approving verdict names a commit.** A merge happens only on a head SHA
+   that an approving verdict names. A verdict that asks for changes or only
+   comments does not satisfy this rule. If the head moves after the verdict — a
+   rebase, a fixup, one more commit — the old verdict does not carry and the
+   reviewer looks again.
+3. **The verdict is signed.** Every verdict ends with the reviewer's role,
+   because every comment in this repository comes from the same GitHub account.
+   The signature is the only thing that separates a review from an author's note.
+4. **Author and reviewer are different.** Every merge has an author and a
+   different reviewer, and no one reviews their own work. The author merges the
+   pull request, with one exception: when the maintainer authors it, the owner
+   merges it, or the maintainer merges it on the owner's explicit instruction
+   recorded on the pull request. That instruction is the only way an author
+   merges without a reviewer who is not the author, and it is on the record.
+
+The gate for an engine change is the reviewer's signed verdict plus the
+maintainer's approval. An engine change does not wait for the repository owner's
+approval: he has said directly that he does not have the time to approve each
+one.
+
+The owner is asked for exactly these, and nothing else: a release, a change of
+scope or mission, anything that costs money, deleting data or a branch with
+unmerged work, renaming, and a licence change.
+
+## How this project is organised
+
+**Rules, because each one is visible in a pull request, an issue or a document.**
+
+1. **One owner of the plan.** Every agent reports to the maintainer. There is no
+   lead level between them.
+2. **One file, one editor.** Two agents never edit the same file at the same
+   time. Work that would collide is sequenced or split by file, and a collision
+   is visible in the pull request history when it happens.
+3. **Run it, do not read it.** A result is checked by running it. A summary of a
+   result is not a result.
+4. **State outlives the agent.** An agent is closed when its task ends. State
+   lives in issues, pull requests and documents, never only in an agent's
+   memory.
+
+**Advice, not rules, until each one has an artifact.**
+
+- *A written brief before work starts.* Nothing in the repository records one
+  today. It becomes a rule when the brief is an issue carrying the goal, the
+  files the work may touch, done-when, and what it must return — or a line in
+  the assignment that says the same thing.
+- *Add an agent when work waits.* Nothing records how many agents there are or
+  what work was waiting. It becomes a rule when the repository says where that
+  count is kept.
+
 ## Pull requests
 
 - Branch from `main` (`feat/<slug>`, `fix/<slug>`, `docs/<slug>`,
@@ -187,8 +244,9 @@ credentials.
 
 ## Review
 
-One maintainer reviews and merges. Expect a response within a week; a polite
-ping on the pull request after that is fine. Reviews focus on correctness,
+The reviewer reviews and the maintainer merges, and they are never the same
+person for one pull request. Expect a response within a week; a polite ping on
+the pull request after that is fine. Reviews focus on correctness,
 explicit failure paths, tests, and whether the documentation still matches
 the code.
 
