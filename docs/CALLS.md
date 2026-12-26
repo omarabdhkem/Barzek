@@ -40,7 +40,9 @@ milestone is unsure about.
   what `NESTED_CALL` exercises. Its limit is scope, not correctness: the dispatch
   resolves an offset inside one body, so a return from a *different* translated
   body has no resolution today — the address names no label in the callee's own
-  block, and the dispatch falls through to the branch-target fault.
+  block, and the dispatch falls through to the **step-budget fault**
+  (`STEP_BUDGET_FAULT = 2`, `translator.rs:78`), not the branch-target fault,
+  which is 1.
 - `crates/translation-core/src/interpreter.rs`: `BranchLink` writes `LR` and
   validates the target against the instruction count of the single function it
   was handed. It carries the same one-function assumption, so it cannot be the
@@ -119,10 +121,15 @@ it replaces a contract the whole engine currently assumes.
    `UnresolvedCallTarget { slot }`. Lazy binding through `_dl_runtime_resolve`
    is out of scope and is refused, not emulated.
 5. **The return rule.** `BL` writes `X30`. `RET` returns to `X30`, from any
-   function, including one in a different translated body. An unknown return
-   address is an **explicit error**: a named refusal with a value the caller can
-   act on, the same standard as every other refusal in this contract — never a
-   fallthrough, never a silent exit to the host, never a jump to zero.
+   function, including one in a different translated body. `X30 == 0` is not an
+   address: it is the outermost return, and it leaves to the host with no fault,
+   which is the case the current dispatch already handles. Any other `X30` that
+   resolves to no block is an **explicit error**: a named refusal with a value the
+   caller can act on, the same standard as every other refusal in this contract —
+   never a fallthrough, never a silent exit to the host, never a jump to zero.
+   A refusal or a budget fault raised inside a callee propagates back to the host
+   as a value, never as a jump into the caller's code, so a caller cannot resume
+   at an address it never reached.
 
    **What works today, before what does not:** a return inside one body.
    `emit_return_dispatch` (`translator.rs:1896-1915`) reads `X30`, leaves to the
@@ -133,6 +140,13 @@ it replaces a contract the whole engine currently assumes.
    **What does not:** a return from a different body. The dispatch resolves an
    offset inside the one body being translated, so a callee's `X30` — an address
    in the *caller's* block — names no label the callee can jump to.
+
+   **What it reports today, which is the wrong error:** a return to an unknown
+   `X30` does not reach the branch-target fault. It reports the **step-budget
+   fault**, `STEP_BUDGET_FAULT = 2` (`translator.rs:78`); the branch-target fault
+   is 1. Anyone debugging this will be told the budget ran out. The contract
+   requires the named refusal above instead, and that mismatch is part of what the
+   implementing PR fixes.
 
    **Evidence, not a reading.** On main at `39a63f4`:
 
@@ -178,17 +192,17 @@ it replaces a contract the whole engine currently assumes.
 | 4 | the shared budget and the depth guard | a self-call terminates with the named depth or budget error, bounded externally by the test so a regression fails instead of hanging |
 | 5 | interpreter parity for all of the above | the differential suite's existing fixtures still pass; the new two-body fixture passes against both backends |
 | 6 | the qemu check: a callee reached directly and through a GOT slot | `scripts/oracle-harness.py` passes on the new fixture, with the same final state on both sides |
-| 7 | re-measure and record | `docs/COVERAGE.md` updated with the new table, date, commit and **the same corpus digests**, read from the pinned digests in `scripts/corpus.lock` (added by the corpus-pinning work) rather than from the live index |
+| 7 | re-measure and record | `docs/COVERAGE.md` updated with the new table, date, commit and **the same corpus digests**, read from `scripts/corpus.lock` rather than the live index. This depends on the extraction root being keyed by the verified digest, so that a lock entry cannot label stale bytes with its own version; until that is in, a digest printed by the tool does not prove which bytes were measured |
 
 ## Output
 
 - A before/after table: each call cause, functions lowering before, functions
   lowering after, and the running share of the corpus.
 - `docs/COVERAGE.md` updated in place, with the new ranking showing what is left.
-- Machine-readable: `blocker-report.json` from the existing command, now with a
-  per-function record so a set of blocked functions can be named and re-measured,
-  plus the differential fixture record for the two-body case. No new report
-  format.
+- Machine-readable: the same `blocker-report.json` from the same command, whose
+  schema gains one new array — a per-function record, so a set of blocked
+  functions can be named and re-measured — plus the differential fixture record
+  for the two-body case. No second report file and no second command.
 - The corpus digests pinned in `scripts/corpus.lock` (added by the corpus-pinning work),
   so the numbers in step 7 can state the same hashes as the numbers in step 0.
 
