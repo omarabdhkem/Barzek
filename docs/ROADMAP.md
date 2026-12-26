@@ -423,12 +423,13 @@ is what reproduces them. Of the 56 that left the bitfield sole column, 31 still 
 only causes these two milestones fix and 25 need a system call or a decoder family;
 none of the 56 lowered.
 
-The baseline it is measured from is 13.8%, and that figure is an **upper bound
-rather than a measurement at the tag**: `docs/COVERAGE.md` and its corpus harness
+The baseline it is measured from is 1,291 of 9,325 functions (13.8%), and that
+figure is an **upper bound rather than a measurement at the tag**: `docs/COVERAGE.md` and its corpus harness
 were created after `v1.0.0` was tagged, and the only change to what the translator
 accepts between the tag and the measurement commit is the compare family, worth
 three functions on `libc.so.6` (234 before, 237 after, both recorded in
-`docs/COVERAGE.md`). So v1.0.0 shipped at 13.8% or slightly below.
+`docs/COVERAGE.md`). So v1.0.0 shipped at 1,291 of 9,325 (13.8%) or slightly
+below.
 
 Coverage is not the shift, and this section is not a substitute for the one
 above: a function that translates is not a function that runs, and a release that
