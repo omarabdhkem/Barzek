@@ -11,8 +11,9 @@
 //! other error fails the test loudly.
 
 use translation_core::{
-    ExecutableCode, ExecutionState, GuestMemory, InterpreterBackend, Nzcv, TranslationBackend,
-    TranslationError, TranslationRequest, TranslatorBackend,
+    CodeMap, ExecutableCode, ExecutionState, GuestMemory, InterpreterBackend, Nzcv,
+    ReferenceInterpreter, TranslationBackend, TranslationError, TranslationRequest,
+    TranslatorBackend,
 };
 
 use translation_core::GuestContext;
@@ -1723,4 +1724,67 @@ fn oracle_regions(memory: &GuestMemory) -> Vec<(u64, Vec<u8>)> {
         .filter(|(base, _)| *base < 0x7ff0_0000_0000)
         .map(|(base, bytes)| (base, bytes.to_vec()))
         .collect()
+}
+
+/// A caller whose `bl` leaves its own body for a callee in another one.
+///
+/// The two backends that can lower a call are entered through the same code map
+/// here, so this case checks the rule the map exists for rather than the
+/// single-body path the fixtures above use: the callee is translated as a body
+/// of its own, its `ret` lands on the instruction after the call, and both
+/// backends return the same value with the stack pointer the caller restored.
+#[test]
+fn a_call_into_another_body_agrees_across_both_backends() {
+    // 0x00  stp x29, x30, [sp, #-16]!
+    // 0x04  bl  +16              -> 0x14, the callee's body
+    // 0x08  ldp x29, x30, [sp], #16
+    // 0x0c  ret
+    // 0x10  nop                  the four bytes between the two bodies
+    // 0x14  movz x0, #123
+    // 0x18  ret
+    const CALLER: [u32; 4] = [0xa9bf_7bfd, 0x9400_0004, 0xa8c1_7bfd, 0xd65f_03c0];
+    const GAP: [u32; 1] = [0xd503_201f];
+    const CALLEE: [u32; 2] = [0xd280_0f60, 0xd65f_03c0];
+    let bytes: Vec<u8> = CALLER
+        .iter()
+        .chain(GAP.iter())
+        .chain(CALLEE.iter())
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+    let mut map = CodeMap::new();
+    map.insert(0, bytes)
+        .expect("one region holding both bodies");
+
+    let interpreted = ReferenceInterpreter::compile_from_map(&map, 0)
+        .expect("the interpreter lowers a call into another body")
+        .execute([0; 6], &mut GuestMemory::new().unwrap(), 100)
+        .expect("the interpreted call returns");
+
+    let block = TranslatorBackend::new()
+        .translate_from_map(&map, 0)
+        .expect("the translator lowers a call into another body");
+    let executable = ExecutableCode::from_code(block.code().expect("native code"))
+        .expect("seal the translated unit");
+    let mut memory = GuestMemory::new().expect("guest memory");
+    let mut context = GuestContext {
+        registers: [0; 31],
+        sp: memory.stack_pointer(),
+        flags: 0,
+        fault: 0,
+        memory: &mut memory,
+    };
+    let entry: extern "C" fn(u64, u64, u64, u64, u64, u64, *mut GuestContext) -> u64 = unsafe {
+        // SAFETY: the block follows the ABI documented on `translate`.
+        std::mem::transmute(executable.as_ptr())
+    };
+    let translated = entry(0, 0, 0, 0, 0, 0, &mut context);
+
+    assert_eq!(translated, interpreted, "the two backends disagree");
+    assert_eq!(translated, 123, "the callee's value comes back");
+    assert_eq!(context.fault, 0);
+    assert_eq!(
+        context.sp,
+        memory.stack_pointer(),
+        "the caller restored the stack pointer it saved"
+    );
 }
