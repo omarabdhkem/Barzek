@@ -61,7 +61,10 @@ fn main() {
             _ => println!(
                 "  {:30} unresolved, needed from {}",
                 import.name,
-                import.wanted_from.as_deref().unwrap_or("<no version-need entry>")
+                import
+                    .wanted_from
+                    .as_deref()
+                    .unwrap_or("<no version-need entry>")
             ),
         }
     }
