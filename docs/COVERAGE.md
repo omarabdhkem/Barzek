@@ -45,6 +45,11 @@ than a detail of the tool.
   | code in `.text` the stripped symbol table does not name | 6,349 | 18.1% | 1,118 |
   | exported function whose body the unit can include | 3,780 | 10.8% | 560 |
 
+  The count is once per measured name — the 9,325 exported names — so a call in a
+  range two names share is counted twice: the same census over distinct call-site
+  addresses gives 31,990, and the 3,029 difference is symbol aliasing, not missing
+  calls.
+
   No body is invented for the first two: a guessed extent would make the number a
   property of the guess.
 
@@ -231,13 +236,36 @@ libc.so.6:cnd_init does not lower (invalid ARM64 branch target 0xffffffffffff546
 libc.so.6:wcscspn does not lower (invalid ARM64 branch target 0xfffffffffffff1a0), but no single word explains it
 ```
 
-Both are a branch whose target is far below the image, decoded from bytes inside
-a body's symbol range that the scan's reachability walk does not enter — a
-literal or jump-table word read as an instruction. `translate_unit` decodes and
-validates **every** instruction of every body, including instructions the entry
-never reaches, while the scan follows reachability; that divergence is what the
-disagreement list exists for, and it is recorded here rather than resolved by
-hand. Every other blocked function in the corpus has a named cause.
+**This is a defect in the engine, not a divergence between two tools, and the
+word scan is the side that is right.** The number in the message is not an address
+in the image: it is the callee's address minus the calling body's base. `cnd_init`
+is at `0x8fa00` and its `bl` at `0x8fa10` targets `pthread_cond_init` at `0x84e60`,
+which is `-0xaba0`, printed as `0xffffffffffff5460`; `wcscspn` at `0xa73a0` targets
+`wcschr` at `0xa6540`, which is `-0xe60`. Both targets are inside the image, both
+are inside the unit, and both are reached from the entry.
+
+The refusal is at `crates/translation-core/src/translator.rs:259`: it computes
+`(index as i64) * 4 + displacement`, a displacement from the body's own base,
+returns `InvalidBranchTarget` when that is negative, and only then asks whether
+`base + target` is an address in the unit. For a call the value is the callee
+minus the base, so **every call into a body that starts below the calling body's
+base is refused**, and the error carries the difference instead of the address.
+The same arithmetic appears at `:401` in `discover_unit_blocks`, where a branch
+into another body should be a block boundary in either direction, and at `:1159`
+in `branch_fixup_target`, where `base + target as u64` is the wrapped sum. The
+defect is in the unit translation merged in #91, and it is more than a line:
+removing the two negative checks lets the unit through and then trips the fixup.
+
+A minimal reproduction, run rather than read: two bodies, `movz x0, #123; ret` and
+a caller that `bl`s it, translated as one unit, is **accepted** when the callee
+sits above the caller at `0x2000` and **refused** with
+`InvalidBranchTarget { target: -4096 }` when it sits below at `0x1000` — the same
+unit with one displacement sign changed. The corpus's two functions are that case
+with real symbols.
+
+So the scan did not miss a refusal in dead code: it found no cause, correctly,
+because there is none. Every other blocked function in the corpus has a named
+cause.
 
 ## Baselines, each labelled with the tool that produced it
 
