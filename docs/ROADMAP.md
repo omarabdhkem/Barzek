@@ -162,17 +162,27 @@ needs `BR`, and a `BL` to a sibling function leaves the body. The one-function
 contract refuses both, so M2 alone would bind a symbol and leave it unreachable,
 and a release gate that accepted a leaf function would prove very little.
 
-**The syscall figure was 185 and it is 383.** 185 was the pre-instrument greedy
-contribution at `247ec72`, where the harness could not see inside a callee. The instrument
-change on 26 December re-attributed functions into the syscall set, and `docs/COVERAGE.md`
-at `2a7d8c7` prices it at +383 at step 6 of the greedy order. The two are the same
-quantity at two instruments, not a subset and not a second measurement, so this page quotes
-the current one and records the old one here rather than in the table.
+**The two figures this page used to quote, and where they come from.** 185 and 383 are the
+same quantity - the greedy marginal for the syscall surface - at two instruments. 185 is at
+`docs/COVERAGE.md` step 10 in the pre-instrument run (`247ec72`, running share 8,589 of
+9,325); 383 is at step 6 in the current run (`2a7d8c7`, 7,259 of 9,325). The instrument
+change re-attributed functions into the syscall set, which the affected count shows moving
+from 190 to 495.
+
+**The +576 that appears in two tables on two different bases is not reconciled yet, and it
+is recorded here rather than smoothed over.** `docs/COVERAGE.md` at `2a7d8c7` has step 3 at
+5,814 and step 4 at 6,390 (+576, 68.5%). `docs/BITFIELD.md` has step 4 at 6,830 (+576,
+73.2%), which is a base of 6,254, the pre-instrument step 3. The same marginal on two bases
+is either a coincidence of that run or a figure carried across runs, and this page cannot
+tell which without re-running the greedy over the closed corpus and printing the base at
+every step. That re-run is the action; until it lands neither figure is quoted as current.
 
 A second milestone was added on **26 December 2026**, and the owner took that
 decision: the bitfield family (`SBFM`/`UBFM`/`BFM` and the aliases built on them)
-goes in as **M3b, before M4**, because the coverage ranking prices it at +576
-functions against +383 for the syscall surface (`docs/COVERAGE.md`). Nothing in
+goes in as **M3b, before M4**, because the census attributes **345 functions solely to the
+bitfield family against 168 solely to the syscall surface** (`docs/COVERAGE.md` at
+`2a7d8c7`). The argument is made in `sole`, not in the greedy order: a greedy marginal
+depends on the order it is computed in, so it cannot be the reason for that order. Nothing in
 this plan named a decoder-coverage milestone; the numbers did, and the owner
 decided the numbers win. Its specification is [`BITFIELD.md`](BITFIELD.md) and
 its pass number is 345 newly translated functions, restated from 389 when the
