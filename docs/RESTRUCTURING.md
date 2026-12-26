@@ -85,3 +85,36 @@ did.
   project that cites this one.
 - [`RELEASE_BOUNDARY.md`](RELEASE_BOUNDARY.md): cites this page for the vendor-ROM
   exclusion, which is why this page lands before that one.
+
+## 5. Two interfaces a consumer needs, and the causes they coincide with
+
+Both are engine work that belongs in v1.1 on its own merits, and both are also the
+interface a consumer needs. They are written here as consumer requirements, each naming
+the census cause it coincides with rather than quoting a figure: the figures live in
+[`COVERAGE.md`](COVERAGE.md) at the commit that carries them.
+
+**R-1, dispatch: a guest-address-to-block map.** A consumer that owns an address space
+needs to translate a block at an arbitrary guest PC and enter it from inside translated
+code. Shape: a trait the consumer implements, resolved at run time and passed when a unit
+is translated; the engine emits the call on `BR` and `BLR` and on a branch whose target is
+outside the unit, then jumps to the entry the consumer returns. The consumer owns the map
+and the policy; the engine owns the call sequence and the state around it. Acceptance: a
+unit containing an indirect branch translates and runs; the resolver is called once per
+dynamic branch; a refused target returns to the consumer with the guest PC and the
+offending word, with all 31 registers, `SP` and `NZCV` unchanged on that path. It
+coincides with the census's indirect branch or call cause and with the call cause the
+one-function contract produces.
+
+**R-2, a syscall exit.** A consumer must be able to emulate a syscall and resume. Shape: a
+second exit reason beside the step-budget fault, returning with the guest state canonical,
+`X8` and `X0`-`X5` intact, and the resume PC identified. Today `SVC` is refused like any
+unsupported word, so no guest that makes a syscall can run at all. Acceptance: a function
+containing `SVC` translates and runs; the exit fires once per execution; registers are
+canonical at the exit; resuming at the returned PC continues correctly; step-budget
+accounting is unchanged. It coincides with the census's system call cause, which is the
+row M4 is ordered by.
+
+**Why they are here rather than waiting for a consumer.** An interface designed with no
+consumer in the room is how the block entry convention ended up in a doc comment instead
+of a contract page. Writing the consumer's requirements down now is what stops the next
+interface being designed the same way, whether or not a consumer is built this quarter.
