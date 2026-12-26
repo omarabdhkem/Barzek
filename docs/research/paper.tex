@@ -137,10 +137,17 @@ The label matters and is the one the instrument supports: the tally translates
 than decoding, so this is the translator's acceptance rather than the decoder's vocabulary
 alone; on this corpus the two agree word for word.
 
+The functions that do lower hold \claimCthirtynine{} of the block's instruction occurrences on
+trixie and \claimCfiftyfive{} on noble, so whole-function translation is not failing on a long
+tail of exotic code.
+
 The instruction vocabulary is therefore not the constraint. What stops whole-function
-translation is structural, and the derived row states the split for the unit defined above:
-\claimCseventyone. The two blocked categories are exclusive by construction, so a function
-counted as blocked only by instruction causes carries no structural cause at all.
+translation is structural, and the derived row states the split for the unit defined above -
+\claimCseventyone - and it is a statement about this block rather than about instruction causes
+in general: the instrument's vocabulary also carries instruction causes that are not decoder
+refusals, and none of them occur here. The two blocked categories are exclusive by
+construction, so a function counted as blocked only by instruction causes carries no
+structural cause at all.
 
 \paragraph{The two orders are not the same shape.} The unlock sequence fixes the largest
 remaining cause at each step and counts the newly translated functions against the base the
@@ -152,27 +159,30 @@ call step is first, a decoder family is second, and the indirect and direct-bran
 third and fourth. A single sentence describing both blocks would misdescribe one of them.
 
 \begin{table}[t]
+\small
 \centering
-\caption{The unlock sequence for each block. A cell is the functions that step adds and the
-base the next step is measured against, in that order. Each block's causes are in the order
-its own sequence takes them, and the two orders are not the same.}
+\caption{The unlock sequence for each block. A step's cause is the census row it orders, named
+in the register, except the last, which is the extra step the sequence takes and which is not a
+census row. The two numeric columns give the functions that step adds and the base the next
+step is measured against, in that order. Each block's causes are in the order its own sequence
+takes them, and the two orders are not the same.}
 \label{tab:unlock}
-\begin{tabular}{rll}
+\begin{tabular}{r p{4.2cm} l p{4.2cm} l}
 \toprule
-step & Debian trixie, arm64 & Ubuntu noble, arm64 \\
+step & Debian trixie, arm64: cause & trixie & Ubuntu noble, arm64: cause & noble \\
 \midrule
-1 & \claimCfortyone & \claimCfiftyseven \\
-2 & \claimCfortytwo & \claimCfiftyeight \\
-3 & \claimCfortythree & \claimCfiftynine \\
-4 & \claimCfortyfour & \claimCsixty \\
-5 & \claimCfortyfive & \claimCsixtyone \\
-6 & \claimCfortysix & \claimCsixtytwo \\
-7 & \claimCfortyseven & \claimCsixtythree \\
-8 & \claimCfortyeight & \claimCsixtyfour \\
-9 & \claimCfortynine & \claimCsixtyfive \\
-10 & \claimCfifty & \claimCsixtysix \\
-11 & \claimCfiftyone & \claimCsixtyseven \\
-12 & \claimCfiftytwo & \claimCsixtyeight \\
+1 & direct call (BL) to a body the unit lacks & \claimCfortyone & direct call (BL) to a body the unit lacks & \claimCfiftyseven \\
+2 & direct branch outside the unit & \claimCfortytwo & decoder: loads/stores, register, unsigned immediate & \claimCfiftyeight \\
+3 & decoder: loads/stores, register, unsigned immediate & \claimCfortythree & indirect branch or call (BR/BLR) & \claimCfiftynine \\
+4 & indirect branch or call (BR/BLR) & \claimCfortyfour & direct branch outside the unit & \claimCsixty \\
+5 & decoder: loads/stores, pair & \claimCfortyfive & decoder: data processing immediate, bitfield & \claimCsixtyone \\
+6 & decoder: loads/stores, register, unscaled & \claimCfortysix & decoder: SIMD and floating point & \claimCsixtytwo \\
+7 & decoder: data processing immediate, bitfield & \claimCfortyseven & decoder: loads/stores, pair & \claimCsixtythree \\
+8 & decoder: loads/stores, literal & \claimCfortyeight & decoder: loads/stores, literal & \claimCsixtyfour \\
+9 & decoder: add/subtract, shifted register & \claimCfortynine & decoder: loads/stores, register, unscaled & \claimCsixtyfive \\
+10 & decoder: SIMD and floating point & \claimCfifty & decoder: add/subtract, shifted register & \claimCsixtysix \\
+11 & decoder: conditional select or compare & \claimCfiftyone & decoder: conditional select or compare & \claimCsixtyseven \\
+12 & decoder: logical immediate (extra step, not a census row) & \claimCfiftytwo & decoder: logical immediate (extra step, not a census row) & \claimCsixtyeight \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -195,6 +205,7 @@ fixing the call contract makes a program run; it counts functions that would tra
 cause were removed, against the base the sequence has reached. And it does not compare
 distributions: the two blocks are separate measurements of separate selections, and pooling
 them would produce a number neither supports.
+
 
 
 \end{document}
