@@ -423,12 +423,13 @@ is what reproduces them. Of the 56 that left the bitfield sole column, 31 still 
 only causes these two milestones fix and 25 need a system call or a decoder family;
 none of the 56 lowered.
 
-The baseline it is measured from is 13.8%, and that figure is an **upper bound
-rather than a measurement at the tag**: `docs/COVERAGE.md` and its corpus harness
+The baseline it is measured from is 1,291 of 9,325 functions (13.8%), and that
+figure is an **upper bound rather than a measurement at the tag**: `docs/COVERAGE.md` and its corpus harness
 were created after `v1.0.0` was tagged, and the only change to what the translator
 accepts between the tag and the measurement commit is the compare family, worth
 three functions on `libc.so.6` (234 before, 237 after, both recorded in
-`docs/COVERAGE.md`). So v1.0.0 shipped at 13.8% or slightly below.
+`docs/COVERAGE.md`). So v1.0.0 shipped at 1,291 of 9,325 (13.8%) or slightly
+below.
 
 Coverage is not the shift, and this section is not a substitute for the one
 above: a function that translates is not a function that runs, and a release that
@@ -795,13 +796,26 @@ arithmetic, rather than an edit in place.
   (`docs/NATIVE_BRIDGE_CONTRACT.md`) - while AOSP's `libnativebridge` calls
   `NativeBridgeLoadLibraryExt` only when the bridge is compatible with
   `NAMESPACE_VERSION` (3) and `getVendorNamespace` only when it is compatible with 4,
-  and this bridge's `isCompatibleWith` is false for everything above 3. **What that
-  establishes, and what it does not:** the `libnativebridge` half is read from its
-  source. What ART does after a namespace getter returns null is not established here,
-  and this bridge forwards a load whose namespace is `NULL`, so the library may
-  translate without namespace isolation rather than fail to translate at all. The open
-  question is the runtime's own path and the isolation a load is supposed to have - not
-  whether translation is possible - and this gate claims only what it proves.
+  and this bridge's `isCompatibleWith` is false for everything above 3.
+
+  **What the source establishes.** In
+  `art/libnativebridge/include/nativebridge/native_bridge.h`, `loadLibraryExt` documents
+  its `ns` parameter as the namespace to load in, and both getters say "or null if it was
+  not set up for the device" - the header alone says nothing about a null meaning the
+  unisolated path. The behaviour is in `art/libnativeloader/native_loader_namespace.cpp`:
+  `GetExportedNamespace` returns an error, "namespace does not exist or exported", when
+  the bridge getter gives null, so that load fails; `GetSystemNamespace` instead builds a
+  namespace from `nullptr` when neither "system" nor "default" is exported, with the
+  comment that `nullptr` also means the default namespace to the linker; `Load` then
+  calls the extended load with no null check, and this bridge forwards that pointer to
+  plain `loadLibrary`, so the library translates unisolated. `Create` returns an error
+  when `NativeBridgeCreateNamespace` gives null.
+
+  **Both outcomes are real, and which one you get depends on which namespace the load is
+  in.** The system and default path loads unisolated; an app's own classloader namespace
+  fails at namespace creation, because this bridge's `createNamespace` returns null. For
+  an app the milestone is therefore missing capability as well as isolation - two
+  reasons, not one - and this gate claims only what it proves.
 
   **What this gate still would not prove:** ART calling the bridge for an app process.
   No ART, no zygote, no JNI, no app lifecycle - so an app that boots is not what
