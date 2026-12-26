@@ -460,11 +460,14 @@ differential suite covers a fixture where the callee is reached both ways.
 (`SXTB` through `BFXIL`, and the immediate shifts). The problem statement, the
 contract and the steps are in [`BITFIELD.md`](BITFIELD.md).
 
-**Pass criterion:** at least 389 of the corpus's functions newly translate,
+**Pass criterion:** at least 345 of the corpus's functions newly translate,
 function by function, and the report's bitfield row reaches zero sole causes.
-389 is the row's sole count in `docs/COVERAGE.md`, so a family that is fully
-implemented must lower all of them; the floor is fixed before the work starts.
-No function that translated at the branch point may stop translating.
+345 is the row's sole count after the instrument change of 26 December 2026.
+**Restated by decision from 389**, which was the same row's sole count under the
+previous instrument: the change re-attributed causes rather than lowering the bar, so
+the old number is kept beside the new one and the reason is recorded here rather than
+the number being quietly reused. A family that is fully implemented must lower all of
+them. No function that translated at the branch point may stop translating.
 
 ### v1.1 M4: a syscall surface
 
@@ -689,7 +692,9 @@ this:
    work would then be aimed at backwards.
 3. **The Android consumer.** `proxy-bridge` doing what it exists for, on top of
    an engine that does not need it, which is the point of keeping the engine free
-   of Android in the first place.
+   of Android in the first place. Its first work is a contract rather than a device:
+   the namespace version the runtime actually uses, because the load path reaches
+   the bridge's namespace callbacks before it reaches a translated function.
 4. **Whatever else earns its place.** The test is the one M3b passed: a measured
    number ranked against the alternatives, in `docs/COVERAGE.md` or a successor,
    rather than a preference.
@@ -744,9 +749,40 @@ arithmetic, rather than an edit in place.
   same table says the ratio does not travel between hosts, because the native
   reference alone moved 1.50x between two of them. The ratchet is void if the host
   changes, rather than comparing across it.
-- *The Android consumer.* The beta's demonstration again, through the second entry
-  point: the same named library and function run through `proxy-bridge` and
-  returning the same result. It proves the consumer; it adds no number.
+- *The Android consumer.* **A real Android artifact, loaded by Android's own
+  linker.** An arm64 library built with the NDK, loaded by bionic under the
+  `qemu-user` the differential job already pins, on an API 24 and an API 28 system
+  image, with no device - returns through `proxy-bridge` the same result as the same
+  library run under `qemu-user` alone, and the bridge is reached by the namespace path
+  the runtime uses rather than around it. **The images, their revisions, the NDK
+  version and the command are part of this row's work**: nothing in the repository
+  records them yet, so the first commit here is the record, and until it exists the
+  gate is a plan rather than a state.
+
+  **What satisfies this gate today does not count.** The end-to-end test in
+  `crates/proxy-bridge/tests/e2e_native_bridge.rs` writes a synthetic 0x700-byte ELF
+  that this project compiled itself, calls the `NativeBridgeItf` vtable from a host
+  harness and executes `add`. It exercises the code path and never touches Android, so
+  a reader would take it as this milestone being met.
+
+  **The namespace work is part of the milestone, not an assumption behind it.** This
+  bridge advertises version 3 and its namespace callbacks are documented stubs -
+  `isPathSupported` returns false, `createNamespace` returns NULL, `linkNamespaces`
+  and `initAnonymousNamespace` return false, each with an error
+  (`docs/NATIVE_BRIDGE_CONTRACT.md`) - while AOSP's `libnativebridge` calls
+  `NativeBridgeLoadLibraryExt` only when the bridge is compatible with
+  `NAMESPACE_VERSION` (3) and `getVendorNamespace` only when it is compatible with 4,
+  and this bridge's `isCompatibleWith` is false for everything above 3. **What that
+  establishes, and what it does not:** the `libnativebridge` half is read from its
+  source. What ART does after a namespace getter returns null is not established here,
+  and this bridge forwards a load whose namespace is `NULL`, so the library may
+  translate without namespace isolation rather than fail to translate at all. The open
+  question is the runtime's own path and the isolation a load is supposed to have - not
+  whether translation is possible - and this gate claims only what it proves.
+
+  **What this gate still would not prove:** ART calling the bridge for an app process.
+  No ART, no zygote, no JNI, no app lifecycle - so an app that boots is not what
+  passing this says.
 
 **The levels rise and the gates get passed; neither is fixed here.** The run share
 does not exist until M6b lands and its first number will be low, and a milestone
