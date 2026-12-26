@@ -132,6 +132,11 @@ def load_corpus_lock(
             if line.startswith("# index "):
                 name, _, rest = line[len("# index "):].partition(": ")
                 url = rest.split(" sha256=")[0]
+                if "/dists/" not in url:
+                    raise SystemExit(
+                        f"{path}: index URL for {name.strip()!r} has no /dists/ segment, "
+                        f"so the archive root cannot be derived: {url}"
+                    )
                 mirrors.setdefault(name.strip(), url.split("/dists/")[0])
             continue
         if not line.strip():
@@ -155,6 +160,12 @@ def load_corpus_lock(
                 "LibraryBytes": lib_bytes,
             }
         )
+    for distribution in order:
+        if distribution not in mirrors:
+            raise SystemExit(
+                f"{path}: block {distribution!r} has rows but no `# index {distribution}:` "
+                f"header line, so the archive it was pinned from is unknown"
+            )
     return order, rows, mirrors
 
 
@@ -433,6 +444,9 @@ def main() -> int:
     cache = Path(arguments.cache)
     cache.mkdir(parents=True, exist_ok=True)
 
+    if arguments.distribution and not arguments.lock:
+        parser.error("--distribution needs --lock: a distribution names a block of a lock")
+
     if arguments.check:
         run([str(example_binary()), "--self-test"])
         print("self test passed", file=sys.stderr)
@@ -449,6 +463,8 @@ def main() -> int:
     elif arguments.lock:
         if not arguments.distribution:
             parser.error("--lock needs --distribution")
+        if arguments.json_out == str(CACHE / "blocker-report.json"):
+            arguments.json_out = str(cache / f"blocker-report-{arguments.distribution}.json")
         order, blocks, mirrors = load_corpus_lock(Path(arguments.lock))
         if arguments.distribution not in blocks:
             parser.error(
@@ -471,9 +487,19 @@ def main() -> int:
     report = json.loads(Path(arguments.json_out).read_text())
     label = (
         f"{arguments.distribution}, arm64, pre-registered corpus"
-        if arguments.distribution
+        if arguments.lock
         else "Debian trixie, arm64"
     )
+    if arguments.lock:
+        # The JSON has to say which corpus it measured, or two runs sit side by side
+        # and nothing in the file tells them apart.
+        lock_path = Path(arguments.lock)
+        report["corpus"] = {
+            "lock": str(lock_path),
+            "lock_sha256": sha256(lock_path),
+            "distribution": arguments.distribution,
+        }
+        Path(arguments.json_out).write_text(json.dumps(report, indent=2) + "\n")
     print_table(report, label)
     print(f"json: {arguments.json_out}")
     return 0
