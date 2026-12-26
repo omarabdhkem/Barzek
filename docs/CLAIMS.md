@@ -36,30 +36,36 @@ wrongly is worse than no comparison. Two facts about it belong beside the row. I
 is a whole binary, not a function: RetDec is counted as complete when it emits an x86-64
 ELF that parses, has a `.text` section, carries the right `e_machine` and links, which the
 paper states is necessary but not sufficient for the output to be correct. And its
-population is 8,933 ARM64 binaries drawn from eleven distribution releases, not this
-project's five libraries. The comparison in the paper must say both, and must not present
+population is 8,933 ARM64 binaries drawn from eleven distribution releases, against this
+project's current five libraries and the twenty per distribution the paper's corpus is
+being built to. The comparison in the paper must say both, and must not present
 79.1% as a function-level figure.
 
 ## Claim 5 in full
 
-The eight causes the paper's greedy order uses, with the sole and affected counts at
-`247ec72`:
+The census as `docs/COVERAGE.md` prints it at `247ec72`, all ten cause rows:
 
 | sole | affected | cause |
 | --- | --- | --- |
 | 1,829 | 5,022 | direct call (`BL`) to a target with no body in the unit |
 | 1,216 | 2,537 | direct branch (`B`/`B.cond`/`CBZ`/`TBZ`) outside the unit |
-| 281 | 992 | indirect branch or call (`BR`/`BLR`) |
 | 345 | 952 | decoder refuses: data processing immediate / bitfield |
+| 281 | 992 | indirect branch or call (`BR`/`BLR`) |
 | 201 | 655 | decoder refuses: data processing register / conditional select or compare |
 | 168 | 495 | system call (`SVC`) |
+| 129 | 335 | decoder refuses: loads and stores / pair |
 | 89 | 380 | decoder refuses: SIMD and floating point / data processing |
 | 83 | 447 | decoder refuses: loads and stores / register, unscaled, pre/post-indexed or unprivileged |
+| 82 | 196 | decoder refuses: data processing register / logical, shifted register |
 
-`docs/COVERAGE.md` carries two further cause rows that the greedy order does not use -
-loads and stores / pair at 129 sole and 335 affected, and data processing register /
-logical shifted at 82 sole and 196 affected. They are not dropped from the census; they
-are outside the eight-step ordering, and a paper that prints the census prints all ten.
+**The greedy order uses eight of these ten**, and that is a fact about the ordering, not
+the register's boundary. In order, they are: direct call to a target with no body; direct
+branch outside the unit; indirect branch or call; data processing immediate / bitfield;
+data processing register / conditional select or compare; system call; SIMD and floating
+point; loads and stores / register, unscaled. The two rows the order does not use are
+loads and stores / pair, and data processing register / logical shifted. A paper that
+prints the greedy table says which eight it ordered; a paper that prints the census
+prints all ten.
 
 *Sole* means the cause is the only thing blocking that function, so fixing it lowers the
 function immediately. *Affected* means the cause appears somewhere in the function's set
