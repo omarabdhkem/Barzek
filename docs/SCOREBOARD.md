@@ -183,7 +183,7 @@ in the same run is 74% on `bcrypt` and 16% on `pcre2`.
 | milestone | status | evidence |
 | --- | --- | --- |
 | M1 relocations | **landed**, `d70652b` | 1,156 of `libc.so.6`'s 1,195 fixups apply; 39 refused by type and offset: 14 `TLS_TPREL64`, 2 `IRELATIVE`, 23 against the 22 symbols imported from `ld.so` |
-| M2 symbol binding | in progress | refusals name the expected object (`fc57f36`); binding to another object's copy not implemented |
+| M2 symbol binding | **landed**, `41db9b1` | an import binds to the defining object's copy, `DT_NEEDED` dependencies are loaded by soname from one directory, and an import nothing defines is refused with the symbol and the offset, and the soname when the version-need table names one; `libc.so.6`'s 22 imports classified and reported |
 | M3 inter-function calls | **part landed**, `d8fb7d8` | the call mechanism merged; by its own done-when the milestone is not met - the instrument now sees it (1,292), and the branch and indirect remainders are unbuilt |
 | M3b bitfield family | specified, #94 | `docs/BITFIELD.md`; floor 345, restated from 389 |
 | M4 syscall surface | not started | |
@@ -192,7 +192,8 @@ in the same run is 74% on `bcrypt` and 16% on `pcre2`.
 | M6 register allocation | not started | behind the timed-path row and the first-gear work |
 | M7 the library runs unmodified | not started | depends on M3 |
 
-**0 of 7 v1.1 milestones pass their criterion as written.** The count is over the seven
+**1 of 7 v1.1 milestones pass their criterion as written.** M2's is met at `41db9b1`; the
+rest are not. The count is over the seven
 that carry a pass criterion in `docs/ROADMAP.md`; M3b and M5b were added later and carry
 their own.
 

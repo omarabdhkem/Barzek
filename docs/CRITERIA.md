@@ -48,7 +48,10 @@ naming the type, the offset and the symbol.
 
 **Where it stands today, and what closing it actually needs.** 1,156 of `libc.so.6`'s
 1,195 fixups apply at `59ac43d`; the 39 refusals are 14 `TLS_TPREL64` (M5), 2 `IRELATIVE`
-(M5b) and 23 against symbols imported from `ld.so` (M2).
+(M5b) and 23 against symbols imported from `ld.so`, which closed in M2 at `41db9b1`:
+those imports bind to the linker's own copies when it is in the directory the caller
+names, and are refused by name when it is not, so the count above is the M1 record
+rather than the loader's present state.
 
 Those three groups are other milestones' work. The part that is M1's own is worse than it
 looks: the refusal path at `crates/proxy-bridge/src/elf.rs:800-813` names the type and the

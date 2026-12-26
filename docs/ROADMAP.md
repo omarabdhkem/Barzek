@@ -219,7 +219,7 @@ until this lands.
 | Milestone | State | Evidence |
 | --- | --- | --- |
 | M1 relocations | **landed** in `d70652b` | 1,156 of `libc.so.6`'s 1,195 fixups apply; 39 are refused, each naming its type and offset: 14 `TLS_TPREL64` (M5), 2 `IRELATIVE` (M5b), 23 against the 22 symbols it imports from `ld.so` (M2). `RELOCATIONS.md` was published as 1,179 applied with the same 23 listed as refused, which summed to 1,218; that record is corrected to 1,156 applied and 39 refused in #98, and the split above is the one it now carries |
-| M2 symbol binding | in progress: refusals name the expected object (`fc57f36`); binding not started | see [`SYMBOLS.md`](SYMBOLS.md) |
+| M2 symbol binding | **landed** in `41db9b1` | an import binds to the defining object's copy, `DT_NEEDED` dependencies are loaded by soname from one directory, and an import nothing defines is refused with the symbol and the offset, and the soname when the version-need table names one; `libc.so.6`'s 22 imports are classified and reported. See [`SYMBOLS.md`](SYMBOLS.md) |
 | M3 inter-function calls | not started | |
 | M3b bitfield family | **specified** in #94, not started | [`BITFIELD.md`](BITFIELD.md); pass number 345 newly translated functions, restated from 389, floor fixed before the work |
 | M4 syscall surface | not started | |
@@ -279,7 +279,7 @@ paperwork around it.
 
 | library | fixups the sequence covers | fixups no milestone assigns | imports from libc |
 | --- | --- | --- | --- |
-| `libc.so.6` | 1,094 `RELATIVE` (RELR), 50 `GLOB_DAT`, 5 `JUMP_SLOT`, 7 `ABS64` apply today — 1,156 of 1,195. The other 39 are assigned rather than refused forever: 23 against the symbols it imports from `ld.so` (M2), 14 `TLS_TPREL64` (M5), 2 `IRELATIVE` (M5b) | — | — |
+| `libc.so.6` | 1,094 `RELATIVE` (RELR), 50 `GLOB_DAT`, 5 `JUMP_SLOT`, 7 `ABS64` apply today — 1,156 of 1,195. The other 39 are assigned rather than refused forever: 23 against the symbols it imports from `ld.so`, which M2 binds when the linker is in the directory, 14 `TLS_TPREL64` (M5), 2 `IRELATIVE` (M5b) | — | — |
 | `libz.so.1.3.1` | 50 `JUMP_SLOT`, 29 `RELATIVE`, 5 `GLOB_DAT` | — | 50 `JUMP_SLOT` |
 | `libsqlite3.so.0.8.6` | 1,331 `JUMP_SLOT`, 1,532 `RELATIVE`, 326 `ABS64`, 55 `GLOB_DAT` | — | 1,331 `JUMP_SLOT` |
 | `libssl.so.3` | 770 `JUMP_SLOT`, 2,533 `RELATIVE`, 28 `ABS64`, 16 `GLOB_DAT` | — | 770 `JUMP_SLOT` |
@@ -295,8 +295,9 @@ fixups are the 1,094 `RELATIVE` entries packed into `.relr.dyn`, which the loade
 decodes and applies (`apply_relr_table`). A table that counted only the explicit
 ones would describe the beta's named library at 8.5% of its fixups. The 23 is a count
 of relocations: 13 `JUMP_SLOT`, 9 `GLOB_DAT` and 1 `ABS64`, naming 22 distinct
-symbols because `_rtld_global` takes two, one of each. They are refused until M2
-binds them, and the M1 record listed them as refused while its applied count still
+symbols because `_rtld_global` takes two, one of each. They are bound by M2 when the
+object that defines them is in the directory the caller names, and refused by name
+when it is not; the M1 record listed them as refused while its applied count still
 contained them, which was the 1,179 against the 1,156 above; that record now says
 1,156 applied and 39 refused.
 

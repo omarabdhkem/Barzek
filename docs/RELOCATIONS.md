@@ -109,6 +109,10 @@ unsupported relocation R_AARCH64_TLS_TPREL64 (1031) at offset 0x1afd58
 
 ## What this milestone does not do
 
+This describes M1 at `d70652b`. Symbol binding across objects landed in v1.1 M2 at
+`41db9b1`, so the first bullet below is the M1 record rather than what the loader does
+now.
+
 - **No symbol binding across objects.** `DT_NEEDED` is still ignored, so an
   undefined symbol has no address to take. A `GLOB_DAT` or `JUMP_SLOT` for an
   undefined symbol is refused, not resolved to zero.
