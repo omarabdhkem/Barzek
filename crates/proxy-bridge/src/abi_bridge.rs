@@ -95,6 +95,40 @@ const GUEST_CONTEXT_SIZE: usize = GUEST_REGISTERS * 8 + 32;
 /// of the call.
 #[cfg(target_arch = "x86_64")]
 pub fn create_translated_trampoline(block: &[u8]) -> io::Result<ExecutableCode> {
+    translated_trampoline(block, None)
+}
+
+/// Create a W^X trampoline for one translated x86_64 block that runs on
+/// memory the caller already owns.
+///
+/// Identical to [`create_translated_trampoline`] except for where the guest
+/// memory comes from: the stub stores `memory` in the context it builds and
+/// every invocation of the returned trampoline runs on that same region, so a
+/// call allocates nothing. The fault path, the entry sequence and the return
+/// value are unchanged, and `getError` must still be checked after every call.
+///
+/// Use this when the caller owns the guest memory for the lifetime of the
+/// calls it makes. A caller that needs each invocation to start from a fresh
+/// stack, as the NativeBridge contract asks, uses
+/// [`create_translated_trampoline`] instead.
+///
+/// # Safety
+///
+/// The caller must keep `memory` alive and unaliased for as long as the
+/// returned trampoline is called: the stub holds a raw pointer to it.
+#[cfg(target_arch = "x86_64")]
+pub fn create_translated_trampoline_with_memory(
+    block: &[u8],
+    memory: &mut GuestMemory,
+) -> io::Result<ExecutableCode> {
+    translated_trampoline(block, Some(memory as *mut GuestMemory))
+}
+
+#[cfg(target_arch = "x86_64")]
+fn translated_trampoline(
+    block: &[u8],
+    memory: Option<*mut GuestMemory>,
+) -> io::Result<ExecutableCode> {
     if block.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -122,17 +156,29 @@ pub fn create_translated_trampoline(block: &[u8]) -> io::Result<ExecutableCode> 
     ] {
         emit_store_rsp32(&mut code, 0, (8 + offset) as i32);
     }
-    emit_mov_imm64(
-        &mut code,
-        0,
-        translated_guest_memory as *const () as usize as u64,
-    );
-    code.extend_from_slice(&[0xff, 0xd0]); // call rax
-    emit_store_rsp32(&mut code, 0, (8 + GUEST_REGISTERS * 8 + 24) as i32);
-    code.extend_from_slice(&[0x48, 0x85, 0xc0]); // test rax, rax
-    code.extend_from_slice(&[0x0f, 0x84]);
-    let allocation_failure_jump = code.len();
-    code.extend_from_slice(&[0, 0, 0, 0]); // jz allocation_failure
+    let allocation_failure_jump = match memory {
+        None => {
+            emit_mov_imm64(
+                &mut code,
+                0,
+                translated_guest_memory as *const () as usize as u64,
+            );
+            code.extend_from_slice(&[0xff, 0xd0]); // call rax
+            emit_store_rsp32(&mut code, 0, (8 + GUEST_REGISTERS * 8 + 24) as i32);
+            code.extend_from_slice(&[0x48, 0x85, 0xc0]); // test rax, rax
+            code.extend_from_slice(&[0x0f, 0x84]);
+            let jump = code.len();
+            code.extend_from_slice(&[0, 0, 0, 0]); // jz allocation_failure
+            Some(jump)
+        }
+        Some(memory) => {
+            // The caller owns the memory, so the stub holds its address
+            // directly and there is no allocation to fail.
+            emit_mov_imm64(&mut code, 0, memory as usize as u64);
+            emit_store_rsp32(&mut code, 0, (8 + GUEST_REGISTERS * 8 + 24) as i32);
+            None
+        }
+    };
     for (register, index) in [(7u8, 0usize), (6, 1), (2, 2), (1, 3), (8, 4), (9, 5)] {
         emit_load_rsp32(&mut code, register, (8 + index * 8) as i32);
     }
@@ -143,13 +189,15 @@ pub fn create_translated_trampoline(block: &[u8]) -> io::Result<ExecutableCode> 
     let call_offset = code.len();
     code.extend_from_slice(&[0xe8, 0, 0, 0, 0]); // call rel32, patched below
     emit_store_rsp32(&mut code, 0, (GUEST_CONTEXT_SIZE + 8) as i32);
-    emit_load_rsp32(&mut code, 7, (8 + GUEST_REGISTERS * 8 + 24) as i32);
-    emit_mov_imm64(
-        &mut code,
-        0,
-        free_translated_guest_memory as *const () as usize as u64,
-    );
-    code.extend_from_slice(&[0xff, 0xd0]); // call rax
+    if memory.is_none() {
+        emit_load_rsp32(&mut code, 7, (8 + GUEST_REGISTERS * 8 + 24) as i32);
+        emit_mov_imm64(
+            &mut code,
+            0,
+            free_translated_guest_memory as *const () as usize as u64,
+        );
+        code.extend_from_slice(&[0xff, 0xd0]); // call rax
+    }
     emit_load_rsp32(&mut code, 7, (GUEST_CONTEXT_SIZE + 8) as i32);
     emit_load_rsp32(&mut code, 6, (8 + GUEST_REGISTERS * 8 + 16) as i32);
     emit_mov_imm64(
@@ -161,20 +209,22 @@ pub fn create_translated_trampoline(block: &[u8]) -> io::Result<ExecutableCode> 
     emit_add_rsp32(&mut code, frame);
     code.push(0xc3); // ret
 
-    let allocation_failure_offset = code.len();
-    emit_mov_imm64(&mut code, 0, u64::MAX);
-    emit_add_rsp32(&mut code, frame);
-    code.push(0xc3); // ret
-    let displacement =
-        i32::try_from(allocation_failure_offset as i64 - (allocation_failure_jump + 4) as i64)
-            .map_err(|_| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "translated allocation failure branch is out of range",
-                )
-            })?;
-    code[allocation_failure_jump..allocation_failure_jump + 4]
-        .copy_from_slice(&displacement.to_le_bytes());
+    if let Some(allocation_failure_jump) = allocation_failure_jump {
+        let allocation_failure_offset = code.len();
+        emit_mov_imm64(&mut code, 0, u64::MAX);
+        emit_add_rsp32(&mut code, frame);
+        code.push(0xc3); // ret
+        let displacement =
+            i32::try_from(allocation_failure_offset as i64 - (allocation_failure_jump + 4) as i64)
+                .map_err(|_| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "translated allocation failure branch is out of range",
+                    )
+                })?;
+        code[allocation_failure_jump..allocation_failure_jump + 4]
+            .copy_from_slice(&displacement.to_le_bytes());
+    }
 
     let block_offset = code.len();
     code.extend_from_slice(block);
@@ -534,5 +584,45 @@ mod tests {
         let address = 0x7fff_0000_0000 - 8;
         assert_eq!(increment(0, address, 1, 0, 0, 0), 1);
         assert_eq!(increment(0, address, 1, 0, 0, 0), 1);
+    }
+
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn translated_trampoline_with_memory_reuses_the_callers_memory() {
+        use translation_core::{TranslationBackend, TranslationRequest, TranslatorBackend};
+
+        // ldr x0, [x1]; add x0, x0, x2; str x0, [x1]; ret
+        let bytes: Vec<u8> = [0xf940_0020u32, 0x8b02_0000, 0xf900_0020, 0xd65f_03c0]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        let block = TranslatorBackend::new()
+            .translate(&TranslationRequest {
+                code: &bytes,
+                guest_address: 0,
+            })
+            .expect("translate load/add/store");
+        let code = block.code().expect("the translator emits native code");
+        let mut memory = GuestMemory::new().expect("create guest memory");
+        let address = memory.stack_pointer() - 8;
+        memory
+            .write_u64(address, 0)
+            .expect("the counter fits in the guest stack");
+        let executable = create_translated_trampoline_with_memory(code, &mut memory)
+            .expect("seal the trampoline over the caller's memory");
+        // SAFETY: the stub accepts six u64 System V arguments and returns
+        // guest X0 in RAX.
+        let increment: extern "C" fn(u64, u64, u64, u64, u64, u64) -> u64 =
+            unsafe { std::mem::transmute(executable.as_ptr()) };
+        // The counter carries across calls, which is what proves the stub did
+        // not hand the block a fresh region: the allocating trampoline returns
+        // 1 twice on the same arguments.
+        assert_eq!(increment(0, address, 1, 0, 0, 0), 1);
+        assert_eq!(increment(0, address, 1, 0, 0, 0), 2);
+        assert_eq!(
+            memory.read_u64(address).expect("read the counter back"),
+            2,
+            "the guest's write landed in the caller's memory"
+        );
     }
 }
