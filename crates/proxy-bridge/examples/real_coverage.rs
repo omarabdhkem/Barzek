@@ -90,6 +90,9 @@ fn main() {
         }
     }
     let json_out = flag_value(&arguments, "--json-out").map(PathBuf::from);
+    // The two instruments at one head: the unit offering the example has always
+    // used, and the code map. Which one produced a number is stated with it.
+    let map_path = arguments.iter().any(|argument| argument == "--map");
     let reduce_out = flag_value(&arguments, "--reduce").map(PathBuf::from);
     let mut reduced_inputs: Vec<&str> = Vec::new();
     for (index, argument) in arguments.iter().enumerate() {
@@ -110,6 +113,7 @@ fn main() {
         reject_unconsumed(
             &arguments,
             &["--manifest", "--json-out", "--top", "--reduce", "--reduced"],
+            &["--map"],
         );
     }
 
@@ -150,7 +154,7 @@ fn main() {
                 std::process::exit(1);
             }
         };
-        let report = analyse(&[image], top);
+        let report = analyse(&[image], top, map_path);
         print_report(&report, top);
         if let Some(path) = json_out {
             write_json(&report, &path);
@@ -174,7 +178,7 @@ fn main() {
             eprintln!("--reduce writes the reduction, not a report; drop --json-out");
             std::process::exit(2);
         }
-        let reduced = reduce(&libraries);
+        let reduced = reduce(&libraries, map_path);
         write_reduced(&reduced, &path);
         eprintln!(
             "reduced {} librar{} to {}",
@@ -185,7 +189,7 @@ fn main() {
         report_peak("reduce");
         return;
     }
-    let report = analyse(&libraries, top);
+    let report = analyse(&libraries, top, map_path);
     print_report(&report, top);
     if let Some(path) = json_out {
         write_json(&report, &path);
@@ -365,13 +369,18 @@ fn report_peak(label: &str) {
 /// single-library report, which is a wrong number obtained quietly. Every flag
 /// must be followed by exactly the values it consumes, and anything else is an
 /// error that names the argument it did not consume.
-fn reject_unconsumed(arguments: &[String], single_valued: &[&str]) {
+fn reject_unconsumed(arguments: &[String], single_valued: &[&str], booleans: &[&str]) {
     let mut index = 0;
     while index < arguments.len() {
         let argument = &arguments[index];
         if !argument.starts_with("--") {
             eprintln!("did not consume {argument:?}: a value without a flag before it");
             std::process::exit(2);
+        }
+        // A flag that takes no value consumes one argument, not two.
+        if booleans.contains(&argument.as_str()) {
+            index += 1;
+            continue;
         }
         if !single_valued.contains(&argument.as_str()) {
             eprintln!("did not consume {argument:?}: unknown flag");
@@ -463,6 +472,24 @@ fn read_manifest(path: &Path) -> Result<LibraryImage, String> {
         bytes,
         functions,
     })
+}
+
+/// A code map holding every function the manifest names, at the address the
+/// manifest gives it. Overlapping regions are the same rule `code_map_for`
+/// uses: an alias at an address already taken is skipped, not an error.
+fn build_code_map(library: &LibraryImage) -> translation_core::CodeMap {
+    let mut map = translation_core::CodeMap::new();
+    for function in &library.functions {
+        let end = function.offset.saturating_add(function.size);
+        let Some(code) = library.bytes.get(function.offset..end) else {
+            continue;
+        };
+        if code.is_empty() {
+            continue;
+        }
+        let _ = map.insert(function.address, code.to_vec());
+    }
+    map
 }
 
 fn parse_number(text: &str) -> Option<u64> {
@@ -581,12 +608,12 @@ struct Reduced {
     skipped: Vec<String>,
 }
 
-fn analyse(libraries: &[LibraryImage], top: usize) -> Report {
-    let reduced = reduce(libraries);
+fn analyse(libraries: &[LibraryImage], top: usize, map_path: bool) -> Report {
+    let reduced = reduce(libraries, map_path);
     report_from(&reduced, top)
 }
 
-fn reduce(libraries: &[LibraryImage]) -> Reduced {
+fn reduce(libraries: &[LibraryImage], map_path: bool) -> Reduced {
     let backend = TranslatorBackend::new();
     let mut tallies: Vec<LibraryTally> = libraries
         .iter()
@@ -608,6 +635,7 @@ fn reduce(libraries: &[LibraryImage]) -> Reduced {
 
     for (index, library) in libraries.iter().enumerate() {
         let addresses = function_index(library);
+        let code_map = map_path.then(|| build_code_map(library));
         for function in &library.functions {
             let end = function.offset.saturating_add(function.size);
             let Some(code) = library.bytes.get(function.offset..end) else {
@@ -634,14 +662,17 @@ fn reduce(libraries: &[LibraryImage]) -> Reduced {
             }
 
             let bodies = unit_bodies(function, code, library, &addresses);
-            let verdict = backend
-                .translate(&TranslationRequest {
-                    code,
-                    guest_address: function.address,
-                })
-                .or_else(|_| {
-                    backend.translate_unit(&TranslationUnit::new(&bodies, function.address))
-                });
+            let verdict = match &code_map {
+                Some(map) => backend.translate_from_map(map, function.address),
+                None => backend
+                    .translate(&TranslationRequest {
+                        code,
+                        guest_address: function.address,
+                    })
+                    .or_else(|_| {
+                        backend.translate_unit(&TranslationUnit::new(&bodies, function.address))
+                    }),
+            };
             let found = scan_function(&bodies, &backend, library, &addresses);
 
             match (&verdict, found.is_empty()) {
@@ -1653,7 +1684,7 @@ fn caller_and_callee() -> LibraryImage {
 }
 
 fn self_test() {
-    let report = analyse(&[synthetic()], 10);
+    let report = analyse(&[synthetic()], 10, false);
     assert_eq!(report.total_functions, 3, "three synthetic functions");
     assert_eq!(report.total_lowered, 1, "one of them lowers");
     let svc = &report.causes[CAUSE_SYSTEM_CALL];
@@ -1673,7 +1704,7 @@ fn self_test() {
 
     // The call fixture: the caller is refused on its own and lowers with the
     // callee in the unit, so the call is not a cause.
-    let calls = analyse(&[caller_and_callee()], 10);
+    let calls = analyse(&[caller_and_callee()], 10, false);
     assert_eq!(
         calls.total_functions, 2,
         "a caller and the function it calls"
