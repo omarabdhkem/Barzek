@@ -82,25 +82,26 @@ was never decided either way.
 ## 4. Where the current documents conflicted with this frame
 
 Each item below was a disagreement between this document and one that already existed.
-Two are now closed by editing the stale document, one is closed by a decision, one is
-open because it is a code change rather than a wording change, and one stands as
-written.
+Three are now closed - two by editing the stale document and one by the code change it
+needed - one is closed by a decision, and one stands as written.
 
 **(a) M1's criterion named `loadLibrary`, and could not be signed. Closed.**
 `loadLibrary` is a member of `NativeBridgeItf`, the Android entry point this bridge
 implements; an engine-side criterion that named it could only be signed by running under
-ART, which is the consumer's milestone and not M1's. `docs/ROADMAP.md`'s M1 row was the
+ART, which is the bridge interface's milestone and not M1's. `docs/ROADMAP.md`'s M1 row was the
 stale document - [`CRITERIA.md`](CRITERIA.md) had already restated the criterion in engine
 terms (`LoadedLibrary::load`, `apply_relr_table`, the relocation pass) and said the row was
 a separate edit. That edit is now made: the row states the engine-side criterion, and the
 paragraph under it records what the previous wording was and why it changed.
 
-**(b) M1's refusal path does not name the symbol, so the restated criterion is not met by
-the code today. Open.** The refusal at `crates/proxy-bridge/src/elf.rs:800-813` names the
-type and the offset but not the symbol. Closing it is a small code change plus tests -
-carrying the symbol index through to the refusal - and it belongs to M1's own scope, not to
-M2 or M5, which own the three groups of refusals themselves. Until it lands, row 1 of the
-beta cannot pass on its refusal half, whatever the wording says.
+**(b) M1's refusal path did not name the symbol, so the restated criterion was not met by
+the code. Closed in #137, merged at `d107d53`.** The refusals now carry the symbol through
+`relocation_symbol_name`, in all three paths a well-formed object can reach - the
+`TLS_TPREL64` arm at `crates/proxy-bridge/src/elf.rs:803`, the `IRELATIVE` arm at `:809`,
+and the generic unknown-type fallthrough at `:814` - and symbol index 0 is reported as
+`<none>` rather than omitted, so every refusal says what it had. It was M1's own scope, not
+M2's or M5's, which own the three groups of refusals themselves. Row 1 of the beta can now
+pass on its refusal half.
 
 **(c) M4's criterion deferred its supported set to a contract that had no syscall list.
 Closed.** The contract had no such list, so the sentence "the supported set is listed in
