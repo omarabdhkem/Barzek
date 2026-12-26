@@ -81,13 +81,12 @@ And "the supported set is listed in the contract" is not true today:
 scope to a document that does not contain it cannot be signed, because there is nothing to
 check the implementation against.
 
-**Rewritten criterion.** A syscall made by translated guest code reaches the host
-kernel through the engine's syscall path and returns to the guest in guest ABI terms:
-the guest's Linux AArch64 syscall number is mapped to the host's Linux x86-64 number,
-the arguments are passed in the host's registers in the host's order, the return value
-or negative errno is placed in the guest's `x0`, and a syscall the engine does not
-support returns a named refusal carrying the guest syscall number rather than silently
-returning a host value.
+**Rewritten criterion.** A syscall made by translated guest code reaches the host kernel
+through the engine's syscall path and returns to the guest in guest ABI terms. The terms
+themselves - the number mapping, the argument registers, the result register and the
+refusal for an unsupported number - are section 11 of
+[`NATIVE_BRIDGE_CONTRACT.md`](NATIVE_BRIDGE_CONTRACT.md) and are not restated here; the
+criterion is that the implementation meets them.
 
 **The list has one home, and it is not this page.** The supported set is section 11 of
 [`NATIVE_BRIDGE_CONTRACT.md`](NATIVE_BRIDGE_CONTRACT.md), which is where M4's criterion

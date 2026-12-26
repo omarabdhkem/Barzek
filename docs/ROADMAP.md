@@ -466,9 +466,9 @@ the supported types maps through `LoadedLibrary::load`, and after `apply_relr_ta
 and the relocation pass every relocated word holds the guest address its type says
 it should: `RELATIVE` and `RELR` entries at the object's own load base plus addend,
 `GLOB_DAT`, `JUMP_SLOT` and `ABS64` entries at the resolved guest address of the
-named symbol. The applied types are listed in `docs/NATIVE_BRIDGE_CONTRACT.md`;
-every other type is refused with an error that names the type, the offset and the
-symbol. A fixture per applied type whose expected words are computed from the
+named symbol. The applied and refused types, with the arithmetic of each, are in
+[`RELOCATIONS.md`](RELOCATIONS.md), which the paragraph above already names; every other
+type is refused with an error that names the type, the offset and the symbol. A fixture per applied type whose expected words are computed from the
 object's own headers, and a real object from the corpus with its applied and refused
 counts published against its `sha256` in `scripts/corpus.lock`.
 

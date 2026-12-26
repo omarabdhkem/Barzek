@@ -238,9 +238,14 @@ Supported:
 
 Not supported (explicit errors):
 - ARM32, big-endian, `ET_EXEC`, non-AArch64 machines, `ELFCLASS32`;
-- relocations, `DT_NEEDED` dependency resolution, constructors/destructors,
-  TLS, init/fini arrays, `RTLD_*` semantics, `DT_GNU_HASH`-only images
-  without section headers;
+- relocations, `DT_NEEDED` dependency resolution and TLS, as this loader is written
+  today: an image that needs any of them is an explicit error here. They are not
+  permanent non-goals - v1.1's M1, M2 and M5 are exactly that work, and this section
+  states the loader's behaviour until they land, not a refusal to build them;
+- constructors and destructors, init/fini arrays and `RTLD_*` semantics, which stay
+  out: [`SYMBOLS.md`](SYMBOLS.md) records that constructors stay out, and no milestone
+  covers them;
+- `DT_GNU_HASH`-only images without section headers;
 - images larger than 256 MiB;
 - symbols with `st_size == 0` (the function length would be unknown).
 
@@ -420,6 +425,8 @@ claimed such a function was rejected with `UnsupportedInstruction`.
 - JNI and namespace isolation. Relocations, dependencies and TLS were non-goals of this
   contract through `v1.0.0` and are v1.1's M1, M2 and M5; what this contract states about
   them is the interface's side of that work, not a refusal to do it.
+- Constructors and destructors, which stay out and are covered by no milestone;
+  [`SYMBOLS.md`](SYMBOLS.md) records the decision.
 - ART integration, APK/ART runtime behavior, or signal handling.
 - Performance claims. Only correctness is measured.
 
