@@ -164,14 +164,20 @@ reading the pull request.
 1. **The verdict comes before the merge.** The reviewer's verdict is a comment on
    the pull request, posted before the merge, never after it. A review that
    arrives after the merge it approved is not a review of that merge.
-2. **The verdict names a commit.** A merge happens only on a head SHA that a
-   verdict names. If the head moves after the verdict — a rebase, a fixup, one
-   more commit — the old verdict does not carry and the reviewer looks again.
+2. **An approving verdict names a commit.** A merge happens only on a head SHA
+   that an approving verdict names. A verdict that asks for changes or only
+   comments does not satisfy this rule. If the head moves after the verdict — a
+   rebase, a fixup, one more commit — the old verdict does not carry and the
+   reviewer looks again.
 3. **The verdict is signed.** Every verdict ends with the reviewer's role,
    because every comment in this repository comes from the same GitHub account.
    The signature is the only thing that separates a review from an author's note.
 4. **Author and reviewer are different.** Every merge has an author and a
    different reviewer. No one merges their own work.
+
+When the maintainer authors the pull request, the owner merges it, or the
+maintainer merges it on the owner's explicit instruction recorded on the pull
+request. There is no case where a pull request has nobody who may merge it.
 
 The gate for an engine change is the reviewer's signed verdict plus the
 maintainer's approval. An engine change does not wait for the repository owner's
@@ -184,22 +190,28 @@ unmerged work, renaming, and a licence change.
 
 ## How this project is organised
 
-Rules for the agents and people working here. Each is written so a reader can
-check it against a pull request, an issue or a document.
+**Rules, because each one is visible in a pull request, an issue or a document.**
 
 1. **One owner of the plan.** Every agent reports to the maintainer. There is no
    lead level between them.
-2. **A written brief.** A worker gets the goal, the files it may touch,
-   done-when, and what it must return, before it starts.
-3. **One file, one editor.** Two agents never edit the same file at the same
-   time. Work that would collide is sequenced or split by file.
-4. **Run it, do not read it.** A result is checked by running it. A summary of a
+2. **One file, one editor.** Two agents never edit the same file at the same
+   time. Work that would collide is sequenced or split by file, and a collision
+   is visible in the pull request history when it happens.
+3. **Run it, do not read it.** A result is checked by running it. A summary of a
    result is not a result.
-5. **State outlives the agent.** An agent is closed when its task ends. State
+4. **State outlives the agent.** An agent is closed when its task ends. State
    lives in issues, pull requests and documents, never only in an agent's
    memory.
-6. **Add an agent when work waits.** Start with a small number, and add one only
-   when independent work is already waiting for it.
+
+**Advice, not rules, until each one has an artifact.**
+
+- *A written brief before work starts.* Nothing in the repository records one
+  today. It becomes a rule when the brief is an issue carrying the goal, the
+  files the work may touch, done-when, and what it must return — or a line in
+  the assignment that says the same thing.
+- *Add an agent when work waits.* Nothing records how many agents there are or
+  what work was waiting. It becomes a rule when the repository says where that
+  count is kept.
 
 ## Pull requests
 
