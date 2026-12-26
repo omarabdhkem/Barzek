@@ -1,18 +1,34 @@
-//! Measure how much real, compiler-produced AArch64 the translator lowers.
+//! Measure how much real, compiler-produced AArch64 the translator lowers, and
+//! rank what to build next by how many functions each missing feature unlocks.
 //!
-//! Run against a real shared object and a list of its function names:
+//! Two ways in:
 //!
 //! ```text
+//! # one library that the runtime loader accepts
 //! cargo run --release -p proxy-bridge --example real_coverage -- libc.so.6 names.txt
+//!
+//! # a corpus manifest produced by scripts/blocker-report.py, which does not
+//! # need the loader and so works on libraries that carry TLS relocations
+//! cargo run --release -p proxy-bridge --example real_coverage -- \
+//!     --manifest /tmp/corpus/libc.manifest --json-out /tmp/report.json
 //! ```
 //!
-//! It reports two numbers and a ranked list of what blocked the rest:
+//! What it reports:
 //!
 //! * function share: functions the translator lowers end to end,
 //! * instruction share: distinct instruction words it lowers, weighted by how
-//!   often they appear in the corpus,
-//! * blockers: the first instruction that stopped a function, by cause, ranked
-//!   by how many functions it blocked.
+//!   often they appear,
+//! * for every blocked function, the *set* of causes, collected by decoding
+//!   every word rather than stopping at the first one. A cause that is the only
+//!   one blocking a function is a *sole cause* and fixing it lowers that
+//!   function immediately; a cause that merely appears in the set may be behind
+//!   other blockers in the same function,
+//! * a greedy order over the causes: fix the one that unlocks the most, assume
+//!   it is fixed, repeat.
+//!
+//! The translator stays the only judge of whether a function lowers. The
+//! per-word scan only explains *why* it did not, and any function where the two
+//! disagree is reported instead of being quietly resolved.
 //!
 //! The corpus this was first run against, so the numbers can be reproduced:
 //!
@@ -24,43 +40,199 @@
 //!
 //! Nothing here changes the engine; it only asks it questions.
 
-use std::collections::BTreeMap;
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
 
 use proxy_bridge::elf::LoadedLibrary;
-use translation_core::arm64::{self, Arm64Instruction};
+use translation_core::arm64::{self, Arm64Instruction, SystemRegister};
 use translation_core::{
     TranslationBackend, TranslationError, TranslationRequest, TranslatorBackend,
 };
 
-fn variant_name(instruction: &Arm64Instruction) -> String {
-    let text = format!("{instruction:?}");
-    text.split([' ', '{']).next().unwrap_or("?").to_owned()
-}
+/// `RET`, used as the second word of a one-instruction body.
+const RET: u32 = 0xd65f_03c0;
+
+const CAUSE_SYSTEM_CALL: &str = "system call (SVC)";
+const CAUSE_INDIRECT: &str = "indirect branch or call (BR/BLR)";
+const CAUSE_THREAD_POINTER: &str = "thread pointer access (MRS TPIDR_EL0)";
+const CAUSE_REGISTER: &str = "refused register outside the supported subset";
+const CAUSE_CALL_OUTSIDE: &str = "direct call (BL) to another function";
+const CAUSE_BRANCH_OUTSIDE: &str = "direct branch (B/B.cond/CBZ/TBZ) outside the function";
 
 fn main() {
-    let arguments: Vec<String> = std::env::args().collect();
-    if arguments.len() < 3 {
-        eprintln!("usage: real_coverage <shared-object> <function-names-file>");
-        std::process::exit(2);
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if arguments.iter().any(|argument| argument == "--self-test") {
+        self_test();
+        return;
     }
-    let library = match LoadedLibrary::load(Path::new(&arguments[1])) {
-        Ok(library) => library,
-        Err(error) => {
-            eprintln!("cannot load {}: {error}", arguments[1]);
-            std::process::exit(1);
+    let mut manifests: Vec<&String> = Vec::new();
+    for (index, argument) in arguments.iter().enumerate() {
+        if argument == "--manifest"
+            && let Some(value) = arguments.get(index + 1)
+        {
+            manifests.push(value);
         }
-    };
-    let names = std::fs::read_to_string(&arguments[2]).expect("function name list");
-    let backend = TranslatorBackend::new();
+    }
+    let json_out = flag_value(&arguments, "--json-out").map(PathBuf::from);
+    let top = flag_value(&arguments, "--top")
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(10);
 
-    let mut functions_total = 0usize;
-    let mut functions_lowered = 0usize;
-    let mut instructions_in_lowered = 0usize;
-    let mut instructions_total = 0usize;
-    let mut blockers: BTreeMap<String, (usize, String)> = BTreeMap::new();
-    let mut word_counts: BTreeMap<u32, usize> = BTreeMap::new();
+    if manifests.is_empty() {
+        // Legacy form: a shared object the loader accepts, plus a name list.
+        let positional: Vec<&String> = arguments
+            .iter()
+            .filter(|argument| !argument.starts_with("--"))
+            .collect();
+        if positional.len() < 2 {
+            eprintln!(
+                "usage: real_coverage <shared-object> <function-names-file>\n       \
+                 real_coverage --manifest <manifest> [--manifest <manifest>]... \
+                 [--json-out <path>] [--top <n>]\n       \
+                 real_coverage --self-test"
+            );
+            std::process::exit(2);
+        }
+        let image = match load_through_loader(Path::new(positional[0]), Path::new(positional[1])) {
+            Ok(image) => image,
+            Err(error) => {
+                eprintln!("cannot load {}: {error}", positional[0]);
+                eprintln!(
+                    "the runtime loader applies every relocation or refuses the image; for \
+                     libraries it refuses, build a manifest with scripts/blocker-report.py"
+                );
+                std::process::exit(1);
+            }
+        };
+        let report = analyse(&[image], top);
+        print_report(&report, top);
+        if let Some(path) = json_out {
+            write_json(&report, &path);
+        }
+        return;
+    }
 
+    let mut libraries = Vec::new();
+    for manifest in manifests {
+        match read_manifest(Path::new(manifest)) {
+            Ok(image) => libraries.push(image),
+            Err(error) => {
+                eprintln!("cannot read manifest {manifest}: {error}");
+                std::process::exit(1);
+            }
+        }
+    }
+    let report = analyse(&libraries, top);
+    print_report(&report, top);
+    if let Some(path) = json_out {
+        write_json(&report, &path);
+    }
+}
+
+fn flag_value<'a>(arguments: &'a [String], flag: &str) -> Option<&'a str> {
+    arguments
+        .iter()
+        .position(|argument| argument == flag)
+        .and_then(|index| arguments.get(index + 1))
+        .map(String::as_str)
+}
+
+// ---------------------------------------------------------------------------
+// Corpus input
+// ---------------------------------------------------------------------------
+
+/// One function to analyse, with the byte range it occupies in the image file.
+struct FunctionRow {
+    name: String,
+    address: u64,
+    offset: usize,
+    size: usize,
+}
+
+/// One shared object and the functions selected from it.
+struct LibraryImage {
+    name: String,
+    package: String,
+    deb_sha256: String,
+    bytes: Vec<u8>,
+    functions: Vec<FunctionRow>,
+}
+
+/// Read the TSV manifest written by `scripts/blocker-report.py`.
+///
+/// Format: `key<TAB>value` header lines, then one `function<TAB>name<TAB>address
+/// <TAB>offset<TAB>size` line per function. A hand-rolled format keeps the
+/// example free of a JSON or serde dependency for an input only one script
+/// writes.
+fn read_manifest(path: &Path) -> Result<LibraryImage, String> {
+    let text = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
+    let mut name = String::new();
+    let mut package = String::new();
+    let mut deb_sha256 = String::new();
+    let mut image_path: Option<PathBuf> = None;
+    let mut raw = Vec::new();
+    for line in text.lines() {
+        if line.trim().is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let fields: Vec<&str> = line.split('\t').collect();
+        match fields.as_slice() {
+            ["library", value] => name = (*value).to_owned(),
+            ["package", value] => package = (*value).to_owned(),
+            ["deb_sha256", value] => deb_sha256 = (*value).to_owned(),
+            ["image", value] => image_path = Some(PathBuf::from(value)),
+            ["function", symbol, address, offset, size] => {
+                let address = parse_number(address)
+                    .ok_or_else(|| format!("bad address in manifest line: {line}"))?;
+                let offset = parse_number(offset)
+                    .ok_or_else(|| format!("bad offset in manifest line: {line}"))?;
+                let size = parse_number(size)
+                    .ok_or_else(|| format!("bad size in manifest line: {line}"))?;
+                raw.push((symbol.to_string(), address, offset as usize, size as usize));
+            }
+            _ => return Err(format!("unrecognised manifest line: {line}")),
+        }
+    }
+    let image_path = image_path.ok_or_else(|| "manifest has no image line".to_owned())?;
+    let bytes = std::fs::read(&image_path).map_err(|error| error.to_string())?;
+    let functions = raw
+        .into_iter()
+        .map(|(name, address, offset, size)| FunctionRow {
+            name,
+            address,
+            offset,
+            size,
+        })
+        .collect();
+    Ok(LibraryImage {
+        name,
+        package,
+        deb_sha256,
+        bytes,
+        functions,
+    })
+}
+
+fn parse_number(text: &str) -> Option<u64> {
+    let text = text.trim();
+    match text.strip_prefix("0x") {
+        Some(hex) => u64::from_str_radix(hex, 16).ok(),
+        None => text.parse::<u64>().ok(),
+    }
+}
+
+/// Load a shared object through the runtime loader and select its functions.
+///
+/// Kept because it is the honest path when the image loads: it is the loader
+/// that decides whether a library is usable at all. It fails on any image with
+/// a relocation the loader refuses, which after the M1 work includes every
+/// library carrying `TLS_TPREL64` relocations, `libc.so.6` among them.
+fn load_through_loader(so_path: &Path, names_path: &Path) -> Result<LibraryImage, String> {
+    let library = LoadedLibrary::load(so_path).map_err(|error| error.to_string())?;
+    let bytes = std::fs::read(so_path).map_err(|error| error.to_string())?;
+    let names = std::fs::read_to_string(names_path).map_err(|error| error.to_string())?;
+    let mut functions = Vec::new();
     for name in names.lines() {
         let name = name.trim();
         if name.is_empty() {
@@ -69,195 +241,832 @@ fn main() {
         let Ok(symbol) = library.symbol(name) else {
             continue;
         };
-        let Ok(code) = library.code_for(&symbol) else {
+        if symbol.size == 0 {
+            continue;
+        }
+        let Some(address) = symbol.address.checked_sub(library.base()) else {
             continue;
         };
-        if code.len() < 4 || !code.len().is_multiple_of(4) {
-            continue;
-        }
-        functions_total += 1;
-        let words = code.len() / 4;
-        instructions_total += words;
-        for chunk in code.as_chunks::<4>().0 {
-            *word_counts.entry(u32::from_le_bytes(*chunk)).or_default() += 1;
-        }
-        match backend.translate(&TranslationRequest {
-            code,
-            guest_address: symbol.address,
-        }) {
-            Ok(_) => {
-                functions_lowered += 1;
-                instructions_in_lowered += words;
+        functions.push(FunctionRow {
+            name: symbol.name.clone(),
+            address: symbol.address,
+            offset: address as usize,
+            size: symbol.size as usize,
+        });
+    }
+    Ok(LibraryImage {
+        name: so_path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| so_path.display().to_string()),
+        package: "loaded through the runtime loader".to_owned(),
+        deb_sha256: String::new(),
+        bytes,
+        functions,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Analysis
+// ---------------------------------------------------------------------------
+
+struct CauseStat {
+    /// Functions whose cause set contains this cause.
+    affected: usize,
+    /// Functions this cause blocks on its own.
+    sole: usize,
+    /// `symbol+0xoffset` of a function where this cause appears.
+    example: String,
+}
+
+struct LibraryTally {
+    name: String,
+    package: String,
+    deb_sha256: String,
+    functions: usize,
+    lowered: usize,
+    words: usize,
+    words_in_lowered: usize,
+}
+
+struct Step {
+    causes: Vec<String>,
+    added: usize,
+    lowered_after: usize,
+}
+
+struct Report {
+    libraries: Vec<LibraryTally>,
+    causes: BTreeMap<String, CauseStat>,
+    steps: Vec<Step>,
+    disagreements: Vec<String>,
+    skipped: Vec<String>,
+    total_functions: usize,
+    total_lowered: usize,
+    total_words: usize,
+    total_words_in_lowered: usize,
+    distinct_words: usize,
+    distinct_words_lowered: usize,
+    weighted_words: usize,
+    weighted_words_lowered: usize,
+}
+
+fn analyse(libraries: &[LibraryImage], top: usize) -> Report {
+    let backend = TranslatorBackend::new();
+    let mut tallies: Vec<LibraryTally> = libraries
+        .iter()
+        .map(|library| LibraryTally {
+            name: library.name.clone(),
+            package: library.package.clone(),
+            deb_sha256: library.deb_sha256.clone(),
+            functions: 0,
+            lowered: 0,
+            words: 0,
+            words_in_lowered: 0,
+        })
+        .collect();
+    let mut causes: BTreeMap<String, CauseStat> = BTreeMap::new();
+    let mut blocked_sets: Vec<BTreeSet<String>> = Vec::new();
+    let mut disagreements = Vec::new();
+    let mut skipped = Vec::new();
+    let mut word_counts: BTreeMap<u32, usize> = BTreeMap::new();
+
+    for (index, library) in libraries.iter().enumerate() {
+        for function in &library.functions {
+            let end = function.offset.saturating_add(function.size);
+            let Some(code) = library.bytes.get(function.offset..end) else {
+                skipped.push(format!(
+                    "{}:{} is outside the image file",
+                    library.name, function.name
+                ));
+                continue;
+            };
+            if code.len() < 4 || !code.len().is_multiple_of(4) {
+                skipped.push(format!(
+                    "{}:{} is {} bytes, not a whole number of instructions",
+                    library.name,
+                    function.name,
+                    code.len()
+                ));
+                continue;
             }
-            Err(TranslationError::UnsupportedInstruction { word, offset }) => {
-                let reason = match arm64::decode(word, offset) {
-                    Ok(instruction) => format!("translator refuses {}", variant_name(&instruction)),
-                    Err(error) => format!("decoder refuses: {error}"),
-                };
-                let entry = blockers
-                    .entry(reason)
-                    .or_insert_with(|| (0, format!("{name}+0x{offset:x}")));
-                entry.0 += 1;
+            let tally = &mut tallies[index];
+            tally.functions += 1;
+            tally.words += code.len() / 4;
+            for chunk in code.as_chunks::<4>().0 {
+                *word_counts.entry(u32::from_le_bytes(*chunk)).or_default() += 1;
             }
-            Err(other) => {
-                let entry = blockers
-                    .entry(format!("other: {other}"))
-                    .or_insert_with(|| (0, name.to_owned()));
-                entry.0 += 1;
+
+            let verdict = backend.translate(&TranslationRequest {
+                code,
+                guest_address: function.address,
+            });
+            let found = scan_function(function, code, &backend);
+
+            match (&verdict, found.is_empty()) {
+                (Ok(_), true) => {
+                    tally.lowered += 1;
+                    tally.words_in_lowered += code.len() / 4;
+                }
+                (Ok(_), false) => disagreements.push(format!(
+                    "{}:{} lowers, but the word scan found {} blocker(s): {}",
+                    library.name,
+                    function.name,
+                    found.len(),
+                    found.keys().cloned().collect::<Vec<_>>().join(", ")
+                )),
+                (Err(error), true) => disagreements.push(format!(
+                    "{}:{} does not lower ({error}), but no single word explains it",
+                    library.name, function.name
+                )),
+                (Err(_), false) => {
+                    let sole = found.len() == 1;
+                    for (cause, offset) in &found {
+                        let example = format!("{}+0x{offset:x}", function.name);
+                        let entry = causes.entry(cause.clone()).or_insert_with(|| CauseStat {
+                            affected: 0,
+                            sole: 0,
+                            example: example.clone(),
+                        });
+                        entry.affected += 1;
+                        if sole {
+                            entry.sole += 1;
+                            entry.example = example;
+                        }
+                    }
+                    blocked_sets.push(found.keys().cloned().collect());
+                }
             }
         }
     }
 
+    let steps = greedy(&blocked_sets, top);
+
     // Instruction share, weighted by how often each distinct word appears. A
     // word is judged in a two-instruction body so the translator's own decode
-    // and supported-set decide; a branch whose target falls outside that body
+    // and supported set decide; a branch whose target falls outside that body
     // is a target error, not an unsupported instruction, so it counts as
-    // supported.
-    let mut words_lowered = 0usize;
-    let mut words_total = 0usize;
-    let mut word_blockers: BTreeMap<String, usize> = BTreeMap::new();
+    // supported. This is the number docs/COVERAGE.md has recorded since the
+    // first measurement, so it is kept even though the blocker ranking above is
+    // the more useful view.
+    let mut weighted_words = 0usize;
+    let mut weighted_words_lowered = 0usize;
+    let mut distinct_words = 0usize;
+    let mut distinct_words_lowered = 0usize;
     for (word, count) in &word_counts {
-        words_total += count;
+        weighted_words += count;
+        distinct_words += 1;
         let body: Vec<u8> = word
             .to_le_bytes()
             .into_iter()
-            .chain(0xd65f_03c0u32.to_le_bytes())
+            .chain(RET.to_le_bytes())
             .collect();
         let supported = match backend.translate(&TranslationRequest {
             code: &body,
             guest_address: 0,
         }) {
-            Ok(_) => true,
-            Err(TranslationError::UnsupportedInstruction { word, offset }) => {
-                let reason = match arm64::decode(word, offset) {
-                    Ok(instruction) => format!("translator refuses {}", variant_name(&instruction)),
-                    Err(error) => format!("decoder refuses: {error}"),
-                };
-                *word_blockers.entry(reason).or_default() += count;
-                false
-            }
-            Err(_) => true,
+            Ok(_) | Err(TranslationError::InvalidBranchTarget { .. }) => true,
+            Err(_) => false,
         };
         if supported {
-            words_lowered += count;
+            weighted_words_lowered += count;
+            distinct_words_lowered += 1;
         }
     }
 
-    println!(
-        "functions: {functions_lowered} of {functions_total} lower end to end ({:.1}%)",
-        percent(functions_lowered, functions_total)
-    );
-    println!(
-        "instructions in those functions: {instructions_in_lowered} of {instructions_total} ({:.1}%)",
-        percent(instructions_in_lowered, instructions_total)
-    );
-    println!(
-        "distinct words: {} of {} lower, weighted by occurrence: {words_lowered} of {words_total} ({:.1}%)",
-        word_counts
-            .keys()
-            .filter(|word| {
-                let body: Vec<u8> = word
-                    .to_le_bytes()
-                    .into_iter()
-                    .chain(0xd65f_03c0u32.to_le_bytes())
-                    .collect();
-                matches!(
-                    backend.translate(&TranslationRequest {
-                        code: &body,
-                        guest_address: 0
-                    }),
-                    Ok(_) | Err(TranslationError::InvalidBranchTarget { .. })
-                )
-            })
-            .count(),
-        word_counts.len(),
-        percent(words_lowered, words_total)
-    );
-
-    let mut families: BTreeMap<&'static str, usize> = BTreeMap::new();
-    for (reason, (count, _)) in &blockers {
-        if let Some(rest) = reason.strip_prefix("decoder refuses: unsupported ARM64 instruction 0x")
-            && let Some(hex) = rest.split(' ').next()
-            && let Ok(word) = u32::from_str_radix(hex, 16)
-        {
-            *families.entry(family(word)).or_default() += count;
-        } else if reason.starts_with("other:") {
-            *families
-                .entry("branch target outside the function body")
-                .or_default() += count;
-        }
-    }
-    let mut ranked_families: Vec<(&str, usize)> = families.into_iter().collect();
-    ranked_families.sort_by_key(|entry| std::cmp::Reverse(entry.1));
-    println!("\nfunctions blocked, by encoding family:");
-    for (name, count) in ranked_families.iter().take(12) {
-        println!("{count:5}  {name}");
-    }
-
-    let mut word_families: BTreeMap<&'static str, usize> = BTreeMap::new();
-    for (reason, count) in &word_blockers {
-        if let Some(rest) = reason.strip_prefix("decoder refuses: unsupported ARM64 instruction 0x")
-            && let Some(hex) = rest.split(' ').next()
-            && let Ok(word) = u32::from_str_radix(hex, 16)
-        {
-            *word_families.entry(family(word)).or_default() += count;
-        }
-    }
-    let mut ranked_word_families: Vec<(&str, usize)> = word_families.into_iter().collect();
-    ranked_word_families.sort_by_key(|entry| std::cmp::Reverse(entry.1));
-    println!("\ninstruction occurrences not lowered, by encoding family:");
-    for (name, count) in ranked_word_families.iter().take(12) {
-        println!("{count:5}  {name}");
-    }
-
-    let mut ranked: Vec<(String, (usize, String))> = blockers.into_iter().collect();
-    ranked.sort_by_key(|entry| std::cmp::Reverse(entry.1.0));
-    println!("\nwhat stopped a function first (functions, cause, example):");
-    for (reason, (count, example)) in ranked.iter().take(20) {
-        println!("{count:5}  {reason}  [{example}]");
-    }
-
-    let mut ranked_words: Vec<(String, usize)> = word_blockers.into_iter().collect();
-    ranked_words.sort_by_key(|entry| std::cmp::Reverse(entry.1));
-    println!("\ninstruction occurrences not lowered (occurrences, cause):");
-    for (reason, count) in ranked_words.iter().take(20) {
-        println!("{count:5}  {reason}");
+    let total_functions = tallies.iter().map(|tally| tally.functions).sum();
+    let total_lowered = tallies.iter().map(|tally| tally.lowered).sum();
+    let total_words = tallies.iter().map(|tally| tally.words).sum();
+    let total_words_in_lowered: usize = tallies.iter().map(|tally| tally.words_in_lowered).sum();
+    Report {
+        libraries: tallies,
+        causes,
+        steps,
+        disagreements,
+        skipped,
+        total_functions,
+        total_lowered,
+        total_words,
+        total_words_in_lowered,
+        distinct_words,
+        distinct_words_lowered,
+        weighted_words,
+        weighted_words_lowered,
     }
 }
 
-/// Group a refused word by the encoding family it belongs to.
+/// Which instructions the translator will actually look at.
 ///
-/// The decoder refuses these, so the classification is by the top-level opcode
-/// fields of the A64 encoding rather than by a decoded instruction. It is a
-/// coarse bucket on purpose: the question is which handful of families carry
-/// the missing share, not which exact mnemonic each word is.
-fn family(word: u32) -> &'static str {
+/// `TranslatorBackend::translate` walks basic blocks from the first
+/// instruction and only validates what it reaches, so a refusal in dead code
+/// blocks nothing. This mirrors that walk, and any place it disagrees with the
+/// translator shows up in the disagreement list rather than being resolved by
+/// hand.
+fn reachable(code: &[u8]) -> Vec<bool> {
+    let count = code.len() / 4;
+    let mut seen = vec![false; count];
+    let mut stack = vec![0usize];
+    while let Some(index) = stack.pop() {
+        if index >= count || seen[index] {
+            continue;
+        }
+        seen[index] = true;
+        let word = u32::from_le_bytes(
+            code[index * 4..index * 4 + 4]
+                .try_into()
+                .expect("four bytes"),
+        );
+        let Ok(instruction) = arm64::decode(word, index * 4) else {
+            // A refused word ends the block: nothing after it is reached.
+            continue;
+        };
+        let displacement = match &instruction {
+            Arm64Instruction::Branch { displacement }
+            | Arm64Instruction::BranchCondition { displacement, .. }
+            | Arm64Instruction::CompareBranch { displacement, .. }
+            | Arm64Instruction::CompareBranch32 { displacement, .. }
+            | Arm64Instruction::TestBitBranch { displacement, .. } => Some(*displacement),
+            _ => None,
+        };
+        if let Some(displacement) = displacement {
+            let target = (index * 4) as i64 + displacement;
+            if target >= 0 && target % 4 == 0 {
+                stack.push((target / 4) as usize);
+            }
+            if matches!(instruction, Arm64Instruction::Branch { .. }) {
+                continue;
+            }
+        }
+        match &instruction {
+            Arm64Instruction::Return => {}
+            // An indirect branch or call is refused by the decoder, so it never
+            // reaches here; a call returns, so the next instruction is reached.
+            _ => stack.push(index + 1),
+        }
+    }
+    seen
+}
+
+/// Every cause that appears in one function, not only the first, each with the
+/// offset of the first instruction that carries it.
+fn scan_function(
+    function: &FunctionRow,
+    code: &[u8],
+    backend: &TranslatorBackend,
+) -> BTreeMap<String, usize> {
+    let mut found: BTreeMap<String, usize> = BTreeMap::new();
+    let reached = reachable(code);
+    for (position, chunk) in code.as_chunks::<4>().0.iter().enumerate() {
+        if !reached[position] {
+            continue;
+        }
+        let word = u32::from_le_bytes(*chunk);
+        for cause in word_causes(function, word, position * 4, backend) {
+            found.entry(cause).or_insert(position * 4);
+        }
+    }
+    if !code.len().is_multiple_of(4) {
+        found
+            .entry("truncated instruction at the end of the function".to_owned())
+            .or_insert(code.len() - code.len() % 4);
+    }
+    found
+}
+
+/// Why this one word stops the function, if it does.
+///
+/// The word is judged inside a two-instruction body so the translator's own
+/// supported set decides. A branch whose target falls outside that body is not
+/// a refusal, so its target is re-checked against the real function range.
+fn word_causes(
+    function: &FunctionRow,
+    word: u32,
+    offset: usize,
+    backend: &TranslatorBackend,
+) -> Vec<String> {
+    let mut causes = Vec::new();
+    let Ok(instruction) = arm64::decode(word, offset) else {
+        causes.push(decoder_cause(word));
+        return causes;
+    };
+    // A direct branch or call is judged against the function it lives in, not
+    // against the one-instruction body used below: a target can be in range of
+    // a two-word body and still leave the function.
+    if let Some(displacement) = branch_displacement(&instruction) {
+        let position = offset as i64 + displacement;
+        let size = function.size as i64;
+        if position < 0 || position % 4 != 0 || position >= size {
+            causes.push(
+                if matches!(instruction, Arm64Instruction::BranchLink { .. }) {
+                    CAUSE_CALL_OUTSIDE.to_owned()
+                } else {
+                    CAUSE_BRANCH_OUTSIDE.to_owned()
+                },
+            );
+        }
+    }
+    let body: Vec<u8> = word
+        .to_le_bytes()
+        .into_iter()
+        .chain(RET.to_le_bytes())
+        .collect();
+    match backend.translate(&TranslationRequest {
+        code: &body,
+        guest_address: 0,
+    }) {
+        Ok(_) => {}
+        // The one-instruction body ends at the second word, so a branch that
+        // leaves it is expected; the range check above already judged it.
+        Err(TranslationError::InvalidBranchTarget { .. }) => {}
+        Err(TranslationError::UnsupportedRegister { register, .. }) => {
+            causes.push(format!("{CAUSE_REGISTER} (X{register})"));
+        }
+        Err(TranslationError::UnsupportedInstruction { .. }) => {
+            causes.push(instruction_cause(&instruction));
+        }
+        Err(other) => causes.push(format!("other: {other}")),
+    }
+    causes
+}
+
+/// Name the cause of a decoded instruction the translator refuses.
+fn instruction_cause(instruction: &Arm64Instruction) -> String {
+    match instruction {
+        Arm64Instruction::ReadSystemRegister { register, .. } => match register {
+            SystemRegister::ThreadPointerEl0 | SystemRegister::ThreadPointer2El0 => {
+                CAUSE_THREAD_POINTER.to_owned()
+            }
+            other => format!("translator refuses system register {other:?}"),
+        },
+        other => format!("translator refuses {}", variant_name(other)),
+    }
+}
+
+/// The signed byte displacement of a direct branch or call, if this is one.
+fn branch_displacement(instruction: &Arm64Instruction) -> Option<i64> {
+    match instruction {
+        Arm64Instruction::Branch { displacement }
+        | Arm64Instruction::BranchCondition { displacement, .. }
+        | Arm64Instruction::CompareBranch { displacement, .. }
+        | Arm64Instruction::CompareBranch32 { displacement, .. }
+        | Arm64Instruction::TestBitBranch { displacement, .. }
+        | Arm64Instruction::BranchLink { displacement } => Some(*displacement),
+        _ => None,
+    }
+}
+
+fn variant_name(instruction: &Arm64Instruction) -> String {
+    let text = format!("{instruction:?}");
+    text.split([' ', '{']).next().unwrap_or("?").to_owned()
+}
+
+/// Name a word the decoder itself refuses, by encoding family and form.
+fn decoder_cause(word: u32) -> String {
+    // The three causes worth naming on their own, because each is a feature
+    // rather than an encoding corner: a system call, an indirect call, and the
+    // rest fall back to family and form.
     if word == 0xd400_0001 {
-        return "SVC (system call)";
+        return CAUSE_SYSTEM_CALL.to_owned();
     }
     if word & 0xffff_fc1f == 0xd63f_0000 || word & 0xffff_fc1f == 0xd61f_0000 {
-        return "indirect branch or call (BR/BLR)";
+        return CAUSE_INDIRECT.to_owned();
     }
-    match (word >> 25) & 0b111 {
-        // Data processing, immediate.
-        0b100 => match (word >> 23) & 0b111 {
-            0b010 | 0b011 => "add/subtract immediate",
-            0b100 => "logical immediate",
-            0b101 => "move wide immediate",
-            0b110 => "bitfield",
-            0b111 => "extract",
-            _ => "data processing immediate, other",
-        },
-        // Branches, exception, system.
-        0b101 => "branch, exception or system",
-        // Loads and stores.
-        0b001 | 0b011 => "load/store",
-        // Data processing, register.
-        0b010 => "data processing register",
-        // SIMD and floating point.
-        0b110 | 0b111 => "SIMD and floating point",
+    let (family, form) = classify(word);
+    format!("decoder refuses: {family} / {form}")
+}
+
+/// Group a refused word by the encoding family and form it belongs to.
+///
+/// The decoder refuses these, so the classification is by the top-level opcode
+/// fields of the A64 encoding rather than by a decoded instruction: bits 28:26
+/// pick out the immediate, branch and SVE groups, and bits 27:25 separate loads
+/// and stores from register data processing and SIMD/FP. The form is the next
+/// field down where it names a real subgroup, and `other` where it does not. It
+/// is coarse on purpose: the question is which handful of features carry the
+/// missing share, not which exact mnemonic each word is.
+fn classify(word: u32) -> (&'static str, &'static str) {
+    match word & 0x1c00_0000 {
+        0x1400_0000 => ("branches, exception and system", form_branch(word)),
+        0x1000_0000 => ("data processing immediate", form_immediate(word)),
+        _ => {
+            if word & 0x0e00_0000 == 0x0e00_0000 {
+                ("SIMD and floating point", "data processing")
+            } else if word & 0x0a00_0000 == 0x0a00_0000 {
+                ("data processing register", form_register(word))
+            } else if word & 0x0a00_0000 == 0x0800_0000 {
+                ("loads and stores", form_load_store(word))
+            } else if word & 0x1c00_0000 == 0x0400_0000 {
+                ("SVE", "vector")
+            } else {
+                ("reserved or unallocated", "reserved")
+            }
+        }
+    }
+}
+
+fn form_immediate(word: u32) -> &'static str {
+    match (word >> 23) & 0b111 {
+        0b000 | 0b001 => "PC-relative addressing (ADR/ADRP)",
+        0b010 | 0b011 => "add/subtract immediate",
+        0b100 => "logical immediate",
+        0b101 => "move wide immediate",
+        0b110 => "bitfield",
+        0b111 => "extract",
         _ => "other",
     }
+}
+
+fn form_branch(word: u32) -> &'static str {
+    if word & 0xffc0_0000 == 0xd500_0000 {
+        return "system register access (MRS/MSR)";
+    }
+    if word & 0xffc0_0000 == 0xd400_0000 {
+        return "exception generation (SVC/BRK/HLT)";
+    }
+    if word & 0xffc0_0000 == 0xd500_0000 || word & 0xffff_f01f == 0xd503_201f {
+        return "hint or barrier";
+    }
+    if word & 0xfc00_0000 == 0x9400_0000 {
+        return "branch with link (BL)";
+    }
+    if word & 0xfc00_0000 == 0x1400_0000 {
+        return "unconditional branch (B)";
+    }
+    if word & 0xff00_0010 == 0x5400_0000 {
+        return "conditional branch (B.cond)";
+    }
+    if word & 0x7e00_0000 == 0x3400_0000 {
+        return "compare and branch (CBZ/CBNZ)";
+    }
+    if word & 0x7e00_0000 == 0x3600_0000 {
+        return "test bit and branch (TBZ/TBNZ)";
+    }
+    "other"
+}
+
+fn form_load_store(word: u32) -> &'static str {
+    match (word >> 27) & 0b111 {
+        0b111 => match (word >> 24) & 0b11 {
+            0b00 => "register, unscaled, pre/post-indexed or unprivileged",
+            0b01 => "register, unsigned immediate",
+            0b10 => "register, register offset",
+            _ => "register, atomic",
+        },
+        0b101 => "pair",
+        0b011 => "exclusive or atomic",
+        0b001 => "literal",
+        _ => "other",
+    }
+}
+
+fn form_register(word: u32) -> &'static str {
+    match (word >> 24) & 0b1_1111 {
+        0b0_1010 => "logical, shifted register",
+        0b0_1011 => "add/subtract, shifted register",
+        0b1_1011 => "add/subtract, extended register",
+        0b1_1010 => "conditional select or compare",
+        0b1_1000 => "conditional compare",
+        0b0_1000 | 0b1_1001 => "add/subtract with carry or two source",
+        _ => "other",
+    }
+}
+
+/// Greedy order: fix the cause that unlocks the most functions, repeat.
+///
+/// A function is unlocked by a set of causes once every cause in its set is
+/// fixed. A cause that unlocks nothing on its own can still matter in a pair,
+/// so when no single cause adds anything the best pair is taken and named.
+fn greedy(blocked: &[BTreeSet<String>], limit: usize) -> Vec<Step> {
+    let mut remaining: Vec<&BTreeSet<String>> = blocked.iter().collect();
+    let mut fixed: BTreeSet<String> = BTreeSet::new();
+    let mut steps = Vec::new();
+    let mut lowered = 0usize;
+    while !remaining.is_empty() && steps.len() < limit {
+        let mut candidates: BTreeSet<String> = BTreeSet::new();
+        for set in &remaining {
+            for cause in set.iter() {
+                if !fixed.contains(cause) {
+                    candidates.insert(cause.clone());
+                }
+            }
+        }
+        let mut best: Option<(usize, String)> = None;
+        for candidate in &candidates {
+            let count = remaining
+                .iter()
+                .filter(|set| {
+                    set.iter()
+                        .all(|cause| fixed.contains(cause) || cause == candidate)
+                })
+                .count();
+            match &best {
+                Some((best_count, best_cause)) => {
+                    if count > *best_count || (count == *best_count && candidate < best_cause) {
+                        best = Some((count, candidate.clone()));
+                    }
+                }
+                None => best = Some((count, candidate.clone())),
+            }
+        }
+        let Some((best_count, best_cause)) = best else {
+            break;
+        };
+        let chosen: Vec<String> = if best_count > 0 {
+            vec![best_cause]
+        } else {
+            // No single cause adds anything: take the best pair.
+            let causes: Vec<String> = candidates.iter().cloned().collect();
+            let mut best_pair: Option<(usize, String, String)> = None;
+            for (first_index, first) in causes.iter().enumerate() {
+                for second in causes.iter().skip(first_index + 1) {
+                    let count = remaining
+                        .iter()
+                        .filter(|set| {
+                            set.iter().all(|cause| {
+                                fixed.contains(cause) || cause == first || cause == second
+                            })
+                        })
+                        .count();
+                    let better = match &best_pair {
+                        Some((best_count, best_first, best_second)) => {
+                            count > *best_count
+                                || (count == *best_count
+                                    && (first, second) < (best_first, best_second))
+                        }
+                        None => true,
+                    };
+                    if better {
+                        best_pair = Some((count, first.clone(), second.clone()));
+                    }
+                }
+            }
+            match best_pair {
+                Some((count, first, second)) if count > 0 => {
+                    lowered += count;
+                    remaining.retain(|set| {
+                        !set.iter().all(|cause| {
+                            fixed.contains(cause) || cause == &first || cause == &second
+                        })
+                    });
+                    fixed.insert(first.clone());
+                    fixed.insert(second.clone());
+                    steps.push(Step {
+                        causes: vec![first, second],
+                        added: count,
+                        lowered_after: lowered,
+                    });
+                    continue;
+                }
+                _ => break,
+            }
+        };
+        for cause in &chosen {
+            fixed.insert(cause.clone());
+        }
+        let mut added = 0usize;
+        remaining.retain(|set| {
+            let unlocked = set.iter().all(|cause| fixed.contains(cause));
+            if unlocked {
+                added += 1;
+            }
+            !unlocked
+        });
+        lowered += added;
+        steps.push(Step {
+            causes: chosen,
+            added,
+            lowered_after: lowered,
+        });
+    }
+    steps
+}
+
+// ---------------------------------------------------------------------------
+// Output
+// ---------------------------------------------------------------------------
+
+fn print_report(report: &Report, top: usize) {
+    println!(
+        "functions: {} of {} lower end to end ({:.1}%)",
+        report.total_lowered,
+        report.total_functions,
+        percent(report.total_lowered, report.total_functions)
+    );
+    println!(
+        "  lower end to end means every instruction in the function is in the supported \
+         subset and translates. It does not mean the function runs, and it does not mean it \
+         gives the right result: imports, relocations, thread-local storage and the syscall \
+         surface can still stop it, and nothing here executes the code."
+    );
+    println!(
+        "instructions in those functions: {} of {} ({:.1}%)",
+        report.total_words_in_lowered,
+        report.total_words,
+        percent(report.total_words_in_lowered, report.total_words)
+    );
+    println!(
+        "distinct words: {} of {} lower; weighted by occurrence: {} of {} ({:.1}%)",
+        report.distinct_words_lowered,
+        report.distinct_words,
+        report.weighted_words_lowered,
+        report.weighted_words,
+        percent(report.weighted_words_lowered, report.weighted_words)
+    );
+
+    if report.libraries.len() > 1 {
+        println!("\nper library:");
+        for library in &report.libraries {
+            println!(
+                "  {:<22} {:>6} of {:>6} functions ({:>5.1}%)  {}  {}",
+                library.name,
+                library.lowered,
+                library.functions,
+                percent(library.lowered, library.functions),
+                library.package,
+                library.deb_sha256
+            );
+        }
+    } else if let Some(library) = report.libraries.first() {
+        println!("library: {} ({})", library.name, library.package);
+    }
+
+    let mut ranked: Vec<(&String, &CauseStat)> = report.causes.iter().collect();
+    ranked.sort_by(|left, right| {
+        right
+            .1
+            .sole
+            .cmp(&left.1.sole)
+            .then(right.1.affected.cmp(&left.1.affected))
+            .then(left.0.cmp(right.0))
+    });
+
+    println!("\nblockers, ranked by functions unlocked on their own:");
+    for (cause, stat) in ranked.iter().take(top) {
+        let after = report.total_lowered + stat.sole;
+        println!(
+            "  fix {cause}: +{} functions ({:.1}% -> {:.1}%), {} function(s) affected in total, e.g. {}",
+            stat.sole,
+            percent(report.total_lowered, report.total_functions),
+            percent(after, report.total_functions),
+            stat.affected,
+            stat.example
+        );
+    }
+    if ranked.iter().all(|(_, stat)| stat.sole == 0) {
+        println!(
+            "  no cause unlocks a function on its own: every blocked function needs at least two fixes"
+        );
+    }
+
+    println!("\ngreedy order, each step assuming the previous ones are fixed:");
+    for (index, step) in report.steps.iter().enumerate() {
+        let running = report.total_lowered + step.lowered_after;
+        let label = if step.causes.len() == 1 {
+            step.causes[0].clone()
+        } else {
+            format!("{} and {}", step.causes[0], step.causes[1])
+        };
+        println!(
+            "  {}. {label}: +{} functions (running {} of {}, {:.1}%)",
+            index + 1,
+            step.added,
+            running,
+            report.total_functions,
+            percent(running, report.total_functions)
+        );
+    }
+
+    if !report.disagreements.is_empty() {
+        println!(
+            "\nwhere the translator and the word scan disagree ({}):",
+            report.disagreements.len()
+        );
+        for line in report.disagreements.iter().take(top) {
+            println!("  {line}");
+        }
+    }
+    if !report.skipped.is_empty() {
+        println!("\nskipped ({}):", report.skipped.len());
+        for line in report.skipped.iter().take(top) {
+            println!("  {line}");
+        }
+    }
+}
+
+fn write_json(report: &Report, path: &Path) {
+    let mut out = String::new();
+    out.push_str("{\n  \"libraries\": [\n");
+    for (index, library) in report.libraries.iter().enumerate() {
+        let _ = writeln!(
+            out,
+            "    {{\"name\": {}, \"package\": {}, \"deb_sha256\": {}, \"functions\": {}, \
+             \"lowered\": {}, \"percent\": {:.2}, \"words\": {}, \"words_in_lowered\": {}}}{}\n",
+            quote(&library.name),
+            quote(&library.package),
+            quote(&library.deb_sha256),
+            library.functions,
+            library.lowered,
+            percent(library.lowered, library.functions),
+            library.words,
+            library.words_in_lowered,
+            if index + 1 == report.libraries.len() {
+                ""
+            } else {
+                ","
+            }
+        );
+    }
+    let _ = writeln!(
+        out,
+        "  ],\n  \"total\": {{\"functions\": {}, \"lowered\": {}, \"percent\": {:.2}, \
+         \"words\": {}, \"words_in_lowered\": {}, \"distinct_words\": {}, \
+         \"distinct_words_lowered\": {}, \"weighted_words\": {}, \
+         \"weighted_words_lowered\": {}}},",
+        report.total_functions,
+        report.total_lowered,
+        percent(report.total_lowered, report.total_functions),
+        report.total_words,
+        report.total_words_in_lowered,
+        report.distinct_words,
+        report.distinct_words_lowered,
+        report.weighted_words,
+        report.weighted_words_lowered
+    );
+    out.push_str("  \"causes\": [\n");
+    let mut ranked: Vec<(&String, &CauseStat)> = report.causes.iter().collect();
+    ranked.sort_by(|left, right| {
+        right
+            .1
+            .sole
+            .cmp(&left.1.sole)
+            .then(right.1.affected.cmp(&left.1.affected))
+            .then(left.0.cmp(right.0))
+    });
+    for (index, (cause, stat)) in ranked.iter().enumerate() {
+        let _ = writeln!(
+            out,
+            "    {{\"cause\": {}, \"sole\": {}, \"affected\": {}, \"example\": {}}}{}",
+            quote(cause),
+            stat.sole,
+            stat.affected,
+            quote(&stat.example),
+            if index + 1 == ranked.len() { "" } else { "," }
+        );
+    }
+    out.push_str("  ],\n  \"greedy\": [\n");
+    for (index, step) in report.steps.iter().enumerate() {
+        let causes: Vec<String> = step.causes.iter().map(|cause| quote(cause)).collect();
+        let _ = writeln!(
+            out,
+            "    {{\"step\": {}, \"causes\": [{}], \"added\": {}, \"lowered_after\": {}}}{}",
+            index + 1,
+            causes.join(", "),
+            step.added,
+            step.lowered_after,
+            if index + 1 == report.steps.len() {
+                ""
+            } else {
+                ","
+            }
+        );
+    }
+    out.push_str("  ],\n  \"disagreements\": [");
+    for (index, line) in report.disagreements.iter().enumerate() {
+        if index > 0 {
+            out.push_str(", ");
+        }
+        out.push_str(&quote(line));
+    }
+    out.push_str("],\n  \"skipped\": [");
+    for (index, line) in report.skipped.iter().enumerate() {
+        if index > 0 {
+            out.push_str(", ");
+        }
+        out.push_str(&quote(line));
+    }
+    out.push_str("]\n}\n");
+    if let Err(error) = std::fs::write(path, out) {
+        eprintln!("cannot write {}: {error}", path.display());
+    }
+}
+
+fn quote(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for character in text.chars() {
+        match character {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            other if (other as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", other as u32);
+            }
+            other => out.push(other),
+        }
+    }
+    out.push('"');
+    out
 }
 
 fn percent(part: usize, whole: usize) -> f64 {
@@ -265,5 +1074,98 @@ fn percent(part: usize, whole: usize) -> f64 {
         0.0
     } else {
         100.0 * part as f64 / whole as f64
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Self test
+// ---------------------------------------------------------------------------
+
+/// A synthetic image: one function with two blockers, one with a single
+/// blocker, and one that lowers. Used by `--self-test` and by the unit tests.
+fn synthetic() -> LibraryImage {
+    let mut bytes = Vec::new();
+    let mut functions = Vec::new();
+    // cbz x0, +8; svc #0; br x0 — both blockers reachable, neither behind the
+    // other, which is what a two-blocker function looks like in real code.
+    let two_blockers: [u32; 3] = [0xb400_0040, 0xd400_0001, 0xd61f_0000];
+    // add x0, x1, x2; svc #0; ret
+    let one_blocker: [u32; 3] = [0x8b02_0020, 0xd400_0001, RET];
+    // add x0, x1, x2; ret
+    let lowers: [u32; 2] = [0x8b02_0020, RET];
+    for (name, words) in [
+        ("two_blockers", &two_blockers[..]),
+        ("one_blocker", &one_blocker[..]),
+        ("lowers", &lowers[..]),
+    ] {
+        let offset = bytes.len();
+        for word in words {
+            bytes.extend_from_slice(&word.to_le_bytes());
+        }
+        functions.push(FunctionRow {
+            name: name.to_owned(),
+            address: offset as u64,
+            offset,
+            size: words.len() * 4,
+        });
+    }
+    LibraryImage {
+        name: "synthetic.so".to_owned(),
+        package: "self test".to_owned(),
+        deb_sha256: String::new(),
+        bytes,
+        functions,
+    }
+}
+
+fn self_test() {
+    let report = analyse(&[synthetic()], 10);
+    assert_eq!(report.total_functions, 3, "three synthetic functions");
+    assert_eq!(report.total_lowered, 1, "one of them lowers");
+    let svc = &report.causes[CAUSE_SYSTEM_CALL];
+    assert_eq!(svc.affected, 2, "the system call appears in two functions");
+    assert_eq!(
+        svc.sole, 1,
+        "the system call is the sole cause in exactly one function"
+    );
+    let indirect = &report.causes[CAUSE_INDIRECT];
+    assert_eq!(indirect.affected, 1);
+    assert_eq!(
+        indirect.sole, 0,
+        "the indirect branch is behind a system call, so it unlocks nothing alone"
+    );
+    assert_eq!(report.steps[0].causes, vec![CAUSE_SYSTEM_CALL.to_owned()]);
+    assert_eq!(report.steps[0].added, 1);
+    println!("self test passed: two-blocker function counted no sole cause");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_blocker_function_contributes_no_sole_cause() {
+        let report = analyse(&[synthetic()], 10);
+        assert_eq!(report.total_functions, 3);
+        assert_eq!(report.total_lowered, 1);
+        assert_eq!(report.causes[CAUSE_SYSTEM_CALL].sole, 1);
+        assert_eq!(report.causes[CAUSE_SYSTEM_CALL].affected, 2);
+        assert_eq!(report.causes[CAUSE_INDIRECT].sole, 0);
+        assert_eq!(report.causes[CAUSE_INDIRECT].affected, 1);
+        assert!(
+            report.disagreements.is_empty(),
+            "{:?}",
+            report.disagreements
+        );
+    }
+
+    #[test]
+    fn greedy_takes_the_sole_cause_first() {
+        let report = analyse(&[synthetic()], 10);
+        assert_eq!(report.steps.len(), 2);
+        assert_eq!(report.steps[0].causes, vec![CAUSE_SYSTEM_CALL.to_owned()]);
+        assert_eq!(report.steps[0].added, 1);
+        assert_eq!(report.steps[1].causes, vec![CAUSE_INDIRECT.to_owned()]);
+        assert_eq!(report.steps[1].added, 1);
     }
 }
