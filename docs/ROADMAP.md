@@ -76,7 +76,7 @@ what I would change, and why:
 | M2 symbol binding | Unchanged. `DT_NEEDED` and sonames are ELF, not Android. Same `loadLibrary` wording to fix. |
 | M3 inter-function calls | Unchanged. A PLT stub is an ELF/AArch64 construct. |
 | M4 syscall surface | **Changes meaning.** It was written as "what a library actually calls", chosen while looking at an Android libc. Under the engine framing the guest ABI is Linux AArch64 and the host ABI is Linux x86_64, and the criterion should say which ABI it is translating between rather than which library motivated it. Android's syscall numbers are a different table and would be a separate consumer concern. |
-| M5 TLS, initial-exec | Unchanged; the TLS models are AArch64/Linux, not Android. |
+| M5 TLS | Unchanged in meaning, and now covers both models the corpus uses. The TLS models are AArch64/Linux, not Android. |
 | M6 register allocation | Unchanged. |
 | M7 a real library runs unmodified | **Changes meaning, and is the one that needs a decision.** Its library comes from the Debian corpus, which is already Linux rather than Android, so the criterion survives; but the sentence "a real aarch64 library" should name a Linux AArch64 library explicitly, and the Android demonstration should be a separate, later statement about `proxy-bridge`. Otherwise passing M7 reads as an Android claim it is not making. |
 
@@ -189,7 +189,7 @@ until this lands.
 | M3 inter-function calls | not started | |
 | M3b bitfield family | **specified** in #94, not started | [`BITFIELD.md`](BITFIELD.md); pass number 389 newly translated functions, floor fixed before the work |
 | M4 syscall surface | not started | |
-| M5 TLS, initial-exec | not started | |
+| M5 TLS, the models the corpus uses | not started | initial-exec and `TLSDESC`; both, or `libstdc++` cannot load |
 | M5b ifunc resolvers | not started | owner's decision, 26 December 2026; the beta's library cannot load without it |
 | M6b the run-share harness | not started | required before M6; the number it produces is the stable's gate |
 | M6 register allocation | not started | |
@@ -203,7 +203,7 @@ is a pre-release of the other.
 
 | release | tag | contains | gate |
 | --- | --- | --- | --- |
-| beta | `v1.1.0-beta` | M1 relocations, M2 symbol binding, M3 inter-function calls, M3b the bitfield family, M4 syscall surface, M5 TLS, M5b ifunc resolvers, M6b the run-share harness | every one of those milestones' pass conditions met, and one real library doing one real thing: `libc.so.6` loads through the engine, a named function in it that calls another returns what `qemu-aarch64` returns, and the harness reports it running. Evidence, not elapsed time |
+| beta | `v1.1.0-beta` | M1 relocations, M2 symbol binding, M3 inter-function calls, M3b the bitfield family, M4 syscall surface, M5 TLS (initial-exec and `TLSDESC`), M5b ifunc resolvers, M6b the run-share harness | every one of those milestones' pass conditions met, and one real library doing one real thing: `libc.so.6` loads through the engine, a named function in it that calls another returns what `qemu-aarch64` returns, and the harness reports it running. Evidence, not elapsed time |
 | stable | `v1.1.0` | M6 register allocation, M7 a real library runs unmodified | the beta's evidence re-proved on the release; M6's own criterion met; the share of functions that run end to end measured by the harness the beta shipped, across the corpus the coverage harness uses, and published with the commit it was measured at; and zero `wrong-result` issues opened between the beta tag and the stable tag still open, counted at the stable tag commit by someone who is not the person cutting the release |
 
 **The split has a meaning, not a date.** The beta is the release that shows the
@@ -245,11 +245,11 @@ paperwork around it.
 | `libz.so.1.3.1` | 50 `JUMP_SLOT`, 29 `RELATIVE`, 5 `GLOB_DAT` | — | 50 `JUMP_SLOT` |
 | `libsqlite3.so.0.8.6` | 1,331 `JUMP_SLOT`, 1,532 `RELATIVE`, 326 `ABS64`, 55 `GLOB_DAT` | — | 1,331 `JUMP_SLOT` |
 | `libssl.so.3` | 770 `JUMP_SLOT`, 2,533 `RELATIVE`, 28 `ABS64`, 16 `GLOB_DAT` | — | 770 `JUMP_SLOT` |
-| `libstdc++.so.6.0.33` | 1,076 `JUMP_SLOT`, 1,056 `RELATIVE`, 2,766 `ABS64`, 509 `GLOB_DAT` | 3 `TLSDESC` | 1,076 `JUMP_SLOT` |
+| `libstdc++.so.6.0.33` | 1,076 `JUMP_SLOT`, 1,056 `RELATIVE`, 2,766 `ABS64`, 509 `GLOB_DAT`, 3 `TLSDESC` (M5) | — | 1,076 `JUMP_SLOT` |
 
 `TLS_TPREL64` is M5's, and libc's 14 are the reason M5 has to come before the
 resolvers: a resolver is translated code, so it needs the TLS model to exist.
-`IRELATIVE` is M5b's. `TLSDESC` is still nobody's, which matters below.
+`TLSDESC` is M5's too, for `libstdc++`. `IRELATIVE` is M5b's.
 
 Every library but libc imports from libc, so loading any of them loads libc first.
 That is why libc is the beta's named library: it is the one that has to load for
@@ -258,13 +258,13 @@ assigns. Its two `IRELATIVE` entries are the ifunc resolvers for `memchr` and
 `strlen`: the addends `0x9bf40` and `0x9f840` are those two symbols in libc's own
 symbol table.
 
-**A second gap of the same kind, stated rather than discovered later.** `libstdc++`
-carries 3 `TLSDESC`, and no milestone among the ten assigns them, so it cannot
-load: 4,542 of the corpus's 9,325 functions, 48.7%, are out of reach of the run
-share until something assigns `TLSDESC`. The beta does not need it, because the
-beta's library is libc. The stable's corpus-wide number does, and this page says
-so rather than letting the share look like a statement about the whole corpus when
-it would be a statement about four fifths of it.
+**Why `libstdc++` is reachable, and what it would have cost.** `libstdc++` carries
+3 `TLSDESC` descriptors and 1,076 `JUMP_SLOT`. The descriptors are M5's, which is
+why M5's scope covers both TLS models: without that, `libstdc++` would not load,
+and its 4,542 functions — 48.7% of the corpus's 9,325 — would sit outside the
+stable's run share while the number still read as a statement about the corpus.
+The beta does not need `libstdc++`, because the beta's library is libc; the stable's
+number does.
 
 The one object in the corpus with no `DT_NEEDED` at all is
 `ld-linux-aarch64.so.1`. It is the dynamic linker, not one of the five libraries
@@ -436,12 +436,37 @@ host call returns, through the same trap path the translated code uses. An
 unsupported number returns an explicit error naming it; it never reaches the
 host as an accidental call. The supported set is listed in the contract.
 
-### v1.1 M5: thread-local storage, initial-exec only
+### v1.1 M5: thread-local storage, the models the corpus uses
 
-**Pass criterion:** a guest that reads and writes a thread-local variable
-through the initial-exec model observes its own value, and the value survives a
-call boundary. Local-exec and general-dynamic are refused by name rather than
-mislowered.
+**Why the scope is both models rather than one.** It was initial-exec only, and the
+corpus needs two. libc's 14 `TLS_TPREL64` are the initial-exec model; `libstdc++`
+carries 3 `TLSDESC` descriptors, for `std::__once_callable`, `std::__once_call` and
+one local descriptor, which is the machinery `std::call_once` uses. A milestone
+called thread-local storage that covers one model and leaves the other unassigned
+is how 4,542 functions, 48.7% of the corpus, end up silently outside the stable's
+run share: `libstdc++` would not load at all, and the number would be a statement
+about four fifths of the corpus wearing the name of the whole.
+
+**Pass criterion:** two halves, the same shape as M5b's, because they are the same
+kind of claim about a different mechanism. `libstdc++` loads with no refused fixup
+of any type the sequence covers, and a function that reads and writes a
+thread-local through a `TLSDESC` descriptor returns what `qemu-aarch64` returns for
+the same inputs; and a guest that reads and writes a thread-local through the
+initial-exec model observes its own value, and the value survives a call boundary.
+The models the corpus does not use — local-exec's `TLSLE_*` pair, and
+general-dynamic through a `__tls_get_addr` call rather than a descriptor — are
+refused by name rather than mislowered.
+
+**A descriptor holds a resolver, not a value, and that is why this milestone and
+M5b are closer than their order suggests.** A `TLSDESC` slot is a pair: the address
+of a resolver and an argument. Applying the relocation writes both, and guest code
+calls the resolver through a `blr` on first use, getting the thread-local offset
+back. So M5 needs the same machinery M5b builds — an address written into a slot
+that guest code will call, and a way to run what is at that address. The difference
+is who supplies it: M5's descriptor can be satisfied by a host stub the engine
+recognises, while M5b's resolver is guest code inside the object being loaded and
+has to be translated. A reader scheduling the two should know that the second is
+the harder half of one idea, not a separate idea.
 
 ### v1.1 M5b: ifunc resolvers (`R_AARCH64_IRELATIVE`)
 
@@ -450,6 +475,11 @@ being loaded, of a resolver function. Applying it means calling that resolver
 during load and writing what it returns into the slot. `libc.so.6` has two, and
 they are not anonymous: the addends `0x9bf40` and `0x9f840` are the ifunc symbols
 `memchr` and `strlen` in libc's own symbol table.
+
+This is the same machinery M5 needs for `TLSDESC`, with one difference that makes
+it the harder half: a descriptor's resolver can be a host stub the engine
+recognises, while an ifunc resolver is guest code inside the object being loaded and
+has to be translated before it can be called.
 
 **Why it is in the sequence rather than optional.** Every library in the pinned
 corpus imports from libc, so loading any of them loads libc first, and libc cannot
