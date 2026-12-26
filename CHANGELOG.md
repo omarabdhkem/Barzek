@@ -18,6 +18,13 @@ The version order is the owner's: 0.1 through 0.10, then 1.0 as the first
 complete release, with no number skipped. The `-alpha` suffix marks the releases
 where the project did not yet claim its milestone was done. Dates are tag dates.
 
+The labels follow the same order, and they are the owner's too: `v0.1.0-alpha`
+through `v0.6.0-alpha` are alpha, the releases from `v0.7.0` to `v0.10.0` are
+betas, and `v1.0.0` is the full release. A label is not a rename. Every tag keeps
+the name it was published under, so the suffix on the tag and the word on the
+release page can differ, and where they do, the release page carries the label and
+the tag carries the history.
+
 ## Unreleased
 
 On `main` after v1.0.0, not tagged.
