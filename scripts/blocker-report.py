@@ -253,14 +253,21 @@ def extract(
     if root.exists():
         if not marker.is_file() or marker.read_text() != record:
             raise SystemExit(
-                f"{package}: the extraction root {root} is incomplete or was not produced "
-                f"from the bytes the lock names (expected a marker for size {expected_size} "
-                f"and sha256 {digest}). Remove that directory and run again; measuring it "
-                f"would report a smaller corpus rather than an error."
+                f"{package}: the extraction root {root} has no marker for size "
+                f"{expected_size} and sha256 {digest}. A root extracted before this marker "
+                f"existed looks exactly like this and is not corrupt - deleting it costs one "
+                f"re-extraction. Remove that directory and run again; measuring it would "
+                f"report a smaller corpus rather than an error."
             )
         return root
     root.mkdir(parents=True, exist_ok=True)
     run(["dpkg-deb", "-x", str(deb), str(root)])
+    # The marker proves the extraction ran to completion against the bytes the
+    # lock names. It does not prove those files are still intact afterwards: a
+    # file truncated inside a marked root is accepted here, because re-verifying
+    # every extracted file costs as much as the extraction itself. That limit is
+    # stated rather than hidden; the case it lets through is caught where it
+    # shows, as a library that yields no functions at all.
     marker.write_text(record)
     return root
 
@@ -273,6 +280,38 @@ def find_library(root: Path, package: str, expected: str) -> Path:
         raise SystemExit(f"{package}: no {expected} under {root}")
     # Prefer the file the versioned name points at: the largest real file.
     return max(real, key=lambda path: path.stat().st_size)
+
+
+def manifest_symbol_count(path: Path) -> int:
+    """Symbol rows in a manifest: the functions the run will actually measure."""
+    header = {"library", "package", "deb_sha256", "image"}
+    count = 0
+    for line in path.read_text().splitlines():
+        if not line or line.startswith("#"):
+            continue
+        if line.split("\t")[0] in header:
+            continue
+        count += 1
+    return count
+
+
+def warn_empty_manifests(manifests: list[Path]) -> None:
+    """Say plainly when a library contributed nothing.
+
+    A library with no functions is reported as `0 of 0`, which reads like a
+    measurement. It is how a truncated libwebkit2gtk looked like one, so it is
+    named as a warning before the table is printed and the totals are called
+    what they are: smaller than the corpus.
+    """
+    empty = [path.stem for path in manifests if manifest_symbol_count(path) == 0]
+    if not empty:
+        return
+    print(
+        f"warning: {len(empty)} of {len(manifests)} libraries yielded 0 functions "
+        f"({', '.join(empty)}). The totals below are smaller than the corpus and are not "
+        f"a measurement; remove those extraction roots and run again.",
+        file=sys.stderr,
+    )
 
 
 def function_symbols(library: Path) -> list[tuple[str, int, int]]:
@@ -519,6 +558,7 @@ def main() -> int:
             "distribution": arguments.distribution,
         }
         Path(arguments.json_out).write_text(json.dumps(report, indent=2) + "\n")
+    warn_empty_manifests(manifests)
     print_table(report, label)
     print(f"json: {arguments.json_out}")
     return 0
