@@ -1238,6 +1238,18 @@ fn relocation_symbol_address(
         )));
     }
     let value = u64_at(image, entry + 8)?;
+    // Rule 1 is not exempt: an object that defines a `STB_GNU_UNIQUE` symbol
+    // and relocates against it would bind its own copy, and two objects doing
+    // that would each keep private state the real loader unifies. Refusing it
+    // here as well keeps the refusal a property of the binding, not of which
+    // path reached it.
+    let info = u8::try_from(u16_at(image, entry + 4)? & 0xff).unwrap_or(0);
+    if info >> 4 == STB_GNU_UNIQUE {
+        return Err(ElfError::Unsupported(format!(
+            "symbol `{}` has STB_GNU_UNIQUE binding ({STB_GNU_UNIQUE}); unique binding is not supported, at relocation offset 0x{offset:x}",
+            String::from_utf8_lossy(name)
+        )));
+    }
     base.checked_add(value)
         .ok_or_else(|| ElfError::Malformed("symbol address overflows the address space".into()))
 }
@@ -2425,6 +2437,39 @@ mod binding_tests {
         assert!(
             message.contains("libunique.so.1"),
             "the refusal must name the object that defines it, got `{message}`"
+        );
+    }
+
+    #[test]
+    fn refuses_a_unique_definition_the_object_makes_itself() {
+        // One object, defining `unique_data` as STB_GNU_UNIQUE and relocating
+        // against it through its own GOT slot. Rule 1 would bind this to the
+        // object's own copy without consulting the dynamic lookup, and two
+        // such objects would each keep a copy the real loader unifies.
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(
+            directory.path().join("libself.so.1"),
+            build_object(&ObjectSpec {
+                soname: Some("libself.so.1"),
+                needed: &[],
+                symbols: &[("", 0, 0, 0, 0), ("unique_data", 0xA1, 1, 0x200, 8)],
+                rela: &[(DATA, R_AARCH64_GLOB_DAT, 1, 0)],
+                version: None,
+                hidden: &[],
+            }),
+        )
+        .unwrap();
+
+        let message = LibrarySet::load(&directory.path().join("libself.so.1"), directory.path())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            message.contains("`unique_data`"),
+            "the refusal must name the symbol, got `{message}`"
+        );
+        assert!(
+            message.contains("unique binding is not supported"),
+            "the refusal must say what it refuses, got `{message}`"
         );
     }
 }
