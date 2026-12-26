@@ -173,12 +173,13 @@ array sum, measured at `876bafd` on a GitHub Actions `ubuntu-latest` runner**
 closest published number in this direction, AArch64 guest on an x86-64 host, is mc2llvm
 (ICPP-W 2019) at 47% of natively compiled x86-64 on statically translated EEMBC and 24.5%
 on dynamically translated SPEC CINT2006 - and the 24.5% is stated in that paper's abstract
-with no CINT2006 table in the body. Rosetta 2's 76% of native on an M1 is not evidence
-here: a substantial part of it is bought in hardware Apple controls.
+with no CINT2006 table in the body. Rosetta 2 on Apple silicon is not evidence here and
+no number from it is quoted on this page: a substantial part of what it achieves is
+bought in hardware Apple controls.
 
 **The target is a distribution, not a number.** Digitalis's table
-(`docs/benchmark-results.md`, run `20261019-230410`) carries ten rows with a native
-baseline, and translated as a share of native they run from **15.6% to 74.2%
+(`docs/benchmark-results.md` in the Digitalis repository, not this one, run
+`20261019-230410`) carries ten rows with a native baseline, and translated as a share of native they run from **15.6% to 74.2%
 with a median of 28.7%**. The spread is the information: the same translator in the
 same run is 74% of native on `bcrypt` and 16% on `pcre2`, so the cost tracks code
 shape. A single target number would hide exactly the thing this project most needs to
@@ -216,7 +217,7 @@ effect.
    allocation the work does not use is not a measurement - and every number the speed
    work steers by is downstream of this one.
 2. **Find what makes a single-pass translator 15 to 60 times faster than an
-   interpreter.** Digitalis's rungs are measured: interpreter to lite is 14.9x to
+   interpreter.** Digitalis's rungs are measured in that same results file: interpreter to lite is 14.9x to
    63.5x, and lite to a second gear is 1.0x to 1.6x on real workloads. This project is
    at 1.84x over its own interpreter, so what it is missing is not an optimiser - it is
    whatever carries the first gear. That is the order of magnitude, and it sits before
