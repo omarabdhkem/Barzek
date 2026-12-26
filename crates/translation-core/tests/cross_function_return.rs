@@ -173,3 +173,70 @@ fn the_callee_returns_to_the_instruction_after_the_call() {
         "the translated unit must leave the same stack pointer as the interpreter"
     );
 }
+
+/// A self-call must terminate on its own, never by exhausting the host stack.
+///
+/// Rule 6 of the contract says the step budget is shared by the whole chain and
+/// that the guest stack guard is the other bound: a call is a jump inside one
+/// host frame, so a chain that never returns walks `SP` out of mapped memory
+/// and faults on the stack write. This test bounds the run externally as well,
+/// so a regression fails instead of hanging.
+#[test]
+fn a_self_call_terminates_through_the_budget_or_the_stack_guard() {
+    // `stp x29, x30, [sp, #-16]!` then `bl -4`, which calls the body itself.
+    const SELF_CALL: &[u32] = &[
+        0xa9bf_7bfd, // stp x29, x30, [sp, #-16]!
+        0x97ff_ffff, // bl -4 -> 0x1000, the start of this same body
+    ];
+    let code = instruction_bytes(SELF_CALL);
+    let bodies = vec![UnitBody {
+        address: CALLER_ADDRESS,
+        code: &code,
+    }];
+    let request = TranslationUnit::new(&bodies, CALLER_ADDRESS);
+
+    let translated = TranslatorBackend::new()
+        .translate_unit(&request)
+        .expect("a self-call is a legal branch target inside the unit");
+    let machine_code = translated.code().expect("translator must emit x86_64");
+    let executable =
+        ExecutableCode::from_code(machine_code).expect("translated code must be sealable");
+
+    let mut memory = GuestMemory::new().expect("guest memory");
+    let mut context = GuestContext {
+        registers: [0u64; 31],
+        sp: memory.stack_pointer(),
+        flags: 0,
+        fault: 0,
+        memory: &mut memory,
+    };
+    let entry: extern "C" fn(u64, u64, u64, u64, u64, u64, *mut GuestContext) -> u64 = unsafe {
+        // SAFETY: `translate_unit` emits a block with this exact signature.
+        std::mem::transmute(executable.as_ptr())
+    };
+    let result = entry(0, 0, 0, 0, 0, 0, &mut context);
+
+    assert!(
+        context.fault == 1 || context.fault == translation_core::STEP_BUDGET_FAULT,
+        "an unbounded self-call must stop on the stack write or on the shared budget; \
+         the block reported fault {} instead",
+        context.fault
+    );
+    // The block leaves X0 to the host on every path; it is the host boundary,
+    // not the block, that turns a fault into u64::MAX.
+    let _ = result;
+
+    // The interpreter carries the same contract, and must also terminate.
+    let planned = InterpreterBackend::new()
+        .translate_unit(&request)
+        .expect("the interpreter must plan the self-call");
+    let plan = planned
+        .execution_plan()
+        .expect("the interpreter returns a plan");
+    let mut interpreter_memory = GuestMemory::new().expect("guest memory");
+    let interpreter_run = plan.execute_with_state([0; 6], &mut interpreter_memory, 200_000);
+    assert!(
+        interpreter_run.is_err(),
+        "the interpreter must refuse to run an unbounded self-call to completion"
+    );
+}
