@@ -89,6 +89,10 @@ fn main() {
         }
     }
     let json_out = flag_value(&arguments, "--json-out").map(PathBuf::from);
+    reject_unconsumed(
+        &arguments,
+        &["--manifest", "--json-out", "--top", "--reduce", "--reduced"],
+    );
     let reduce_out = flag_value(&arguments, "--reduce").map(PathBuf::from);
     let mut reduced_inputs: Vec<&str> = Vec::new();
     for (index, argument) in arguments.iter().enumerate() {
@@ -109,6 +113,7 @@ fn main() {
         if let Some(path) = json_out {
             write_json(&report, &path);
         }
+        report_peak("report");
         return;
     }
 
@@ -157,9 +162,19 @@ fn main() {
         }
     }
     if let Some(path) = reduce_out {
+        if json_out.is_some() {
+            eprintln!("--reduce writes the reduction, not a report; drop --json-out");
+            std::process::exit(2);
+        }
         let reduced = reduce(&libraries);
         write_reduced(&reduced, &path);
-        eprintln!("reduced {} libraries to {}", libraries.len(), path.display());
+        eprintln!(
+            "reduced {} librar{} to {}",
+            libraries.len(),
+            if libraries.len() == 1 { "y" } else { "ies" },
+            path.display()
+        );
+        report_peak("reduce");
         return;
     }
     let report = analyse(&libraries, top);
@@ -234,23 +249,33 @@ fn merge_reduced(paths: &[&str]) -> Reduced {
         for line in text.lines() {
             let fields: Vec<&str> = line.split('\t').collect();
             match fields.as_slice() {
-                ["library", name, package, sha, functions, lowered, words, words_lowered] => {
-                    merged.tallies.push(LibraryTally {
-                        name: (*name).to_owned(),
-                        package: (*package).to_owned(),
-                        deb_sha256: (*sha).to_owned(),
-                        functions: functions.parse().unwrap_or(0),
-                        lowered: lowered.parse().unwrap_or(0),
-                        words: words.parse().unwrap_or(0),
-                        words_in_lowered: words_lowered.parse().unwrap_or(0),
-                    })
-                }
+                [
+                    "library",
+                    name,
+                    package,
+                    sha,
+                    functions,
+                    lowered,
+                    words,
+                    words_lowered,
+                ] => merged.tallies.push(LibraryTally {
+                    name: (*name).to_owned(),
+                    package: (*package).to_owned(),
+                    deb_sha256: (*sha).to_owned(),
+                    functions: functions.parse().unwrap_or(0),
+                    lowered: lowered.parse().unwrap_or(0),
+                    words: words.parse().unwrap_or(0),
+                    words_in_lowered: words_lowered.parse().unwrap_or(0),
+                }),
                 ["cause", cause, sole, affected, example] => {
-                    let entry = merged.causes.entry((*cause).to_owned()).or_insert(CauseStat {
-                        sole: 0,
-                        affected: 0,
-                        example: (*example).to_owned(),
-                    });
+                    let entry = merged
+                        .causes
+                        .entry((*cause).to_owned())
+                        .or_insert(CauseStat {
+                            sole: 0,
+                            affected: 0,
+                            example: (*example).to_owned(),
+                        });
                     entry.sole += sole.parse::<usize>().unwrap_or(0);
                     entry.affected += affected.parse::<usize>().unwrap_or(0);
                     // Same total order as the single-pass path, so the merged report
@@ -270,10 +295,9 @@ fn merge_reduced(paths: &[&str]) -> Reduced {
                     }
                 }
                 ["word", word, count] => {
-                    if let (Ok(word), Ok(count)) = (
-                        u32::from_str_radix(word, 16),
-                        count.parse::<usize>(),
-                    ) {
+                    if let (Ok(word), Ok(count)) =
+                        (u32::from_str_radix(word, 16), count.parse::<usize>())
+                    {
                         *merged.word_counts.entry(word).or_default() += count;
                     }
                 }
@@ -284,6 +308,48 @@ fn merge_reduced(paths: &[&str]) -> Reduced {
         }
     }
     merged
+}
+
+/// This process's peak resident set, from the kernel, so a run reports the
+/// memory it actually used rather than relying on an external measurement.
+fn peak_resident_mib() -> Option<u64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    for line in status.lines() {
+        if let Some(value) = line.strip_prefix("VmHWM:") {
+            let kilobytes: u64 = value.split_whitespace().next()?.parse().ok()?;
+            return Some(kilobytes / 1024);
+        }
+    }
+    None
+}
+
+fn report_peak(label: &str) {
+    match peak_resident_mib() {
+        Some(mib) => eprintln!("{label}: peak resident {mib} MiB"),
+        None => eprintln!("{label}: peak resident unavailable on this platform"),
+    }
+}
+
+/// Refuse an argument the run did not consume.
+///
+/// `--reduced a b c` with one flag reads only `a` and prints a valid-looking
+/// single-library report, which is a wrong number obtained quietly. Every flag
+/// must be followed by exactly the values it consumes, and anything else is an
+/// error that names the argument it did not consume.
+fn reject_unconsumed(arguments: &[String], single_valued: &[&str]) {
+    let mut index = 0;
+    while index < arguments.len() {
+        let argument = &arguments[index];
+        if !argument.starts_with("--") {
+            eprintln!("did not consume {argument:?}: a value without a flag before it");
+            std::process::exit(2);
+        }
+        if !single_valued.contains(&argument.as_str()) {
+            eprintln!("did not consume {argument:?}: unknown flag");
+            std::process::exit(2);
+        }
+        index += 2;
+    }
 }
 
 fn flag_value<'a>(arguments: &'a [String], flag: &str) -> Option<&'a str> {
@@ -602,7 +668,7 @@ fn reduce(libraries: &[LibraryImage]) -> Reduced {
 
 fn report_from(reduced: &Reduced, top: usize) -> Report {
     let backend = TranslatorBackend::new();
-    let mut tallies = reduced.tallies.clone();
+    let tallies = reduced.tallies.clone();
     let blocked_sets = &reduced.blocked_sets;
     let word_counts = &reduced.word_counts;
     let disagreements = reduced.disagreements.clone();
