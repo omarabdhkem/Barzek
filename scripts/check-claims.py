@@ -1,15 +1,21 @@
 #!/usr/bin/env python3
 """Check every row of docs/CLAIMS.md against the document it cites.
 
-For a row that cites a file in this repository and a commit, the script reads that file
-at that commit with `git show <commit>:<path>` and asserts that every number in the
-row's figure cell appears in it. A row whose figure is not in the document it cites
-fails, and the failure names the row, the commit, the path and the token.
+For a row that cites a file in this repository and a commit, the script reads that file at
+that commit with `git show <commit>:<path>` and checks three things:
+
+1. the `section` heading exists in that file at that commit, and the figure is looked for
+   inside that section rather than anywhere in the document;
+2. every token of the figure appears in that file;
+3. if the row has an `expect` literal, the whole figure appears on one line together with
+   that literal, with the tokens in the order the figure states them. That is what catches
+   a row whose figures were swapped with a sibling row's, and a multi-token figure written
+   in reverse.
 
 External rows (a paper, another repository's file, a tracker page) are skipped: their
-locator is a URL or a DOI, and checking those needs the network, which this script does
-not use. They are reported as SKIP so the number of unchecked rows is visible rather
-than implied.
+locator is a URL or a DOI, and checking those needs the network, which this script does not
+use. They are reported as SKIP so the number of unchecked rows is visible rather than
+implied.
 
 Usage: scripts/check-claims.py [--register docs/CLAIMS.md] [--repo .]
 Exit status is 0 when every repository row passes, 1 when any fails.
@@ -129,10 +135,23 @@ def main() -> int:
         expect = row.get("expect", "").strip().strip('"')
         if expect:
             tokens = NUM.findall(figure)
-            hit = any(expect in line and any(t in line for t in tokens) for line in body.splitlines())
+
+            def ordered(line: str) -> bool:
+                position = 0
+                for token in tokens:
+                    found = line.find(token, position)
+                    if found < 0:
+                        return False
+                    position = found + len(token)
+                return True
+
+            hit = any(expect in line and ordered(line) for line in body.splitlines())
             if not hit:
                 failures += 1
-                print(f"FAIL {row_id}: no line in {path} at {commit} carries both {expect!r} and {figure!r}")
+                print(
+                    f"FAIL {row_id}: no line in {path} at {commit} carries {expect!r} "
+                    f"with the figure {figure!r} in order"
+                )
                 continue
         missing = [t for t in NUM.findall(figure) if t not in body]
         if missing:
