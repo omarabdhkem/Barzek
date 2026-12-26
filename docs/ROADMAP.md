@@ -843,7 +843,7 @@ arithmetic, rather than an edit in place.
   harness and executes `add`. It exercises the code path, not the interface's documented
   behaviour under a loader, so a reader would take it as this milestone being met.
 
-**The namespace work is part of the milestone, not an assumption behind it.** This
+  **The namespace work is part of the milestone, not an assumption behind it.** This
   bridge advertises version 3 and its namespace callbacks are documented stubs -
   `isPathSupported` returns false, `createNamespace` returns NULL, `linkNamespaces`
   and `initAnonymousNamespace` return false, each with an error
@@ -865,13 +865,13 @@ arithmetic, rather than an edit in place.
   plain `loadLibrary`, so the library translates unisolated. `Create` returns an error
   when `NativeBridgeCreateNamespace` gives null.
 
-    **Both outcomes are real, and which one you get depends on which namespace the load is
+  **Both outcomes are real, and which one you get depends on which namespace the load is
   in.** The system and default path loads unisolated; an app's own classloader namespace
   fails at namespace creation, because this bridge's `createNamespace` returns null. Both
   are behaviour of the interface this row has to name, and the row claims only what it
   proves.
 
-**What this row still would not prove:** ART calling the bridge for an app process.
+  **What this row still would not prove:** ART calling the bridge for an app process.
   No ART, no zygote, no JNI, no app lifecycle - so an app that boots is not what
   passing this says.
 
