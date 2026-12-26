@@ -15,6 +15,30 @@ reason, and a conflict that is the owner's to settle says so and is left open.
 which locates it in the Telegram conversation with Instinct. Quotes are a few
 words, and only where the wording is the evidence.
 
+## Where this stands
+
+Six conflicts, seven pieces of work that went quiet. Three states, not two: closed
+here, tracked somewhere, and open on the owner.
+
+| conflict | state | where it went |
+| --- | --- | --- |
+| C1 the release labels | **closed** | the sentence in `CHANGELOG.md`, #124 at `a3e28d6` |
+| C2 messages at intervals | **open, and his** | left open below; the page does not choose between the two readings |
+| C3 vendor ROMs, vendor UIs, the emulator | **closed** | `docs/RESTRUCTURING.md`, section 1 |
+| C4 the order of the effort | **closed** | `docs/RESTRUCTURING.md`, which states the sequence |
+| C5 his name on the research | **part closed, and open on him** | the authorship rule is in `research/paper.tex`; the authority to submit, and the venue, are his and unrecorded |
+| C6 the out-of-scope list | **closed** | #125 at `d9de280` and #130 at `6cf9a79` |
+
+| work that went quiet | state | where it is held |
+| --- | --- | --- |
+| D1 the emulator repository | **tracked outside the repository, waiting on him** | held as an outcome with a proposal for him to accept or reject, and deliberately not opened as a repository with no scope in it |
+| D2 branch cleanup | **owned, and not done** | assigned to the director by `OWNER.md`, which counts the merged branches and leaves deleting them off the owner's list |
+| D3 a citable archive | **tracked outside the repository, waiting on him** | held as a reminder for him to enable it; his own condition puts it after the first stable |
+| D4 open communities | **tracked outside the repository** | held in the visibility work, which is parked by design rather than abandoned |
+| D5 the restructuring | **closed** | `docs/RESTRUCTURING.md` |
+| D6 where the research is published | **open on him** | not tracked here; the venue is his decision, and the permission to sign does not carry it |
+| D7 dependabot | **tracked in the repository** | `OWNER.md` item 9, and the director's rule for closing a superseded pull request in `AUTONOMY.md` §2 |
+
 ## Conflicts
 
 ### C1. The releases below v1.0.0 are labelled beta, and the changelog says alpha
@@ -40,8 +64,7 @@ the labels follow, so a reader of this repository alone would conclude that
 alpha for v0.1 through v0.6, beta for v0.7 through v0.10, and v1.0.0 is the full
 release, while every tag keeps the name it was published under.
 
-**Whose call.** Not the owner's: it describes labels that are already public. It
-belongs in its own pull request because it changes how the release history reads.
+**Closed.** The sentence is in `CHANGELOG.md`, in #124, which merged as `a3e28d6`.
 
 ### C2. Messages keep coming at intervals, and a daily "nothing happened" is not sent
 
@@ -85,9 +108,9 @@ focused. This is the decision the owner's own frame names as the risk: a boundar
 that lives only in a conversation gets crossed by the next person who reads the
 code and not the chat.
 
-**Whose call.** Not his to restate: he already decided it. It is ours to write
-down, in a separate pull request that touches the scope section of `README.md` and
-`docs/ROADMAP.md`, and that says which project does what.
+**Closed.** [`RESTRUCTURING.md`](RESTRUCTURING.md), section 1, is the page that
+carries it: no vendor ROM, no vendor UI, no consumer, and if that work happens it
+happens in another project that cites this one.
 
 ### C4. Research, then review, then restructuring, then the releases
 
@@ -107,9 +130,9 @@ what unblocks functions, which is a different question from what the owner wants
 done first, and it currently has no restructuring step at all. A reader following
 the queue would start the milestones and never restructure.
 
-**Whose call.** The order is his and is recorded above. Where the restructuring
-goes in the queue, and what it covers, is the director's, and it is not invented
-here.
+**Closed.** [`RESTRUCTURING.md`](RESTRUCTURING.md), section 6, states the sequence
+in one line and says why it is that sequence. Where the restructuring sits in the
+queue is the director's and is carried by `docs/AUTONOMY.md`.
 
 ### C5. His name goes on the research, and nothing records the authority to publish it
 
@@ -147,7 +170,7 @@ contributor reads first, and three of its entries are now work in progress. The
 fix is to point the list at the roadmap and say which entries a milestone has
 taken, rather than to delete them.
 
-**Whose call.** Not his.
+**Closed.** #125, which merged as `d9de280`, and #130, which merged as `6cf9a79`.
 
 ## Decisions with no home here
 
@@ -168,36 +191,39 @@ carries it.
 
 **D1. The emulator repository.** Asked on 26 December 2026 at 04:33, when he
 authorised creating repositories that serve the project and named an emulator
-built on this engine as the example. Nothing carries it: no issue, no roadmap row,
-no line in `docs/AUTONOMY.md`. It is the clearest drop in the audit, because it is
-a permission he gave and a project he described twice more in the same
-conversation. Not tracked.
+built on this engine as the example. Nothing in this repository carries it: no
+issue, no roadmap row, no line in `docs/AUTONOMY.md`. It is tracked outside the
+repository, held as an outcome with a proposal for him to accept or reject, and
+deliberately not opened as a repository with no scope in it.
 
 **D2. Branch cleanup.** Asked on 25 December 2026 at 13:25 ("ونضف الفروع الزياده") and
 again at 23:52, and again on 26 December at 00:09 for one branch in particular.
 `docs/OWNER.md` (:52) records twelve heads on `origin`, eleven besides `main`, of
 which seven are fully merged; (:167) says deleting those is not on his list
 because the charter reserves only branches with unmerged work, which puts it with
-the director. So it is assigned and still outstanding, and no queue row or issue
-carries it. Partly tracked.
+the director. So it is owned and not done, and no queue row or issue records it.
 
 **D3. A citable archive of the research.** Asked on 24 December 2026 at 23:33
 ("اية zenodo") and 23:38 ("بعد منوصل اول اصدار مستقر فعلا"), with an explicit "يبقا فكرني"
 at 23:37: remind me. No page here mentions Zenodo, a DOI, or a citable archive.
-His own condition defers it, so this is not overdue, but the reminder has no home
-and would be lost. Not tracked.
+His own condition defers it, so this is not overdue, and it is tracked outside the
+repository as a reminder waiting on him rather than dropped.
 
 **D4. Joining open communities and organisations.** Asked on 24 December 2026 at
 23:26 and 23:28, in the same exchange about making the project visible. The daily
 review in `docs/AUTONOMY.md` §7 reads issues, pull requests, discussions, stars and
-forks; it does not cover participating anywhere. Not tracked.
+forks; it does not cover participating anywhere. It is tracked outside the
+repository, in the visibility work, which is parked by design rather than
+abandoned.
 
 **D5. The restructuring of the project after the research.** Asked on 26 December
-2026 at 05:31 and 06:06, and again at 05:38 in the same night. See C4: no page
-carries it, and the queue has no step for it. Not tracked.
+2026 at 05:31 and 06:06, and again at 05:38 in the same night. See C4:
+[`RESTRUCTURING.md`](RESTRUCTURING.md) carries it, and closes with it.
 
 **D6. Where the research is published.** Asked on 26 December 2026 at 06:08. No
-venue is recorded and no issue tracks a submission. Not tracked; see C5.
+venue is recorded and no issue tracks a submission. Open on him, and not tracked
+here: the venue is his decision, and the permission to sign does not carry it. See
+C5.
 
 **D7. Dependabot.** Asked on 25 December 2026 at 22:37, and the answer was that
 Renovate is already the mechanism. This one is tracked: `docs/OWNER.md` item 9
