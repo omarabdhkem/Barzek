@@ -1,13 +1,29 @@
 # Documentation Index
 
-This directory contains the project documentation for `Barzek`.
+This directory contains the project documentation for `Barzek`. The pages that
+carry rules or numbers come first, because those are the ones a reader is held to.
 
-## Documents
+## The pages that own something
 
-- [NativeBridge ABI Contract](./NATIVE_BRIDGE_CONTRACT.md): ABI-facing contract for the exported `NativeBridgeItf` surface, supported entry points, and safety/compatibility expectations.
-- [Testing Guide](./TESTING.md): how to run validation gates, tests, and benchmarks for the workspace.
+- [Roadmap](./ROADMAP.md): the plan, the release map, and the v1.1 milestones with their pass criteria. It also records where the plan was wrong.
+- [Scoreboard](./SCOREBOARD.md): owns the current value of every number the project quotes, with the commit and the tool that produced it.
+- [Coverage](./COVERAGE.md): the coverage measurement, the pinned corpus, the greedy order, and the limits of both.
+- [Claims](./CLAIMS.md): the register of every claim the project rests on, marked quoted, derived or inference, with its source.
+- [Autonomy](./AUTONOMY.md): what runs while the owner is away, what is decided without him, what waits, and when the loop stops.
+- [Owner](./OWNER.md): the decisions only the owner can make, what each costs, and what happens if none is made.
+
+## The problem statements and the methods
+
 - [Relocations](./RELOCATIONS.md): the v1.1 M1 problem statement, the relocation types the loader applies, the ones it refuses, and how each is proved.
 - [Symbol binding](./SYMBOLS.md): the v1.1 M2 problem statement, what resolving an import means, and what each refusal says.
+- [Inter-function calls](./CALLS.md): the v1.1 M3 problem statement and the three kinds of call target.
+- [Bitfield](./BITFIELD.md): the v1.1 M3b specification, its pass number, and the arithmetic behind it.
+- [Criteria](./CRITERIA.md): the two pass criteria that could not be checked as written, and what replaced them.
+- [Testing](./TESTING.md): how to run the validation gates, the tests and the benchmarks.
+- [Oracle](./ORACLE.md): the differential harness and its qemu adjudication.
+- [Benchmarks](./BENCHMARKS.md): the speed measurement, its host, and what it does not measure.
+- [Translation model](./TRANSLATION_MODEL.md): what a translated block is, and what the engine guarantees about one.
+- [NativeBridge ABI contract](./NATIVE_BRIDGE_CONTRACT.md): the exported `NativeBridgeItf` surface, the supported entry points, and the safety and compatibility expectations.
 
 ## Scope
 
