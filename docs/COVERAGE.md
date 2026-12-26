@@ -105,6 +105,40 @@ what a consumer of the library can actually call. `zlib` is small enough to be
 the check that the ranking is not an artifact of one large C library; it imports
 four libc functions and almost nothing else.
 
+## Limitations of the corpus
+
+**The sample is not random, and it favours large libraries.** The second corpus
+(`scripts/corpus-2.lock`) is selected by size: the largest shared libraries in
+each distribution's own arm64 index, ranked by file size, one per soname. Size
+ordering is deliberate, because a large library carries more functions and more
+blockers than a small one and the census needs enough functions to attribute a
+cause to. It also means the share computed over that list describes that list: a
+large library is not a typical library, and a figure from this corpus is not an
+estimate of the share over all ARM64 code.
+
+**The corpus is narrowed by component as well as by size.** Candidates are the
+packages classified `Section: libs` in each distribution's own index, so a library
+that ships in a package classified some other way is not in the pool. Debian's
+pool is `main` only: `contrib`, `non-free` and `non-free-firmware` are excluded,
+and `main` is Debian's whole free archive. Ubuntu's pool is `main` + `universe`,
+because Ubuntu's `main` is the supported subset rather than the whole free
+archive, and `restricted` and `multiverse` are excluded. Each exclusion is named
+with its reason in `scripts/corpus-exceptions.md`, and the exact index URLs read
+for each distribution are in the lock header. A reader comparing a figure from
+this corpus with one from a different pool is comparing two different populations.
+
+**The top 20 is chosen per distribution and never pooled.** Each distribution's
+list is its own ranking of its own index, and a table for one distribution is not
+combined with the other into a single number. Where the same soname appears in
+both lists, that pair is declared in the lock before any run and is reported as a
+pair.
+
+**The selection is closed before any measurement.** `scripts/select-corpus.py` is
+the rule, `scripts/corpus-2.lock` is the result, and
+`scripts/corpus-exceptions.md` records every deviation with its reason. Nothing is
+added, substituted or dropped after the list is fixed; a library measured later is
+its own section and is measured alone.
+
 ## How to reproduce
 
 ```text
