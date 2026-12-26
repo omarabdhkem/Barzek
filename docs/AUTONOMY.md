@@ -25,7 +25,9 @@ boundary.
 | --- | --- | --- |
 | `main` | `a185c8d`, "Merge pull request #93" | `git fetch origin`, `git rev-parse` |
 | The three docs PRs | **merged**: #95 (`d0ac7d4`), #94 (`9ebd949`), #93 (`a185c8d`) | `git log --oneline origin/main` |
-| M3, inter-function calls | **implemented**: PR #91 merged (`d8fb7d8`), `docs/CALLS.md` on `main` | `git log --oneline origin/main` |
+| M3, inter-function calls | **part landed, not met**: #91 merged (`d8fb7d8`) and `docs/CALLS.md` is on `main`; by the milestone's own done-when the milestone is not met - the harness cannot yet produce its number, and the branch and indirect remainders are unbuilt | `git log --oneline origin/main`, `docs/CALLS.md` |
+| The three call causes, sole cause | 2,193 functions blocked on a `BL` to another function and nothing else, 1,206 on a branch leaving the body and nothing else, 291 on `BR`/`BLR` and nothing else: 3,690 functions, 39.6% of the corpus | `docs/CALLS.md:12-15` |
+| M3's floor | 4,663 of 9,325 functions, 50.0%, fixed before the work and deliberately below the 53.4% prediction | `docs/CALLS.md:23` |
 | M3's measurement | **unchanged, not merely stale**: `docs/COVERAGE.md` records its result at `5474966`, which is 71 commits behind `main` | `docs/COVERAGE.md`, `git rev-list --count 5474966..origin/main` |
 | What that number does | the reviewer ran the harness at the tree containing #91 and got **1,291 of 9,325**, the scoreboard's figure exactly | the reviewer, reported 26 December 2026; not run in my sandbox |
 | Why | `word_causes` pushes `CAUSE_CALL_OUTSIDE` for any `BL` whose target lies outside the function's own size, without asking the translator (`crates/proxy-bridge/examples/real_coverage.rs:560`) | the file, read 26 December 2026 |
@@ -40,6 +42,24 @@ tells you it is old. This one looks current and is blind.
 
 That is why the queue starts with the instrument rather than with the milestone.
 
+**And the queue is ordered by what each row unblocks, because the arithmetic says
+the first run cannot reach the floor.** The three call causes, sole cause, are
+2,193 functions blocked on a `BL` and nothing else, 1,206 on a branch leaving the
+body and nothing else, and 291 on `BR`/`BLR` and nothing else: 3,690 functions,
+39.6% of the corpus, on top of the 1,291 that lower today (`docs/CALLS.md:12-15`).
+A unit that contains the callee answers the 2,193 and nothing else, so 1,291 plus
+2,193 is 3,484, which is 37.4% - short of the floor by 1,179. The branch remainder
+supplies 1,206 of those and the indirect remainder the other 291, which is how
+4,981, 53.4%, becomes reachable; the floor sits deliberately below it
+(`docs/CALLS.md:23`).
+
+**What unit the harness builds is part of the measurement, not a detail of the
+tool.** A unit containing the callee answers `BL` and only `BL`. A per-library
+unit answers something else, and a number it produces is a property of the
+instrument until somebody states which unit produced it. So the row 0 PR states
+its unit in the description and in the tool's own output, and the scoreboard
+repeats it beside the number.
+
 ## 1. The queue
 
 In order. "Next action" is one line a person could start on; "done" is what a
@@ -49,14 +69,16 @@ reader checks, not what the worker claims.
 | --- | --- | --- | --- |
 | 0 | Teach the instrument to see calls | its own PR: make the harness translate a unit that contains the callee, instead of declaring the call a cause before asking the translator | the harness, run at a tree containing `d8fb7d8`, reports a number different from 1,291, and the cause table no longer lists calls the engine accepts |
 | 0b | Restate the baseline with the new instrument | re-run the new harness at `5474966` | both baselines are recorded in `docs/COVERAGE.md`: the old tool's number at that commit and the new tool's number at the same commit, each labelled with the tool that produced it |
-| 1 | Measure M3 | run the new harness at `main` | `docs/COVERAGE.md` carries a result at a commit containing `d8fb7d8`, produced by the restated tool, and the share is at least 4,663 of 9,325 functions, 50.0% |
-| 2 | M3b, the bitfield family | work the steps in `docs/BITFIELD.md` | the report shows at least 389 newly translated functions, function by function, and no function that translated at the branch point stopped translating |
-| 3 | M4, a syscall surface | write the specification the way M3b was written, then implement it | a guest calling each supported number returns what the host call returns through the same trap path, and an unsupported number returns a named error |
-| 4 | M5, TLS in the models the corpus uses | implement initial-exec, then `TLSDESC` | `libstdc++` loads with no refused fixup of a type the sequence covers, a function reading and writing a thread-local through a `TLSDESC` descriptor returns what `qemu-aarch64` returns, and an initial-exec value survives a call boundary |
-| 5 | M5b, ifunc resolvers | implement `R_AARCH64_IRELATIVE` per its section in `docs/ROADMAP.md` | `libc.so.6` loads with no refused fixup of a covered type, and a call through each of the `memchr` and `strlen` slots returns what `qemu-aarch64` returns, with the ordering fixture green |
-| 6 | M6b, the run-share harness | build the control library and the two halves of the harness | the harness reports the control library running, attempts every function the coverage harness counts, and publishes a share per library and for the corpus with its commit |
-| 7 | M6, register allocation | measure first, then change the allocator if the measurement says allocation is where the gap is | the `backend_comparison` translator row improves on the same host and the same fixture, with the differential suite unchanged and coverage not lower |
-| 8 | M7, the library runs unmodified | re-prove the beta's demonstration on the stable's code and publish the corpus-wide share | the named library and the named function that calls another return what `qemu-aarch64` returns, and the share is published with its commit |
+| 1 | The out-of-function branch remainder, `B` | translate a branch whose target lies outside the body: the code map, on-demand translation, the return rule and refusal outside the image, per `docs/CALLS.md` step 2 | the 1,206 functions blocked on that cause and nothing else lower, and the corpus share moves from 3,484, 37.4%, to 4,690, 50.3% - the floor of 4,663 cleared by this row on its own |
+| 2 | The indirect-call remainder, `BR`/`BLR` | first add `(library, symbol, offset, cause set)` per blocked function to `blocker-report.json`, so the 291 can be named as a set; then the decode and the call through a resolved GOT slot, per `docs/CALLS.md` steps 1 and 3 | the 291 functions blocked on that cause and nothing else lower, and the share moves from 4,690, 50.3%, to 4,981, 53.4% |
+| 3 | Measure M3 | run the restated harness at `main` | `docs/COVERAGE.md` carries a result at a commit containing `d8fb7d8`, produced by the restated tool, and the share is at least 4,663 of 9,325 functions, 50.0% |
+| 4 | M3b, the bitfield family | work the steps in `docs/BITFIELD.md` | the report shows at least 389 newly translated functions, function by function, and no function that translated at the branch point stopped translating |
+| 5 | M4, a syscall surface | write the specification the way M3b was written, then implement it | a guest calling each supported number returns what the host call returns through the same trap path, and an unsupported number returns a named error |
+| 6 | M5, TLS in the models the corpus uses | implement initial-exec, then `TLSDESC` | `libstdc++` loads with no refused fixup of a type the sequence covers, a function reading and writing a thread-local through a `TLSDESC` descriptor returns what `qemu-aarch64` returns, and an initial-exec value survives a call boundary |
+| 7 | M5b, ifunc resolvers | implement `R_AARCH64_IRELATIVE` per its section in `docs/ROADMAP.md` | `libc.so.6` loads with no refused fixup of a covered type, and a call through each of the `memchr` and `strlen` slots returns what `qemu-aarch64` returns, with the ordering fixture green |
+| 8 | M6b, the run-share harness | build the control library and the two halves of the harness | the harness reports the control library running, attempts every function the coverage harness counts, and publishes a share per library and for the corpus with its commit |
+| 9 | M6, register allocation | measure first, then change the allocator if the measurement says allocation is where the gap is | the `backend_comparison` translator row improves on the same host and the same fixture, with the differential suite unchanged and coverage not lower |
+| 10 | M7, the library runs unmodified | re-prove the beta's demonstration on the stable's code and publish the corpus-wide share | the named library and the named function that calls another return what `qemu-aarch64` returns, and the share is published with its commit |
 
 **Why the instrument comes before the milestone.** M3's criterion is 4,663
 functions, and the only tool that can produce a number for it currently cannot see
@@ -77,9 +99,12 @@ which one did it.
 **A milestone that lands below its floor is not a stop.** It is a defect that
 changes what the milestone means, so it goes on his list, and the queue continues
 with whatever does not depend on it. The alternative - stopping the project at the
-first number under a bar - is how a plan meant to run for a day lasts a week.
+first number under a bar - is how a plan meant to run for a day lasts a week. The
+order of the table is what keeps this rule apart from a partial milestone: a run at
+37.4% with the branch row unbuilt is a part of M3 landed, not a milestone that
+failed, and the arithmetic above is why the two cannot be confused.
 
-**The queue does not end at item 8.** The ten milestones are the floor of the
+**The queue does not end at its last row.** The ten milestones are the floor of the
 release, not the whole of it, and `docs/ROADMAP.md` carries the order for what
 comes after: a real program runs, then speed, then the Android consumer, then
 whatever earns its place by a measured number. Each new item enters this table the
@@ -96,7 +121,7 @@ covered it.
 | case | who decides | what is recorded, and where |
 | --- | --- | --- |
 | `main` is red | revert first, investigate after; the director decides | the revert's sha and a note in #87 naming what was reverted and why |
-| A published criterion is found wrong | the director | a decision naming the old number, the new one and the reason, in the document that carries it and in #87; never an edit in place |
+| A published criterion is found wrong | the director | a decision naming the old number, the new one and the reason, in the document that carries it and in #87; never an edit in place. The M1 applied count corrected by #98 is the first instance, and both halves are owed: the document's number and a #87 comment |
 | A measuring tool changes | the director, as its own PR | both baselines at the restatement commit, in `docs/COVERAGE.md`, each labelled with its tool |
 | Two implementations both meet a criterion | the director | the choice and its reason in the PR body, so the next reader knows why the other one lost |
 | A superseded PR is closed | the director | a closing comment that names what supersedes it |
@@ -214,7 +239,9 @@ deliberately slow: its job is to notice silence, not to do the work.
    read as an instruction rather than as a description.
 4. **The numbers against their sources.** The scoreboard's four figures, each
    checked against the commit, tool and command it names. A figure that cannot be
-   re-derived is a figure to report, not one to repeat.
+   re-derived is a figure to report, not one to repeat, and a wrong one is
+   corrected the way section 2 says: a decision in the document that carries it
+   and a comment in #87, never an edit in place.
 
 **A check that finds nothing changed does not report.** The record is the
 scoreboard, not a stream of "no change". A check that finds a stop condition
@@ -232,7 +259,7 @@ things, each with what it is looked at for and where the finding goes.
 | what | what is looked at for | where the finding goes |
 | --- | --- | --- |
 | **New issues** | a bug report, a question, a request; a symptom that is a wrong answer, a wrong address or a silent bad value takes the `wrong-result` label, because that label is the stable's gate | answered where it was filed; a wrong result also moves the scoreboard's count; a defect that changes what a milestone means goes on his list |
-| **New comments on our issues and PRs** | a reviewer's question, a maintainer's objection, a stranger's correction | answered the same day, where it was asked; a correction that changes a document is recorded as a decision, not applied silently |
+| **New comments on our issues and PRs** | a reviewer's question, a maintainer's objection, a stranger's correction | answered the same day, where it was asked; a correction that changes a published number is recorded as section 2 says - the document that carries it and a #87 comment, with the old number, the new one and the reason - and never applied silently |
 | **Discussions** | the outside technical review thread (#53) and anything new | a proposal that names a measured number is checked against `docs/COVERAGE.md`; anything else is answered as advice, labelled as advice |
 | **Stars, forks and watchers** | a fork with commits ahead of us is a pull request nobody opened yet | the fork is read; if the work is real it is treated as an external PR, below |
 | **A pull request from someone who is not us** | anything: it is the only outside evidence the project gets | **it outranks everything in the queue.** Reviewed the same day, under the same rules - a verdict naming the head - and the queue waits behind it |
