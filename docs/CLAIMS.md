@@ -2,84 +2,138 @@
 
 Every number this project states in public - in a paper, an issue, a pull request body or
 a release note - has a row here before it is used. One claim, one row: the figure, the
-source it comes from, the commit that source was measured at, and who has checked it.
+unit it is counted in, the source, the commit or locator it comes from, and the two names
+that make it usable. The id is what prose cites, so a paragraph carries `C-05` and this
+table carries the digits.
 
-**A row is not usable until `reviewed_by` carries a verdict.** An agent may write a row,
-and may run the measurement a row records; an agent may not sign one. Signing works like
-this: a row enters with the cell empty, the reviewer posts a verdict on that number, and
-then the director of the project - not the author of the row and not its measurer -
-fills the cell with their identity and the verdict reference, the reviewer's head or the
-date the verdict was posted. Never before the verdict, and never for a number the
-reviewer has not checked. The cell records technical review, not authorship: the author
-of the work is Omar, agents are acknowledged as tools, and the paper is not published
-without his sign-off.
+**A row is not usable until two fields are filled, in this order.** `reviewed_by` names
+the agent that actually did the check - the reviewer, since it runs the command or reads
+the source - with the verdict reference beside it: the head SHA it verified or the date
+the verdict was posted. `accepted_by` names the director of the project, with the date
+they accepted the number for use. Each name sits on the thing it did: the verifier
+verified, the acceptor took responsibility for it being in the paper. A row enters with
+both cells empty. There is no acceptance before a verdict, and no verdict without the
+check that produced it, and the paper's build gate refuses a claim that is missing
+either. Neither cell records authorship: the author of the work is Omar, agents are
+acknowledged as tools, and the paper is not published without his sign-off.
+
+**An empty cell means the number is a draft**, whatever its source, and anything quoting
+it says so. Where a row has been signed, both references have to be checkable: a head SHA
+or a date, not a name on its own.
+
+**A row marked `locator pending` cannot be cited at all.** The id exists so that the
+paper's prose and this file agree from the start, and so that the gap is visible rather
+than discovered later. A number whose source is not recorded here is not used in a
+document, and a macro that pulls a pending row refuses to render.
 
 **What this file is not.** It holds no method and owns no number. Every row cites a
-document or a publication as its source; where the source is a document in this
-repository, that document remains the record and the row is a pointer to it with the
-commit it was read at. Nothing here is added to `docs/COVERAGE.md` or
-`scripts/corpus.lock`, and this file changes neither.
+document or a publication; where the source is a document in this repository, that
+document remains the record and the row points at it with the commit it was read at.
+Nothing here is added to `docs/COVERAGE.md` or `scripts/corpus.lock`.
 
-## The rows
+**The id space.** `C-01` upward are this project's own figures and move when the corpus
+moves. `C-20` to `C-34` are external or survey claims and never renumber, so a sentence
+in the paper that cites Brossard keeps its id when our census is re-run.
 
-| # | claim | figure | source | commit | reviewed_by |
+## Our own figures
+
+| id | claim | figure | unit | source | commit | reviewed_by | accepted_by |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| C-01 | functions lowered whole, five-library corpus, unit as `docs/COVERAGE.md` states it | 1,292 of 9,325 (13.9%) | function | `docs/COVERAGE.md`, "Result, measured 2026-12-26" | `247ec72` | | |
+| C-02 | instructions inside a lowered function | 9,444 of 514,929 (1.8%) | instruction | `docs/COVERAGE.md`, same section | `247ec72` | | |
+| C-03 | decoder coverage, distinct instruction words | 93,852 of 100,788 | distinct instruction word | `docs/COVERAGE.md`, same section | `247ec72` | | |
+| C-04 | decoder coverage, weighted by how often each word occurs | 493,984 of 514,929 (95.9%) | instruction occurrence | `docs/COVERAGE.md`, same section | `247ec72` | | |
+
+`C-03` carries no share: `docs/COVERAGE.md` prints the fraction and not a percentage, so
+none is printed here either.
+
+## The cause census, one row per cause
+
+`docs/COVERAGE.md`, "What to build next, ranked by functions unlocked", read at
+`247ec72`. Unit is a function in the five-library corpus.
+
+| id | cause | sole | affected | reviewed_by | accepted_by |
 | --- | --- | --- | --- | --- | --- |
-| 1 | Functions lowered whole, five-library corpus, unit as `docs/COVERAGE.md` states it | 1,292 of 9,325 (13.9%) | `docs/COVERAGE.md`, "Result, measured 2026-12-26 at `247ec72`" | `247ec72` | |
-| 2 | Instructions sitting inside a lowered function | 9,444 of 514,929 (1.8%) | `docs/COVERAGE.md`, same section | `247ec72` | |
-| 3 | Decoder coverage, distinct instruction words | 93,852 of 100,788 | `docs/COVERAGE.md`, same section | `247ec72` | |
-| 4 | Decoder coverage, weighted by how often each word occurs | 493,984 of 514,929 (95.9%) | `docs/COVERAGE.md`, same section | `247ec72` | |
-| 5 | The cause census: functions blocked by each cause, sole and affected | the eight rows below | `docs/COVERAGE.md`, "What to build next, ranked by functions unlocked" | `247ec72` | |
-| 6 | RetDec translation completion on ARM64, as published | 79.1% of 8,933 ARM64 binaries | Brossard, *Binary Translation for Multi-Architecture Security Analysis: A Large-Scale Empirical Evaluation of Translation Pipeline Completion*, C&ESAR'26, Table 1 (full-dataset completion rates, 39,364 binaries), ARM64 row. `https://2026.cesar-conference.org/program-media/CESAR-2026_paper-2894.pdf`, retrieved 2026-12-26 | no commit - a published paper; the locator and the retrieval date stand in its place | |
+| C-05 | direct call (`BL`) to a target with no body in the unit | 1,829 | 5,022 | | |
+| C-06 | direct branch (`B`/`B.cond`/`CBZ`/`TBZ`) outside the unit | 1,216 | 2,537 | | |
+| C-07 | decoder refuses: data processing immediate / bitfield | 345 | 952 | | |
+| C-08 | indirect branch or call (`BR`/`BLR`) | 281 | 992 | | |
+| C-09 | decoder refuses: data processing register / conditional select or compare | 201 | 655 | | |
+| C-10 | system call (`SVC`) | 168 | 495 | | |
+| C-11 | decoder refuses: loads and stores / pair | 129 | 335 | | |
+| C-12 | decoder refuses: SIMD and floating point / data processing | 89 | 380 | | |
+| C-13 | decoder refuses: loads and stores / register, unscaled, pre/post-indexed or unprivileged | 83 | 447 | | |
+| C-14 | decoder refuses: data processing register / logical, shifted register | 82 | 196 | | |
 
-**Row 3 carries no share.** `docs/COVERAGE.md` prints the fraction and not a percentage,
-so none is printed here either; a share computed here would be a second number with no
-row of its own.
-
-**Row 6 is a claim about someone else's result, and it is here for one reason:** the
-paper compares its 13.9% against RetDec's 79.1%, and an external figure that is read
-wrongly is worse than no comparison. Two facts about it belong beside the row. Its unit
-is a whole binary, not a function: RetDec is counted as complete when it emits an x86-64
-ELF that parses, has a `.text` section, carries the right `e_machine` and links, which the
-paper states is necessary but not sufficient for the output to be correct. And its
-population is 8,933 ARM64 binaries drawn from eleven distribution releases, against this
-project's current five libraries and the twenty per distribution the paper's corpus is
-being built to. The comparison in the paper must say both, and must not present
-79.1% as a function-level figure.
-
-## Claim 5 in full
-
-The census as `docs/COVERAGE.md` prints it at `247ec72`, all ten cause rows:
-
-| sole | affected | cause |
-| --- | --- | --- |
-| 1,829 | 5,022 | direct call (`BL`) to a target with no body in the unit |
-| 1,216 | 2,537 | direct branch (`B`/`B.cond`/`CBZ`/`TBZ`) outside the unit |
-| 345 | 952 | decoder refuses: data processing immediate / bitfield |
-| 281 | 992 | indirect branch or call (`BR`/`BLR`) |
-| 201 | 655 | decoder refuses: data processing register / conditional select or compare |
-| 168 | 495 | system call (`SVC`) |
-| 129 | 335 | decoder refuses: loads and stores / pair |
-| 89 | 380 | decoder refuses: SIMD and floating point / data processing |
-| 83 | 447 | decoder refuses: loads and stores / register, unscaled, pre/post-indexed or unprivileged |
-| 82 | 196 | decoder refuses: data processing register / logical, shifted register |
-
-**The greedy order uses eight of these ten**, and that is a fact about the ordering, not
-the register's boundary. In order, they are: direct call to a target with no body; direct
-branch outside the unit; indirect branch or call; data processing immediate / bitfield;
-data processing register / conditional select or compare; system call; SIMD and floating
-point; loads and stores / register, unscaled. The two rows the order does not use are
-loads and stores / pair, and data processing register / logical shifted. A paper that
-prints the greedy table says which eight it ordered; a paper that prints the census
-prints all ten.
+**The greedy order uses nine of these ten**, and that is a fact about the ordering rather
+than the register's boundary: C-05, C-06, C-08, C-07, C-09, C-10, C-12, C-13, and C-11 at
+step 9. `C-14` is the row the order does not use. The greedy table's own tenth step is
+logical immediate, which is **not a census row at all** and must not be labelled as one:
+a paper that prints the greedy table says which census rows it ordered and names that
+extra step for what it is.
 
 *Sole* means the cause is the only thing blocking that function, so fixing it lowers the
 function immediately. *Affected* means the cause appears somewhere in the function's set
 and may sit behind other blockers. Neither is a correctness claim: a function counted as
 lowered is one whose every instruction the translator accepted, not one that runs.
 
+## Figures the documents state in other units
+
+These are the numbers the rest of the repository quotes, kept here so that no public
+number lives outside the register. Each keeps the unit it is counted in.
+
+| id | claim | figure | unit | source | commit | reviewed_by | accepted_by |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| C-15 | the roadmap's reachable set, five-library corpus | 5,008 of 9,325 (53.7%) | function | `docs/ROADMAP.md`, "What large means" | `247ec72` | | |
+| C-16 | the autonomy queue's floor figure | 4,663 of 9,325 (50.0%) | function | `docs/AUTONOMY.md`, speed and scope reasoning | `247ec72` | | |
+| C-17 | the project's own translation speed | 13.29x native, worst case | ratio, native baseline | `docs/BENCHMARKS.md`, `README.md` | `876bafd` on `ubuntu-latest` | | |
+| C-18 | the same figure under the corrected instrument | 24.47x native | ratio, native baseline | `docs/BENCHMARKS.md` | `876bafd` on `ubuntu-latest` | | |
+| C-19 | relocations applied in the corpus | 1,156 of 1,195, 39 refused | relocation | `docs/RELOCATIONS.md` | `d70652b` | | |
+
+`C-19` is counted in relocations, not functions, and the 39 refusals are the same unit:
+14 `TLS_TPREL64`, 2 `IRELATIVE` and 23 against symbols imported from `ld.so`. Mixing them
+into a function count is the error this row exists to prevent.
+
+## External claims
+
+Ids here are fixed: they are what the related-work section cites, and they do not move
+when our corpus does.
+
+| id | claim | figure | unit | source and locator | commit | reviewed_by | accepted_by |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| C-20 | Brossard's corpus and pipeline-completion evaluation | 39,364 binaries, eleven distribution releases, five architectures, four translators | binary | Brossard, *Binary Translation for Multi-Architecture Security Analysis*, C&ESAR'26, §3.3 and Table 1. `https://2026.cesar-conference.org/program-media/CESAR-2026_paper-2894.pdf`, retrieved 2026-12-26 | none: a paper, so a locator and retrieval date stand in its place | | |
+| C-21 | RetDec completion on ARM64, and Anvill on the same set | 79.1% and 15.2% of 8,933 | binary | same paper, Table 1, ARM64 row | none | | |
+| C-22 | Anvill on RISC-V, RetDec on RISC-V, both tools on PowerPC64 | 94.1%, 12.3%, 0.0% of 8,134 | binary | same paper, Table 1 | none | | |
+| C-23 | executed translations that matched their original | 58 of 60 | binary | same paper, §3.5, UQBT validation | none | | |
+| C-24 | learned translation rules | no figure registered | - | ASPLOS 2018; locator pending | none | | |
+| C-25 | parameterised translation rules | no figure registered | - | MICRO 53; locator pending | none | | |
+| C-26 | limited translation coverage stated as a fundamental limitation | no figure registered | - | ATC 2019; locator pending | none | | |
+| C-27 | Digitalis lite tier instruction coverage | about 98% | instruction | Digitalis repository results file; locator pending | none | | |
+| C-28 | SoK on binary lifters, failure statistics per tool | no figure registered | tool | IEEE S&P 2022; locator pending | none | | |
+| C-29 | EFACT mangled-EXF recovery against RetDec and McSema | 96.4% and 97.3% better | function declaration | SPECrate 2017 workload; locator pending | none | | |
+| C-30 | enclave binary compatibility syscall coverage | large majority, not all | syscall | locator pending | none | | |
+| C-31 | a translator tracker's instruction-level blocker from real Android code | no figure registered | instruction | locator pending | none | | |
+| C-32 | prebuilt APKs through one translator's gate | 135 of 137 | application | locator pending | none | | |
+| C-33 | per-title game lists in another translator | no figure registered | title | locator pending | none | | |
+| C-34 | the absence claim itself: no prior per-cause census at function granularity | no figure | - | scope: binary translation, binary lifting, emulation and dynamic compilation literature, and the reference lists of C-20 to C-29, through December 2026. Search strings to be recorded on this row before it is cited | none | | |
+
+**C-20 to C-23 are read.** I fetched the paper and checked the ARM64 row of Table 1 and
+the UQBT validation paragraph. Two facts about C-20 and C-21 belong beside them wherever
+they are cited: the unit is a whole binary, accepted when it emits an x86-64 ELF that
+parses, has a `.text` section, carries `e_machine = EM_X86_64` and links, which the paper
+states is necessary but not sufficient for correctness; and the population is eleven
+distribution releases, against this project's five libraries and the twenty per
+distribution its corpus is being built to. So 79.1% must never be printed as a
+function-level figure.
+
+**C-24 to C-33 are not read by me.** They are registered so the ids exist and the paper
+can be written against them, and they are marked `locator pending` because I do not have
+the venue-and-page detail that would let anyone check them. A pending row cannot be cited
+until its locator and retrieval date are filled in and both names are on it.
+
 ## Adding a row
 
 A row is added in the pull request that first uses the figure, not after. It carries the
-figure as the source states it, the source, the commit or the locator, and an empty
-`reviewed_by`. If a figure cannot be written without changing `docs/COVERAGE.md` or
+figure as the source states it, the unit, the source, the commit or locator, and both
+name cells empty. If a figure cannot be written without changing `docs/COVERAGE.md` or
 `scripts/corpus.lock`, it is not added here; it waits until the change that owns it lands.
