@@ -41,8 +41,9 @@ pre-instrument run at `0a46ada` carried the same two causes at +576 to 6,830 (73
 +185 to 8,589 (92.1%); **those two rows are withdrawn**, and no page here cites them. The
 bitfield marginal is +576 in both runs, and what moved is the base it is added to, 6,254 at
 `0a46ada` against 5,814 at `2a7d8c7`, because the two instruments disagree from their first
-step (3,484 against 3,121). Which cause accounts for that difference is not established
-here.
+step (3,484 against 3,121). Which cause accounts for that difference is unresolved: no run
+is recorded in this repository beyond the table at `2a7d8c7` itself, so the figures this page
+quotes are what that commit prints, not a new measurement.
 
 | greedy step | cause | functions added | running share |
 | --- | --- | --- | --- |
@@ -382,6 +383,10 @@ The arithmetic, so it can be checked rather than trusted:
   pre-instrument run is withdrawn with the base it stands on.
 - **The sole count does not depend on M3's result; 576 does.** That is why the
   floor is the sole count and not something between.
+- **What this page does not claim.** Both tables are quoted from the commits that
+  carry them; the reason the two instruments differ from their first step is
+  unresolved in the repository, and this specification does not name a cause for
+  it.
 
 What each outcome means:
 

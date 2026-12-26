@@ -173,7 +173,8 @@ Both figures this page used to cite were the right document at the wrong commit,
 is quoted here as current. The +576 is the bitfield marginal in both runs, so the marginal
 survives the instrument change; what moved is the base it is added to, 6,254 at `0a46ada`
 against 5,814 at `2a7d8c7`, and the two runs disagree from their first step (3,484 against
-3,121). Which cause accounts for that is not established here. No greedy marginal is used on
+3,121). Which cause accounts for that is unresolved in the repository, and this page names
+none. No greedy marginal is used on
 this page as the reason for the order, M3b is justified in `sole`, and the 6,830 the old run
 printed is withdrawn with the base it stands on.
 
