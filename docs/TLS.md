@@ -94,13 +94,15 @@ readelf -rW libstdc++.so.6.0.33 | grep TLSDESC
 00000000002621a0  0000000000000407 R_AARCH64_TLSDESC                         0
 ```
 
-Thirteen of libc's fourteen name no symbol. The fourteenth names
-`__libc_dlerror_result`, which sits at 0x48 in the block with a size of 8, and its addend
-is 0x48 as well: the two add to 0x90, the last 8 bytes of the 0x98-byte segment. Every one
-of the fourteen addends is below 0x98, libc's own `memsz`, so every one of the fourteen
-lands inside libc's own block and nowhere else. Two of libstdc++'s three descriptors name
-`std::__once_callable` and `std::__once_call`; the third names nothing and is the local
-descriptor the roadmap's M5 section already describes.
+Thirteen of libc's fourteen name no symbol, and with no symbol the addend is the offset:
+0x0, 0x8 (twice), 0x10, 0x18, 0x20, 0x30, 0x38, 0x50, 0x64, 0x70, 0x88 and 0x90. The
+fourteenth names `__libc_dlerror_result`, whose value in the block is 0x48 and whose size is
+8; its addend is 0, so `S + A` is 0x48. The 0x90 belongs to the entry at 0x1afd80, which
+names no symbol, and 0x90 is the last 8 bytes of the 0x98-byte segment. Every one of the
+fourteen lands inside libc's own block and nowhere else: the largest is 0x90, the smallest
+0x0. Two of libstdc++'s three descriptors name `std::__once_callable` and
+`std::__once_call`; the third names nothing and is the local descriptor the roadmap's M5
+section already describes.
 
 The guest side, which is the half that decides whether a thread pointer that reads as zero
 is a wrong answer or a crash:
