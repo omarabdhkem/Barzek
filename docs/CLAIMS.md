@@ -33,6 +33,18 @@ no workflow that refuses a claim missing a signature, so today the signature rul
 the authors follow rather than one the repository enforces, and this paragraph says so
 instead of promising otherwise.
 
+**One thing is not in the table header: a column inside `expect`.** A row may write
+`"row label>>column header"` instead of a bare label, and the checker then requires the
+figure's tokens to sit inside that column's cell of the row carrying the label, not anywhere
+on the row. This exists because `docs/BENCHMARKS.md` carries the same path under several
+releases: `24.47x` and `34.12x` share a row there, and without the column the check cannot
+tell one from the other. The named column must be a header of the table the label's row sits
+in, matched as a case-insensitive substring of that header cell; when the column is not in
+that table, when the row is not in a table at all, or when the label itself is missing, the
+check fails and its message names the column it looked for. Without `>>` the check is what it
+was: the tokens in order on the label's line, or on the line after it when neither line is a
+table row.
+
 **An empty cell means the number is a draft**, whatever its source, and anything quoting
 it says so. Where a row has been signed, both references have to be checkable: a head SHA
 or a date, not a name on its own.
