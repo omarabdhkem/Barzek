@@ -162,18 +162,20 @@ needs `BR`, and a `BL` to a sibling function leaves the body. The one-function
 contract refuses both, so M2 alone would bind a symbol and leave it unreachable,
 and a release gate that accepted a leaf function would prove very little.
 
-**Both figures this page used to quote come from one commit, and it is not the current
-one.** At `0a46ada`, `docs/COVERAGE.md` carried the whole old greedy table: step 4 at +576
-(running share 6,830 of 9,325) and step 10 at +185 (8,589 of 9,325). `2efd9a6` replaced that
-table with the instrument that offers each function to the translator twice, and the current
-table at `2a7d8c7` has step 3 at 5,814, step 4 at +576 and step 6 at +383.
+**The old figures this page used to quote come from `0a46ada`, and the current ones from
+`2a7d8c7`.** At `0a46ada`, `docs/COVERAGE.md` carried the whole pre-instrument greedy table:
+step 4 at +576 (running share 6,830 of 9,325) and step 10 at +185 (8,589 of 9,325).
+`2efd9a6` replaced that table with the instrument that offers each function to the translator
+twice, and the current table at `2a7d8c7` has step 3 at 5,814, step 4 at +576 and step 6 at
++383.
 
-So the citation this page used to make was to the right document at the wrong moment, and
-both numbers are pre-instrument numbers. Neither is quoted here as current. The open
-question is whether 576 survives the new instrument, and it is answered by re-running the
-greedy over the closed corpus with the base printed at every step. Until that table is
-reviewed, no greedy marginal is used on this page as the reason for the order, and M3b is
-justified in `sole`.
+Both figures this page used to cite were the right document at the wrong commit, and neither
+is quoted here as current. The +576 is the bitfield marginal in both runs, so the marginal
+survives the instrument change; what moved is the base it is added to, 6,254 at `0a46ada`
+against 5,814 at `2a7d8c7`, and the two runs disagree from their first step (3,484 against
+3,121). Which cause accounts for that is not established here. No greedy marginal is used on
+this page as the reason for the order, M3b is justified in `sole`, and the 6,830 the old run
+printed is withdrawn with the base it stands on.
 
 A second milestone was added on **26 December 2026**, and the owner took that
 decision: the bitfield family (`SBFM`/`UBFM`/`BFM` and the aliases built on them)
