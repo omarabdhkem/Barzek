@@ -33,7 +33,7 @@ boundary.
 | Where the direct calls go | 35,019 direct calls across exported functions, in three kinds: **24,890 (71.1%) to a PLT stub ending in `br x17`**, refused as an indirect branch; **6,349 (18.1%) to code in `.text` the symbol table does not name**, which is 1,118 distinct addresses and none of them gets a guessed extent; **3,780 (10.8%) to an exported function whose body can be included** | the writer, measured 26 December 2026 |
 | What the callee unit bought | of the 2,193 functions whose only cause was a call, **one** lowers once its callee is present; 363 re-attribute to a blocker inside the callee; the call cause is **1,829 sole** | the writer, 26 December 2026 |
 | What the cause table did | affected counts, old tool to new: branch-outside 2,328 to 2,537, indirect 828 to 992, bitfield 730 to 952, system call 190 to 495, pair 286 to 335 | the writer, 26 December 2026 |
-| The scan's filter, against the translator's | narrower: the scan's reachability walk does not enter bytes the translator validates, so a unit can be refused for a branch target the walk never reaches and the refusal carries no named cause. `libc.so.6`'s `cnd_init` and `wcscspn` sit in the disagreement list today | the writer's instrument PR, 26 December 2026 |
+| A call into a body that starts below the caller | **refused, and it is a translator defect, not a filter**: `translator.rs:259` computes the target as `(index as i64) * 4 + displacement`, body-relative, rejects it when negative, then tests `has_address(base + target)`; the same arithmetic is at `:401` in block discovery and at `:1159` in the fixup, where `base + target` as `u64` overflows. `libc.so.6`'s `cnd_init` (0x8fa00) calling `pthread_cond_init` (0x84e60) prints as -0xaba0, and `wcscspn` (0xa73a0) calling `wcschr` (0xa6540) as -0xe60. The scan judged both correctly: the target is inside the image and inside the unit | the reviewer, traced 26 December 2026; two corpus functions |
 | M3's floor | 4,663 of 9,325, 50.0%, fixed before the work, and M3 is defined over all three call causes, not the direct call alone (`docs/CALLS.md:12-15`, `:23`); the corrected attribution makes the same work larger - branch 1,206 to 2,537, indirect 291 to 992 | `docs/CALLS.md`, the measurement above |
 | Branch protection on `main` | pull request required, three required checks, administrators included, **zero required approvals** | rule 88366435, recorded in `docs/OWNER.md` |
 | Codespaces | exhausted until the period rolls on 1 January; a Rust toolchain installs per sandbox | `docs/OWNER.md`, verified 26 December 2026 |
@@ -94,7 +94,7 @@ reader checks, not what the worker claims.
 | --- | --- | --- | --- |
 | 0 | Teach the instrument to see calls | **done**: the harness translates a unit containing the callee and states the unit in its output | satisfied at `d8fb7d8`: 1,292 against the old tool's 1,291, with the unit stated in the tool's own output |
 | 0b | Restate the baseline | **settled**: the new harness does not compile at `5474966`, because `TranslationUnit` and `translate_unit` landed in `d8fb7d8`, which is not an ancestor of that tree | both baselines are recorded at `d8fb7d8`, each labelled with its tool, and `5474966` keeps the old tool's number, labelled as the old tool's |
-| 0c | The scan refuses work the translator would accept | make the scan's reachability walk validate what `translate_unit` validates, or label every refusal the difference produces: the walk is narrower, so a unit can be refused for a branch target decoded from bytes it never enters, and that refusal has no named cause - `libc.so.6`'s `cnd_init` and `wcscspn` are the two functions in the disagreement list | either the walk and the translator agree on what a body is, or every refusal produced by the difference carries its own label and the disagreement list is published with the report, so a filter gap can never again be counted as an engine limitation |
+| 0c | A call into a body below the caller | fix the target arithmetic in `crates/translation-core/src/translator.rs` at `:259`, `:401` and `:1159`: a call's target is the callee's address minus the caller's base, so any body that starts below the caller's base is refused today. It shipped in #91 and the instrument change is what found it | **a call into a body whose base sits below the caller's base translates and runs**, and a branch to another body is treated as a boundary in both directions; `libc.so.6`'s `cnd_init` and `wcscspn` lower, and the count is not this row's measure - the symptom is two functions, the defect is every call into a lower-based body |
 | 1 | The PLT stub, and the indirect branch it needs | add `(library, symbol, offset, cause set)` per blocked function to `blocker-report.json` first, so the population can be named as a set (`docs/CALLS.md` step 3); then make a call through a PLT stub reach its target, because 24,890 of 35,019 direct calls land on a stub ending in `br x17`, refused as an indirect branch today | **the share is at least 1,292 plus N**, where N is the functions whose only remaining cause is the stub, read from the per-function report and fixed before the work starts (N is at most the 992 affected); and one call through a stub reaches the function the stub stands for, checked against `qemu-aarch64` |
 | 2 | The out-of-function branch remainder | translate a branch whose target lies outside the body: the code map, on-demand translation, the return rule, refusal outside the image (`docs/CALLS.md` step 2) | the largest affected cause in the measured table, 2,537, falls, and every function in it that did not lower is named with its remaining cause |
 | 3 | The call remainder | what is left of the call cause after row 1: 1,829 functions whose only cause is a call, and 6,349 calls to 1,118 addresses in `.text` with no named body | **the share is at least the share at this row's start plus M**, where M is the functions in the 1,829 whose callee translates, read from the per-function report and fixed before the work starts; every one of the 1,829 that does not lower is named with what still blocks it, and the unnamed-address population has an answer - a symbol source, or a recorded decision that those calls stay refused |
@@ -145,12 +145,14 @@ row 2 rather than row 1 because size is not precedence: until a stub can be
 entered, 71% of the direct calls cannot pay whatever else is built, so the indirect
 row is what lets the call row move at all.
 
-**Row 0c sits directly under the instrument rows because it is the same defect one
-level down.** Every count in this page is produced by a filter that can refuse work
-the engine would have accepted, and a refusal it produces has no named cause, so
-until the gap is closed or labelled every number here is a lower bound. The evidence
-is two functions, `libc.so.6`'s `cnd_init` and `wcscspn`, in the disagreement list the
-writer's instrument PR publishes.
+**Row 0c is early because the size of the symptom is not the size of the defect.**
+It costs two functions in this corpus, which would put it near the bottom of a table
+ordered by count. But the defect is directional: every call into a body whose base
+sits below the caller's base is refused, and the corpus shows two only because of
+where its bodies happen to sit. It shipped in #91, and the instrument change is what
+found it - which is the honest account of how a directional assumption survived a
+merged pull request with 194 green tests: the fixture put the callee above the
+caller.
 
 **A row that misses its own floor is not done, and it is worked on.** It is built
 and short, which is neither a milestone nor an unbuilt row: the answer is more work
