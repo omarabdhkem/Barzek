@@ -31,7 +31,7 @@ agents could have done is a list he learns to ignore.
 | item | state now | read from | date |
 | --- | --- | --- | --- |
 | Codespaces free usage | **exhausted.** The page says: "You are out of monthly free usage or have exceeded your budget for Codespaces. Increase your budget to continue using Codespaces." | `github.com/codespaces` | 26 Dec 2026 |
-| Billing period | 1–31 December 2026. Gross metered usage $25.95 for the month, of which the Barzek repository is $21.76. GitHub Pro $4.00/month at $0.00 (education, 2 years remaining). Copilot Student $0.00. No payment due shown. | `/settings/billing` | 26 Dec 2026 |
+| Billing period | 1–31 December 2026. Current metered usage **$26.03 gross** for the month, matched by **$26.03 of included-usage discount**, so nothing is due ("Next payment due: -"); the figure accrues during the day, so this is what it said at 03:11 and not a constant. By repository, gross: Barzek $21.84, ai-video-studio $0.68, coloros17-arm64-test $0.39, omarabdhkem $0.03. GitHub Pro $4.00/month at $0.00 (education, 2 years remaining). Copilot Student $0.00. | `/settings/billing` | 26 Dec 2026, 03:11 |
 | GitHub second factor | **enabled.** Authenticator app configured; 2 passkeys configured; SMS/Text not added; recovery codes not downloaded or printed in the last year (GitHub's own warning). | `/settings/security` | 26 Dec 2026 |
 | Vault entry for github.com | a login with a username and a password, **no TOTP secret** | `tools vault list` | 26 Dec 2026 |
 | Gmail | **not connected** | `tools gmail list-accounts` | 26 Dec 2026 |
@@ -107,6 +107,10 @@ buys nothing yet, and A has a real cost in security and in his phone.
 
 **State:** exhausted, per the page quoted above. The Codespaces route is not
 degraded; it is closed.
+
+**It is a quota block, not an unpaid bill.** The month's metered usage is fully
+covered by included usage and nothing is due, so this is the free allowance
+running out, not a payment failing.
 
 **When it resets:** the billing page prints the period as 1–31 December 2026, so
 the counters roll over at the period boundary on 1 January 2027. **I did not find
