@@ -43,9 +43,10 @@ bitfield marginal is +576 in both runs, and what moved is the base it is added t
 `0a46ada` against 5,814 at `2a7d8c7`, because the two instruments disagree from their first
 step (3,484 against 3,121). The figures are a record rather than a reading: `docs/COVERAGE.md`
 at `2a7d8c7` carries this table, and the run behind it is recorded in that file at
-`defba0a`. The pre-instrument base of 6,254 is produced by no step of that run, and it is
-reproducible only from the tree at `0a46ada`, which the record does not carry. The cause of
-the difference between the two instruments is not established by this record. What would
+`65e426d`, as a run at `defba0a`. The pre-instrument base of 6,254 is produced by no step of
+that run, and the record cannot be reproduced from the tree at `5474966`, which carries
+neither the recorded run nor the example that prints a greedy order. The cause of the
+difference between the two instruments is not established by this record. What would
 settle it is a run of the old tree at `0a46ada` over the same corpus, recorded the way the
 current one is.
 
@@ -388,7 +389,7 @@ The arithmetic, so it can be checked rather than trusted:
 - **The sole count does not depend on M3's result; 576 does.** That is why the
   floor is the sole count and not something between.
 - **What this page does not claim.** The figures are the record at `2a7d8c7` from
-  the run recorded at `defba0a`; the reason the two instruments differ from their
+  the run recorded at `65e426d`, which ran the tree at `defba0a`; the reason the two instruments differ from their
   first step is not established by that record, and this specification names no
   cause for it.
 

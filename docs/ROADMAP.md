@@ -174,9 +174,9 @@ is quoted here as current. The +576 is the bitfield marginal in both runs, so th
 survives the instrument change; what moved is the base it is added to, 6,254 at `0a46ada`
 against 5,814 at `2a7d8c7`, and the two runs disagree from their first step (3,484 against
 3,121). The current figures are the record in `docs/COVERAGE.md` at `2a7d8c7` from the run
-recorded at `defba0a`; the pre-instrument base is produced by no step of that run and is
-reproducible only from the tree at `0a46ada`; and the cause of the difference is not
-established by that record; a run of the old tree at `0a46ada` over the same corpus, recorded
+recorded at `65e426d`, which ran the tree at `defba0a`; the pre-instrument base is produced by
+no step of that run and the record cannot be reproduced from the tree at `5474966`; and the
+cause of the difference is not established by that record; a run of the old tree at `0a46ada` over the same corpus, recorded
 as the current one is, would settle it. No greedy marginal is used on
 this page as the reason for the order, M3b is justified in `sole`, and the 6,830 the old run
 printed is withdrawn with the base it stands on.
