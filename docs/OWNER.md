@@ -15,7 +15,7 @@ One question, answered with data: **which decisions are waiting on the owner,
 what does each one cost him, and what happens to the project if he makes none of
 them this week?**
 
-The answer this page gives: **eight open items, nineteen to twenty-nine minutes in
+The answer this page gives: **eight open items, twenty-nine to thirty-nine minutes in
 total depending on which second-factor option he picks, and none of them changes
 what happens next week: the two that did were decided on 26 December.** The rest can wait without
 cost. One item resolves itself on 1 January. One row, the milestone insertion,
@@ -49,9 +49,9 @@ agents could have done is a list he learns to ignore.
 | Repository description | still "A proof-of-concept Android NativeBridge in Rust and C: loads an AArch64 ELF through the official NativeBridgeItf entry points …" | `tools github get-repo` | 26 Dec 2026 |
 | Crate versions | `translation-core` 0.6.0, `proxy-bridge` 0.6.0; project tagged up to `v1.0.0` | `crates/*/Cargo.toml`, `git tag` | 26 Dec 2026 |
 | Licence | Apache-2.0. No change proposed anywhere in the repository. | `LICENSE` | 26 Dec 2026 |
-| Branches on `origin` | 7. Five are fully merged into `main` (`docs/calls-spec`, `docs/engine-framing`, `docs/return-rule`, `feat/blocker-report`, `feat/corpus-lock`). `feat/cross-function-return` has 5 unmerged commits (M3, in flight). `renovate/configure` has 1 unmerged commit, PR #66, open since 25 Dec. | `git rev-list --count origin/main..origin/<branch>` | 26 Dec 2026 |
+| Branches on `origin` | 12 heads, 11 besides `main`: seven fully merged (`docs/calls-spec`, `docs/contributing-rules`, `docs/engine-framing`, `docs/return-rule`, `feat/blocker-report`, `feat/corpus-lock`, `feat/cross-function-return`, which merged since the last pass) and four with unmerged work (this page's three docs branches, in flight as PRs #93, #94 and #95, and `renovate/configure`) | `git fetch origin --prune`, then `git rev-list --count origin/main..origin/<branch>` | 26 Dec 2026, 03:24 |
 | Release path | `.github/workflows/release-artifacts.yml` triggers on a `v*` tag push or a manual dispatch; the workflow packages and uploads. Latest tag `v1.0.0`. | the workflow file, `git tag` | 26 Dec 2026 |
-| Rust toolchain available to agents | **installable per sandbox.** The reviewer installed rustup in its own sandbox on 26 Dec 2026 and ran the full gate and the corpus tooling there. No agent has the project's dev container (Rust, JDK, Android NDK) or a machine that survives between runs. | the reviewer, through the director, 26 Dec 2026; not run in my sandbox | 26 Dec 2026 |
+| Rust toolchain available to agents | **installable per sandbox.** The reviewer installed rustup in its own sandbox on 26 Dec 2026 and ran the full gate and the corpus tooling there. No agent has the project's dev container (Rust, JDK, Android NDK) or a machine that keeps a running process between runs; files survive a sandbox restart, processes and shell state do not. | the reviewer, through the director, 26 Dec 2026; not run in my sandbox | 26 Dec 2026 |
 | Security and conduct contact | both files name `@omarabdhkem`; `SECURITY.md` sends reports to GitHub private vulnerability reporting first, and to a direct message only if that is unavailable | `SECURITY.md`, `CODE_OF_CONDUCT.md` | 26 Dec 2026 |
 
 ## The list
@@ -61,7 +61,7 @@ happens to the project this week, not a warning.
 
 | # | item | why it is his | what it unblocks | time | if he does nothing this week |
 | --- | --- | --- | --- | --- | --- |
-| 1 | Set a Codespaces budget, or leave it until the period rolls over | money | a persistent dev container with the project's whole toolchain (Rust, JDK, Android NDK) and state that survives between runs; without it every agent installs its own toolchain per sandbox | 2 min | work continues: a Rust toolchain installs in a sandbox and the gate runs there, as the reviewer did on 26 Dec; what is lost is the persistent environment, the cross-compile path, and continuity between runs |
+| 1 | Set a Codespaces budget, or leave it until the period rolls over | money | a persistent dev container with the project's whole toolchain (Rust, JDK, Android NDK) and a warm environment that does not have to be rebuilt each run; without it every agent installs its own toolchain per sandbox | 2 min | work continues: a Rust toolchain installs in a sandbox and the gate runs there, as the reviewer did on 26 Dec; what is lost is the persistent environment and continuity between runs; the writer reports that the container is also the only place the Android cross-compile ran, which I have not checked |
 | 2 | ~~Accept or reject the milestone the planner proposes to insert before M4~~ **Decided, 26 Dec 2026** | change of scope, and the owner took it | nothing; it is done | — | — |
 | 3 | Choose one of the three second-factor options (below) | his credentials | any GitHub settings change made by an agent rather than by him | 0 to 10 min | items 4 and 5 stay undone, which costs nothing this week |
 | 4 | Require approvals on `main` | a settings change, so item 3 first | GitHub enforcing what the process already does by hand | 2 min | review stays a discipline, not a rule; nothing fails because of it this week |
@@ -202,9 +202,10 @@ means:
 2. **Every item carries a time estimate and an "if he does nothing this week"
    line that names what stops or degrades.** No item says urgent without naming
    what stops on which day. Today, none does.
-3. **The total is stated:** nineteen minutes for the eight open items if he does
-   not take the second-factor option, twenty-nine if he does; none of them is
-   needed this week; one expires by itself on 1 January.
+3. **The total is stated:** twenty-nine minutes for the eight open items if he
+   does not take the second-factor option, thirty-nine if he does, which is the
+   rows added up; none of them is needed this week; one expires by itself on
+   1 January.
 4. **Every state in "what exists today" names where it was read and when.** A
    state that has not been re-read says so instead of looking current.
 5. **The list is re-verified when it is next read.** Each row's page is opened
