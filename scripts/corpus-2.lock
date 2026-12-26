@@ -1,0 +1,90 @@
+# Barzek coverage corpus 2, pre-registered: two distributions, arm64, 20 each.
+#
+# Written by scripts/select-corpus.py, which is the selection rule and nothing
+# else. The list was closed before any measurement: no coverage figure, function
+# count or blocker count has been computed against it. Nothing may be added,
+# substituted or dropped after this point; a later addition is its own section
+# and is measured alone, never pooled with this list.
+#
+# The two distributions are never pooled. Each block below is one distribution's
+# own ranking of its own official arm64 index. A soname that appears in both
+# blocks is a pair, declared in the paired section at the end of this file.
+#
+# selection: the largest 20 arm64 shared libraries by file size, one per soname,
+# drawn from the 60 packages with the largest Installed-Size among the packages
+# classified Section: libs in the pool named above. Deviations are in
+# scripts/corpus-exceptions.md, one row each.
+#
+# amendment, recorded before any measurement: candidates are restricted to
+# packages with Section: libs before ranking by Installed-Size. The unfiltered
+# top 60 by Installed-Size was dominated by kernel -dbg packages, documentation
+# and data packages, so it was not a candidate set of libraries at all. Ubuntu
+# noble is drawn from main + universe rather than main alone, because Ubuntu's
+# main is the supported subset while Debian's main is the whole free archive; the
+# two pools are then comparable in kind. Both changes were made before a single
+# figure existed.
+#
+# amendment three, recorded before any measurement: at most one selected soname
+# per source package, so a project that ships several sonames contributes once,
+# through its largest. Without it, size ordering collected several sonames from
+# one project and the list was a handful of projects rather than 20 libraries.
+#
+# The sample is not random, and the lock says so: ordering by size favours large
+# libraries, and large libraries carry more functions and more blockers than
+# small ones, so a share computed over this list describes this list.
+#
+# pool debian-trixie: suite trixie, components main, arm64
+# index debian-trixie: https://deb.debian.org/debian/dists/trixie/main/binary-arm64/Packages.xz
+# debian-trixie: 68195 packages in the pool, 7039 of them Section: libs, 60 candidates by Installed-Size, 20 selected
+# pool ubuntu-noble: suite noble, components main + universe, arm64
+# index ubuntu-noble: https://ports.ubuntu.com/ubuntu-ports/dists/noble/main/binary-arm64/Packages.xz
+# index ubuntu-noble: https://ports.ubuntu.com/ubuntu-ports/dists/noble/universe/binary-arm64/Packages.xz
+# ubuntu-noble: 69641 packages in the pool, 6940 of them Section: libs, 60 candidates by Installed-Size, 20 selected
+#
+# distribution	package	version	filename	size	sha256	soname	lib_bytes
+debian-trixie	librocsolver0	5.5.1-7	pool/main/r/rocsolver/librocsolver0_5.5.1-7_arm64.deb	451986828	123a329aab1724ebcaeba617631cc151e47f8a191e4e6242b594f64bda11f513	librocsolver.so.0	1588730440
+debian-trixie	librocsparse0	5.7.1-6	pool/main/r/rocsparse/librocsparse0_5.7.1-6_arm64.deb	347270232	d43dbffc3a592088fa81738c1855bc4de3b614e7d20abbc307f0ff5e896268c7	librocsparse.so.0	1243550784
+debian-trixie	librocblas0	5.5.1+dfsg-7	pool/main/r/rocblas/librocblas0_5.5.1+dfsg-7_arm64.deb	169057852	bf4aef420b13894dd886da414c6b6ac43727631ee31edac6cab4939f7c715638	librocblas.so.0	457252464
+debian-trixie	librccl1	5.4.3-3+b1	pool/main/r/rccl/librccl1_5.4.3-3+b1_arm64.deb	124819612	9bc655ff2af68dda6ac05be62f85bc47c48dbc8930d91457159c376d246bcdff	librccl.so.1	291836912
+debian-trixie	libtorch2.6	2.6.0+dfsg-7	pool/main/p/pytorch/libtorch2.6_2.6.0+dfsg-7_arm64.deb	44553092	9a94fdfbaf3c5c19390e91f9661c7c83fb839ff648f1e789f27c551b9575d2dc	libtorch_cpu.so.2.6	214747752
+debian-trixie	libqt6webenginecore6	6.8.2+dfsg-4	pool/main/q/qt6-webengine/libqt6webenginecore6_6.8.2+dfsg-4_arm64.deb	50310200	503e724f0b1f2c15bc83c91a2e35bf678b987946de5699423eb78b89e0d9b0f3	libQt6WebEngineCore.so.6	178324312
+debian-trixie	libgraphblas7	7.4.0+dfsg-2	pool/main/s/suitesparse-graphblas/libgraphblas7_7.4.0+dfsg-2_arm64.deb	23502076	c4ee4f77f542839019cd84de6d068a0fb6a6ffffa4d05c8232d67b104426a086	libgraphblas.so.7	161614544
+debian-trixie	libllvm22	1:22.1.8-1~deb13u5	pool/main/l/llvm-toolchain-22/libllvm22_22.1.8-1~deb13u5_arm64.deb	26583576	72d9f9f9a9fa15bb705b4e2a06306fc57b1bd7dead7c1228ee54e5ab0d074992	libLLVM.so.22.1	143533880
+debian-trixie	libwireshark18	4.4.19-0+deb13u1	pool/main/w/wireshark/libwireshark18_4.4.19-0+deb13u1_arm64.deb	19268288	bfe7f6e178d775c84cb173ed73cb0a9c0ab55c8b3e6aebfb6d248aa16dcb6211	libwireshark.so.18	131598248
+debian-trixie	libqt5webenginecore5	5.15.18+dfsg-2+b1	pool/main/q/qtwebengine-opensource-src/libqt5webenginecore5_5.15.18+dfsg-2+b1_arm64.deb	35545012	5fc9f1fdf9d5a8c37a53e70dd012e124f763e280b58f00b82dec9022bcb471ea	libQt5WebEngineCore.so.5	128903448
+debian-trixie	libllvm19	1:19.1.7-3+b1	pool/main/l/llvm-toolchain-19/libllvm19_19.1.7-3+b1_arm64.deb	23285344	8a48e1a49f7fcc3be74e697767d72902f4b03041401d1529bcfad1849df39148	libLLVM.so.19.1	123242120
+debian-trixie	libllvm17t64	1:17.0.6-22+b2	pool/main/l/llvm-toolchain-17/libllvm17t64_17.0.6-22+b2_arm64.deb	21287716	f75e08ab89a4c2634a0c46661840b387e7977896687dea68493117442e3466bb	libLLVM-17.so.1	118728328
+debian-trixie	libllvm18	1:18.1.8-18+b1	pool/main/l/llvm-toolchain-18/libllvm18_18.1.8-18+b1_arm64.deb	22388128	7adfb5026ed4fa4ee419b3a388d5421050732c75a05521f7fbad0cd87b2c1c04	libLLVM-18.so.18.1	118009744
+debian-trixie	libwpewebkit-2.0-1	2.48.3-1	pool/main/w/wpewebkit/libwpewebkit-2.0-1_2.48.3-1_arm64.deb	30593548	fbd92fae61ed7fc06c00b7ff6d92ca3a988412ecba23d803d763758da455e2ef	libWPEWebKit-2.0.so.1	115849336
+debian-trixie	libfaust2t64	2.79.3+ds-2	pool/main/f/faust/libfaust2t64_2.79.3+ds-2_arm64.deb	21518280	cba12d14610528a99ee36da48b830ef5bd2a2b73285d02961c995b4ef88d2200	libfaust.so.2	114827352
+debian-trixie	libwebkit2gtk-4.1-0	2.52.6-1~deb13u1	pool/main/w/webkit2gtk/libwebkit2gtk-4.1-0_2.52.6-1~deb13u1_arm64.deb	22193504	6b979316beb0b582ae513999a70353db1c917e2c3a25366182fc54a199e52d4a	libwebkit2gtk-4.1.so.0	97031256
+debian-trixie	libstd-rust-web-1.96	1.96.0+dfsg1-1~deb13u1+b1	pool/main/r/rustc-web/libstd-rust-web-1.96_1.96.0+dfsg1-1~deb13u1+b1_arm64.deb	18967728	2a868c98376f61b7e253226f9ffdc738ac099c5ed61313928af90b097d398855	librustc_driver-9ebdff2db9a0848c.so	87602936
+debian-trixie	libstd-rust-1.85	1.85.1+dfsg1-1+deb13u1	pool/main/r/rustc/libstd-rust-1.85_1.85.1+dfsg1-1+deb13u1_arm64.deb	16981260	e3edb07a8e8f6e428f07bf366f1006f00223d204a5ff9938675ff192e9dde3a7	librustc_driver-b0bb38b25ccad7b1.so	76792200
+debian-trixie	libmupdf25.1	1.25.1+ds1-6+deb13u1	pool/main/m/mupdf/libmupdf25.1_1.25.1+ds1-6+deb13u1_arm64.deb	30518288	011f807040c884882da3fab68fca0a9002c9336451934c89c3e8309f9682ebb7	libmupdf.so.25.1	71014688
+debian-trixie	libamd-comgr2	6.0+git20231212.4510c28+dfsg-3+b2	pool/main/r/rocm-compilersupport/libamd-comgr2_6.0+git20231212.4510c28+dfsg-3+b2_arm64.deb	12057764	c8e5a5edc8825ac96430d047b6e1c14046ff651a720ac6fb2be3bc22882fe50f	libamd_comgr.so.2	61967128
+ubuntu-noble	libdeal.ii-9.5.1	9.5.1-2build3	pool/universe/d/deal.ii/libdeal.ii-9.5.1_9.5.1-2build3_arm64.deb	86235110	54e2332ad6da006086a48980ebc2578aa4e9bfa44fdf79066d90309ee5ca6d2c	libdeal.ii.g.so.9.5.1	584666896
+ubuntu-noble	libgraphblas7	7.4.0+dfsg-1build1	pool/universe/s/suitesparse-graphblas/libgraphblas7_7.4.0+dfsg-1build1_arm64.deb	23679476	30aa29586e4afb5dc35a8707bda365f7509c7dae6b2434159b28619699b49a3f	libgraphblas.so.7	147851888
+ubuntu-noble	libqt6webenginecore6	6.4.2-final+dfsg-12ubuntu9	pool/universe/q/qt6-webengine/libqt6webenginecore6_6.4.2-final+dfsg-12ubuntu9_arm64.deb	46836846	794269fb4ea54df4210df8b0fc6088b831b92d01dd717ce8d13b38592b55daf6	libQt6WebEngineCore.so.6	145833216
+ubuntu-noble	libwireshark17t64	4.2.2-1.1build3	pool/universe/w/wireshark/libwireshark17t64_4.2.2-1.1build3_arm64.deb	22351926	8eb66ff6d451cba0e9bd91c37979b965748afca54c785b58c196eec1797a8cf0	libwireshark.so.17	128396656
+ubuntu-noble	libqt5webenginecore5	5.15.16+dfsg-3	pool/universe/q/qtwebengine-opensource-src/libqt5webenginecore5_5.15.16+dfsg-3_arm64.deb	39983472	902f765a02db86cf173262c26371a9ba01cd815295490d4a4fd6141702109c9d	libQt5WebEngineCore.so.5	124661320
+ubuntu-noble	libllvm17t64	1:17.0.6-9ubuntu1	pool/main/l/llvm-toolchain-17/libllvm17t64_17.0.6-9ubuntu1_arm64.deb	25034872	aa1c6daed97b7579ccc2779b43b53adc16ac5efb187f5379bb1b8f897c742b3e	libLLVM-17.so.1	120038168
+ubuntu-noble	libllvm16t64	1:16.0.6-23ubuntu4	pool/universe/l/llvm-toolchain-16/libllvm16t64_16.0.6-23ubuntu4_arm64.deb	24441398	4ad56b653698dd70a618235c1bda7c2535b66c9d4b79a669d7fd2858717dc006	libLLVM-16.so.1	119250040
+ubuntu-noble	libllvm18	1:18.1.3-1	pool/main/l/llvm-toolchain-18/libllvm18_18.1.3-1_arm64.deb	26354326	cd47613b05f693784243c9b0cf33bfcb3091a5f024adba26ab98c4e54d04ff52	libLLVM.so.18.1	118795088
+ubuntu-noble	libllvm15t64	1:15.0.7-14build3	pool/universe/l/llvm-toolchain-15/libllvm15t64_15.0.7-14build3_arm64.deb	24396202	be03535c7b350f0854777c673260ae945bb23d90e4e1991913d1da4966d96130	libLLVM-15.so.1	114448720
+ubuntu-noble	libllvm14t64	1:14.0.6-19build4	pool/universe/l/llvm-toolchain-14/libllvm14t64_14.0.6-19build4_arm64.deb	22772818	631b04160007da8591d204cf7c1de8ccd18e6f0ae1503890b86c18209d6cb499	libLLVM-14.so.1	104698800
+ubuntu-noble	libwebkit2gtk-4.1-0	2.44.0-2	pool/main/w/webkit2gtk/libwebkit2gtk-4.1-0_2.44.0-2_arm64.deb	22745584	22536f06b9de149c7457da6ab1c8b4af303af9fbd9a566d12d3138b561322dfe	libwebkit2gtk-4.1.so.0	78908160
+ubuntu-noble	libstd-rust-1.75	1.75.0+dfsg0ubuntu1-0ubuntu7	pool/main/r/rustc/libstd-rust-1.75_1.75.0+dfsg0ubuntu1-0ubuntu7_arm64.deb	18609238	8f70a414e93e6b6b98414050dcbcd03eb2b996337de1e187d4637ecc8101f041	librustc_driver-a5a0b7023ef860c2.so	63146752
+ubuntu-noble	libamd-comgr2	6.0+git20231212.4510c28+dfsg-3build2	pool/universe/r/rocm-compilersupport/libamd-comgr2_6.0+git20231212.4510c28+dfsg-3build2_arm64.deb	14114920	f63069b48ec350ed3771e254bcabdad1ade1a14918a0125c0c1405a1373e8cdf	libamd_comgr.so.2	62622408
+ubuntu-noble	libgo22	13.2.0-23ubuntu4	pool/main/g/gcc-13/libgo22_13.2.0-23ubuntu4_arm64.deb	14094468	e9661d41af01fd963af5a34147a148f1d0668d868dd9665eda8ac8bbae313f5a	libgo.so.22	60021680
+ubuntu-noble	libgo23	14-20240412-0ubuntu1	pool/main/g/gcc-14/libgo23_14-20240412-0ubuntu1_arm64.deb	14026506	164a3aba5e5be1f40e542dfee3be197480f8ff603d9117689700793b5dc86a3d	libgo.so.23	59618536
+ubuntu-noble	libgo21	12.3.0-17ubuntu1	pool/universe/g/gcc-12/libgo21_12.3.0-17ubuntu1_arm64.deb	13981908	e18c8fbd939d8127eeb21731d6339cd2a79fa77a4c1b773f00dd30aafc771c8c	libgo.so.21	59353408
+ubuntu-noble	libgo16	10.5.0-4ubuntu2	pool/universe/g/gcc-10/libgo16_10.5.0-4ubuntu2_arm64.deb	11969668	16da211bc00c2c093cdcce8ad32d322008d0300e9d6fed8279448425031c60d6	libgo.so.16	56086376
+ubuntu-noble	libgo19	11.4.0-9ubuntu1	pool/universe/g/gcc-11/libgo19_11.4.0-9ubuntu1_arm64.deb	12762382	f7a4261545c2c1292e888133f054bdc9d291295fa2d8193b897d73d553550e80	libgo.so.19	54008032
+ubuntu-noble	libgo14	9.5.0-6ubuntu2	pool/universe/g/gcc-9/libgo14_9.5.0-6ubuntu2_arm64.deb	11241770	98a060483441ade3f295e15d4ae931b6873194a0ee5cf01cfc2665d7abf7d74c	libgo.so.14	52511816
+ubuntu-noble	libqt5webkit5	5.212.0~alpha4-36	pool/universe/q/qtwebkit-opensource-src/libqt5webkit5_5.212.0~alpha4-36_arm64.deb	11930624	f933b9203482d6da843c1dbf77256b32802196bb031b1634fffe3589fa05e762	libQt5WebKit.so.5	44548352
+#
+# paired sonames, present in both distributions' lists. The pairing is declared
+# here, in the lock, before any run; it is reported as a pair and never as one
+# pooled number.
+#
+# paired	libLLVM-17.so.1, libQt5WebEngineCore.so.5, libQt6WebEngineCore.so.6, libamd_comgr.so.2, libgraphblas.so.7, libwebkit2gtk-4.1.so.0
