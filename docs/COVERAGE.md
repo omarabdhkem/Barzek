@@ -109,7 +109,7 @@ four libc functions and almost nothing else.
 
 **The sample is not random, and it favours large libraries.** The second corpus
 (`scripts/corpus-2.lock`) is selected by size: the largest shared libraries in
-each distribution's own arm64 index, ranked by file size, one per soname. Size
+each distribution's own arm64 index, ranked by file size, one per upstream family. Size
 ordering is deliberate, because a large library carries more functions and more
 blockers than a small one and the census needs enough functions to attribute a
 cause to. It also means the share computed over that list describes that list: a
@@ -132,6 +132,18 @@ list is its own ranking of its own index, and a table for one distribution is no
 combined with the other into a single number. Where the same soname appears in
 both lists, that pair is declared in the lock before any run and is reported as a
 pair.
+
+**The trixie list is not twenty different projects, and the lock says which ones
+it repeats.** Six of its twenty slots are AMD's ROCm stack - `rocsolver`,
+`rocsparse`, `rocblas`, `rccl`, `rocrand` and `amd-comgr` - and two more are Rust
+(`rustc` and `rustc-web`). That is eight of twenty slots on two vendors' stacks,
+against noble's twenty distinct families. The rule cannot see it: ROCm ships each
+library as its own source package with its own name, and `rustc` and `rustc-web`
+are genuinely different source packages, so a rule that clusters by source package
+name - the only mechanical rule available - keeps them apart. The consequence is
+stated rather than fixed: a figure from the trixie list is weighted toward LLVM,
+ROCm and browser engines, and a cause that is common in those is common in the
+table for that reason as well as for its own.
 
 **The selection is closed before any measurement.** `scripts/select-corpus.py` is
 the rule, `scripts/corpus-2.lock` is the result, and
