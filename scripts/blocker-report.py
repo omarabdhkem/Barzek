@@ -26,9 +26,12 @@ Usage:
     scripts/blocker-report.py --check               # the example's self test
     scripts/blocker-report.py --image lib.so --names names.txt --label libc.so.6
 
-The `--image/--names` form reproduces the historical measurement: a shared
-object already on disk plus a list of function names, one per line, exactly as
-`docs/COVERAGE.md` describes it.
+The `--image/--names` form reproduces the historical single-library measurement:
+a shared object already on disk plus a list of function names, one per line,
+exactly as the earlier version of `docs/COVERAGE.md` described it. That path is
+**outside the pinned corpus**: nothing it prints is verified against
+`scripts/corpus.lock`, and its digest line names the file you supplied, so a
+total from it is not comparable with the corpus table.
 """
 
 from __future__ import annotations
@@ -174,16 +177,20 @@ def extract(package: str, fields: dict[str, str], cache: Path) -> Path:
     digest = sha256(deb)
     if digest != fields["SHA256"]:
         raise SystemExit(f"{package}: SHA-256 mismatch, expected {fields['SHA256']}, got {digest}")
-    root = cache / "root" / package
+    # The extraction root is keyed by the verified digest, not by the package
+    # name. Keyed by name, a root left by an earlier run — or by a run before the
+    # lock existed — would be measured instead of the bytes that were just
+    # verified, and print_table would label those stale bytes with the lock's
+    # version. Keyed by digest, a new version always extracts into a new root.
+    root = cache / "root" / digest
     if not root.exists():
         root.mkdir(parents=True, exist_ok=True)
         run(["dpkg-deb", "-x", str(deb), str(root)])
     return root
 
 
-def find_library(root: Path, package: str) -> Path:
-    """Pick the shared object the package is named after."""
-    expected = EXPECTED_LIBRARY[package]
+def find_library(root: Path, package: str, expected: str) -> Path:
+    """Pick the shared object the lock names for this package."""
     candidates = sorted(root.rglob(f"{expected}*"))
     real = [path for path in candidates if not path.is_symlink()]
     if not real:
@@ -257,7 +264,7 @@ def corpus_manifests(
     for package in only:
         fields = lock[package]
         root = extract(package, fields, cache)
-        library = find_library(root, package)
+        library = find_library(root, package, fields["Library"])
         symbols = function_symbols(library)
         label = library.name
         manifest = write_manifest(
