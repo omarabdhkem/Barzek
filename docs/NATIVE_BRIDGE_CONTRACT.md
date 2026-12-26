@@ -238,9 +238,18 @@ Supported:
 
 Not supported (explicit errors):
 - ARM32, big-endian, `ET_EXEC`, non-AArch64 machines, `ELFCLASS32`;
-- relocations, `DT_NEEDED` dependency resolution, constructors/destructors,
-  TLS, init/fini arrays, `RTLD_*` semantics, `DT_GNU_HASH`-only images
-  without section headers;
+- a relocation type outside the five this loader applies (`ABS64`, `GLOB_DAT`,
+  `JUMP_SLOT`, `RELATIVE` and the packed `RELR` table): the type is refused with an
+  error naming it and its offset. Relocations themselves are handled - M1 landed in
+  `d70652b`, and `libc.so.6` applies 1,156 of its 1,195 fixups - so the refusal here is
+  about a type, not about relocation;
+- `DT_NEEDED` dependency resolution and TLS, which are errors here until v1.1's M2 and M5
+  land: they are not permanent non-goals, and this section states the loader's behaviour
+  today rather than a refusal to build them;
+- constructors and destructors, init/fini arrays and `RTLD_*` semantics, which stay
+  out: [`SYMBOLS.md`](SYMBOLS.md) records that constructors stay out, and no milestone
+  covers them;
+- `DT_GNU_HASH`-only images without section headers;
 - images larger than 256 MiB;
 - symbols with `st_size == 0` (the function length would be unknown).
 
@@ -417,9 +426,35 @@ claimed such a function was rejected with `UnsupportedInstruction`.
   instructions, exceptions, and general register allocation.
 - A NativeBridge callback for mapping arbitrary guest memory: each call gets
   a fresh sandbox with only its zeroed stack mapped.
-- Relocations, dependencies, TLS, constructors, JNI, or namespace isolation.
+- JNI and namespace isolation. Relocations, dependencies and TLS were non-goals of this
+  contract through `v1.0.0` and are v1.1's M1, M2 and M5; what this contract states about
+  them is the interface's side of that work, not a refusal to do it.
+- Constructors and destructors, which stay out and are covered by no milestone;
+  [`SYMBOLS.md`](SYMBOLS.md) records the decision.
 - ART integration, APK/ART runtime behavior, or signal handling.
 - Performance claims. Only correctness is measured.
+
+## 11. The syscall surface
+
+**The instruction is ISA and the meaning is ABI.** `SVC` decodes and is lowered like any
+other instruction; what it means is the operating system's contract, and Linux AArch64 and
+Linux x86-64 differ in the number, the registers that carry the arguments, the register
+that carries the result, the numbering table and the structure layouts the calls read and
+write. This section is the one home for the set of numbers the engine supports, which is
+what `docs/ROADMAP.md`'s M4 criterion and `docs/CRITERIA.md` both point at.
+
+**The supported set, provisional.** `openat`, `read`, `pread64`, `write`, `close`, `fstat`,
+`mmap`, `mprotect`, `munmap`, `exit_group`. It is the set a dynamic-loader path needs and
+nothing more, and it is provisional: the pinned corpus's own `SVC` inventory is enumerated
+at M4's start and this list is then replaced by the enumerated one in a single edit.
+
+**What the contract requires of a call.** A syscall made by translated guest code reaches
+the host kernel through the engine's syscall path and returns to the guest in guest ABI
+terms: the guest's Linux AArch64 number is mapped to the host's Linux x86-64 number, the
+arguments are passed in the host's registers in the host's order, and the return value or
+negative errno is placed in the guest's `x0`. A number not on the list above returns a
+named refusal carrying the guest syscall number rather than a host value; it never reaches
+the host as an accidental call.
 
 ## References
 
