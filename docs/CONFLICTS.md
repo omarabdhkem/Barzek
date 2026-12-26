@@ -27,7 +27,7 @@ below carry the evidence for it.
 | C2 messages at intervals | **open, and his** | left open below; the page does not choose between the two readings |
 | C3 vendor ROMs, vendor UIs, the emulator | **closed** | `docs/RESTRUCTURING.md`, section 1 |
 | C4 the order of the effort | **closed** | `docs/RESTRUCTURING.md`, which states the sequence |
-| C5 his name on the research | **part closed, and open on him** | the authorship rule is in `docs/research/paper.tex`; the authority to submit, and the venue, are his and unrecorded |
+| C5 his name on the research | **closed** | the authorship rule is in `docs/research/paper.tex`; the publication half is closed by his decision on 26 December that nothing is published, in `docs/DECISIONS.md` row 49 |
 | C6 the out-of-scope list | **closed** | #125 at `d9de280` and #130 at `6cf9a79` |
 
 | work that went quiet | state | where it is held |
@@ -37,7 +37,7 @@ below carry the evidence for it.
 | D3 a citable archive | **tracked outside the repository, waiting on him** | held as a reminder for him to enable it; his own condition puts it after the first stable |
 | D4 open communities | **tracked outside the repository** | held in the visibility work, which is parked by design rather than abandoned |
 | D5 the restructuring | **closed** | `docs/RESTRUCTURING.md` |
-| D6 where the research is published | **open on him** | not tracked here; the venue is his decision, and the permission to sign does not carry it |
+| D6 where the research is published | **closed** | nowhere: the owner decided on 26 December that nothing from this project is published, and the paper is an internal design record (`docs/DECISIONS.md` row 49) |
 | D7 dependabot | **tracked in the repository** | `docs/OWNER.md` item 9, and the director's rule for closing a superseded pull request in `docs/AUTONOMY.md` §2 |
 
 ## Conflicts
@@ -135,7 +135,7 @@ the queue would start the milestones and never restructure.
 in one line and says why it is that sequence. Where the restructuring sits in the
 queue is the director's and is carried by `docs/AUTONOMY.md`.
 
-### C5. His name goes on the research, and nothing records the authority to publish it
+### C5. His name goes on the research, and there is no publication to authorise
 
 **The document.** `docs/research/paper.tex` (:19) carries the rule that survives:
 "The owner only. No agent appears. Fails if an agent is listed." The author field
@@ -145,14 +145,22 @@ itself is still `\author{...}`.
 and a minute later the question he asked in return: "هتنشرها فين". At 06:08 he
 answered his own question with agreement, and the conversation moved on.
 
-**Which is right.** Both, but the repository only holds half. The authorship rule
-is written; the grant of authority to sign and submit, and the venue, are not, and
-a grant that exists only in a conversation is the kind of thing a later reader
-will not believe. This is also the one place in the audit where the thing to be
-written down is an authority rather than a fact, so it is worth being exact: the
-owner gave permission for his name to be on the paper and to sign it.
+**Which is right.** Both, but at the time the repository held only half. The
+authorship rule was written; the grant of authority to sign and submit, and the
+venue, were not, and a grant that exists only in a conversation is the kind of
+thing a later reader will not believe. This is also the one place in the audit where
+the thing to be written down is an authority rather than a fact, so it is worth being
+exact: the owner gave permission for his name to be on the paper and to sign it.
 
 **Whose call.** His, and he has given it. Writing it down is ours.
+
+**Closed, on 26 December 2026.** The owner decided that nothing from this project
+is published - "forget the research paper, nothing of ours gets published", relayed
+by the director and recorded as `docs/DECISIONS.md` row 49. So the half that was open
+is closed rather than answered: there is no authority to submit to record and no venue
+to choose, because there is no submission. The authorship rule stays exactly as it is,
+because his name is on the record either way, and the paper stays in the repository as
+an internal design record.
 
 ### C6. The out-of-scope list still names relocations, dependency resolution and TLS
 
@@ -221,10 +229,10 @@ abandoned.
 2026 at 05:31 and 06:06, and again at 05:38 in the same night. See C4:
 [`RESTRUCTURING.md`](RESTRUCTURING.md) carries it, and closes with it.
 
-**D6. Where the research is published.** Asked on 26 December 2026 at 06:08. No
-venue is recorded and no issue tracks a submission. Open on him, and not tracked
-here: the venue is his decision, and the permission to sign does not carry it. See
-C5.
+**D6. Where the research is published.** Asked on 26 December 2026 at 06:08, and
+closed the same day: the owner decided that nothing from this project is published,
+so the question is not where but whether, and the answer is nowhere. The paper is an
+internal design record. See C5 and `docs/DECISIONS.md` row 49.
 
 **D7. Dependabot.** Asked on 25 December 2026 at 22:37, and the answer was that
 Renovate is already the mechanism. This one is tracked: `docs/OWNER.md` item 9
