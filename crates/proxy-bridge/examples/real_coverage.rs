@@ -89,9 +89,39 @@ fn main() {
         }
     }
     let json_out = flag_value(&arguments, "--json-out").map(PathBuf::from);
+    let reduce_out = flag_value(&arguments, "--reduce").map(PathBuf::from);
+    let mut reduced_inputs: Vec<&str> = Vec::new();
+    for (index, argument) in arguments.iter().enumerate() {
+        if argument == "--reduced"
+            && let Some(value) = arguments.get(index + 1)
+        {
+            reduced_inputs.push(value);
+        }
+    }
     let top = flag_value(&arguments, "--top")
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(10);
+
+    // The positional form names a shared object and a name list, so a value
+    // without a flag in front of it is what that form means. The guard belongs
+    // to the forms whose every argument is a flag.
+    if !(manifests.is_empty() && reduced_inputs.is_empty()) {
+        reject_unconsumed(
+            &arguments,
+            &["--manifest", "--json-out", "--top", "--reduce", "--reduced"],
+        );
+    }
+
+    if !reduced_inputs.is_empty() {
+        let merged = merge_reduced(&reduced_inputs);
+        let report = report_from(&merged, top);
+        print_report(&report, top);
+        if let Some(path) = json_out {
+            write_json(&report, &path);
+        }
+        report_peak("report");
+        return;
+    }
 
     if manifests.is_empty() {
         // Legacy form: a shared object the loader accepts, plus a name list.
@@ -124,6 +154,7 @@ fn main() {
         if let Some(path) = json_out {
             write_json(&report, &path);
         }
+        report_peak("report");
         return;
     }
 
@@ -137,10 +168,195 @@ fn main() {
             }
         }
     }
+    if let Some(path) = reduce_out {
+        if json_out.is_some() {
+            eprintln!("--reduce writes the reduction, not a report; drop --json-out");
+            std::process::exit(2);
+        }
+        let reduced = reduce(&libraries);
+        write_reduced(&reduced, &path);
+        eprintln!(
+            "reduced {} librar{} to {}",
+            libraries.len(),
+            if libraries.len() == 1 { "y" } else { "ies" },
+            path.display()
+        );
+        report_peak("reduce");
+        return;
+    }
     let report = analyse(&libraries, top);
     print_report(&report, top);
     if let Some(path) = json_out {
         write_json(&report, &path);
+    }
+    report_peak("report");
+}
+
+/// Write the reduced form: tallies, causes, per-function blocker sets and the
+/// distinct-word histogram. No library bytes and no bodies, which is the point.
+fn write_reduced(reduced: &Reduced, path: &Path) {
+    let mut out = String::new();
+    for tally in &reduced.tallies {
+        out.push_str(&format!(
+            "library\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            tally.name,
+            tally.package,
+            tally.deb_sha256,
+            tally.functions,
+            tally.lowered,
+            tally.words,
+            tally.words_in_lowered
+        ));
+    }
+    for (cause, stat) in &reduced.causes {
+        out.push_str(&format!(
+            "cause\t{cause}\t{}\t{}\t{}\n",
+            stat.sole, stat.affected, stat.example
+        ));
+    }
+    for set in &reduced.blocked_sets {
+        out.push_str(&format!("blocked\t{}", set.len()));
+        for cause in set {
+            out.push('\t');
+            out.push_str(cause);
+        }
+        out.push('\n');
+    }
+    for (word, count) in &reduced.word_counts {
+        out.push_str(&format!("word\t{word:08x}\t{count}\n"));
+    }
+    for line in &reduced.disagreements {
+        out.push_str(&format!("disagreement\t{line}\n"));
+    }
+    for line in &reduced.skipped {
+        out.push_str(&format!("skipped\t{line}\n"));
+    }
+    if let Err(error) = std::fs::write(path, out) {
+        eprintln!("cannot write {}: {error}", path.display());
+        std::process::exit(1);
+    }
+}
+
+fn merge_reduced(paths: &[&str]) -> Reduced {
+    let mut merged = Reduced {
+        tallies: Vec::new(),
+        causes: BTreeMap::new(),
+        blocked_sets: Vec::new(),
+        word_counts: BTreeMap::new(),
+        disagreements: Vec::new(),
+        skipped: Vec::new(),
+    };
+    for path in paths {
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(error) => {
+                eprintln!("cannot read {path}: {error}");
+                std::process::exit(1);
+            }
+        };
+        for line in text.lines() {
+            let fields: Vec<&str> = line.split('\t').collect();
+            match fields.as_slice() {
+                [
+                    "library",
+                    name,
+                    package,
+                    sha,
+                    functions,
+                    lowered,
+                    words,
+                    words_lowered,
+                ] => merged.tallies.push(LibraryTally {
+                    name: (*name).to_owned(),
+                    package: (*package).to_owned(),
+                    deb_sha256: (*sha).to_owned(),
+                    functions: functions.parse().unwrap_or(0),
+                    lowered: lowered.parse().unwrap_or(0),
+                    words: words.parse().unwrap_or(0),
+                    words_in_lowered: words_lowered.parse().unwrap_or(0),
+                }),
+                ["cause", cause, sole, affected, example] => {
+                    let entry = merged
+                        .causes
+                        .entry((*cause).to_owned())
+                        .or_insert(CauseStat {
+                            sole: 0,
+                            affected: 0,
+                            example: (*example).to_owned(),
+                        });
+                    entry.sole += sole.parse::<usize>().unwrap_or(0);
+                    entry.affected += affected.parse::<usize>().unwrap_or(0);
+                    // Same total order as the single-pass path, so the merged report
+                    // does not depend on the order the reduced files are read in.
+                    if !example.is_empty()
+                        && (entry.example.is_empty() || example < &entry.example.as_str())
+                    {
+                        entry.example = (*example).to_owned();
+                    }
+                }
+                ["blocked", count, rest @ ..] => {
+                    let expected = count.parse::<usize>().unwrap_or(rest.len());
+                    if rest.len() == expected {
+                        merged
+                            .blocked_sets
+                            .push(rest.iter().map(|cause| (*cause).to_owned()).collect());
+                    }
+                }
+                ["word", word, count] => {
+                    if let (Ok(word), Ok(count)) =
+                        (u32::from_str_radix(word, 16), count.parse::<usize>())
+                    {
+                        *merged.word_counts.entry(word).or_default() += count;
+                    }
+                }
+                ["disagreement", line] => merged.disagreements.push((*line).to_owned()),
+                ["skipped", line] => merged.skipped.push((*line).to_owned()),
+                _ => {}
+            }
+        }
+    }
+    merged
+}
+
+/// This process's peak resident set, from the kernel, so a run reports the
+/// memory it actually used rather than relying on an external measurement.
+fn peak_resident_mib() -> Option<u64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    for line in status.lines() {
+        if let Some(value) = line.strip_prefix("VmHWM:") {
+            let kilobytes: u64 = value.split_whitespace().next()?.parse().ok()?;
+            return Some(kilobytes / 1024);
+        }
+    }
+    None
+}
+
+fn report_peak(label: &str) {
+    match peak_resident_mib() {
+        Some(mib) => eprintln!("{label}: peak resident {mib} MiB"),
+        None => eprintln!("{label}: peak resident unavailable on this platform"),
+    }
+}
+
+/// Refuse an argument the run did not consume.
+///
+/// `--reduced a b c` with one flag reads only `a` and prints a valid-looking
+/// single-library report, which is a wrong number obtained quietly. Every flag
+/// must be followed by exactly the values it consumes, and anything else is an
+/// error that names the argument it did not consume.
+fn reject_unconsumed(arguments: &[String], single_valued: &[&str]) {
+    let mut index = 0;
+    while index < arguments.len() {
+        let argument = &arguments[index];
+        if !argument.starts_with("--") {
+            eprintln!("did not consume {argument:?}: a value without a flag before it");
+            std::process::exit(2);
+        }
+        if !single_valued.contains(&argument.as_str()) {
+            eprintln!("did not consume {argument:?}: unknown flag");
+            std::process::exit(2);
+        }
+        index += 2;
     }
 }
 
@@ -284,6 +500,7 @@ fn load_through_loader(so_path: &Path, names_path: &Path) -> Result<LibraryImage
 // Analysis
 // ---------------------------------------------------------------------------
 
+#[derive(Clone)]
 struct CauseStat {
     /// Functions whose cause set contains this cause.
     affected: usize,
@@ -293,6 +510,7 @@ struct CauseStat {
     example: String,
 }
 
+#[derive(Clone)]
 struct LibraryTally {
     name: String,
     package: String,
@@ -325,7 +543,28 @@ struct Report {
     weighted_words_lowered: usize,
 }
 
+/// The reduced form: everything the tables need and nothing that holds code.
+///
+/// A function's blocker set decides whether it lowers once the fixed set contains
+/// it, so the greedy order is computable from these sets alone. The bodies, the
+/// unit and the library bytes are not part of the reduction, which is what lets
+/// the corpus be measured one library at a time on a machine that cannot hold
+/// twenty of them.
+struct Reduced {
+    tallies: Vec<LibraryTally>,
+    causes: BTreeMap<String, CauseStat>,
+    blocked_sets: Vec<BTreeSet<String>>,
+    word_counts: BTreeMap<u32, usize>,
+    disagreements: Vec<String>,
+    skipped: Vec<String>,
+}
+
 fn analyse(libraries: &[LibraryImage], top: usize) -> Report {
+    let reduced = reduce(libraries);
+    report_from(&reduced, top)
+}
+
+fn reduce(libraries: &[LibraryImage]) -> Reduced {
     let backend = TranslatorBackend::new();
     let mut tallies: Vec<LibraryTally> = libraries
         .iter()
@@ -405,11 +644,17 @@ fn analyse(libraries: &[LibraryImage], top: usize) -> Report {
                         let entry = causes.entry(cause.clone()).or_insert_with(|| CauseStat {
                             affected: 0,
                             sole: 0,
-                            example: example.clone(),
+                            example: String::new(),
                         });
                         entry.affected += 1;
                         if sole {
                             entry.sole += 1;
+                        }
+                        // The representative function for a cause is the smallest name
+                        // that carries it, a total order over the candidates rather than
+                        // the order they were met in: an artifact whose report changes
+                        // when the corpus is reordered is not reproducible.
+                        if entry.example.is_empty() || example < &entry.example {
                             entry.example = example.clone();
                         }
                     }
@@ -419,7 +664,25 @@ fn analyse(libraries: &[LibraryImage], top: usize) -> Report {
         }
     }
 
-    let steps = greedy(&blocked_sets, top);
+    Reduced {
+        tallies,
+        causes,
+        blocked_sets,
+        word_counts,
+        disagreements,
+        skipped,
+    }
+}
+
+fn report_from(reduced: &Reduced, top: usize) -> Report {
+    let backend = TranslatorBackend::new();
+    let tallies = reduced.tallies.clone();
+    let blocked_sets = &reduced.blocked_sets;
+    let word_counts = &reduced.word_counts;
+    let disagreements = reduced.disagreements.clone();
+    let skipped = reduced.skipped.clone();
+    let causes = reduced.causes.clone();
+    let steps = greedy(blocked_sets, top);
 
     // Instruction share, weighted by how often each distinct word appears. A
     // word is judged in a two-instruction body so the translator's own decode
@@ -432,7 +695,7 @@ fn analyse(libraries: &[LibraryImage], top: usize) -> Report {
     let mut weighted_words_lowered = 0usize;
     let mut distinct_words = 0usize;
     let mut distinct_words_lowered = 0usize;
-    for (word, count) in &word_counts {
+    for (word, count) in word_counts {
         weighted_words += count;
         distinct_words += 1;
         let body: Vec<u8> = word
