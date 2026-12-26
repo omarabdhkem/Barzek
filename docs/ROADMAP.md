@@ -693,40 +693,64 @@ this:
    number ranked against the alternatives, in `docs/COVERAGE.md` or a successor,
    rather than a preference.
 
-**What "large" means, in numbers.** A release that grows without a stated level
-is a release that ships whenever someone is tired, so v1.1 carries one, and it is
-checkable in the numbers this page already uses:
+**What "large" means.** A release that grows without a stated level is a release
+that ships whenever someone is tired, so v1.1 carries one. It has two kinds of
+clause, and they are not the same thing: **levels**, which are numbers that can
+rise, and **capability gates**, which are yes or no and add no number. Saying that
+every added milestone raises a level would be false for most of what comes next,
+so the two are kept apart. Before the stable ships: every milestone in the release
+has its own pass criterion met, each frozen before its work started; every level is
+at or above its mark; and every capability gate passes.
 
-- Every milestone in the release has its own pass criterion met, and each of those
-  criteria was frozen before its work started.
-- The coverage share is at or above the highest this page has ever recorded, with
-  the date at each rise. Today that is 5,052 of 9,325 functions, 54.2%. It is a
-  high-water mark rather than a sum over whatever happens to be in the release,
-  because a sum over the release can be lowered by dropping a milestone and still
-  read as true.
-- A floor counts only if it is a set no other floor counts, and the sets are named.
-  M3's 4,663 and M3b's 389 can be added because they are disjoint: a function whose
-  only blocker is the bitfield family does not translate until M3b lands, so it
-  cannot be inside the 4,663 that M3's criterion counts. The first future milestone
-  with a share floor has to name its set the same way, or its floor is counted
-  twice.
-- The milestones with no coverage floor carry floors of their own, so that "large"
-  is not measured by a number most additions cannot move. A program runs adds a run
-  floor: the harness reports a non-zero share for at least one executable, not only
-  for libraries. Speed adds a ratchet: the translator's ratio, on the same host and
-  the same workload, is not worse than the last one recorded. The Android consumer
-  adds a demonstration floor: the same named library and function run through the
-  bridge and return the same result.
-- The run share, measured by the harness the beta ships, is published for the
-  corpus with the commit it was measured at, and it is above zero for at least one
-  library from the pinned corpus.
+**The levels.**
 
-**The level rises; it is not fixed here.** Two clauses will move most: the run
-share does not exist until M6b lands, and its first number will be low, and every
-milestone added after this page raises the coverage high-water mark or one of the
-other floors. When that happens the page records the new mark and the date. A
-release meant to be large needs a number that grows with it; a number fixed today
-would be a number that shrinks as the work does.
+- *Coverage*: the share of the corpus that translates is at or above the highest
+  this page has ever recorded, with the date at each rise. Today that is 5,052 of
+  9,325 functions, 54.2%. It is a high-water mark rather than a sum over whatever
+  happens to be in the release, because a sum over the release can be lowered by
+  dropping a milestone and still read as true.
+- *Run share*: measured by the harness the beta ships, published for the corpus
+  with the commit it was measured at, and above zero for at least one library from
+  the pinned corpus.
+
+**A floor counts only if it is a set no other floor counts, and the sets are
+named.** M3's 4,663 and M3b's 389 can be added because they are disjoint: a
+function whose only blocker is the bitfield family does not translate until M3b
+lands, so it cannot be inside the 4,663 that M3's criterion counts. The first
+future milestone with a share floor has to name its set the same way, or its floor
+is counted twice.
+
+**A mark found to be wrong is corrected by a recorded decision** naming the old
+number, the new one and the reason. Without that rule a mark is either an
+unreachable bar or a bar that gets quietly lowered, which is the thing it exists to
+prevent. This project has already published a wrong number in this area:
+`RELOCATIONS.md` says 1,179 fixups apply where the corrected count is 1,156, and
+that correction is a recorded decision rather than an edit in place.
+
+**The capability gates**, which add no number and are not claimed to raise one:
+
+- *A program runs.* A named aarch64 executable starts, does its work and exits
+  through the engine with the same exit status and the same output as under
+  `qemu-aarch64`; the share of its own functions that ran is published; and that
+  share is at least what the harness reports for the same code loaded as a library.
+  One executable running one function would be weaker than the beta's own library
+  gate, so it does not count.
+- *Speed.* The translator's ratio against the native reference, on one pinned host,
+  is not worse than the last ratio recorded on that host. `docs/BENCHMARKS.md`
+  records 13.29x for `v1.0.0` on a GitHub Actions `ubuntu-latest` runner (workflow
+  run `51747519524`, commit `876bafd`), so there is no first-number problem; and the
+  same table says the ratio does not travel between hosts, because the native
+  reference alone moved 1.50x between two of them. The ratchet is void if the host
+  changes, rather than comparing across it.
+- *The Android consumer.* The beta's demonstration again, through the second entry
+  point: the same named library and function run through `proxy-bridge` and
+  returning the same result. It proves the consumer; it adds no number.
+
+**The levels rise and the gates get passed; neither is fixed here.** The run share
+does not exist until M6b lands and its first number will be low, and a milestone
+added after this page may raise the coverage mark. When either happens the page
+records the new mark and the date. A release meant to be large needs a bar that
+grows with it; a bar fixed today would be one that shrinks as the work does.
 
 ## Milestones
 
