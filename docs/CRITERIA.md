@@ -53,12 +53,24 @@ those imports bind to the linker's own copies when it is in the directory the ca
 names, and are refused by name when it is not, so the count above is the M1 record
 rather than the loader's present state.
 
-Those three groups are other milestones' work. The part that is M1's own is worse than it
-looks: the refusal path at `crates/proxy-bridge/src/elf.rs:800-813` names the type and the
-offset but **not the symbol**, so the criterion above is not met by the code as it stands.
-Closing it needs an error-path change - carrying the symbol index through to the refusal
-and naming the symbol it resolves to - and only then the per-type fixtures. It is a small
-code change plus tests, not a test-only job, and it should be scoped as one.
+Those three groups are other milestones' work. What is left of M1's own is the second
+checkable clause, and it is a publication gap rather than a code gap.
+
+The refusal path names the symbol. All three arms carry it - `TLS_TPREL64`, `IRELATIVE`
+and the unknown-type fallthrough, at `crates/proxy-bridge/src/elf.rs:1044-1058` - and that
+was closed in #137, merged at `d107d53`. The fixtures exist too: one covers the four
+explicit types, one covers the `RELR` bitmap, and each expected word is the loaded base
+plus the fixture's own declared `st_value` or addend rather than a value read back from the
+loader.
+
+What is not met is "the applied and refused counts published against its `sha256` in
+`scripts/corpus.lock`". `RELOCATIONS.md` publishes 1,156 applied and 39 refused without
+naming the hash, and the object it names is `libc6 2.41-12+deb13u6` while the lock pins
+`2.41-12+deb13u5` at
+`0966fc3da1a26cc57647c68b5736f791b6e7eb498173a7993f63b6c89b4ed4f5`. Until the counts
+carry the hash of the object they were measured on, the clause cannot be checked, and the
+page and the lock disagree about which object that was. M1's remaining gap is a hash and a
+sentence, not a code change.
 
 ## M4 syscall surface
 
@@ -79,10 +91,11 @@ number, the register that carries the result, or the convention the arguments ar
 and Linux AArch64 and Linux x86-64 disagree about all three. Two implementers can both
 satisfy the sentence above and produce engines that are not the same thing.
 
-And "the supported set is listed in the contract" is not true today:
-`docs/NATIVE_BRIDGE_CONTRACT.md` has no syscall list in it. A criterion that defers its own
-scope to a document that does not contain it cannot be signed, because there is nothing to
-check the implementation against.
+And "the supported set is listed in the contract" was not true when this page was
+written: `docs/NATIVE_BRIDGE_CONTRACT.md` had no syscall list in it. A criterion that
+defers its own scope to a document that does not contain it cannot be signed, because
+there is nothing to check the implementation against. The contract carries the list now,
+in section 11, and the criterion points there.
 
 **Rewritten criterion.** A syscall made by translated guest code reaches the host kernel
 through the engine's syscall path and returns to the guest in guest ABI terms. The terms

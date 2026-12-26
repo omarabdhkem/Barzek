@@ -1,7 +1,7 @@
 # Relocations
 
 This is the problem statement for v1.1 M1, written before the code. It says what
-the loader does today, what a relocation has to produce, which types are
+the loader did when it was written, what a relocation has to produce, which types are
 implemented, which are refused by name, and how each is proved.
 
 ## The problem
@@ -16,10 +16,10 @@ image the loader actually produced. A `.got` slot holding `0` is not a slot
 holding the wrong value: it is a slot holding no address at all. The first
 indirect call through it jumps to zero.
 
-Today that is silent. Nothing in the loader looks at the relocation tables, so
-nothing can report that a library needed them. That is the failure this milestone
-removes: after M1, a library whose relocations the loader cannot apply fails at
-`loadLibrary` with the type, the offset and the symbol named.
+At the time this was written that was silent: nothing in the loader looked at the
+relocation tables, so nothing could report that a library needed them. That is the
+failure this milestone removes: after M1, a library whose relocations the loader
+cannot apply fails at `loadLibrary` with the type, the offset and the symbol named.
 
 ## What the numbers are
 
@@ -113,9 +113,9 @@ This describes M1 at `d70652b`. Symbol binding across objects landed in v1.1 M2 
 `41db9b1`, so the first bullet below is the M1 record rather than what the loader does
 now.
 
-- **No symbol binding across objects.** `DT_NEEDED` is still ignored, so an
-  undefined symbol has no address to take. A `GLOB_DAT` or `JUMP_SLOT` for an
-  undefined symbol is refused, not resolved to zero.
+- **No symbol binding across objects.** `DT_NEEDED` was ignored until v1.1 M2
+  (`41db9b1`), so an undefined symbol had no address to take and a `GLOB_DAT` or
+  `JUMP_SLOT` for one was refused, not resolved to zero.
 - **No lazy binding.** `JUMP_SLOT` is resolved at load time or refused.
 - **No RELRO.** The image is writable private memory either way, and it is never
   executable.

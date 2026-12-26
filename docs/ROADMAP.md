@@ -279,7 +279,7 @@ paperwork around it.
 
 | library | fixups the sequence covers | fixups no milestone assigns | imports from libc |
 | --- | --- | --- | --- |
-| `libc.so.6` | 1,094 `RELATIVE` (RELR), 50 `GLOB_DAT`, 5 `JUMP_SLOT`, 7 `ABS64` apply today — 1,156 of 1,195. The other 39 are assigned rather than refused forever: 23 against the symbols it imports from `ld.so`, which M2 binds when the linker is in the directory, 14 `TLS_TPREL64` (M5), 2 `IRELATIVE` (M5b) | — | — |
+| `libc.so.6` | 1,094 `RELATIVE` (RELR), 50 `GLOB_DAT`, 5 `JUMP_SLOT`, 7 `ABS64` applied at `d70652b` — 1,156 of 1,195. The other 39 are assigned rather than refused forever: 23 against the symbols it imports from `ld.so`, which M2 binds when the linker is in the directory, 14 `TLS_TPREL64` (M5), 2 `IRELATIVE` (M5b) | — | — |
 | `libz.so.1.3.1` | 50 `JUMP_SLOT`, 29 `RELATIVE`, 5 `GLOB_DAT` | — | 50 `JUMP_SLOT` |
 | `libsqlite3.so.0.8.6` | 1,331 `JUMP_SLOT`, 1,532 `RELATIVE`, 326 `ABS64`, 55 `GLOB_DAT` | — | 1,331 `JUMP_SLOT` |
 | `libssl.so.3` | 770 `JUMP_SLOT`, 2,533 `RELATIVE`, 28 `ABS64`, 16 `GLOB_DAT` | — | 770 `JUMP_SLOT` |
