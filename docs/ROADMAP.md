@@ -140,11 +140,12 @@ Two facts this table exists to correct:
 ## v1.1: from a subset to a real library
 
 Nine milestones, in this order. They ship as two releases rather than a trail of
-small tags: a beta when the seven mechanism milestones are done, and the stable
-when the run-share harness and M7 are, so the version appears twice rather than at
-every milestone. The loader work sits at the front, where a library's first
-instruction depends on it; the measurement the stable's gate needs sits
-immediately before that gate; and the real-library gate sits last.
+small tags: a beta when the seven mechanism milestones and the harness are done,
+and the stable when M7 is, so the version appears twice rather than at every
+milestone. The loader work sits at the front, where a library's first instruction
+depends on it; the instrument the stable's gate rests on is built as soon as every
+mechanism it needs exists, so that the milestones after it are read through it;
+and the real-library gate sits last.
 
 One milestone was added after a review of this plan, and the reason is worth
 keeping: binding a symbol is useless if nothing can call it. On AArch64 a call to
@@ -168,9 +169,10 @@ guarantees.
 A third entry was added on the same day, and it is not a new requirement. M7's
 criterion already required the share of functions that run end to end, and
 nothing in this plan said where the harness that measures it gets built. It is
-now **M6b**, between the beta and the stable, because a criterion whose
-measurement has no place in the sequence is a criterion that gets discovered on
-release day.
+now **M6b**, between M5 and M6, because an instrument is worth most before the
+last things it has to measure: placed there, register allocation and the
+real-library gate are both read through it, and its own bugs surface while the
+engine is small enough to tell whose fault a failure is.
 
 | Milestone | State | Evidence |
 | --- | --- | --- |
@@ -180,8 +182,8 @@ release day.
 | M3b bitfield family | **specified** in #94, not started | [`BITFIELD.md`](BITFIELD.md); pass number 389 newly translated functions, floor fixed before the work |
 | M4 syscall surface | not started | |
 | M5 TLS, initial-exec | not started | |
+| M6b the run-share harness | not started | required before M6, so that M6 and M7 are both read through it; the number it produces is the stable's gate |
 | M6 register allocation | not started | |
-| M6b the run-share harness | not started | required before the stable; the number it produces is the stable's gate |
 | M7 a real library runs unmodified | not started | |
 
 ### Two releases: `v1.1.0-beta`, then `v1.1.0`
@@ -192,15 +194,14 @@ is a pre-release of the other.
 
 | release | tag | contains | gate |
 | --- | --- | --- | --- |
-| beta | `v1.1.0-beta` | M1 relocations, M2 symbol binding, M3 inter-function calls, M3b the bitfield family, M4 syscall surface, M5 TLS, M6 register allocation | every one of those milestones' pass conditions met, and one real library doing one real thing: a named library from the pinned corpus loads through the engine and a named function in it that calls another returns what `qemu-aarch64` returns. Evidence, not elapsed time |
-| stable | `v1.1.0` | M6b the run-share harness, M7 a real library runs unmodified | the evidence the beta produced, every part of it checkable: a named library from the pinned corpus loads unmodified and a named function that calls another returns what `qemu-aarch64` returns; the share of functions that run end to end is measured by that harness across the corpus the coverage harness uses, and published with the commit it was measured at; and zero `wrong-result` issues opened between the beta tag and the stable tag are still open, counted at the stable tag commit by someone who is not the person cutting the release |
+| beta | `v1.1.0-beta` | M1 relocations, M2 symbol binding, M3 inter-function calls, M3b the bitfield family, M4 syscall surface, M5 TLS, M6b the run-share harness, M6 register allocation | every one of those milestones' pass conditions met, and one real library doing one real thing: a named library from the pinned corpus loads through the engine and a named function in it that calls another returns what `qemu-aarch64` returns. Evidence, not elapsed time |
+| stable | `v1.1.0` | M7 a real library runs unmodified | the evidence the beta produced, every part of it checkable: a named library from the pinned corpus loads unmodified and a named function that calls another returns what `qemu-aarch64` returns; the share of functions that run end to end is measured by that harness across the corpus the coverage harness uses, and published with the commit it was measured at; and zero `wrong-result` issues opened between the beta tag and the stable tag are still open, counted at the stable tag commit by someone who is not the person cutting the release |
 
 **The two differ by known defects, not by features.** The beta is the thing you
 break; the stable is the thing that survived being broken. No engine feature is
-added between them: what the stable adds is evidence, the harness that measures
-the corpus (M6b) and the library demonstration measured by it (M7), and the code
-it carries is the beta's with the label's defects closed and the same claims
-re-proved on the release.
+added between them: what the stable adds is the demonstration M7 names and the
+re-measurement that goes with it, and the code it carries is the beta's with the
+label's defects closed and the same claims re-proved on the release.
 
 **What exists for that gate, and what does not.** The qemu adjudication in
 `scripts/oracle-harness.py` runs fixture *bodies*: it builds a static aarch64 ELF
@@ -245,8 +246,9 @@ work together, and it is a floor, not the whole claim.
 The stable has to show the share of functions that run end to end, measured on
 the same corpus the coverage harness uses, which is what M7's criterion says and
 what this page does not change. That makes the run-share harness required work
-before the stable rather than a stretch goal, and it is **M6b** in the milestone
-list above, between the beta and the stable.
+rather than a stretch goal. It is **M6b** in the milestone list above, between M5
+and M6: it ships in the beta, which publishes the first number, and the stable's
+gate rests on the number it produces then.
 
 **A pass criterion is not lowered to make a release easier.** If the harness
 cannot be built in the time available, that is a conversation with the owner
@@ -267,9 +269,9 @@ percentage, and it needs a different number under it.
 **That number does not exist yet.** M7 already requires "the share of functions
 that run end to end", and nothing measures it: there is no harness that enters a
 function through a loaded object, lets it run, and compares the result with
-`qemu-aarch64`. Building that harness is M6b in the milestone list and required
-work before the stable, not an optional extra; until it exists, any sentence
-about v1.1 running a real library is a claim with no evidence under it.
+`qemu-aarch64`. Building that harness is M6b in the milestone list: it lands
+before M6, so register allocation and the real-library gate are both read through
+it, and the stable's gate rests on the number it publishes.
 
 What the harness has to show before its number counts:
 
@@ -379,6 +381,38 @@ through the initial-exec model observes its own value, and the value survives a
 call boundary. Local-exec and general-dynamic are refused by name rather than
 mislowered.
 
+### v1.1 M6b: the run-share harness
+
+The thing that measures what the stable's gate rests on: enter a function inside
+a loaded object, let it run, and compare its result with `qemu-aarch64` on the
+same inputs. It sits here, after M5 and before M6, because every mechanism it
+needs exists once M1 to M5 have landed, and because an instrument is worth most
+before the last things it has to measure: placed here, register allocation and the
+real-library gate are both read through it, and its own bugs surface while the
+engine is small enough to tell whose fault a failure is. It is its own milestone
+rather than a clause inside M7 so that a harness which does not exist is a
+milestone that has not landed, instead of a gate discovered to be unmeetable on
+release day.
+
+**What it will report at this point, said before it is built.** A share near
+zero, because most of the engine does not work yet: no library in the pinned
+corpus loads, so almost nothing can be entered. A near-zero number from a new
+harness cannot be told apart from a broken harness, which is why the pass
+criterion carries a control set rather than a share.
+
+**Pass criterion:** the harness reports as running a hand-picked control set of
+functions that are known to run end to end at the commit it lands on, each named
+in the harness itself, and it attempts every function in the pinned corpus that
+`docs/COVERAGE.md` counts, from the `.deb` files pinned in `scripts/corpus.lock`.
+It reports per library and for the corpus: the functions entered from outside the
+object, the functions that returned and matched `qemu-aarch64`, the functions
+that lowered but were never entered, each with its reason, and the share that ran
+end to end, with the corpus digests and the commit it was measured at. A harness
+that reports zero on its control set fails, whatever it says about the corpus. A
+reported share above the same commit's translate share in `docs/COVERAGE.md` is a
+harness bug, not a result, and also fails the milestone. The share itself is
+published, not compared with a threshold fixed in advance.
+
 ### v1.1 M6: register allocation
 
 **Pass criterion:** the `backend_comparison` translator row improves by a
@@ -386,26 +420,6 @@ measured margin on the same host and the same fixture, with the differential
 suite unchanged and the real-code coverage numbers not lower. If the
 measurement says allocation is not where the gap is, that finding replaces the
 milestone and this page records it.
-
-### v1.1 M6b: the run-share harness
-
-The thing that measures what the stable's gate rests on: enter a function inside
-a loaded object, let it run, and compare its result with `qemu-aarch64` on the
-same inputs. It sits here, after the seven mechanism milestones and before M7,
-because every mechanism it needs exists once M1 to M5 have landed and because M7
-is the gate that consumes its number. It is its own milestone rather than a
-clause inside M7 so that a harness which does not exist is a milestone that has
-not landed, instead of a gate discovered to be unmeetable on release day.
-
-**Pass criterion:** the harness attempts every function in the pinned corpus that
-`docs/COVERAGE.md` counts, from the `.deb` files pinned in `scripts/corpus.lock`,
-and reports per library and for the corpus: the functions entered from outside
-the object, the functions that returned and matched `qemu-aarch64`, the functions
-that lowered but were never entered, each with its reason, and the share that ran
-end to end, with the corpus digests and the commit it was measured at. A reported
-share above the same commit's translate share in `docs/COVERAGE.md` is a harness
-bug, not a result, and fails the milestone. The number itself is published, not
-compared with a threshold fixed in advance.
 
 ### v1.1 M7: a real aarch64 library runs unmodified, and everything is re-measured
 
