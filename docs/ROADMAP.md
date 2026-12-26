@@ -139,7 +139,7 @@ Two facts this table exists to correct:
 
 ## v1.1: from a subset to a real library
 
-Nine milestones, in this order. They ship as two releases rather than a trail of
+Ten milestones, in this order. They ship as two releases rather than a trail of
 small tags: a beta through M6b, and a stable when M6 and M7 are done, so the
 version appears twice rather than at every milestone. The loader work sits at the
 front, where a library's first instruction depends on it; the instrument the
@@ -174,6 +174,14 @@ last things it has to measure: placed there, register allocation and the
 real-library gate are both read through it, and its own bugs surface while the
 engine is small enough to tell whose fault a failure is.
 
+A fourth was added on 26 December 2026, and the owner took this decision too:
+`IRELATIVE`, as **M5b**, after M5 and before M6b. It is not a preference, it is the
+corpus: every library in the pinned corpus imports from libc, libc carries two
+`IRELATIVE` fixups, and the beta's gate names a library that loads. M5 has to come
+first because the resolver is translated code and needs the TLS model; M6b has to
+come after because it enters functions inside a loaded object and nothing loads
+until this lands.
+
 | Milestone | State | Evidence |
 | --- | --- | --- |
 | M1 relocations | **landed** in `d70652b` | 1179 of 1195 fixups in `libc.so.6` apply; 14 refused for TLS, 2 as `IRELATIVE`, 23 for undefined symbols, each naming its type and offset |
@@ -182,6 +190,7 @@ engine is small enough to tell whose fault a failure is.
 | M3b bitfield family | **specified** in #94, not started | [`BITFIELD.md`](BITFIELD.md); pass number 389 newly translated functions, floor fixed before the work |
 | M4 syscall surface | not started | |
 | M5 TLS, initial-exec | not started | |
+| M5b ifunc resolvers | not started | owner's decision, 26 December 2026; the beta's library cannot load without it |
 | M6b the run-share harness | not started | required before M6; the number it produces is the stable's gate |
 | M6 register allocation | not started | |
 | M7 a real library runs unmodified | not started | |
@@ -194,7 +203,7 @@ is a pre-release of the other.
 
 | release | tag | contains | gate |
 | --- | --- | --- | --- |
-| beta | `v1.1.0-beta` | M1 relocations, M2 symbol binding, M3 inter-function calls, M3b the bitfield family, M4 syscall surface, M5 TLS, M6b the run-share harness | every one of those milestones' pass conditions met, and one real library doing one real thing: a named library from the pinned corpus loads through the engine, a named function in it that calls another returns what `qemu-aarch64` returns, and the harness reports it running. Evidence, not elapsed time |
+| beta | `v1.1.0-beta` | M1 relocations, M2 symbol binding, M3 inter-function calls, M3b the bitfield family, M4 syscall surface, M5 TLS, M5b ifunc resolvers, M6b the run-share harness | every one of those milestones' pass conditions met, and one real library doing one real thing: `libc.so.6` loads through the engine, a named function in it that calls another returns what `qemu-aarch64` returns, and the harness reports it running. Evidence, not elapsed time |
 | stable | `v1.1.0` | M6 register allocation, M7 a real library runs unmodified | the beta's evidence re-proved on the release; M6's own criterion met; the share of functions that run end to end measured by the harness the beta shipped, across the corpus the coverage harness uses, and published with the commit it was measured at; and zero `wrong-result` issues opened between the beta tag and the stable tag still open, counted at the stable tag commit by someone who is not the person cutting the release |
 
 **The split has a meaning, not a date.** The beta is the release that shows the
@@ -226,25 +235,36 @@ and the qemu toolchain are in the repository; the harnesses are the work, they
 are M6b in the sequence above, and they are part of the shift rather than
 paperwork around it.
 
-**What the beta's named library can be today: nothing in the pinned corpus.**
-Counted with `readelf -rW` over the five `.deb` files pinned in
-`scripts/corpus.lock`, on 26 December 2026:
+**What the beta's named library is: `libc.so.6`, once M5b lands.** Counted with
+`readelf -rW` over the five `.deb` files pinned in `scripts/corpus.lock`, on
+26 December 2026:
 
-| library | relocations no milestone assigns | imports from libc |
-| --- | --- | --- |
-| `libc.so.6` | 2 `IRELATIVE`, 14 `TLS_TPREL64` | — |
-| `libz.so.1.3.1` | — | 50 `JUMP_SLOT` |
-| `libsqlite3.so.0.8.6` | — | 1,331 `JUMP_SLOT` |
-| `libssl.so.3` | — | 770 `JUMP_SLOT` |
-| `libstdc++.so.6.0.33` | 3 `TLSDESC` | 1,076 `JUMP_SLOT` |
+| library | fixups the sequence covers | fixups no milestone assigns | imports from libc |
+| --- | --- | --- | --- |
+| `libc.so.6` | 18 `JUMP_SLOT`, 59 `GLOB_DAT`, 8 `ABS64` | 2 `IRELATIVE` (M5b) | — |
+| `libz.so.1.3.1` | 50 `JUMP_SLOT`, 29 `RELATIVE`, 5 `GLOB_DAT` | — | 50 `JUMP_SLOT` |
+| `libsqlite3.so.0.8.6` | 1,331 `JUMP_SLOT`, 1,532 `RELATIVE`, 326 `ABS64`, 55 `GLOB_DAT` | — | 1,331 `JUMP_SLOT` |
+| `libssl.so.3` | 770 `JUMP_SLOT`, 2,533 `RELATIVE`, 28 `ABS64`, 16 `GLOB_DAT` | — | 770 `JUMP_SLOT` |
+| `libstdc++.so.6.0.33` | 1,076 `JUMP_SLOT`, 1,056 `RELATIVE`, 2,766 `ABS64`, 509 `GLOB_DAT` | 3 `TLSDESC` | 1,076 `JUMP_SLOT` |
 
-`TLS_TPREL64` is M5's. `TLSDESC` is no milestone's. `IRELATIVE` is refused by the
-loader today (`crates/proxy-bridge/src/elf.rs:807`) and none of the nine milestones
-assigns it. Every library but libc imports from libc, so loading any of them loads
-libc first, and libc cannot finish loading while its own two `IRELATIVE` entries
-are refused. Those two are the ifunc resolvers for `memchr` and `strlen`: the
-relocation addends `0x9bf40` and `0x9f840` are those two symbols in libc's own
+`TLS_TPREL64` is M5's, and libc's 14 are the reason M5 has to come before the
+resolvers: a resolver is translated code, so it needs the TLS model to exist.
+`IRELATIVE` is M5b's. `TLSDESC` is still nobody's, which matters below.
+
+Every library but libc imports from libc, so loading any of them loads libc first.
+That is why libc is the beta's named library: it is the one that has to load for
+the others to be possible, and it is the one with the two fixups the sequence now
+assigns. Its two `IRELATIVE` entries are the ifunc resolvers for `memchr` and
+`strlen`: the addends `0x9bf40` and `0x9f840` are those two symbols in libc's own
 symbol table.
+
+**A second gap of the same kind, stated rather than discovered later.** `libstdc++`
+carries 3 `TLSDESC`, and no milestone among the ten assigns them, so it cannot
+load: 4,542 of the corpus's 9,325 functions, 48.7%, are out of reach of the run
+share until something assigns `TLSDESC`. The beta does not need it, because the
+beta's library is libc. The stable's corpus-wide number does, and this page says
+so rather than letting the share look like a statement about the whole corpus when
+it would be a statement about four fifths of it.
 
 The one object in the corpus with no `DT_NEEDED` at all is
 `ld-linux-aarch64.so.1`. It is the dynamic linker, not one of the five libraries
@@ -253,12 +273,6 @@ symbol it defines itself, and its relative relocations are in the RELR format th
 loader already applies (`apply_relr_table`). Whether it loads today is unmeasured,
 and entering a function in the dynamic linker is not the demonstration this
 release is for.
-
-So the beta's floor has one blocker, and it is not a documentation problem: a scope
-decision. Until an `IRELATIVE` milestone exists, no library in the pinned corpus
-can load, and the beta cannot ship the thing its gate names. The next section is
-what such a milestone would have to contain; whether it is added is the owner's
-call and this page does not take it.
 
 **The defect count is generated from the label, not written by the person cutting
 the release, and this page names the window and the runner.** A checklist in the
@@ -287,9 +301,9 @@ gate.** The beta has to show one real library doing one real thing: a named
 library from the pinned corpus loaded through the engine, and a named function in
 it that calls another returning what `qemu-aarch64` returns. That is the smallest
 thing that proves the loader, the binding, the call path and the syscall surface
-work together, and it is a floor, not the whole claim. As the corpus stands, no
-library in it can load, and the counts are in this section: that is a scope
-question sitting in front of the beta's gate, not a reason to move the gate.
+work together, and it is a floor, not the whole claim. No library in the corpus
+can load until M5b lands, which is why M5b is in the sequence before the beta; the
+counts are in this section.
 
 The stable has to show the share of functions that run end to end, measured on
 the same corpus the coverage harness uses, which is what M7's criterion says and
@@ -304,42 +318,6 @@ about the release date, not about what the release has to prove.
 
 The crates are at 0.6.0 today and move to 1.1.0 in the release that creates the
 tag.
-
-### If the owner adds it: what an `IRELATIVE` milestone would contain
-
-Not in the sequence, not counted in the nine, and not scheduled here. This is the
-content, so that the decision is about work rather than a word.
-
-**What applying it means.** `R_AARCH64_IRELATIVE` names no symbol: its addend is
-the address, inside the object being loaded, of a resolver function. Applying it
-means calling that resolver during load and writing what it returns into the slot.
-In `libc.so.6` that is two slots and two resolvers, `memchr` and `strlen`.
-
-**What it has to do, in order.** The resolver is guest code, so it must be
-translated before it is called, which means the object's own text runs while the
-object is still being relocated. Every `RELATIVE`, `ABS64`, `GLOB_DAT` and
-`JUMP_SLOT` in the object is applied first; the `IRELATIVE` slots are applied
-last, so a resolver that reads a pointer out of the object's data sees the
-relocated value. A resolver that faults, or returns an address outside the loaded
-image and the known host stubs, fails the load with an error naming the slot, the
-resolver's address and the returned address; the object is not left half-relocated
-and the load is not retried.
-
-**The safety argument it has to carry.** It runs guest code during load, on the
-loading thread, before the object is complete: exactly what the loader's design
-deliberately does not do today, and the reason `RELOCATIONS.md` files it as a
-different milestone with a different safety argument. So the milestone would have
-to bound the resolver with the step budget the translated code already uses
-(`STEP_BUDGET_FAULT`), keep W^X by translating the resolver into an executable page
-the object's text does not own, refuse re-entry when a resolver triggers another
-load of the same object rather than recursing, and prove the ordering with a
-fixture whose resolver's result depends on a relocated pointer. Without those
-four, `IRELATIVE` is a way to run guest code before any of the engine's invariants
-are established.
-
-**What it would not change.** M1's pass criterion stays as written. This would be
-its own milestone with its own criterion, and the beta's library floor would sit
-behind it.
 
 ### The shift, and the number that has to exist to prove it
 
@@ -465,12 +443,57 @@ through the initial-exec model observes its own value, and the value survives a
 call boundary. Local-exec and general-dynamic are refused by name rather than
 mislowered.
 
+### v1.1 M5b: ifunc resolvers (`R_AARCH64_IRELATIVE`)
+
+`R_AARCH64_IRELATIVE` names no symbol: its addend is the address, inside the object
+being loaded, of a resolver function. Applying it means calling that resolver
+during load and writing what it returns into the slot. `libc.so.6` has two, and
+they are not anonymous: the addends `0x9bf40` and `0x9f840` are the ifunc symbols
+`memchr` and `strlen` in libc's own symbol table.
+
+**Why it is in the sequence rather than optional.** Every library in the pinned
+corpus imports from libc, so loading any of them loads libc first, and libc cannot
+finish loading while its two `IRELATIVE` entries are refused
+(`crates/proxy-bridge/src/elf.rs:807`). Without this milestone the beta's floor
+cannot be met at all. And "apply it by skipping it" is not the soft option it
+looks like: the two slots are libc's own GOT entries for `memchr` and `strlen`, an
+unapplied slot holds zero, and a translated libc function that calls either through
+the GOT would jump to address zero. Refusing the load is the safe behaviour, which
+is why the beta's floor is blocked rather than degraded.
+
+**Ordering rule.** Every `RELATIVE`, `ABS64`, `GLOB_DAT` and `JUMP_SLOT` in the
+object is applied first; the `IRELATIVE` slots are applied last, so a resolver that
+reads a pointer out of the object's data sees the relocated value. A resolver that
+faults, or returns an address outside the loaded image and the known host stubs,
+fails the load with an error naming the slot, the resolver's address and the
+returned address; the object is not left half-relocated and the load is not
+retried.
+
+**Pass criterion:** `libc.so.6` loads through the engine with no refused fixup of
+any type the sequence covers, and a call made through each of the two ifunc slots —
+`memchr` and `strlen` — returns what `qemu-aarch64` returns for the same inputs.
+Both halves are required: a load alone would pass with the slots written to
+something wrong, and a call alone would pass with the object half-relocated. The
+ordering rule is proved by a fixture whose resolver's result depends on a relocated
+pointer, and that fixture is part of the criterion rather than an illustration of
+it.
+
+**The safety argument, which is not boilerplate.** A resolver is guest code running
+during load, before the program starts: the only place in this project where guest
+code runs before the engine's invariants are established. So the milestone carries
+four things: the resolver runs under the same step budget the translated code
+already uses (`STEP_BUDGET_FAULT`); its translation goes into an executable page
+the object's text does not own, so W^X holds; a resolver that triggers another load
+of the same object is refused rather than recursed into; and the ordering fixture
+above is what proves the arrangement rather than describing it.
+
 ### v1.1 M6b: the run-share harness
 
 The thing that measures what the stable's gate rests on: enter a function inside
 a loaded object, let it run, and compare its result with `qemu-aarch64` on the
-same inputs. It sits here, after M5 and before M6, because every mechanism it
-needs exists once M1 to M5 have landed, and because an instrument is worth most
+same inputs. It sits here, after M5b and before M6, because every mechanism it
+needs exists once M1 to M5b have landed — a library has to load before a function
+inside it can be entered — and because an instrument is worth most
 before the last things it has to measure: placed here, register allocation and the
 real-library gate are both read through it, and its own bugs surface while the
 engine is small enough to tell whose fault a failure is. It is its own milestone
@@ -478,12 +501,12 @@ rather than a clause inside M7 so that a harness which does not exist is a
 milestone that has not landed, instead of a gate discovered to be unmeetable on
 release day.
 
-**What it will report at this point, said before it is built.** A share of exactly
-zero for the corpus, and a non-zero result only for the control library below.
-That is not pessimism: as the corpus stands, nothing in it loads until an
-`IRELATIVE` milestone exists, and the reasons are counted further down this
-section. A zero from a new harness cannot be told apart from a broken harness,
-which is why the pass criterion carries a control rather than a share: the
+**What it will report at this point, said before it is built.** A share well below
+the translate share, and possibly close to zero: `libc.so.6` loads by then, but
+loading a library is not running its functions, and the corpus is entered one
+function at a time. A low number from a new harness cannot be told apart from a
+broken harness, which is why the pass criterion carries a control rather than a
+share: the
 harness has to show a non-zero result on something known to run before its
 verdict on the corpus means anything.
 
