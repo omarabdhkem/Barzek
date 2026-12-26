@@ -9,12 +9,12 @@ One question, answered with data: **which decisions are waiting on the owner,
 what does each one cost him, and what happens to the project if he makes none of
 them this week?**
 
-The answer this page gives: **eight items, nineteen to twenty-nine minutes in
+The answer this page gives: **eight open items, nineteen to twenty-nine minutes in
 total depending on which second-factor option he picks, of which one item of
 about two minutes changes what happens next week.** The rest can wait without
-cost. One item resolves itself on 1 January. A ninth item, the milestone
-insertion, was on the list this morning and the owner decided it on 26 December
-2026; it is recorded below as decided, not as waiting.
+cost. One item resolves itself on 1 January. One row, the milestone insertion,
+was on the list this morning and the owner decided it on 26 December 2026; it is
+recorded below as decided, not as waiting.
 
 ## What "only the owner can do" means here
 
@@ -62,19 +62,25 @@ happens to the project this week, not a warning.
 | 5 | Enable private vulnerability reporting | a settings change, so item 3 first | `SECURITY.md`'s first route existing instead of pointing at a control that is not there | 1 min | the documented route stays missing; the fallback (a direct message) still works |
 | 6 | Replace the repository description | a change of mission statement | the public page saying what `docs/ROADMAP.md` says the project is | 2 min | the front page keeps calling the engine an Android bridge proof of concept |
 | 7 | Decide whether the crates get renamed | renaming | a public identity that matches the engine framing; nothing technical | 1 min | `proxy-bridge` keeps a NativeBridge name in a project that says NativeBridge is one consumer |
-| 8 | Close or accept Renovate | a branch with unmerged work | a PR list that means something, or a dependency stream the pinning rule then governs | 1 min | PR #66 sits open; nothing breaks |
-| 9 | Release v1.1.0, when its criteria pass | a release | a version that exists outside the repository | 10 min | nothing; no consumer waits on a tag, and the code is the same tagged or not |
+| 8 | ~~Decide the version form~~ **Decided, 26 Dec 2026:** `v1.1.0`, tag and crate the same | renaming and a release, and the owner took it | nothing; it is done | — | — |
+| 9 | Close or accept Renovate | a branch with unmerged work | a PR list that means something, or a dependency stream the pinning rule then governs | 1 min | PR #66 sits open; nothing breaks |
+| 10 | Release the beta, then the stable, when each gate passes | a release | versions that exist outside the repository | 10 min each | nothing; no consumer waits on a tag, and the code is the same tagged or not |
 
 **Nothing on this list is urgent.** The only item that changes what happens next
 week is 1, about two minutes, and it resolves itself on 1 January. A list that
 called all eight urgent would be a list he would ignore, and this is not one.
 
 **Decided since the last pass:** the milestone insertion. On 26 December 2026 the
-owner approved v1.1 M3b, the bitfield family, before M4, in these words:
-everything goes inside this release, this release is the big one, and it is meant
-to be bigger than the eleven releases before it put together. The specification
-is PR #94; the roadmap change that records the decision and the release target is
-its own docs pull request. Nothing is waiting on him for it.
+owner approved v1.1 M3b, the bitfield family, before M4, and on the same day set
+what the release is for: not a comparison with the eleven before it, but what the
+project does and the shift it makes, shipped as a beta and then a stable. The
+specification is PR #94; the roadmap change that records the decision, the two
+releases and the shift is PR #95. Nothing is waiting on him for that item.
+
+**Also decided in the same exchange:** the version form. The stable is `v1.1.0`,
+with the tag and the crate version the same, so the crates move from 0.6.0 to
+1.1.0 in the release that creates the tag. He settled it, so it is recorded as
+decided rather than left as a question.
 
 ## The three second-factor options, and what each costs
 
@@ -143,7 +149,7 @@ for one, or says it is unmeasured.
 
 ## Scope
 
-**On this list:** the nine items above, and nothing else.
+**On this list:** the ten rows above, eight open and two recorded as decided, and nothing else.
 
 **Not on this list, with the reason:**
 
@@ -169,14 +175,13 @@ Every measure below is something a page or a command produces. None of them is
 | # | step | measure that it is done |
 | --- | --- | --- |
 | 1 | Set the Codespaces budget, or leave it | `github.com/codespaces` no longer shows the exhausted message and a codespace starts |
-| 2 | Answer the milestone question | the director records the answer on the project todo, and the writer's next branch names the milestone |
-| 3 | Choose A, B or C | A: `tools vault list` shows a `github.com` login with a TOTP field, and a settings save succeeds without a prompt. B or C: recorded in this page with the date |
-| 4 | Require approvals on `main` | the rule page shows a required approval count above zero, and a test pull request shows "Review required" |
-| 5 | Enable private vulnerability reporting | the Security tab shows "Report a vulnerability", which is the route `SECURITY.md` names |
-| 6 | Replace the repository description | `tools github get-repo` returns the new description |
-| 7 | Decide the crate rename | either a PR renames them, or the decision to keep the names is written into `docs/ROADMAP.md` |
-| 8 | Close or accept Renovate | PR #66 is closed or merged, and `renovate/configure` is gone from `git branch -r` |
-| 9 | Release v1.1.0 | the release page lists the artifacts the workflow produced, and the tag matches the commit whose criteria passed |
+| 2 | Choose A, B or C on the second factor | A: `tools vault list` shows a `github.com` login with a TOTP field, and a settings save succeeds without a prompt. B or C: recorded in this page with the date |
+| 3 | Require approvals on `main` | the rule page shows a required approval count above zero, and a test pull request shows "Review required" |
+| 4 | Enable private vulnerability reporting | the Security tab shows "Report a vulnerability", which is the route `SECURITY.md` names |
+| 5 | Replace the repository description | `tools github get-repo` returns the new description |
+| 6 | Decide the crate rename | either a PR renames them, or the decision to keep the names is written into `docs/ROADMAP.md` |
+| 7 | Close or accept Renovate | PR #66 is closed or merged, and `renovate/configure` is gone from `git branch -r` |
+| 8 | Release the beta, then the stable | each release page lists the artifacts the workflow produced, and the tag matches the commit whose gate passed; the stable's tag is `v1.1.0` and the crates read `1.1.0` |
 
 ## Done when
 
@@ -184,7 +189,7 @@ The question at the top is answerable from this page in under two minutes. That
 means:
 
 1. **Every item names the charter clause, the credential, or the human-name
-   reason that makes it his.** Count: 8 open items, 8 reasons, plus one recorded
+   reason that makes it his.** Count: 8 open items, 8 reasons, plus two recorded
    as decided. An item without one is removed rather than kept.
 2. **Every item carries a time estimate and an "if he does nothing this week"
    line that names what stops or degrades.** No item says urgent without naming
