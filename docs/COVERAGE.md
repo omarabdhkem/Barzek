@@ -122,6 +122,14 @@ from an image already on disk:
 python3 scripts/blocker-report.py --image libc.so.6 --names functions.txt --label libc.so.6
 ```
 
+**Figures produced before a driver existed are not reproducible.** Until
+`scripts/blocker-report.py` existed, the corpus was measured by running the
+single-library example once per library and combining the results by hand; at
+`5474966` there is no driver script in the repository at all. The old greedy order
+is therefore history rather than a table anyone can re-run, and the 6,254 that
+propagated into `BITFIELD.md` is the instance: a hand-combined figure with no
+artifact behind it.
+
 ## Result, measured 2026-12-26 at `247ec72`, unit as stated above
 
 **1,292 of 9,325 functions lower, 13.9%.** Per library:
@@ -207,6 +215,20 @@ Greedy order, each step assuming the previous ones are fixed:
 | 8 | loads and stores / register, unscaled, pre/post-indexed | +324 | 7,905 of 9,325 (84.8%) |
 | 9 | loads and stores / pair | +292 | 8,197 of 9,325 (87.9%) |
 | 10 | data processing immediate / logical immediate | +244 | 8,441 of 9,325 (90.5%) |
+
+**This table is a recorded run, not a remembered one.** Re-run on 2026-12-26 at
+`e56428b`, a commit whose `crates/` tree is identical to `defba0a` (verified with
+`git diff --stat defba0a -- crates/`, which is empty), with
+`python3 scripts/blocker-report.py --cache <empty directory>`: one vCPU of an AMD
+EPYC 9655, wall time 1.0 s, peak resident 35 MiB. It started at 1,292 of 9,325 and
+the base after each step is the running share printed above. Three runs from three
+separate empty cache directories produced byte-identical `blocker-report.json`, and
+the starting base and per-library split match the result section: 238 of 2,683,
+11 of 88, 194 of 1,408, 131 of 604, 718 of 4,542.
+
+**No step of this run produces 6,254.** `docs/BITFIELD.md` quoted step 4 as 6,830
+on a base of 6,254. No step here has a base of 6,254, and the base after step 4 is
+6,390, so the comparison in that page is withdrawn rather than adjusted.
 
 **The first row is an upper bound in a way the previous page did not say.** A
 function counted under it has a call whose target has no body in the unit, and
