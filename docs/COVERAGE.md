@@ -241,18 +241,25 @@ The artifact behind each row, as the lock names it and as the run verified it:
 
 Instruction occurrences inside the lowered functions: 133,515 of 28,612,770 (0.5%). The translator accepts the encoding of 26,619,367 of 28,612,770 instruction occurrences (93.0%). Distinct encodings: 2,647,614 of 2,823,208.
 
-**How much of this block's blockage is structural.** Of the 227,799 functions the census
-attributes on this block, 155,273 carry at least one structural cause - a call or a branch
-out of the unit, or a relocation the unit boundary puts out of reach - and 51,384 are blocked
-only by causes the decoder refuses; the remaining 21,142 are the functions that lower. The two
-blocked categories are exclusive by construction: a function counted in the second carries no
-structural cause at all.
+**How much of this block's blockage is structural.** The unit here is the one this page
+defines above, and it is not a single function: each function is offered as its own body and
+as a unit with the function at every direct `bl` target one level deep, and it counts as
+lowered if either offer is accepted. A structural cause in this paragraph is one of three:
+a direct call whose target has no body in the unit, a direct branch outside the unit, or an
+indirect branch or call. Everything else is an instruction cause, which is the decoder
+refusing an encoding.
 
-This row is derived, not printed. It is counted from the per-function blocker sets at
-`4582b14` by classifying each cause as structural or instruction, and the tool does not emit
-it yet, so it carries no line of the run output that the other tables carry. The denominator
-is the functions the census attributes rather than the block's 230,306, because a function
-with no named cause is attributed to nothing.
+Counted that way, of the 227,799 functions the census attributes on this block, 155,273
+carry at least one structural cause and 51,384 are blocked only by instruction causes; the
+remaining 21,142 are the functions that lower. The two blocked categories are exclusive by
+construction: a function counted in the second carries no structural cause at all, and the
+three figures sum to the denominator.
+
+This row is derived, not printed. It was counted from the per-function blocker sets at
+`4582b14` by classifying each cause as structural or instruction against the three named
+above, and the tool does not emit it yet, so it has no line of run output behind it the way
+the other tables do. The denominator is the functions the census attributes rather than the
+block's 230,306, because a function with no named cause is attributed to nothing.
 
 Wall time 11.9 s over the twenty libraries. Largest peaks: `librocsolver.so.0` 1,516 MiB,
 `librocsparse.so.0` 1,188, `librocblas.so.0` 442, `librccl.so.1` 280, `libtorch_cpu.so.2.6` 249,
