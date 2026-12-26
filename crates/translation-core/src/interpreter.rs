@@ -238,6 +238,29 @@ impl ReferenceInterpreter {
         branch_target(pc, displacement, self.instructions.len())
     }
 
+    /// Turn a register's value into an instruction index, or refuse by name.
+    ///
+    /// The body is the only code this executor holds, so an address outside it
+    /// is an address the engine has not resolved: `BR` and `BLR` to one are
+    /// refused with the mnemonic, the register and the address, never followed.
+    fn register_target_pc(
+        &self,
+        target: u64,
+        mnemonic: &'static str,
+        register: u8,
+    ) -> Result<usize, TranslationError> {
+        let base = self.guest_address;
+        let end = base + (self.instructions.len() as u64) * 4;
+        if target % 4 != 0 || target < base || target >= end {
+            return Err(TranslationError::IndirectCallOutsideBody {
+                mnemonic,
+                register,
+                target,
+            });
+        }
+        Ok(usize::try_from((target - base) / 4).unwrap_or(usize::MAX))
+    }
+
     /// Execute with six System V integer arguments and an explicit step budget.
     ///
     /// The reference model initializes ARM64 X0-X5 from the host arguments,
@@ -727,6 +750,20 @@ impl ReferenceInterpreter {
                     next_pc
                 }
                 I::Branch { displacement } => self.target_pc(pc, displacement)?,
+                // A branch through a register is executable only when the
+                // register holds an address inside this body; anything else is
+                // an address the engine has not resolved, which is refused by
+                // name rather than executed.
+                I::BranchRegister { rn } => {
+                    let target = read_register(&registers, rn);
+                    self.register_target_pc(target, "BR", rn)?
+                }
+                I::BranchLinkRegister { rn } => {
+                    let target = read_register(&registers, rn);
+                    let return_address = self.guest_address + (pc as u64) * 4 + 4;
+                    write_register(&mut registers, 30, return_address);
+                    self.register_target_pc(target, "BLR", rn)?
+                }
                 I::BranchCondition {
                     condition,
                     displacement,
@@ -1195,6 +1232,77 @@ mod tests {
     fn plan(words: &[u32]) -> ReferenceInterpreter {
         let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
         ReferenceInterpreter::compile(&bytes).unwrap()
+    }
+
+    #[test]
+    fn executes_a_branch_through_a_register_that_lands_inside_the_body() {
+        // The body runs at guest address 0, so X1 holds the address of the third
+        // instruction. BR X1 is a real jump: the movz before the target never
+        // runs, and the value comes from the instruction it lands on.
+        let function = plan(&[
+            0xd280_0000, // movz x0, #0
+            0xd61f_0020, // br x1
+            0xd280_0020, // movz x0, #1
+            0xd65f_03c0, // ret
+        ]);
+        assert_eq!(
+            function
+                .execute([0, 8, 0, 0, 0, 0], &mut GuestMemory::new().unwrap(), 100)
+                .unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn executes_a_call_through_a_register_and_sets_the_link_register() {
+        // BLR X1 calls the last instruction, which returns through X30. The
+        // caller copies X30 aside, clears it so its own RET ends the body, and
+        // returns the copy: the answer is the address after the BLR (4), which
+        // nothing but BLR could have put there.
+        let function = plan(&[
+            0xd63f_0020, // blr x1
+            0xaa1e_03e2, // mov x2, x30
+            0xcb1e_03de, // sub x30, x30, x30
+            0xaa02_03e0, // mov x0, x2
+            0xd65f_03c0, // ret
+            0xd65f_03c0, // ret
+        ]);
+        assert_eq!(
+            function
+                .execute([0, 20, 0, 0, 0, 0], &mut GuestMemory::new().unwrap(), 100)
+                .unwrap(),
+            4
+        );
+    }
+
+    #[test]
+    fn refuses_a_branch_through_a_register_that_leaves_the_body() {
+        let function = plan(&[
+            0xd61f_0020, // br x1
+            0xd65f_03c0, // ret
+        ]);
+        assert_eq!(
+            function.execute(
+                [0, 0x4000, 0, 0, 0, 0],
+                &mut GuestMemory::new().unwrap(),
+                100
+            ),
+            Err(TranslationError::IndirectCallOutsideBody {
+                mnemonic: "BR",
+                register: 1,
+                target: 0x4000,
+            })
+        );
+        // A target inside the body but off an instruction boundary is refused
+        // the same way rather than rounded.
+        assert_eq!(
+            function.execute([0, 2, 0, 0, 0, 0], &mut GuestMemory::new().unwrap(), 100),
+            Err(TranslationError::IndirectCallOutsideBody {
+                mnemonic: "BR",
+                register: 1,
+                target: 2,
+            })
+        );
     }
 
     #[test]
