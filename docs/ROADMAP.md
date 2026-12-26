@@ -147,9 +147,10 @@ the work that is already specified; the sections after M7 say how the list
 continues and what has to be true before the stable goes out.
 
 The ten ship inside one release with a checkpoint: a beta through M6b, and a
-stable when M6 and M7 are done. The beta is not the end of the work and it is not
-most of it; it is the point where the thing can be broken by people other than us
-while the release is still open. The loader work sits at the front, where a
+stable when everything the release has taken on is done. The beta is not the end
+of the work and it is not most of it; it is the point where the thing can be
+broken by people other than us while the release is still open. The loader work
+sits at the front, where a
 library's first instruction depends on it; the instrument the stable's gate rests
 on is built as soon as every mechanism it needs exists, so that the milestones
 after it are read through it; and the real-library gate closes the ten.
@@ -214,25 +215,26 @@ release is still open, and the list of milestones continues past both tags.
 | release | tag | contains | gate |
 | --- | --- | --- | --- |
 | beta | `v1.1.0-beta` | M1 relocations, M2 symbol binding, M3 inter-function calls, M3b the bitfield family, M4 syscall surface, M5 TLS (initial-exec and `TLSDESC`), M5b ifunc resolvers, M6b the run-share harness | every one of those milestones' pass conditions met, and one real library doing one real thing: `libc.so.6` loads through the engine, a named function in it that calls another returns what `qemu-aarch64` returns, and the harness reports it running. Evidence, not elapsed time |
-| stable | `v1.1.0` | M6 register allocation, M7 a real library runs unmodified | the beta's evidence re-proved on the release; M6's own criterion met; the share of functions that run end to end measured by the harness the beta shipped, across the corpus the coverage harness uses, and published with the commit it was measured at; and zero `wrong-result` issues opened between the beta tag and the stable tag still open, counted at the stable tag commit by someone who is not the person cutting the release |
+| stable | `v1.1.0` | the beta, plus every milestone that lands after it: M6 and M7 today, and whatever the list adds before the stable is cut | the level in "What large means", met at the stable tag: the beta's evidence re-proved; every milestone in the release meeting its own criterion, including the ones added after the ten; the coverage share at or above the highest this page has recorded; the run share published with its commit and above zero for at least one library; and zero `wrong-result` issues opened between the beta tag and the stable tag still open, counted at the stable tag commit by someone who is not the person cutting the release |
 
 **The split has a meaning, not a date.** The beta is the release that shows the
 thing works at all: the engine loads a real library, enters a real function in
-it, and the harness can see it happen. The stable is the release that says how
-much of the corpus runs, measured by the instrument the beta already shipped.
-That is a division a reader can hold in his head: one library working, then the
-share of everything.
+it, and the harness can see it happen. The stable is the main release: the beta
+plus the milestones that land after it, plus the defects the beta exposed, fixed,
+and the corpus-wide number measured by the instrument the beta shipped. One
+library working at the beta; the share of everything at the stable, on more
+engine than the beta had.
 
-**The two differ by known defects, not by features.** The beta is the thing you
-break; the stable is the thing that survived being broken. No new capability is
-added between them: register allocation changes how fast the same code runs, not
-what it can do, and a reader can check that by asking whether the stable's engine
-can do anything the beta's cannot. It belongs in the stable rather than the beta
-for that reason: it is a speed change, and the stable is the release where the
-measured claims live. M7 re-proves the demonstration the beta already gated and
-measures the corpus with the harness the beta already shipped. The code the stable
-carries is the beta's, with the label's defects closed and the same claims
-re-proved on the release.
+**The stable is the beta plus what lands after it, plus the fixes.** The beta is a
+checkpoint, not a smaller product: it is where the release can be broken by
+someone other than us while it is still open. The stable is the beta plus the
+milestones that land after it, plus the defects the beta exposed, fixed. So the
+stable has capability the beta does not, and by the time it ships this page will
+have to say which: that list is the rows added after this one, and it grows.
+
+What holds between them, and is checkable rather than felt: nothing the beta
+ships may be missing from the stable, and nothing that passed in the beta may
+regress. A checkpoint is worth having only if that is true of it.
 
 **What exists for that gate, and what does not.** The qemu adjudication in
 `scripts/oracle-harness.py` runs fixture *bodies*: it builds a static aarch64 ELF
@@ -665,10 +667,13 @@ published together, each labelled with its host.
 
 ### After the ten: how v1.1 keeps growing
 
-The ten above are the floor. What comes after them is ordered but not yet
-written, and it is written the same way: when the milestone before it lands, the
-next one gets a row, a subsection and a pass criterion fixed before its work
-starts. Nothing enters the release without a criterion that could fail.
+The ten above are the floor. What comes after them is ordered but not yet written.
+It may be written ahead - several milestones at once, the way this page was - and
+what matters is not when it is written but when it stops moving: **a criterion is
+frozen when its branch opens, and a later change is a recorded decision with its
+reason and its date.** That is checkable against the pull request history, and it
+is the rule this page has followed: every amendment so far landed before the work
+it governs started.
 
 The order is the owner's, agreed with the agent coordinating this work, and it is
 this:
@@ -693,21 +698,35 @@ is a release that ships whenever someone is tired, so v1.1 carries one, and it i
 checkable in the numbers this page already uses:
 
 - Every milestone in the release has its own pass criterion met, and each of those
-  criteria was fixed before its work started.
-- The coverage share is at least the sum of the floors of the milestones in the
-  release. Today that sum is 5,052 of 9,325 functions, 54.2%, from M3 and M3b.
-  Every milestone added after this page raises it by its own floor, and no
-  milestone is dropped to keep the sum low.
+  criteria was frozen before its work started.
+- The coverage share is at or above the highest this page has ever recorded, with
+  the date at each rise. Today that is 5,052 of 9,325 functions, 54.2%. It is a
+  high-water mark rather than a sum over whatever happens to be in the release,
+  because a sum over the release can be lowered by dropping a milestone and still
+  read as true.
+- A floor counts only if it is a set no other floor counts, and the sets are named.
+  M3's 4,663 and M3b's 389 can be added because they are disjoint: a function whose
+  only blocker is the bitfield family does not translate until M3b lands, so it
+  cannot be inside the 4,663 that M3's criterion counts. The first future milestone
+  with a share floor has to name its set the same way, or its floor is counted
+  twice.
+- The milestones with no coverage floor carry floors of their own, so that "large"
+  is not measured by a number most additions cannot move. A program runs adds a run
+  floor: the harness reports a non-zero share for at least one executable, not only
+  for libraries. Speed adds a ratchet: the translator's ratio, on the same host and
+  the same workload, is not worse than the last one recorded. The Android consumer
+  adds a demonstration floor: the same named library and function run through the
+  bridge and return the same result.
 - The run share, measured by the harness the beta ships, is published for the
   corpus with the commit it was measured at, and it is above zero for at least one
   library from the pinned corpus.
 
-**The level rises; it is not fixed here.** The third clause will move most,
-because the run share does not exist until M6b lands and its first number will be
-low. When a milestone is added, the level is recomputed from its floor and this
-page records the new sum with the date. A release meant to be large needs a number
-that grows with it; a number fixed today would be a number that shrinks as the
-work does.
+**The level rises; it is not fixed here.** Two clauses will move most: the run
+share does not exist until M6b lands, and its first number will be low, and every
+milestone added after this page raises the coverage high-water mark or one of the
+other floors. When that happens the page records the new mark and the date. A
+release meant to be large needs a number that grows with it; a number fixed today
+would be a number that shrinks as the work does.
 
 ## Milestones
 
