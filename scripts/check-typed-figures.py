@@ -7,10 +7,15 @@ signing in `docs/CLAIMS.md` catches it. This checks the one thing that can be ch
 exactly: for every figure in the register, the literal rendering of its distinctive
 tokens must not appear in the paper.
 
-What counts as distinctive: a comma-grouped number (`1,292`), a percentage (`13.9%`), or a
-decimal with a suffix (`24.47x`). A bare four-digit year in 1900-2099 is not, because
-citations carry years and a year is not a measurement. Everything else - section numbers,
-DOIs, dates - is left alone, so the check is precise rather than a guess about intent.
+What counts as distinctive: any integer of three or more digits, a comma-grouped number
+(`1,292`), a percentage (`13.9%`), or a decimal with a suffix (`24.47x`). Two rules exist
+because their absence let real figures through: a three-digit cause count such as `345` is
+a measurement, and a comma-grouped figure typed without its comma (`1292`) is the same
+figure. The only exclusion is a bare four-digit year in 1900-2099, because citations carry
+years and a year is not a measurement; a figure that is itself comma-grouped keeps both
+forms, so `1,999` is caught whether it is typed as `1,999` or as `1999`. Section numbers,
+DOIs and dates are otherwise left alone, so the check is precise rather than a guess about
+intent.
 
 Usage: scripts/check-typed-figures.py [--register docs/CLAIMS.md] [--paper docs/research/paper.tex]
 Exit status is 1 when any registered figure appears in the paper as typed text.
@@ -23,7 +28,32 @@ import re
 import sys
 
 ROW = re.compile(r"^\|\s*(C-\d+)\s*\|")
-TOKEN = re.compile(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?%?|\d+(?:\.\d+)?%|\d+\.\d+[a-zA-Z]")
+NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?%?|\d+\.\d+[a-zA-Z]")
+
+
+def distinctive(token: str) -> bool:
+    """Is this number a measurement rather than a year or a page number?"""
+    if re.fullmatch(r"\d{4}", token) and 1900 <= int(token) <= 2099:
+        return False
+    if "," in token or "%" in token or re.search(r"\.\d", token):
+        return True
+    return len(re.sub(r"\D", "", token)) >= 3
+
+
+def tokens_in(figure: str) -> set[str]:
+    """Every form of a figure that would count as typing it into the paper.
+
+    A grouped number is also checked without its commas: `1,292` typed as `1292` is the
+    same figure, and a check that only knows the grouped form misses it.
+    """
+    found: set[str] = set()
+    for token in NUMBER.findall(figure):
+        if not distinctive(token):
+            continue
+        found.add(token)
+        if "," in token:
+            found.add(token.replace(",", ""))
+    return found
 
 
 def cells(line: str) -> list[str]:
@@ -63,7 +93,7 @@ def main() -> int:
     checked = 0
     for row in rows(args.register):
         figure = row.get("figure") or f"{row.get('sole', '')} {row.get('affected', '')}".strip()
-        tokens = sorted({token for token in TOKEN.findall(figure)})
+        tokens = sorted(tokens_in(figure))
         if not tokens:
             continue
         checked += 1
