@@ -223,7 +223,7 @@ until this lands.
 | M3 inter-function calls | **part landed**, `d8fb7d8` | the call mechanism merged; by its own done-when the milestone is not met - the instrument now sees it (1,292), and the branch and indirect remainders are unbuilt |
 | M3b bitfield family | **specified** in #94, not started | [`BITFIELD.md`](BITFIELD.md); pass number 345 newly translated functions, restated from 389, floor fixed before the work |
 | M4 syscall surface | not started | |
-| M5 TLS, the models the corpus uses | not started | initial-exec and `TLSDESC`; both, or `libstdc++` cannot load |
+| M5 TLS, the models the corpus uses | not started | [`TLS.md`](TLS.md); initial-exec and `TLSDESC`; both, or `libstdc++` cannot load |
 | M5b ifunc resolvers | not started | owner's decision, 26 December 2026; the beta's library cannot load without it |
 | M6b the run-share harness | not started | required before M6; the number it produces is the stable's gate |
 | M6 register allocation | not started | |
