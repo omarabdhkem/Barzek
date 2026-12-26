@@ -127,6 +127,9 @@ it replaces a contract the whole engine currently assumes.
    resolves to no block is an **explicit error**: a named refusal with a value the
    caller can act on, the same standard as every other refusal in this contract —
    never a fallthrough, never a silent exit to the host, never a jump to zero.
+   The addresses a return may legally name are exactly the instruction after a
+   call in the unit: a return to the end of a body, or to an instruction inside
+   one that no call returns to, is refused the same way, by both backends.
    A refusal or a budget fault raised inside a callee propagates back to the host
    as a value, never as a jump into the caller's code, so a caller cannot resume
    at an address it never reached.
