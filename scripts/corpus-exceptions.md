@@ -8,7 +8,7 @@ library chosen by hand.
 
 ## debian-trixie
 
-60 candidates from the index, 20 selected, 24 deviation(s).
+60 candidates from the index: 20 selected, 29 deviation(s) named below, and 11 whose library ranked below the twentieth cluster - accounted for, and not lost. A `-` in "replaced by" means the deviation fell after the last selected cluster, so no later entry took its place.
 
 | package | soname | reason | detail | replaced by |
 | --- | --- | --- | --- | --- |
@@ -18,23 +18,28 @@ library chosen by hand.
 | `openkim-models` | `-` | the file is not ELF | 551 file(s) not ELF or without SONAME, 0 without exported function symbols | `libtorch2.6` (libtorch_cpu.so.2.6) |
 | `swe-sat-data` | `-` | the package ships no file matching *.so* | 0 file(s) not ELF or without SONAME, 0 without exported function symbols | `libqt6webenginecore6` (libQt6WebEngineCore.so.6) |
 | `agda-stdlib` | `-` | the package ships no file matching *.so* | 0 file(s) not ELF or without SONAME, 0 without exported function symbols | `libqt6webenginecore6` (libQt6WebEngineCore.so.6) |
-| `libmlir-22` | `libMLIR.so.22.1` | the source package already contributes a soname | source package llvm-toolchain-22 already contributes libLLVM.so.22.1 from libllvm22, which is larger | `libwebkit2gtk-4.1-0` (libwebkit2gtk-4.1.so.0) |
+| `libllvm19` | `libLLVM.so.19.1` | the upstream family already contributes a library | family llvm-toolchain already contributes libLLVM.so.22.1 from libllvm22, which is larger | `libwpewebkit-2.0-1` (libWPEWebKit-2.0.so.1) |
+| `libllvm17t64` | `libLLVM-17.so.1` | the upstream family already contributes a library | family llvm-toolchain already contributes libLLVM.so.22.1 from libllvm22, which is larger | `libfaust2t64` (libfaust.so.2) |
+| `libllvm18` | `libLLVM-18.so.18.1` | the upstream family already contributes a library | family llvm-toolchain already contributes libLLVM.so.22.1 from libllvm22, which is larger | `libfaust2t64` (libfaust.so.2) |
+| `libmlir-22` | `libMLIR.so.22.1` | the upstream family already contributes a library | family llvm-toolchain already contributes libLLVM.so.22.1 from libllvm22, which is larger | `libwebkit2gtk-4.1-0` (libwebkit2gtk-4.1.so.0) |
 | `libdlib-data` | `-` | the package ships no file matching *.so* | 0 file(s) not ELF or without SONAME, 0 without exported function symbols | `libstd-rust-web-1.96` (librustc_driver-9ebdff2db9a0848c.so) |
-| `libwebkitgtk-6.0-4` | `libwebkitgtk-6.0.so.4` | the source package already contributes a soname | source package webkit2gtk already contributes libwebkit2gtk-4.1.so.0 from libwebkit2gtk-4.1-0, which is larger | `libstd-rust-web-1.96` (librustc_driver-9ebdff2db9a0848c.so) |
+| `libwebkitgtk-6.0-4` | `libwebkitgtk-6.0.so.4` | the upstream family already contributes a library | family webkit2gtk already contributes libwebkit2gtk-4.1.so.0 from libwebkit2gtk-4.1-0, which is larger | `libstd-rust-web-1.96` (librustc_driver-9ebdff2db9a0848c.so) |
 | `snowball-data` | `-` | the package ships no file matching *.so* | 0 file(s) not ELF or without SONAME, 0 without exported function symbols | `libstd-rust-1.85` (librustc_driver-b0bb38b25ccad7b1.so) |
 | `libclc-19` | `-` | the package ships no file matching *.so* | 0 file(s) not ELF or without SONAME, 0 without exported function symbols | `libstd-rust-1.85` (librustc_driver-b0bb38b25ccad7b1.so) |
 | `libclc-18` | `-` | the package ships no file matching *.so* | 0 file(s) not ELF or without SONAME, 0 without exported function symbols | `libstd-rust-1.85` (librustc_driver-b0bb38b25ccad7b1.so) |
 | `libclc-17` | `-` | the package ships no file matching *.so* | 0 file(s) not ELF or without SONAME, 0 without exported function symbols | `libstd-rust-1.85` (librustc_driver-b0bb38b25ccad7b1.so) |
-| `mesa-vulkan-drivers` | `libvulkan_nouveau.so` | the source package already contributes a soname | source package mesa already contributes libRusticlOpenCL.so.1 from mesa-opencl-icd, which is larger | `libamd-comgr2` (libamd_comgr.so.2) |
+| `mesa-vulkan-drivers` | `libvulkan_nouveau.so` | the upstream family already contributes a library | family mesa already contributes libRusticlOpenCL.so.1 from mesa-opencl-icd, which is larger | `libamd-comgr2` (libamd_comgr.so.2) |
 | `swe-extra-data` | `-` | the package ships no file matching *.so* | 0 file(s) not ELF or without SONAME, 0 without exported function symbols | `libamd-comgr2` (libamd_comgr.so.2) |
-| `libclang-cpp19` | `libclang-cpp.so.19.1` | the source package already contributes a soname | source package llvm-toolchain-19 already contributes libLLVM.so.19.1 from libllvm19, which is larger | `libamd-comgr2` (libamd_comgr.so.2) |
-| `libmlir-19` | `libMLIR.so.19.1` | the source package already contributes a soname | source package llvm-toolchain-19 already contributes libLLVM.so.19.1 from libllvm19, which is larger | `libamd-comgr2` (libamd_comgr.so.2) |
-| `libmlir-18` | `libMLIR.so.18.1` | the source package already contributes a soname | source package llvm-toolchain-18 already contributes libLLVM-18.so.18.1 from libllvm18, which is larger | `libamd-comgr2` (libamd_comgr.so.2) |
-| `libclang-cpp18` | `libclang-cpp.so.18.1` | the source package already contributes a soname | source package llvm-toolchain-18 already contributes libLLVM-18.so.18.1 from libllvm18, which is larger | `libamd-comgr2` (libamd_comgr.so.2) |
-| `libclang-cpp17t64` | `libclang-cpp.so.17` | the source package already contributes a soname | source package llvm-toolchain-17 already contributes libLLVM-17.so.1 from libllvm17t64, which is larger | `libamd-comgr2` (libamd_comgr.so.2) |
-| `libclang-cpp22` | `libclang-cpp.so.22.1` | the source package already contributes a soname | source package llvm-toolchain-22 already contributes libLLVM.so.22.1 from libllvm22, which is larger | - |
-| `libqt6webengine6-data` | `-` | the package ships no file matching *.so* | 0 file(s) not ELF or without SONAME, 0 without exported function symbols | - |
-| `libmlir-17t64` | `libMLIR.so.17` | the source package already contributes a soname | source package llvm-toolchain-17 already contributes libLLVM-17.so.1 from libllvm17t64, which is larger | - |
+| `libclang-cpp19` | `libclang-cpp.so.19.1` | the upstream family already contributes a library | family llvm-toolchain already contributes libLLVM.so.22.1 from libllvm22, which is larger | `libamd-comgr2` (libamd_comgr.so.2) |
+| `libmlir-19` | `libMLIR.so.19.1` | the upstream family already contributes a library | family llvm-toolchain already contributes libLLVM.so.22.1 from libllvm22, which is larger | `libamd-comgr2` (libamd_comgr.so.2) |
+| `libmlir-18` | `libMLIR.so.18.1` | the upstream family already contributes a library | family llvm-toolchain already contributes libLLVM.so.22.1 from libllvm22, which is larger | `libamd-comgr2` (libamd_comgr.so.2) |
+| `libclang-cpp18` | `libclang-cpp.so.18.1` | the upstream family already contributes a library | family llvm-toolchain already contributes libLLVM.so.22.1 from libllvm22, which is larger | `libamd-comgr2` (libamd_comgr.so.2) |
+| `libclang-cpp17t64` | `libclang-cpp.so.17` | the upstream family already contributes a library | family llvm-toolchain already contributes libLLVM.so.22.1 from libllvm22, which is larger | `libamd-comgr2` (libamd_comgr.so.2) |
+| `libclang-cpp22` | `libclang-cpp.so.22.1` | the upstream family already contributes a library | family llvm-toolchain already contributes libLLVM.so.22.1 from libllvm22, which is larger | `libgo22` (libgo.so.22) |
+| `libgo23` | `libgo.so.23` | the upstream family already contributes a library | family gcc already contributes libgo.so.22 from libgo22, which is larger | `libopenvdb10.0t64` (libopenvdb.so.10.0) |
+| `libgo21` | `libgo.so.21` | the upstream family already contributes a library | family gcc already contributes libgo.so.22 from libgo22, which is larger | `libopenvdb10.0t64` (libopenvdb.so.10.0) |
+| `libqt6webengine6-data` | `-` | the package ships no file matching *.so* | 0 file(s) not ELF or without SONAME, 0 without exported function symbols | `libopenvdb10.0t64` (libopenvdb.so.10.0) |
+| `libmlir-17t64` | `libMLIR.so.17` | the upstream family already contributes a library | family llvm-toolchain already contributes libLLVM.so.22.1 from libllvm22, which is larger | `libopenvdb10.0t64` (libopenvdb.so.10.0) |
 | `libgtksourceview-5-tests` | `-` | the package ships no file matching *.so* | 0 file(s) not ELF or without SONAME, 0 without exported function symbols | - |
 
 ### Components and sections not in the pool
@@ -46,7 +51,7 @@ library chosen by hand.
 
 ## ubuntu-noble
 
-60 candidates from the index, 20 selected, 25 deviation(s).
+60 candidates from the index: 20 selected, 34 deviation(s) named below, and 6 whose library ranked below the twentieth cluster - accounted for, and not lost. A `-` in "replaced by" means the deviation fell after the last selected cluster, so no later entry took its place.
 
 | package | soname | reason | detail | replaced by |
 | --- | --- | --- | --- | --- |
@@ -55,6 +60,10 @@ library chosen by hand.
 | `openkim-models` | `-` | the file is not ELF | 551 file(s) not ELF or without SONAME, 0 without exported function symbols | `libgraphblas7` (libgraphblas.so.7) |
 | `swe-sat-data` | `-` | the package ships no file matching *.so* | 0 file(s) not ELF or without SONAME, 0 without exported function symbols | `libgraphblas7` (libgraphblas.so.7) |
 | `agda-stdlib` | `-` | the package ships no file matching *.so* | 0 file(s) not ELF or without SONAME, 0 without exported function symbols | `libgraphblas7` (libgraphblas.so.7) |
+| `libllvm16t64` | `libLLVM-16.so.1` | the upstream family already contributes a library | family llvm-toolchain already contributes libLLVM-17.so.1 from libllvm17t64, which is larger | `libwebkit2gtk-4.1-0` (libwebkit2gtk-4.1.so.0) |
+| `libllvm18` | `libLLVM.so.18.1` | the upstream family already contributes a library | family llvm-toolchain already contributes libLLVM-17.so.1 from libllvm17t64, which is larger | `libwebkit2gtk-4.1-0` (libwebkit2gtk-4.1.so.0) |
+| `libllvm15t64` | `libLLVM-15.so.1` | the upstream family already contributes a library | family llvm-toolchain already contributes libLLVM-17.so.1 from libllvm17t64, which is larger | `libwebkit2gtk-4.1-0` (libwebkit2gtk-4.1.so.0) |
+| `libllvm14t64` | `libLLVM-14.so.1` | the upstream family already contributes a library | family llvm-toolchain already contributes libLLVM-17.so.1 from libllvm17t64, which is larger | `libwebkit2gtk-4.1-0` (libwebkit2gtk-4.1.so.0) |
 | `libdlib-data` | `-` | the package ships no file matching *.so* | 0 file(s) not ELF or without SONAME, 0 without exported function symbols | `libwebkit2gtk-4.1-0` (libwebkit2gtk-4.1.so.0) |
 | `snowball-data` | `-` | the package ships no file matching *.so* | 0 file(s) not ELF or without SONAME, 0 without exported function symbols | `libwebkit2gtk-4.1-0` (libwebkit2gtk-4.1.so.0) |
 | `libclc-14` | `-` | the package ships no file matching *.so* | 0 file(s) not ELF or without SONAME, 0 without exported function symbols | `libwebkit2gtk-4.1-0` (libwebkit2gtk-4.1.so.0) |
@@ -62,19 +71,24 @@ library chosen by hand.
 | `libclc-15` | `-` | the package ships no file matching *.so* | 0 file(s) not ELF or without SONAME, 0 without exported function symbols | `libstd-rust-1.75` (librustc_driver-a5a0b7023ef860c2.so) |
 | `libclc-16` | `-` | the package ships no file matching *.so* | 0 file(s) not ELF or without SONAME, 0 without exported function symbols | `libstd-rust-1.75` (librustc_driver-a5a0b7023ef860c2.so) |
 | `libclc-17` | `-` | the package ships no file matching *.so* | 0 file(s) not ELF or without SONAME, 0 without exported function symbols | `libstd-rust-1.75` (librustc_driver-a5a0b7023ef860c2.so) |
-| `libwebkitgtk-6.0-4` | `libwebkitgtk-6.0.so.4` | the source package already contributes a soname | source package webkit2gtk already contributes libwebkit2gtk-4.1.so.0 from libwebkit2gtk-4.1-0, which is larger | `libstd-rust-1.75` (librustc_driver-a5a0b7023ef860c2.so) |
+| `libwebkitgtk-6.0-4` | `libwebkitgtk-6.0.so.4` | the upstream family already contributes a library | family webkit2gtk already contributes libwebkit2gtk-4.1.so.0 from libwebkit2gtk-4.1-0, which is larger | `libstd-rust-1.75` (librustc_driver-a5a0b7023ef860c2.so) |
 | `swe-extra-data` | `-` | the package ships no file matching *.so* | 0 file(s) not ELF or without SONAME, 0 without exported function symbols | `libamd-comgr2` (libamd_comgr.so.2) |
-| `libmlir-18` | `libMLIR.so.18.1` | the source package already contributes a soname | source package llvm-toolchain-18 already contributes libLLVM.so.18.1 from libllvm18, which is larger | `libamd-comgr2` (libamd_comgr.so.2) |
-| `libclang-cpp18` | `libclang-cpp.so.18.1` | the source package already contributes a soname | source package llvm-toolchain-18 already contributes libLLVM.so.18.1 from libllvm18, which is larger | `libamd-comgr2` (libamd_comgr.so.2) |
-| `libclang-cpp17t64` | `libclang-cpp.so.17` | the source package already contributes a soname | source package llvm-toolchain-17 already contributes libLLVM-17.so.1 from libllvm17t64, which is larger | `libamd-comgr2` (libamd_comgr.so.2) |
-| `libclang-cpp16t64` | `libclang-cpp.so.16` | the source package already contributes a soname | source package llvm-toolchain-16 already contributes libLLVM-16.so.1 from libllvm16t64, which is larger | `libgo22` (libgo.so.22) |
-| `libclang-cpp15t64` | `libclang-cpp.so.15` | the source package already contributes a soname | source package llvm-toolchain-15 already contributes libLLVM-15.so.1 from libllvm15t64, which is larger | `libgo22` (libgo.so.22) |
-| `libmlir-17t64` | `libMLIR.so.17` | the source package already contributes a soname | source package llvm-toolchain-17 already contributes libLLVM-17.so.1 from libllvm17t64, which is larger | `libgo16` (libgo.so.16) |
-| `libclang-cpp14t64` | `libclang-cpp.so.14` | the source package already contributes a soname | source package llvm-toolchain-14 already contributes libLLVM-14.so.1 from libllvm14t64, which is larger | `libgo16` (libgo.so.16) |
+| `libmlir-18` | `libMLIR.so.18.1` | the upstream family already contributes a library | family llvm-toolchain already contributes libLLVM-17.so.1 from libllvm17t64, which is larger | `libamd-comgr2` (libamd_comgr.so.2) |
+| `libclang-cpp18` | `libclang-cpp.so.18.1` | the upstream family already contributes a library | family llvm-toolchain already contributes libLLVM-17.so.1 from libllvm17t64, which is larger | `libamd-comgr2` (libamd_comgr.so.2) |
+| `libclang-cpp17t64` | `libclang-cpp.so.17` | the upstream family already contributes a library | family llvm-toolchain already contributes libLLVM-17.so.1 from libllvm17t64, which is larger | `libamd-comgr2` (libamd_comgr.so.2) |
+| `libclang-cpp16t64` | `libclang-cpp.so.16` | the upstream family already contributes a library | family llvm-toolchain already contributes libLLVM-17.so.1 from libllvm17t64, which is larger | `libgo22` (libgo.so.22) |
+| `libclang-cpp15t64` | `libclang-cpp.so.15` | the upstream family already contributes a library | family llvm-toolchain already contributes libLLVM-17.so.1 from libllvm17t64, which is larger | `libgo22` (libgo.so.22) |
+| `libgo23` | `libgo.so.23` | the upstream family already contributes a library | family gcc already contributes libgo.so.22 from libgo22, which is larger | `libqt5webkit5` (libQt5WebKit.so.5) |
+| `libgo21` | `libgo.so.21` | the upstream family already contributes a library | family gcc already contributes libgo.so.22 from libgo22, which is larger | `libqt5webkit5` (libQt5WebKit.so.5) |
+| `libmlir-17t64` | `libMLIR.so.17` | the upstream family already contributes a library | family llvm-toolchain already contributes libLLVM-17.so.1 from libllvm17t64, which is larger | `libqt5webkit5` (libQt5WebKit.so.5) |
+| `libclang-cpp14t64` | `libclang-cpp.so.14` | the upstream family already contributes a library | family llvm-toolchain already contributes libLLVM-17.so.1 from libllvm17t64, which is larger | `libqt5webkit5` (libQt5WebKit.so.5) |
+| `libgo16` | `libgo.so.16` | the upstream family already contributes a library | family gcc already contributes libgo.so.22 from libgo22, which is larger | `libqt5webkit5` (libQt5WebKit.so.5) |
+| `libgo19` | `libgo.so.19` | the upstream family already contributes a library | family gcc already contributes libgo.so.22 from libgo22, which is larger | `libqt5webkit5` (libQt5WebKit.so.5) |
+| `libgo14` | `libgo.so.14` | the upstream family already contributes a library | family gcc already contributes libgo.so.22 from libgo22, which is larger | `libqt5webkit5` (libQt5WebKit.so.5) |
 | `libpinyin-data` | `-` | the package ships no file matching *.so* | 0 file(s) not ELF or without SONAME, 0 without exported function symbols | `libqt5webkit5` (libQt5WebKit.so.5) |
-| `libgccjit0` | `libgccjit.so.0` | the source package already contributes a soname | source package gcc-14 already contributes libgo.so.23 from libgo23, which is larger | `libqt5webkit5` (libQt5WebKit.so.5) |
-| `libmlir-16t64` | `libMLIR.so.16` | the source package already contributes a soname | source package llvm-toolchain-16 already contributes libLLVM-16.so.1 from libllvm16t64, which is larger | - |
-| `vulkan-validationlayers` | `-` | the file is not ELF | 1 file(s) not ELF or without SONAME, 0 without exported function symbols | - |
+| `libgccjit0` | `libgccjit.so.0` | the upstream family already contributes a library | family gcc already contributes libgo.so.22 from libgo22, which is larger | `libqt5webkit5` (libQt5WebKit.so.5) |
+| `libmlir-16t64` | `libMLIR.so.16` | the upstream family already contributes a library | family llvm-toolchain already contributes libLLVM-17.so.1 from libllvm17t64, which is larger | `libpcl-features1.14` (libpcl_features.so.1.14) |
+| `vulkan-validationlayers` | `-` | the file is not ELF | 1 file(s) not ELF or without SONAME, 0 without exported function symbols | `libpcl-features1.14` (libpcl_features.so.1.14) |
 
 ### Components and sections not in the pool
 

@@ -69,6 +69,7 @@ Usage:
 from __future__ import annotations
 
 import concurrent.futures
+import re
 import hashlib
 import shutil
 import subprocess
@@ -119,6 +120,7 @@ TAKE = 20
 WORKERS = 4
 CACHE = Path("/tmp/barzek-select-corpus")
 LOCK = Path(__file__).resolve().parent / "corpus-2.lock"
+INDEX_PINS: dict[str, tuple[str, int]] = {}
 EXCEPTIONS = Path(__file__).resolve().parent / "corpus-exceptions.md"
 
 REASON_EXTRACT = "the package will not extract"
@@ -126,13 +128,23 @@ REASON_DUPLICATE = "the soname duplicates one already taken"
 REASON_NOT_ELF = "the file is not ELF"
 REASON_NO_EXPORTS = "the .so has no exported function symbols"
 REASON_ABSENT = "the package is absent from the index"
-REASON_SAME_SOURCE = "the source package already contributes a soname"
+REASON_SAME_FAMILY = "the upstream family already contributes a library"
 REASON_NO_SHARED_OBJECT = "the package ships no file matching *.so*"
 NOTE_NO_SHARED_OBJECT = (
     "sixth reason, noted rather than allowed: the stage-2 ranking only ranks shared "
     "objects, so a candidate with none contributes nothing and the walk continues. No "
     "library is substituted for it and no slot is filled by hand."
 )
+
+
+def family_of(source: str) -> str:
+    """The upstream family of a source package: its name without a trailing version.
+
+    `llvm-toolchain-14` and `llvm-toolchain-19` are one family, `gcc-9` and `gcc-14`
+    are one family, `zlib` and `rocsparse` are families of one. The trailing
+    component is stripped only when it is a version: digits, optionally dotted.
+    """
+    return re.sub(r"-(\d+(\.\d+)*)$", "", source)
 
 
 def run(command: list[str], **kwargs) -> subprocess.CompletedProcess:
@@ -324,6 +336,9 @@ def inspect(distribution: dict[str, str], fields: dict[str, str], position: int)
                 "lib_size": str(size),
                 "installed_size": fields.get("Installed-Size", "0"),
                 "source": fields.get("Source", package).split(" ")[0].split("(")[0],
+                "family": family_of(
+                    fields.get("Source", package).split(" ")[0].split("(")[0]
+                ),
                 "position": str(position),
             }
     finally:
@@ -349,9 +364,21 @@ def select_for(distribution: dict[str, str]) -> tuple[list[dict[str, str]], list
     """Return (chosen entries, deviation rows, stage-1 facts) for one distribution."""
     name = distribution["name"]
     packages: dict[str, dict[str, str]] = {}
+    indexes: list[tuple[str, str, int]] = []
     for url in distribution["indexes"]:
         component = url.split("/dists/", 1)[1].split("/", 2)[1]
         index_path = fetch(url, CACHE / f"{name}-{component}-Packages.xz")
+        digest = sha256(index_path)
+        size = index_path.stat().st_size
+        pinned = INDEX_PINS.get(url)
+        if pinned and pinned != (digest, size):
+            raise SystemExit(
+                f"{url}: the index has changed since it was pinned "
+                f"(pinned sha256 {pinned[0]} {pinned[1]} bytes, live {digest} {size} bytes). "
+                "Re-pinning the index changes the corpus, so it is a deliberate step: "
+                "delete the pinned line for this URL in scripts/corpus-2.lock and re-run."
+            )
+        indexes.append((url, digest, size))
         for package, fields in parse_index(index_path).items():
             # A package in two components is the same package; the earlier component
             # in the pool list is the one that names it.
@@ -365,15 +392,15 @@ def select_for(distribution: dict[str, str]) -> tuple[list[dict[str, str]], list
     library_packages = {
         package: fields for package, fields in packages.items() if section(fields) == "libs"
     }
-    def sources(rows: list[dict[str, str]]) -> set[str]:
+    def families(rows: list[dict[str, str]]) -> set[str]:
         return {
-            fields.get("Source", fields["Package"]).split(" ")[0].split("(")[0]
+            family_of(fields.get("Source", fields["Package"]).split(" ")[0].split("(")[0])
             for fields in rows
         }
 
     candidates = stage_one(library_packages, CANDIDATES)
     extended = False
-    if len(sources(candidates)) < TAKE:
+    if len(families(candidates)) < TAKE:
         # Amendment three: one soname per source package. If 60 candidates cannot
         # reach 20 distinct source packages, the candidate set is extended to 100 and
         # the reason is recorded in the lock header.
@@ -403,15 +430,17 @@ def select_for(distribution: dict[str, str]) -> tuple[list[dict[str, str]], list
 
     # Two packages shipping the same soname: keep the one whose package ranks higher
     # by Installed-Size, then package name ascending.
-    # Amendment three: at most one selected soname per source package, so a project
-    # that ships several sonames contributes once, through its largest.
-    by_source: dict[str, dict] = {}
+    # Amendment four: one library per upstream family. Debian and Ubuntu package each
+    # LLVM and GCC version as its own source package, so one-per-source-package left
+    # the list with five LLVM versions and six GCC Go runtimes. The cluster key is the
+    # source package with its trailing version component stripped.
+    by_family: dict[str, dict] = {}
     for entry in sorted(
         libraries, key=lambda row: (-int(row["lib_size"]), str(row["package"]))
     ):
-        source = str(entry.get("source", entry["package"]))
-        if source in by_source:
-            keep = by_source[source]
+        family = family_of(str(entry.get("source", entry["package"])))
+        if family in by_family:
+            keep = by_family[family]
             deviations.append(
                 {
                     "distribution": name,
@@ -419,14 +448,14 @@ def select_for(distribution: dict[str, str]) -> tuple[list[dict[str, str]], list
                     "soname": str(entry["soname"]),
                     "position": str(entry["position"]),
                     "installed_size": str(entry["installed_size"]),
-                    "reason": REASON_SAME_SOURCE,
-                    "detail": f"source package {source} already contributes "
-                    f"{keep['soname']} from {keep['package']}, which is larger",
+                    "reason": REASON_SAME_FAMILY,
+                    "detail": f"family {family} already contributes {keep['soname']} "
+                    f"from {keep['package']}, which is larger",
                 }
             )
             continue
-        by_source[source] = entry
-    libraries = list(by_source.values())
+        by_family[family] = entry
+    libraries = list(by_family.values())
 
     by_soname: dict[str, dict] = {}
     for entry in sorted(
@@ -469,6 +498,8 @@ def select_for(distribution: dict[str, str]) -> tuple[list[dict[str, str]], list
         "candidates": len(candidates),
         "selected": len(chosen),
         "extended": extended,
+        "indexes": indexes,
+        "accounted": len(deviations) + len(chosen),
     }
     return chosen, deviations, facts
 
@@ -503,8 +534,14 @@ def write_lock(results: list[tuple]) -> None:
         "#",
         "# amendment three, recorded before any measurement: at most one selected soname",
         "# per source package, so a project that ships several sonames contributes once,",
-        "# through its largest. Without it, size ordering collected several sonames from",
-        "# one project and the list was a handful of projects rather than 20 libraries.",
+        "# through its largest. Amendment four supersedes it: one library per upstream",
+        "# family, where the family is the source package name with a trailing version",
+        "# component stripped, so llvm-toolchain-14 through -22 are one family and gcc-9",
+        "# through -14 are one family. Amendment three failed because Debian and Ubuntu",
+        "# package each LLVM and GCC version as its own source package, which left five",
+        "# LLVM versions and six GCC Go runtimes holding eleven of noble's twenty slots.",
+        "# Candidates are clustered by family, the largest library of each cluster is kept,",
+        "# clusters are ranked by that library's size, and the top 20 clusters are taken.",
         "#",
         "# The sample is not random, and the lock says so: ordering by size favours large",
         "# libraries, and large libraries carry more functions and more blockers than",
@@ -517,8 +554,10 @@ def write_lock(results: list[tuple]) -> None:
             f"{distribution['indexes'][0].split('/dists/')[1].split('/')[0]}, "
             f"components {' + '.join(distribution['components'])}, arm64"
         )
-        for url in distribution["indexes"]:
-            lines.append(f"# index {distribution['name']}: {url}")
+        for url, digest, size in facts["indexes"]:
+            lines.append(
+                f"# index {distribution['name']}: {url} sha256={digest} bytes={size}"
+            )
         if facts.get("extended"):
             lines.append(
                 f"# {distribution['name']}: the candidate set was extended from "
@@ -579,9 +618,13 @@ def write_exceptions(results: list[tuple]) -> None:
     for distribution, chosen, deviations, facts in results:
         lines.append(f"## {distribution['name']}")
         lines.append("")
+        below = facts["candidates"] - facts["accounted"]
         lines.append(
-            f"{facts['candidates']} candidates from the index, {facts['selected']} selected, "
-            f"{len(deviations)} deviation(s)."
+            f"{facts['candidates']} candidates from the index: {facts['selected']} selected, "
+            f"{len(deviations)} deviation(s) named below, and {below} whose library ranked "
+            f"below the twentieth cluster - accounted for, and not lost. A `-` in "
+            f"\"replaced by\" means the deviation fell after the last selected cluster, so "
+            f"no later entry took its place."
         )
         lines.append("")
         lines.append("| package | soname | reason | detail | replaced by |")
@@ -633,7 +676,23 @@ def write_exceptions(results: list[tuple]) -> None:
     EXCEPTIONS.write_text("\n".join(lines) + "\n")
 
 
+def load_pins() -> None:
+    """Read the pinned index digests out of an existing lock, if there is one."""
+    if not LOCK.exists():
+        return
+    for line in LOCK.read_text().splitlines():
+        if not line.startswith("# index "):
+            continue
+        body = line[len("# index "):]
+        _name, _, rest = body.partition(": ")
+        url, _, pins = rest.partition(" sha256=")
+        digest, _, size = pins.partition(" bytes=")
+        if digest and size:
+            INDEX_PINS[url.strip()] = (digest.strip(), int(size.strip()))
+
+
 def main() -> int:
+    load_pins()
     results = []
     for distribution in DISTRIBUTIONS:
         chosen, deviations, facts = select_for(distribution)
