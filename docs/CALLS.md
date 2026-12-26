@@ -40,7 +40,9 @@ milestone is unsure about.
   what `NESTED_CALL` exercises. Its limit is scope, not correctness: the dispatch
   resolves an offset inside one body, so a return from a *different* translated
   body has no resolution today — the address names no label in the callee's own
-  block, and the dispatch falls through to the branch-target fault.
+  block, and the dispatch falls through to the **step-budget fault**
+  (`STEP_BUDGET_FAULT = 2`, `translator.rs:78`), not the branch-target fault,
+  which is 1.
 - `crates/translation-core/src/interpreter.rs`: `BranchLink` writes `LR` and
   validates the target against the instruction count of the single function it
   was handed. It carries the same one-function assumption, so it cannot be the
@@ -159,17 +161,17 @@ it replaces a contract the whole engine currently assumes.
 | 4 | the shared budget and the depth guard | a self-call terminates with the named depth or budget error, bounded externally by the test so a regression fails instead of hanging |
 | 5 | interpreter parity for all of the above | the differential suite's existing fixtures still pass; the new two-body fixture passes against both backends |
 | 6 | the qemu check: a callee reached directly and through a GOT slot | `scripts/oracle-harness.py` passes on the new fixture, with the same final state on both sides |
-| 7 | re-measure and record | `docs/COVERAGE.md` updated with the new table, date, commit and **the same corpus digests**, read from the pinned digests in `scripts/corpus.lock` (added by the corpus-pinning work) rather than from the live index |
+| 7 | re-measure and record | `docs/COVERAGE.md` updated with the new table, date, commit and **the same corpus digests**, read from `scripts/corpus.lock` rather than the live index. This depends on the extraction root being keyed by the verified digest, so that a lock entry cannot label stale bytes with its own version; until that is in, a digest printed by the tool does not prove which bytes were measured |
 
 ## Output
 
 - A before/after table: each call cause, functions lowering before, functions
   lowering after, and the running share of the corpus.
 - `docs/COVERAGE.md` updated in place, with the new ranking showing what is left.
-- Machine-readable: `blocker-report.json` from the existing command, now with a
-  per-function record so a set of blocked functions can be named and re-measured,
-  plus the differential fixture record for the two-body case. No new report
-  format.
+- Machine-readable: the same `blocker-report.json` from the same command, whose
+  schema gains one new array — a per-function record, so a set of blocked
+  functions can be named and re-measured — plus the differential fixture record
+  for the two-body case. No second report file and no second command.
 - The corpus digests pinned in `scripts/corpus.lock` (added by the corpus-pinning work),
   so the numbers in step 7 can state the same hashes as the numbers in step 0.
 
