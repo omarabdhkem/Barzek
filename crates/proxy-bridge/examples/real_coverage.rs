@@ -89,10 +89,6 @@ fn main() {
         }
     }
     let json_out = flag_value(&arguments, "--json-out").map(PathBuf::from);
-    reject_unconsumed(
-        &arguments,
-        &["--manifest", "--json-out", "--top", "--reduce", "--reduced"],
-    );
     let reduce_out = flag_value(&arguments, "--reduce").map(PathBuf::from);
     let mut reduced_inputs: Vec<&str> = Vec::new();
     for (index, argument) in arguments.iter().enumerate() {
@@ -105,6 +101,16 @@ fn main() {
     let top = flag_value(&arguments, "--top")
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(10);
+
+    // The positional form names a shared object and a name list, so a value
+    // without a flag in front of it is what that form means. The guard belongs
+    // to the forms whose every argument is a flag.
+    if !(manifests.is_empty() && reduced_inputs.is_empty()) {
+        reject_unconsumed(
+            &arguments,
+            &["--manifest", "--json-out", "--top", "--reduce", "--reduced"],
+        );
+    }
 
     if !reduced_inputs.is_empty() {
         let merged = merge_reduced(&reduced_inputs);
@@ -148,6 +154,7 @@ fn main() {
         if let Some(path) = json_out {
             write_json(&report, &path);
         }
+        report_peak("report");
         return;
     }
 
@@ -182,6 +189,7 @@ fn main() {
     if let Some(path) = json_out {
         write_json(&report, &path);
     }
+    report_peak("report");
 }
 
 /// Write the reduced form: tallies, causes, per-function blocker sets and the
