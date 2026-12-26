@@ -12,14 +12,17 @@
 //! - **Translator**: `TranslatorBackend::translate` lowers the fixture to
 //!   x86_64, and the bridge's public `create_translated_trampoline` wraps it
 //!   in a callable trampoline. The stub builds a `GuestContext` on its own
-//!   stack frame, leaves the context's memory pointer null, stores `X0..=X5`
-//!   and the guest stack pointer, and calls the translated block appended to
-//!   the same executable mapping with the context address as the block's
-//!   seventh argument. The benchmark prepends a small wrapper to the
-//!   translated block that points the context's memory field at a
-//!   caller-owned `GuestMemory` filled with the same ramp as the interpreter
-//!   while the block runs, then restores the stub's null pointer before
-//!   returning to the stub. The fixture's array address is guest `X0`, passed
+//!   stack frame, fills the context's memory pointer from
+//!   `translated_guest_memory`, stores `X0..=X5` and the guest stack pointer,
+//!   and calls the translated block appended to the same executable mapping
+//!   with the context address as the block's seventh argument. That path
+//!   allocates and frees a 64 KiB guest stack on every call, so the benchmark
+//!   reports it as `translator-array-sum-allocating` and runs the same block a
+//!   second way, through `create_translated_trampoline_with_memory`, which
+//!   stores a caller-owned `GuestMemory` in the context and allocates nothing,
+//!   as `translator-array-sum-caller-memory`. The two rows differ by the
+//!   harness, not by the translator. The fixture's array address is guest `X0`,
+//!   passed
 //!   in the first System V argument; the stub saves `X0..=X5` in the stack
 //!   context and reloads them into the argument registers before calling the
 //!   block, which spills them into its frame and resolves each post-index
@@ -38,10 +41,13 @@ use std::ffi::OsString;
 use std::hint::black_box;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 
 use criterion::Criterion;
 use libloading::Library;
-use proxy_bridge::abi_bridge::create_translated_trampoline;
+use proxy_bridge::abi_bridge::{
+    create_translated_trampoline, create_translated_trampoline_with_memory,
+};
 use translation_core::{
     ExecutionPlan, GuestContext, GuestMemory, InterpreterBackend, MAX_EXECUTION_STEPS,
     TranslationBackend, TranslationRequest, TranslatorBackend,
@@ -200,7 +206,12 @@ fn wrap_translated_block_with_guest_memory(block: &[u8], memory: *mut GuestMemor
 
 struct Paths {
     interpreter: Box<dyn FnMut() -> u64>,
-    translator: Box<dyn FnMut() -> u64>,
+    /// The public trampoline: it allocates a fresh `GuestMemory` on every call,
+    /// so the allocation sits inside the timed path.
+    translator_allocating: Box<dyn FnMut() -> u64>,
+    /// The same translated block through a trampoline that runs on memory the
+    /// caller owns, so no allocation is timed.
+    translator_caller_memory: Box<dyn FnMut() -> u64>,
     native: Box<dyn FnMut() -> u64>,
 }
 
@@ -248,12 +259,15 @@ fn build_paths(native: &NativeReference) -> Paths {
         .code()
         .expect("TranslatorBackend returns x86_64 machine code")
         .to_vec();
-    let mut translated_memory =
-        Box::new(GuestMemory::new().expect("create translated guest memory"));
+    let mut translated_memory = GuestMemory::new().expect("create translated guest memory");
     fill_guest_array(&mut translated_memory, array_address, &values);
+    // Both trampolines hold a raw pointer to this region for the rest of the
+    // run, so it lives in an `Arc` that each closure keeps alive.
+    let mut translated_memory = Arc::new(translated_memory);
     let wrapped = wrap_translated_block_with_guest_memory(
         &translated,
-        translated_memory.as_mut() as *mut GuestMemory,
+        Arc::get_mut(&mut translated_memory).expect("the memory is not shared yet")
+            as *mut GuestMemory,
     );
     let executable =
         create_translated_trampoline(&wrapped).expect("the bridge seals the translated trampoline");
@@ -263,6 +277,28 @@ fn build_paths(native: &NativeReference) -> Paths {
     let trampoline: extern "C" fn(u64, u64, u64, u64, u64, u64) -> u64 =
         unsafe { std::mem::transmute(executable.as_ptr()) };
     let translator_result = trampoline(
+        arguments[0],
+        arguments[1],
+        arguments[2],
+        arguments[3],
+        arguments[4],
+        arguments[5],
+    );
+
+    // The same block again, through a trampoline that takes the caller's guest
+    // memory: the stub stores that pointer in its context, so no allocation
+    // happens inside the timed path. The block itself is unchanged, which is
+    // what makes the two rows a comparison of the harness rather than of the
+    // translator.
+    let caller_memory_executable = create_translated_trampoline_with_memory(
+        &translated,
+        Arc::get_mut(&mut translated_memory).expect("the memory is not shared yet"),
+    )
+    .expect("the bridge seals the caller-memory trampoline");
+    // SAFETY: same signature as the allocating trampoline above.
+    let caller_memory_trampoline: extern "C" fn(u64, u64, u64, u64, u64, u64) -> u64 =
+        unsafe { std::mem::transmute(caller_memory_executable.as_ptr()) };
+    let caller_memory_result = caller_memory_trampoline(
         arguments[0],
         arguments[1],
         arguments[2],
@@ -287,6 +323,10 @@ fn build_paths(native: &NativeReference) -> Paths {
         translator_result, native_result,
         "translator trampoline and native C reference disagree on the array-sum fixture"
     );
+    assert_eq!(
+        caller_memory_result, native_result,
+        "the caller-memory trampoline and native C reference disagree on the array-sum fixture"
+    );
 
     let interpreter = Box::new(move || {
         plan.execute(
@@ -296,7 +336,8 @@ fn build_paths(native: &NativeReference) -> Paths {
         )
         .expect("interpreter executes the array-sum fixture")
     });
-    let translator = Box::new(move || {
+    let allocating_memory = Arc::clone(&translated_memory);
+    let translator_allocating = Box::new(move || {
         let result = trampoline(
             black_box(arguments[0]),
             black_box(arguments[1]),
@@ -306,7 +347,21 @@ fn build_paths(native: &NativeReference) -> Paths {
             black_box(arguments[5]),
         );
         black_box(&executable);
-        black_box(&translated_memory);
+        black_box(&allocating_memory);
+        result
+    });
+    let caller_memory_region = Arc::clone(&translated_memory);
+    let translator_caller_memory = Box::new(move || {
+        let result = caller_memory_trampoline(
+            black_box(arguments[0]),
+            black_box(arguments[1]),
+            black_box(arguments[2]),
+            black_box(arguments[3]),
+            black_box(arguments[4]),
+            black_box(arguments[5]),
+        );
+        black_box(&caller_memory_executable);
+        black_box(&caller_memory_region);
         result
     });
     let native_function = native.array_sum;
@@ -319,7 +374,8 @@ fn build_paths(native: &NativeReference) -> Paths {
 
     Paths {
         interpreter,
-        translator,
+        translator_allocating,
+        translator_caller_memory,
         native,
     }
 }
@@ -329,8 +385,11 @@ fn bench_backend_comparison(criterion: &mut Criterion, paths: &mut Paths) {
     group.bench_function("interpreter-array-sum", |bencher| {
         bencher.iter(|| black_box((paths.interpreter)()));
     });
-    group.bench_function("translator-array-sum", |bencher| {
-        bencher.iter(|| black_box((paths.translator)()));
+    group.bench_function("translator-array-sum-allocating", |bencher| {
+        bencher.iter(|| black_box((paths.translator_allocating)()));
+    });
+    group.bench_function("translator-array-sum-caller-memory", |bencher| {
+        bencher.iter(|| black_box((paths.translator_caller_memory)()));
     });
     group.bench_function("native-c-array-sum", |bencher| {
         bencher.iter(|| black_box((paths.native)()));
