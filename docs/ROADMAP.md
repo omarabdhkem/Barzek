@@ -461,12 +461,21 @@ The loader applies relocations, so a real library's data resolves before any
 code runs. The problem statement, the types applied, the types refused and how
 each is proved are in [`RELOCATIONS.md`](RELOCATIONS.md).
 
-**Pass criterion:** an `ET_DYN` object whose `.rela.dyn` uses the supported
-types loads through `loadLibrary`, and every relocated word points at the guest
-address the type says it should. The applied types are listed in
-`docs/NATIVE_BRIDGE_CONTRACT.md`; every other type is refused with an error that
-names the type, the offset and the symbol. A synthetic fixture per applied type,
-and a real object from the corpus, both run under the differential suite.
+**Pass criterion:** an `ET_DYN` object whose `.rela.dyn` and `.relr.dyn` use only
+the supported types maps through `LoadedLibrary::load`, and after `apply_relr_table`
+and the relocation pass every relocated word holds the guest address its type says
+it should: `RELATIVE` and `RELR` entries at the object's own load base plus addend,
+`GLOB_DAT`, `JUMP_SLOT` and `ABS64` entries at the resolved guest address of the
+named symbol. The applied types are listed in `docs/NATIVE_BRIDGE_CONTRACT.md`;
+every other type is refused with an error that names the type, the offset and the
+symbol. A fixture per applied type whose expected words are computed from the
+object's own headers, and a real object from the corpus with its applied and refused
+counts published against its `sha256` in `scripts/corpus.lock`.
+
+This criterion was restated in engine terms on 26 December 2026. The previous wording
+named `loadLibrary`, a member of `NativeBridgeItf`, which made an engine-side gate
+signable only by running under ART; the restatement and its reasons are in
+[`CRITERIA.md`](CRITERIA.md).
 
 ### v1.1 M2: symbol binding and `DT_NEEDED`
 
@@ -533,8 +542,9 @@ returns, through the same trap path the translated code uses, with the guest's L
 AArch64 number mapped to the host's Linux x86-64 number, the arguments passed in the
 host's registers in the host's order, and the result or negative errno placed in the
 guest's `x0`. An unsupported number returns an explicit error naming it; it never reaches
-the host as an accidental call. The supported set is the list on
-[`CRITERIA.md`](CRITERIA.md), and adding a number is an edit to that page.
+the host as an accidental call. The supported set is the list in
+[`NATIVE_BRIDGE_CONTRACT.md`](NATIVE_BRIDGE_CONTRACT.md), and adding a number is an edit to
+that section of that document, so the set has one home.
 
 ### v1.1 M5: thread-local storage, the models the corpus uses
 

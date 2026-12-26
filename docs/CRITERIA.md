@@ -89,12 +89,14 @@ or negative errno is placed in the guest's `x0`, and a syscall the engine does n
 support returns a named refusal carrying the guest syscall number rather than silently
 returning a host value.
 
-**The list, on this page.** The starting list is what a dynamic loader path needs and
-nothing more: `openat`, `read`, `pread64`, `write`, `close`, `fstat`, `mmap`, `mprotect`,
-`munmap`, `exit_group`. It is **provisional**: the pinned corpus's own `SVC` inventory is
-enumerated at M4's start, and this list is then replaced by the enumerated one in a single
-edit. A syscall not on the list is out of scope by name, and adding one is an edit to this
-page rather than an implementation detail.
+**The list has one home, and it is not this page.** The supported set is section 11 of
+[`NATIVE_BRIDGE_CONTRACT.md`](NATIVE_BRIDGE_CONTRACT.md), which is where M4's criterion
+points and where an addition is made: a syscall not on that list is out of scope by name,
+and adding one is an edit to that section rather than an implementation detail. The set is
+**provisional** there: the pinned corpus's own `SVC` inventory is enumerated at M4's start,
+and the list is then replaced by the enumerated one in a single edit. This page used to
+carry the list itself, which gave the set two homes and a criterion that could be signed
+against the wrong one.
 
 **What makes it checkable.** For each syscall on the list, a fixture that makes the call
 from translated code, compared against `qemu-aarch64` running the same call on the same

@@ -417,9 +417,33 @@ claimed such a function was rejected with `UnsupportedInstruction`.
   instructions, exceptions, and general register allocation.
 - A NativeBridge callback for mapping arbitrary guest memory: each call gets
   a fresh sandbox with only its zeroed stack mapped.
-- Relocations, dependencies, TLS, constructors, JNI, or namespace isolation.
+- JNI and namespace isolation. Relocations, dependencies and TLS were non-goals of this
+  contract through `v1.0.0` and are v1.1's M1, M2 and M5; what this contract states about
+  them is the interface's side of that work, not a refusal to do it.
 - ART integration, APK/ART runtime behavior, or signal handling.
 - Performance claims. Only correctness is measured.
+
+## 11. The syscall surface
+
+**The instruction is ISA and the meaning is ABI.** `SVC` decodes and is lowered like any
+other instruction; what it means is the operating system's contract, and Linux AArch64 and
+Linux x86-64 differ in the number, the registers that carry the arguments, the register
+that carries the result, the numbering table and the structure layouts the calls read and
+write. This section is the one home for the set of numbers the engine supports, which is
+what `docs/ROADMAP.md`'s M4 criterion and `docs/CRITERIA.md` both point at.
+
+**The supported set, provisional.** `openat`, `read`, `pread64`, `write`, `close`, `fstat`,
+`mmap`, `mprotect`, `munmap`, `exit_group`. It is the set a dynamic-loader path needs and
+nothing more, and it is provisional: the pinned corpus's own `SVC` inventory is enumerated
+at M4's start and this list is then replaced by the enumerated one in a single edit.
+
+**What the contract requires of a call.** A syscall made by translated guest code reaches
+the host kernel through the engine's syscall path and returns to the guest in guest ABI
+terms: the guest's Linux AArch64 number is mapped to the host's Linux x86-64 number, the
+arguments are passed in the host's registers in the host's order, and the return value or
+negative errno is placed in the guest's `x0`. A number not on the list above returns a
+named refusal carrying the guest syscall number rather than a host value; it never reaches
+the host as an accidental call.
 
 ## References
 
