@@ -76,7 +76,7 @@ what I would change, and why:
 | M2 symbol binding | Unchanged. `DT_NEEDED` and sonames are ELF, not Android. Same `loadLibrary` wording to fix. |
 | M3 inter-function calls | Unchanged. A PLT stub is an ELF/AArch64 construct. |
 | M4 syscall surface | **Changes meaning.** It was written as "what a library actually calls", chosen while looking at an Android libc. Under the engine framing the guest ABI is Linux AArch64 and the host ABI is Linux x86_64, and the criterion should say which ABI it is translating between rather than which library motivated it. Android's syscall numbers are a different table and would be a separate consumer concern. |
-| M5 TLS, initial-exec | Unchanged; the TLS models are AArch64/Linux, not Android. |
+| M5 TLS | Unchanged in meaning, and now covers both models the corpus uses. The TLS models are AArch64/Linux, not Android. |
 | M6 register allocation | Unchanged. |
 | M7 a real library runs unmodified | **Changes meaning, and is the one that needs a decision.** Its library comes from the Debian corpus, which is already Linux rather than Android, so the criterion survives; but the sentence "a real aarch64 library" should name a Linux AArch64 library explicitly, and the Android demonstration should be a separate, later statement about `proxy-bridge`. Otherwise passing M7 reads as an Android claim it is not making. |
 
@@ -139,11 +139,21 @@ Two facts this table exists to correct:
 
 ## v1.1: from a subset to a real library
 
-Seven milestones, in this order, with no release until all seven are done. The
-owner asked for a sequence rather than a trail of small tags, so there is no
-`v1.1.0-alpha` halfway through: the version appears when the last criterion is
-met. The loader work sits at the front, where a library's first instruction
-depends on it, and the release gate sits last.
+Ten milestones, in this order, and they are the floor of v1.1 rather than the whole
+of it. The owner's instruction is that a release should carry one large shift and
+many things, and that the way to get there is fewer releases with more inside
+each: so v1.1 keeps growing past this list until he says ship. The ten below are
+the work that is already specified; the sections after M7 say how the list
+continues and what has to be true before the stable goes out.
+
+The ten ship inside one release with a checkpoint: a beta through M6b, and a
+stable when everything the release has taken on is done. The beta is not the end
+of the work and it is not most of it; it is the point where the thing can be
+broken by people other than us while the release is still open. The loader work
+sits at the front, where a
+library's first instruction depends on it; the instrument the stable's gate rests
+on is built as soon as every mechanism it needs exists, so that the milestones
+after it are read through it; and the real-library gate closes the ten.
 
 One milestone was added after a review of this plan, and the reason is worth
 keeping: binding a symbol is useless if nothing can call it. On AArch64 a call to
@@ -152,16 +162,257 @@ needs `BR`, and a `BL` to a sibling function leaves the body. The one-function
 contract refuses both, so M2 alone would bind a symbol and leave it unreachable,
 and a release gate that accepted a leaf function would prove very little.
 
+A second milestone was added on **26 December 2026**, and the owner took that
+decision: the bitfield family (`SBFM`/`UBFM`/`BFM` and the aliases built on them)
+goes in as **M3b, before M4**, because the coverage ranking prices it at +576
+functions against +185 for the syscall surface (`docs/COVERAGE.md`). Nothing in
+this plan named a decoder-coverage milestone; the numbers did, and the owner
+decided the numbers win. Its specification is [`BITFIELD.md`](BITFIELD.md) and
+its pass number is 389 newly translated functions. He also settled what the
+release is for, and it is not a comparison with the releases before it: the point
+is what the project does, and the shift it makes. The sections after the
+milestone table are that shift as a number, and the floor that shipping
+guarantees.
+
+A third entry was added on the same day, and it is not a new requirement. M7's
+criterion already required the share of functions that run end to end, and
+nothing in this plan said where the harness that measures it gets built. It is
+now **M6b**, between M5 and M6, because an instrument is worth most before the
+last things it has to measure: placed there, register allocation and the
+real-library gate are both read through it, and its own bugs surface while the
+engine is small enough to tell whose fault a failure is.
+
+A fourth was added on 26 December 2026, and the owner took this decision too:
+`IRELATIVE`, as **M5b**, after M5 and before M6b. It is not a preference, it is the
+corpus: every library in the pinned corpus imports from libc, libc carries two
+`IRELATIVE` fixups, and the beta's gate names a library that loads. M5 has to come
+first because the resolver is translated code and needs the TLS model; M6b has to
+come after because it enters functions inside a loaded object and nothing loads
+until this lands.
+
 | Milestone | State | Evidence |
 | --- | --- | --- |
-| M1 relocations | **landed** in `d70652b` | 1179 of 1195 fixups in `libc.so.6` apply; 14 refused for TLS, 2 as `IRELATIVE`, 23 for undefined symbols, each naming its type and offset |
+| M1 relocations | **landed** in `d70652b` | 1,156 of `libc.so.6`'s 1,195 fixups apply; 39 are refused, each naming its type and offset: 14 `TLS_TPREL64` (M5), 2 `IRELATIVE` (M5b), 23 against the 22 symbols it imports from `ld.so` (M2). `RELOCATIONS.md` states 1,179 applied and also lists the 23 as refused, which sums to 1,218; the split above is the one that adds up, and that record needs the same correction |
 | M2 symbol binding | in progress: refusals name the expected object (`fc57f36`); binding not started | see [`SYMBOLS.md`](SYMBOLS.md) |
 | M3 inter-function calls | not started | |
+| M3b bitfield family | **specified** in #94, not started | [`BITFIELD.md`](BITFIELD.md); pass number 389 newly translated functions, floor fixed before the work |
 | M4 syscall surface | not started | |
-| M5 TLS, initial-exec | not started | |
+| M5 TLS, the models the corpus uses | not started | initial-exec and `TLSDESC`; both, or `libstdc++` cannot load |
+| M5b ifunc resolvers | not started | owner's decision, 26 December 2026; the beta's library cannot load without it |
+| M6b the run-share harness | not started | required before M6; the number it produces is the stable's gate |
 | M6 register allocation | not started | |
 | M7 a real library runs unmodified | not started | |
 
+### One release, two tags: `v1.1.0-beta`, then `v1.1.0`
+
+v1.1 is not a trail of small tags, and it is not two releases either: it is one
+large release with a checkpoint in it. What is being built now comes out as
+`v1.1.0-beta`, and `v1.1.0` follows it. Both names are the owner's, and both are
+valid semver: one is a pre-release of the other. The beta does not close the
+release; it is where the thing can be broken by people other than us while the
+release is still open, and the list of milestones continues past both tags.
+
+| release | tag | contains | gate |
+| --- | --- | --- | --- |
+| beta | `v1.1.0-beta` | M1 relocations, M2 symbol binding, M3 inter-function calls, M3b the bitfield family, M4 syscall surface, M5 TLS (initial-exec and `TLSDESC`), M5b ifunc resolvers, M6b the run-share harness | every one of those milestones' pass conditions met, and one real library doing one real thing: `libc.so.6` loads through the engine, a named function in it that calls another returns what `qemu-aarch64` returns, and the harness reports it running. Evidence, not elapsed time |
+| stable | `v1.1.0` | the beta, plus every milestone that lands after it: M6 and M7 today, and whatever the list adds before the stable is cut | the level in "What large means", met at the stable tag: the beta's evidence re-proved; every milestone in the release meeting its own criterion, including the ones added after the ten; the coverage share at or above the highest this page has recorded; the run share published with its commit and above zero for at least one library; and zero `wrong-result` issues opened between the beta tag and the stable tag still open, counted at the stable tag commit by someone who is not the person cutting the release |
+
+**The split has a meaning, not a date.** The beta is the release that shows the
+thing works at all: the engine loads a real library, enters a real function in
+it, and the harness can see it happen. The stable is the main release: the beta
+plus the milestones that land after it, plus the defects the beta exposed, fixed,
+and the corpus-wide number measured by the instrument the beta shipped. One
+library working at the beta; the share of everything at the stable, on more
+engine than the beta had.
+
+**The stable is the beta plus what lands after it, plus the fixes.** The beta is a
+checkpoint, not a smaller product: it is where the release can be broken by
+someone other than us while it is still open. The stable is the beta plus the
+milestones that land after it, plus the defects the beta exposed, fixed. So the
+stable has capability the beta does not, and by the time it ships this page will
+have to say which: that list is the rows added after this one, and it grows.
+
+What holds between them, and is checkable rather than felt: nothing the beta
+ships may be missing from the stable, and nothing that passed in the beta may
+regress. A checkpoint is worth having only if that is true of it.
+
+**What exists for that gate, and what does not.** The qemu adjudication in
+`scripts/oracle-harness.py` runs fixture *bodies*: it builds a static aarch64 ELF
+from words, with no loader entry, no `PT_DYNAMIC` and no `dlopen`, so it cannot
+enter a function inside a loaded object on either side. What the stable needs is a
+pair of harnesses that can: one that loads a real object through the engine and
+calls a named function in it, and one that runs the same function under
+`qemu-aarch64` from a program linked against the same library. The pinned corpus
+and the qemu toolchain are in the repository; the harnesses are the work, they
+are M6b in the sequence above, and they are part of the shift rather than
+paperwork around it.
+
+**What the beta's named library is: `libc.so.6`, once M5b lands.** Counted with
+`readelf -rW` over the five `.deb` files pinned in `scripts/corpus.lock`, on
+26 December 2026:
+
+| library | fixups the sequence covers | fixups no milestone assigns | imports from libc |
+| --- | --- | --- | --- |
+| `libc.so.6` | 1,094 `RELATIVE` (RELR), 50 `GLOB_DAT`, 5 `JUMP_SLOT`, 7 `ABS64` apply today — 1,156 of 1,195. The other 39 are assigned rather than refused forever: 23 against the symbols it imports from `ld.so` (M2), 14 `TLS_TPREL64` (M5), 2 `IRELATIVE` (M5b) | — | — |
+| `libz.so.1.3.1` | 50 `JUMP_SLOT`, 29 `RELATIVE`, 5 `GLOB_DAT` | — | 50 `JUMP_SLOT` |
+| `libsqlite3.so.0.8.6` | 1,331 `JUMP_SLOT`, 1,532 `RELATIVE`, 326 `ABS64`, 55 `GLOB_DAT` | — | 1,331 `JUMP_SLOT` |
+| `libssl.so.3` | 770 `JUMP_SLOT`, 2,533 `RELATIVE`, 28 `ABS64`, 16 `GLOB_DAT` | — | 770 `JUMP_SLOT` |
+| `libstdc++.so.6.0.33` | 1,076 `JUMP_SLOT`, 1,056 `RELATIVE`, 2,766 `ABS64`, 509 `GLOB_DAT`, 3 `TLSDESC` (M5) | — | 1,076 `JUMP_SLOT` |
+
+`TLS_TPREL64` is M5's, and libc's 14 are the reason M5 has to come before the
+resolvers: a resolver is translated code, so it needs the TLS model to exist.
+`TLSDESC` is M5's too, for `libstdc++`. `IRELATIVE` is M5b's.
+
+**The libc row is where the arithmetic lives, and it used to be short by 1,094.**
+`readelf -rW` lists 101 explicit relocations in `libc.so.6`; the rest of its 1,195
+fixups are the 1,094 `RELATIVE` entries packed into `.relr.dyn`, which the loader
+decodes and applies (`apply_relr_table`). A table that counted only the explicit
+ones would describe the beta's named library at 8.5% of its fixups. The 23 is a count
+of relocations: 13 `JUMP_SLOT`, 9 `GLOB_DAT` and 1 `ABS64`, naming 22 distinct
+symbols because `_rtld_global` takes two, one of each. They are refused until M2
+binds them, and the M1 record lists them as refused while its applied count still
+contains them, which is the 1,179 against the 1,156 above.
+
+Every library but libc imports from libc, so loading any of them loads libc first.
+That is why libc is the beta's named library: it is the one that has to load for
+the others to be possible, and it is the one with the two fixups the sequence now
+assigns. Its two `IRELATIVE` entries are the ifunc resolvers for `memchr` and
+`strlen`: the addends `0x9bf40` and `0x9f840` are those two symbols in libc's own
+symbol table.
+
+**Why `libstdc++` is reachable, and what it would have cost.** `libstdc++` carries
+3 `TLSDESC` descriptors and 1,076 `JUMP_SLOT`. The descriptors are M5's, which is
+why M5's scope covers both TLS models: without that, `libstdc++` would not load,
+and its 4,542 functions — 48.7% of the corpus's 9,325 — would sit outside the
+stable's run share while the number still read as a statement about the corpus.
+The beta does not need `libstdc++`, because the beta's library is libc; the stable's
+number does.
+
+The one object in the corpus with no `DT_NEEDED` at all is
+`ld-linux-aarch64.so.1`. It is the dynamic linker, not one of the five libraries
+the coverage table counts; its single `GLOB_DAT` names `__stack_chk_guard`, a
+symbol it defines itself, and its relative relocations are in the RELR format the
+loader already applies (`apply_relr_table`). Whether it loads today is unmeasured,
+and entering a function in the dynamic linker is not the demonstration this
+release is for.
+
+**The defect count is generated from the label, not written by the person cutting
+the release, and this page names the window and the runner.** A checklist in the
+release notes is not a gate: it is written on the morning of the release, by the
+releaser, and a defect that has been fixed leaves nothing behind to be counted.
+So the count comes from the label instead:
+
+- **Label.** `wrong-result`, applied when an issue is filed whose symptom is a
+  wrong answer, a wrong address or a silent bad value. The label is promised by
+  the scoreboard issue (#87) and does not exist in the repository today; it is
+  created before the beta is tagged.
+- **Window.** From the `v1.1.0-beta` tag to the `v1.1.0` tag. A `wrong-result`
+  issue opened in that window is a beta defect; anything opened before the beta
+  or after the stable is outside the count.
+- **Runner.** Someone who is not the person cutting the release runs the count at
+  the stable tag commit, and records it in the release notes with the command and
+  the commit. The person cutting the release does not produce their own gate
+  evidence.
+
+**The gate fails closed.** If the label does not exist, or the count was not run
+by someone other than the releaser, the stable's gate fails rather than passing
+by default. That is the only way a gate resting on a list can mean anything.
+
+**One library is the beta's floor; the share across the corpus is the stable's
+gate.** The beta has to show one real library doing one real thing: a named
+library from the pinned corpus loaded through the engine, and a named function in
+it that calls another returning what `qemu-aarch64` returns. That is the smallest
+thing that proves the loader, the binding, the call path and the syscall surface
+work together, and it is a floor, not the whole claim. No library in the corpus
+can load until M5b lands, which is why M5b is in the sequence before the beta; the
+counts are in this section.
+
+**The function and its callee, named.** The gate names `netname2host` in
+`libc.so.6`, and `strncpy`, which it calls. Why that one: at `5474966` it is
+refused twice over, by its calls and by one bitfield word. It has three `bl`
+instructions, and `BL` is the largest blocker cause in `docs/COVERAGE.md` at that
+commit, which is M3's subject; and it has one word from the family the decoder
+refuses, `0x93407e82`, `sxtw x2, w20`, which is M3b's. After M3 the only refusal
+left in it is that `sxtw`, so a gate met with this function is a gate M3 and M3b
+both had to move to reach. It returns 0 or 1, so a return-value comparison with
+`qemu-aarch64` is possible; the obvious neighbour, `thrd_exit`, calls
+`pthread_exit` and never returns, which is why it is not the pick. It reaches no
+syscall, no TLS and no vector register, so what it exercises is the loader, the
+binding and the call path, which is what the beta exists to prove; and its callees
+are pure string functions rather than the hard part. The report emits per-cause
+aggregates with one example symbol rather than a per-function record, so what
+confirms both ends is the report's row and a scan of this function's own words
+agreeing, and this page records that agreement when it happens.
+
+The stable has to show the share of functions that run end to end, measured on
+the same corpus the coverage harness uses, which is what M7's criterion says and
+what this page does not change. That makes the run-share harness required work
+rather than a stretch goal. It is **M6b** in the milestone list above, between M5
+and M6: it ships in the beta, which publishes the first number, and the stable's
+gate rests on the number it produces then.
+
+**A pass criterion is not lowered to make a release easier.** If the harness
+cannot be built in the time available, that is a conversation with the owner
+about the release date, not about what the release has to prove.
+
+The crates are at 0.6.0 today and move to 1.1.0 in the release that creates the
+tag.
+
+### The shift, and the number that has to exist to prove it
+
+The eleven releases built a translator that refuses most of a real library: 1,291
+of 9,325 functions translate, and no library in the pinned corpus loads at all,
+because a real object needs relocations, symbol binding, calls, a syscall surface
+and TLS before its first instruction runs. v1.1 is meant to be the release where
+a real library runs. That is a different kind of claim from a coverage
+percentage, and it needs a different number under it.
+
+**That number does not exist yet.** M7 already requires "the share of functions
+that run end to end", and nothing measures it: there is no harness that enters a
+function through a loaded object, lets it run, and compares the result with
+`qemu-aarch64`. Building that harness is M6b in the milestone list: it lands
+before M6, so register allocation and the real-library gate are both read through
+it, and the stable's gate rests on the number it publishes.
+
+What the harness has to show before its number counts:
+
+1. A function counts only if it is entered from outside the object, returns, and
+   its result matches `qemu-aarch64` on the same inputs. A function that lowers
+   but is never entered does not count.
+2. The number is reported per library and for the corpus, with the digests from
+   `scripts/corpus.lock` and the commit it was measured at, the way
+   `docs/COVERAGE.md` reports coverage.
+3. It cannot exceed the coverage share. A run share above the translate share is
+   a bug in the harness, not a result.
+
+**The value of that number is not fixed here, and inventing one would be worse
+than leaving it open.** No measurement exists to set it from, and a threshold
+picked before the harness exists is a number the project would then work
+backwards from. What the gate requires is that the number exists, is measured
+across the corpus, and is published with the commit it was measured at; it does
+not require the number to clear a bar set in advance. If the owner wants a bar as
+well, it is set from the first measured value, not from a guess.
+
+### The floor that shipping already guarantees: 5,052 functions, 54.2%
+
+M3's own criterion is at least 50.0% of the corpus, 4,663 functions, and M3b's
+adds at least 389. Both are pass conditions that exist before the work starts, so
+a v1.1 that ships cannot land below their sum: 5,052 of 9,325, which is 54.2%.
+This is not a target chosen for the release; it is arithmetic over two criteria
+that are already fixed, which is why it can be stated before any of the work is
+done. M4's syscall surface adds its own measured effect on top and is not counted
+here, because it has no coverage floor today.
+
+The baseline it is measured from is 13.8%, and that figure is an **upper bound
+rather than a measurement at the tag**: `docs/COVERAGE.md` and its corpus harness
+were created after `v1.0.0` was tagged, and the only change to what the translator
+accepts between the tag and the measurement commit is the compare family, worth
+three functions on `libc.so.6` (234 before, 237 after, both recorded in
+`docs/COVERAGE.md`). So v1.0.0 shipped at 13.8% or slightly below.
+
+Coverage is not the shift, and this section is not a substitute for the one
+above: a function that translates is not a function that runs, and a release that
+moves the first number without moving the second has not done what it says.
 ### v1.1 M1: relocations
 
 The loader applies relocations, so a real library's data resolves before any
@@ -202,6 +453,18 @@ address outside the loaded image is refused by name rather than executed. The
 one-function contract is replaced by a documented call contract, and the
 differential suite covers a fixture where the callee is reached both ways.
 
+### v1.1 M3b: the bitfield family
+
+`SBFM`, `UBFM` and `BFM`, both widths, with the twelve aliases built on them
+(`SXTB` through `BFXIL`, and the immediate shifts). The problem statement, the
+contract and the steps are in [`BITFIELD.md`](BITFIELD.md).
+
+**Pass criterion:** at least 389 of the corpus's functions newly translate,
+function by function, and the report's bitfield row reaches zero sole causes.
+389 is the row's sole count in `docs/COVERAGE.md`, so a family that is fully
+implemented must lower all of them; the floor is fixed before the work starts.
+No function that translated at the branch point may stop translating.
+
 ### v1.1 M4: a syscall surface
 
 Small, and only what a library actually calls: `mmap`, `write`, `exit`, plus
@@ -212,12 +475,166 @@ host call returns, through the same trap path the translated code uses. An
 unsupported number returns an explicit error naming it; it never reaches the
 host as an accidental call. The supported set is listed in the contract.
 
-### v1.1 M5: thread-local storage, initial-exec only
+### v1.1 M5: thread-local storage, the models the corpus uses
 
-**Pass criterion:** a guest that reads and writes a thread-local variable
-through the initial-exec model observes its own value, and the value survives a
-call boundary. Local-exec and general-dynamic are refused by name rather than
-mislowered.
+**Why the scope is both models rather than one.** It was initial-exec only, and the
+corpus needs two. libc's 14 `TLS_TPREL64` are the initial-exec model; `libstdc++`
+carries 3 `TLSDESC` descriptors, for `std::__once_callable`, `std::__once_call` and
+one local descriptor, which is the machinery `std::call_once` uses. A milestone
+called thread-local storage that covers one model and leaves the other unassigned
+is how 4,542 functions, 48.7% of the corpus, end up silently outside the stable's
+run share: `libstdc++` would not load at all, and the number would be a statement
+about four fifths of the corpus wearing the name of the whole.
+
+**Pass criterion:** two halves, the same shape as M5b's, because they are the same
+kind of claim about a different mechanism. `libstdc++` loads with no refused fixup
+of any type the sequence covers, and a function that reads and writes a
+thread-local through a `TLSDESC` descriptor returns what `qemu-aarch64` returns for
+the same inputs; and a guest that reads and writes a thread-local through the
+initial-exec model observes its own value, and the value survives a call boundary.
+The models the corpus does not use — local-exec's `TLSLE_*` pair, and
+general-dynamic through a `__tls_get_addr` call rather than a descriptor — are
+refused by name rather than mislowered.
+
+**A descriptor holds a resolver, not a value, and that is why this milestone and
+M5b are closer than their order suggests.** A `TLSDESC` slot is a pair: the address
+of a resolver and an argument. Applying the relocation writes both, and guest code
+calls the resolver through a `blr` on first use, getting the thread-local offset
+back. So M5 needs the same machinery M5b builds — an address written into a slot
+that guest code will call, and a way to run what is at that address. The difference
+is who supplies it: M5's descriptor can be satisfied by a host stub the engine
+recognises, while M5b's resolver is guest code inside the object being loaded and
+has to be translated. A reader scheduling the two should know that the second is
+the harder half of one idea, not a separate idea.
+
+### v1.1 M5b: ifunc resolvers (`R_AARCH64_IRELATIVE`)
+
+`R_AARCH64_IRELATIVE` names no symbol: its addend is the address, inside the object
+being loaded, of a resolver function. Applying it means calling that resolver
+during load and writing what it returns into the slot. `libc.so.6` has two, and
+they are not anonymous: the addends `0x9bf40` and `0x9f840` are the ifunc symbols
+`memchr` and `strlen` in libc's own symbol table.
+
+This is the same machinery M5 needs for `TLSDESC`, with one difference that makes
+it the harder half: a descriptor's resolver can be a host stub the engine
+recognises, while an ifunc resolver is guest code inside the object being loaded and
+has to be translated before it can be called.
+
+**Why it is in the sequence rather than optional.** Every library in the pinned
+corpus imports from libc, so loading any of them loads libc first, and libc cannot
+finish loading while its two `IRELATIVE` entries are refused
+(`crates/proxy-bridge/src/elf.rs:807`). Without this milestone the beta's floor
+cannot be met at all. And "apply it by skipping it" is not the soft option it
+looks like: the two slots are libc's own GOT entries for `memchr` and `strlen`, an
+unapplied slot holds zero, and a translated libc function that calls either through
+the GOT would jump to address zero. Refusing the load is the safe behaviour, which
+is why the beta's floor is blocked rather than degraded.
+
+**Ordering rule.** Every `RELATIVE`, `ABS64`, `GLOB_DAT` and `JUMP_SLOT` in the
+object is applied first; the `IRELATIVE` slots are applied last, so a resolver that
+reads a pointer out of the object's data sees the relocated value. A resolver that
+faults, or returns an address outside the loaded image and the known host stubs,
+fails the load with an error naming the slot, the resolver's address and the
+returned address; the object is not left half-relocated and the load is not
+retried.
+
+**Pass criterion:** `libc.so.6` loads through the engine with no refused fixup of
+any type the sequence covers, and a call made through each of the two ifunc slots —
+`memchr` and `strlen` — returns what `qemu-aarch64` returns for the same inputs.
+Both halves are required: a load alone would pass with the slots written to
+something wrong, and a call alone would pass with the object half-relocated. The
+ordering rule is proved by a fixture whose resolver's result depends on a relocated
+pointer, and that fixture is part of the criterion rather than an illustration of
+it.
+
+**The safety argument, which is not boilerplate.** A resolver is guest code running
+during load, before the program starts: the only place in this project where guest
+code runs before the engine's invariants are established. So the milestone carries
+four things: the resolver runs under the same step budget the translated code
+already uses (`STEP_BUDGET_FAULT`); its translation goes into an executable page
+the object's text does not own, so W^X holds; a resolver that triggers another load
+of the same object is refused rather than recursed into; and the ordering fixture
+above is what proves the arrangement rather than describing it.
+
+### v1.1 M6b: the run-share harness
+
+The thing that measures what the stable's gate rests on: enter a function inside
+a loaded object, let it run, and compare its result with `qemu-aarch64` on the
+same inputs. It sits here, after M5b and before M6, because every mechanism it
+needs exists once M1 to M5b have landed — a library has to load before a function
+inside it can be entered — and because an instrument is worth most
+before the last things it has to measure: placed here, register allocation and the
+real-library gate are both read through it, and its own bugs surface while the
+engine is small enough to tell whose fault a failure is. It is its own milestone
+rather than a clause inside M7 so that a harness which does not exist is a
+milestone that has not landed, instead of a gate discovered to be unmeetable on
+release day.
+
+**What it will report at this point, said before it is built.** A share well below
+the translate share, and possibly close to zero: `libc.so.6` loads by then, but
+loading a library is not running its functions, and the corpus is entered one
+function at a time. A low number from a new harness cannot be told apart from a
+broken harness, which is why the pass criterion carries a control rather than a
+share: the
+harness has to show a non-zero result on something known to run before its
+verdict on the corpus means anything.
+
+**Pass criterion:** the harness reports as running the control library named
+below, through its own enter-and-compare path, and it attempts every function in
+the pinned corpus that `docs/COVERAGE.md` counts, from the `.deb` files pinned in
+`scripts/corpus.lock`. It reports per library and for the corpus: the functions
+entered from outside the object, the functions that returned and matched
+`qemu-aarch64`, the functions that lowered but were never entered, each with its
+reason, and the share that ran end to end, with the corpus digests and the commit
+it was measured at. A harness that reports zero on its control library fails,
+whatever it says about the corpus. A reported share above the same commit's
+translate share in `docs/COVERAGE.md` is a harness bug, not a result, and also
+fails the milestone. The share itself is published, not compared with a threshold
+fixed in advance.
+
+**The control, as a control library.** Five bodies in a test file are not a control
+for this harness. They are `code: &'static [u32]` plus a memory map, which is the
+shape `scripts/oracle-harness.py` already enters, so a harness with only a body
+path would pass them before any loaded-object work existed. The control has to be
+the same shape as the thing measured: an object, loaded, entered by symbol.
+
+- One C source, `crates/translation-core/tests/fixtures/control-lib/control.c`,
+exporting five functions with the same shapes the differential fixtures cover:
+`control_sum_six`, `control_nested_call`, `control_memory_copy`,
+`control_bit_branches`, `control_condition_matrix`.
+- Built `-nostdlib -shared` for aarch64: no libc dependency, no TLS, no ifunc. Its
+only relocations are relative ones, so it can load before `IRELATIVE` exists. If
+the control needed a relocation the engine cannot apply, it would inherit the
+blocker it exists to detect.
+- Built by `scripts/build-control-lib.sh` with the toolchain the corpus harness
+pins. The script asserts the property instead of this page claiming it: it fails if
+`readelf -d` shows any `DT_NEEDED`, if any relocation is a TLS model, or if any
+relocation type is outside `RELATIVE`, `ABS64`, `GLOB_DAT` and `JUMP_SLOT`. A
+reviewer without an aarch64 toolchain cannot check that by reading, so the build
+checks it. Neither the source nor the script exists yet: both are named here as
+what M6b builds, so until M6b lands this is a specification rather than enforcement,
+and the milestone's own pass criterion is what makes it true.
+- The `.so` and its SHA-256 are checked in, so the harness needs no compiler at run
+time.
+
+**Why a `.so` is committed when the corpus rule says binaries are not.**
+`scripts/blocker-report.py` says binaries are never committed, and that rule is
+about the corpus: the `.deb` files are downloaded, digest-verified and cached, never
+checked in. A test fixture built from a source in this repository is a different
+kind of file, and the repository already has one:
+`crates/translation-core/tests/fixtures/coverage/coverage_fixture.aarch64.so` sits
+beside its `coverage_fixture.c` and its README. The control library follows that
+pattern — source, build script, committed object, digest — and the corpus rule keeps
+its meaning.
+- The harness loads it through the engine, resolves each of the five from
+`.dynsym` by name, enters it with fixed arguments, and compares the result with a
+host program linked against the same object under `qemu-aarch64`.
+
+A harness that can only run bodies fails this control, which is what a control is
+for. The five differential fixture bodies stay where they are, in the differential
+suite, and they are not the control any more. The beta's named library and named
+function join the control when the beta's own gate lands, and this page records
+them then.
 
 ### v1.1 M6: register allocation
 
@@ -229,19 +646,111 @@ milestone and this page records it.
 
 ### v1.1 M7: a real aarch64 library runs unmodified, and everything is re-measured
 
-**Pass criterion:** a named library from the Debian corpus loads unmodified, and
-a named function returns the same result as the same function under
-`qemu-aarch64`. The function must **call at least one other function**, so the
-gate cannot be met with a leaf that calls nothing: the call path is the thing
-M2 and M3 exist to make work, and a leaf would prove neither.
+This milestone does not introduce a new demonstration. The beta already gated one:
+a named library loads through the engine and a named function in it that calls
+another returns what `qemu-aarch64` returns. M7 re-proves that demonstration on
+the release, after the beta's defects are closed, and adds the measurement the
+beta's harness exists to produce.
 
-The share of functions that run end to end is part of the criterion, measured on
-the same corpus the coverage harness uses, with the same definition of "runs end
-to end" that `docs/COVERAGE.md` uses today. That number is what says whether v1.1
-moved the engine or only the demonstration.
+**Pass criterion:** the beta's demonstration passes again on the stable's code,
+with the function still **calling at least one other function**, so the gate cannot
+be met with a leaf that calls nothing: the call path is the thing M2 and M3 exist
+to make work, and a leaf would prove neither.
+
+The share of functions that run end to end is the part M7 adds, measured by the
+harness the beta shipped, on the same corpus the coverage harness uses, with the
+same definition of "runs end to end" that `docs/COVERAGE.md` uses today. That
+number is what says whether v1.1 moved the engine or only the demonstration.
 
 The coverage harness, the benchmark table and the contract are re-measured and
 published together, each labelled with its host.
+
+### After the ten: how v1.1 keeps growing
+
+The ten above are the floor. What comes after them is ordered but not yet written.
+It may be written ahead - several milestones at once, the way this page was - and
+what matters is not when it is written but when it stops moving: **a criterion is
+frozen when its branch opens, and a later change is a recorded decision with its
+reason and its date.** That is checkable against the pull request history, and it
+is the rule this page has followed: every amendment so far landed before the work
+it governs started.
+
+The order is the owner's, agreed with the agent coordinating this work, and it is
+this:
+
+1. **A real program runs, not just a library.** The shift the ten make is a
+   library whose functions run. The next one is a program: an aarch64 executable
+   that starts, does its work and exits through the engine, which adds process
+   startup, `argv` and the environment, and the exit path to what the ten build.
+2. **Speed.** The translator against native code, on the same host and the same
+   workload, recorded the way `docs/BENCHMARKS.md` records it now. No target is
+   fixed here, because a target picked before the measurement is a number the
+   work would then be aimed at backwards.
+3. **The Android consumer.** `proxy-bridge` doing what it exists for, on top of
+   an engine that does not need it, which is the point of keeping the engine free
+   of Android in the first place.
+4. **Whatever else earns its place.** The test is the one M3b passed: a measured
+   number ranked against the alternatives, in `docs/COVERAGE.md` or a successor,
+   rather than a preference.
+
+**What "large" means.** A release that grows without a stated level is a release
+that ships whenever someone is tired, so v1.1 carries one. It has two kinds of
+clause, and they are not the same thing: **levels**, which are numbers that can
+rise, and **capability gates**, which are yes or no and add no number. Saying that
+every added milestone raises a level would be false for most of what comes next,
+so the two are kept apart. Before the stable ships: every milestone in the release
+has its own pass criterion met, each frozen before its work started; every level is
+at or above its mark; and every capability gate passes.
+
+**The levels.**
+
+- *Coverage*: the share of the corpus that translates is at or above the highest
+  this page has ever recorded, with the date at each rise. Today that is 5,052 of
+  9,325 functions, 54.2%. It is a high-water mark rather than a sum over whatever
+  happens to be in the release, because a sum over the release can be lowered by
+  dropping a milestone and still read as true.
+- *Run share*: measured by the harness the beta ships, published for the corpus
+  with the commit it was measured at, and above zero for at least one library from
+  the pinned corpus.
+
+**A floor counts only if it is a set no other floor counts, and the sets are
+named.** M3's 4,663 and M3b's 389 can be added because they are disjoint: a
+function whose only blocker is the bitfield family does not translate until M3b
+lands, so it cannot be inside the 4,663 that M3's criterion counts. The first
+future milestone with a share floor has to name its set the same way, or its floor
+is counted twice.
+
+**A mark found to be wrong is corrected by a recorded decision** naming the old
+number, the new one and the reason. Without that rule a mark is either an
+unreachable bar or a bar that gets quietly lowered, which is the thing it exists to
+prevent. This project has already published a wrong number in this area:
+`RELOCATIONS.md` says 1,179 fixups apply where the corrected count is 1,156, and
+that correction is a recorded decision rather than an edit in place.
+
+**The capability gates**, which add no number and are not claimed to raise one:
+
+- *A program runs.* A named aarch64 executable starts, does its work and exits
+  through the engine with the same exit status and the same output as under
+  `qemu-aarch64`; the share of its own functions that ran is published; and that
+  share is at least what the harness reports for the same code loaded as a library.
+  One executable running one function would be weaker than the beta's own library
+  gate, so it does not count.
+- *Speed.* The translator's ratio against the native reference, on one pinned host,
+  is not worse than the last ratio recorded on that host. `docs/BENCHMARKS.md`
+  records 13.29x for `v1.0.0` on a GitHub Actions `ubuntu-latest` runner (workflow
+  run `51747519524`, commit `876bafd`), so there is no first-number problem; and the
+  same table says the ratio does not travel between hosts, because the native
+  reference alone moved 1.50x between two of them. The ratchet is void if the host
+  changes, rather than comparing across it.
+- *The Android consumer.* The beta's demonstration again, through the second entry
+  point: the same named library and function run through `proxy-bridge` and
+  returning the same result. It proves the consumer; it adds no number.
+
+**The levels rise and the gates get passed; neither is fixed here.** The run share
+does not exist until M6b lands and its first number will be low, and a milestone
+added after this page may raise the coverage mark. When either happens the page
+records the new mark and the date. A release meant to be large needs a bar that
+grows with it; a bar fixed today would be one that shrinks as the work does.
 
 ## Milestones
 
