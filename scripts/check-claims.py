@@ -7,10 +7,10 @@ that commit with `git show <commit>:<path>` and checks three things:
 1. the `section` heading exists in that file at that commit, and the figure is looked for
    inside that section rather than anywhere in the document;
 2. every token of the figure appears in that file;
-3. if the row has an `expect` literal, the whole figure appears on one line together with
-   that literal, with the tokens in the order the figure states them. That is what catches
-   a row whose figures were swapped with a sibling row's, and a multi-token figure written
-   in reverse.
+3. if the row has an `expect` literal, the figure's tokens appear in order on that literal's
+   line or the line after it, which allows a figure that wraps across a line break and does
+   not allow one that belongs to the next table row. That is what catches a row whose
+   figures were swapped with a sibling row's, and a multi-token figure written in reverse.
 
 External rows (a paper, another repository's file, a tracker page) are skipped: their
 locator is a URL or a DOI, and checking those needs the network, which this script does not
@@ -135,22 +135,30 @@ def main() -> int:
         expect = row.get("expect", "").strip().strip('"')
         if expect:
             tokens = NUM.findall(figure)
+            lines = body.splitlines()
 
-            def ordered(line: str) -> bool:
+            def ordered(text: str) -> bool:
                 position = 0
                 for token in tokens:
-                    found = line.find(token, position)
+                    found = text.find(token, position)
                     if found < 0:
                         return False
                     position = found + len(token)
                 return True
 
-            hit = any(expect in line and ordered(line) for line in body.splitlines())
+            hit = False
+            for index, line in enumerate(lines):
+                if expect not in line:
+                    continue
+                following = lines[index + 1] if index + 1 < len(lines) else ""
+                if ordered(line + "\n" + following):
+                    hit = True
+                    break
             if not hit:
                 failures += 1
                 print(
-                    f"FAIL {row_id}: no line in {path} at {commit} carries {expect!r} "
-                    f"with the figure {figure!r} in order"
+                    f"FAIL {row_id}: {expect!r} and the figure {figure!r}, in order and within "
+                    f"one table row, are not both present in {path} at {commit}"
                 )
                 continue
         missing = [t for t in NUM.findall(figure) if t not in body]
