@@ -1,10 +1,13 @@
 # The scoreboard
 
-**This file owns every number the project quotes.** One number, one place: the value,
-the commit it was measured at, and the tool or command that produced it. Other documents
-reference a number by name and point here; where a document must print a value to be
-readable, it carries the commit and the tool beside it, so a reader can tell at a glance
-whether it is current.
+**This file owns the current value of every number the project quotes, and the commit it
+is current at.** One number, one place: the value, the commit it was measured at, and the
+tool or command that produced it. The named documents - `docs/COVERAGE.md`,
+`docs/BENCHMARKS.md`, `docs/RELOCATIONS.md` - are the records this file quotes; a reader
+who wants the full measurement, the corpus table or the raw run goes there, and a reader
+who wants to know what the number is today comes here. Other documents reference a number
+by name and point here; where one must print a value to be readable, it carries the
+commit and the tool beside it, so a reader can tell at a glance whether it is current.
 
 **Why it lives in the repository rather than in issue #87.** The scoreboard was an issue
 body until 26 December 2026. That day an edit to it was accepted by the web editor and
@@ -24,12 +27,13 @@ and the old row stays with its commit.
 
 | value | as of | source |
 | --- | --- | --- |
-| **0 open** | 2026-12-26 | the open issue list: `is:issue is:open` gave 0 open, 6 closed |
+| **1 open, and it is not a wrong-result bug** | 2026-12-26 | the open issue list: `is:issue is:open` returns 1, #87, the scoreboard issue itself, which stays open by design; 6 closed |
 
 The `wrong-result` label is the stable's gate: a symptom that is a wrong answer, a wrong
 address or a silent bad value takes it when filed, and this count is the number of open
-issues carrying it. Until the label exists in the repository the count is all open
-issues, which is only honest while it is zero. A bug closed without a test that failed
+issues carrying it. Until the label exists, the count is **open issues that are not the
+scoreboard issue** - one of those is #87 itself, which is not a bug and stays open - so
+the honest number is zero wrong-result bugs against one open issue that is not one. A bug closed without a test that failed
 first is not counted as fixed.
 
 ## 2. Coverage: functions that translate, per library in the pinned corpus
@@ -110,14 +114,15 @@ appears anywhere in the function's cause set.
 | cause | sole, pre-instrument | sole, new instrument | affected, pre-instrument | affected, new instrument |
 | --- | --- | --- | --- | --- |
 | direct call (`BL`) to another function | 2,193 | **1,829** | 4,894 | **5,022** |
-| branch outside the function | 1,206 | not recorded | 2,328 | **2,537** |
+| branch outside the function | 1,206 | **1,216** | 2,328 | **2,537** |
 | decoder: data processing immediate / bitfield | 389 | **345** | 730 | **952** |
 | indirect branch or call (`BR`/`BLR`) | 291 | **281** | 828 | **992** |
-| system call (`SVC`) | 167 | not recorded | 190 | **495** |
-| decoder: loads and stores / pair | 184 | not recorded | 286 | **335** |
+| system call (`SVC`) | 167 | **168** | 190 | **495** |
+| decoder: loads and stores / pair | 184 | **129** | 286 | **335** |
 
-Where a cell says "not recorded", the number exists in the instrument's output but has
-not been written down here yet; it is not zero, and it is not the old value.
+Every cell above comes from `docs/COVERAGE.md`'s table at the commit named in 2a, which is
+the record for this measurement. A cell that ever cannot be filled from the record says
+"not recorded" rather than borrowing the old value or the new total.
 
 ### 2c. The floors
 
