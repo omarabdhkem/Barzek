@@ -30,7 +30,9 @@
 //! per-word scan only explains *why* it did not, and any function where the two
 //! disagree is reported instead of being quietly resolved.
 //!
-//! The corpus this was first run against, so the numbers can be reproduced:
+//! The five-library corpus is pinned in `scripts/corpus.lock`, which the script
+//! verifies every download against. The single-library corpus this was first run
+//! against, so the historical numbers can be reproduced:
 //!
 //! * Debian trixie `libc6_2.41-12+deb13u6_arm64.deb` from
 //!   `deb.debian.org/debian/pool/main/g/glibc/`, extracted with `dpkg-deb -x`;
