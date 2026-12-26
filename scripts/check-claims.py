@@ -16,8 +16,11 @@ that commit with `git show <commit>:<path>` and checks three things:
    column's cell of the row carrying the literal, not anywhere on the row. That is what
    catches a figure taken from the wrong column of the right row, which is the shape of a
    mis-set C-18: `24.47x` and `34.12x` sit in one row of `docs/BENCHMARKS.md` under
-   different release headers, so the row alone cannot tell the two apart. A missing column
-   and a row that is in no table are reported as themselves, not as a missing figure.
+   different release headers, so the row alone cannot tell the two apart. The column name is
+   matched against a whole header cell, ignoring case and surrounding backticks, not as a
+   substring: `>>v0` does not select `v0.5.0-alpha`. A missing column, a row that is in no
+   table, a missing label, and an `expect` cell that ends in `>>` with nothing after it are
+   each reported as themselves, not as a missing figure.
 
 External rows (a paper, another repository's file, a tracker page) are skipped: their
 locator is a URL or a DOI, and checking those needs the network, which this script does not
@@ -107,6 +110,11 @@ def table_header(lines: list[str], index: int) -> int | None:
     return None
 
 
+def normalise(cell: str) -> str:
+    """A table header or a named column, compared without markup or case."""
+    return cell.strip().strip("`").strip().lower()
+
+
 def column_cell(lines: list[str], index: int, column: str) -> tuple[str, str]:
     """Return the cell of line `index` under the column named `column`, and why if not.
 
@@ -119,7 +127,7 @@ def column_cell(lines: list[str], index: int, column: str) -> tuple[str, str]:
     if header is None:
         return "", "no-table"
     for position, name in enumerate(cells(lines[header])):
-        if column.lower() in name.lower():
+        if normalise(name) == normalise(column):
             values = cells(lines[index])
             return (values[position] if position < len(values) else ""), ""
     return "", "no-column"
@@ -190,15 +198,31 @@ def main() -> int:
                     position = found + len(token)
                 return True
 
-            label, _, column = expect.partition(">>")
+            label, separator, column = expect.partition(">>")
             label = label.strip()
             column = column.strip()
+            if separator and not column:
+                failures += 1
+                print(
+                    f"FAIL {row_id}: the expect cell ends in '>>' with no column after it, so "
+                    f"nothing would be checked, in {path} at {commit}"
+                )
+                continue
+            if separator and not label:
+                failures += 1
+                print(
+                    f"FAIL {row_id}: the expect cell names a column {column!r} with no row "
+                    f"label before '>>', in {path} at {commit}"
+                )
+                continue
 
             hit = False
             reason = ""
+            seen = False
             for index, line in enumerate(lines):
                 if label not in line:
                     continue
+                seen = True
                 if column:
                     cell, why = column_cell(lines, index, column)
                     if not why and ordered(cell):
@@ -217,7 +241,12 @@ def main() -> int:
                     break
             if not hit:
                 failures += 1
-                if column and reason == "no-column":
+                if not seen:
+                    print(
+                        f"FAIL {row_id}: no line in {path} at {commit} carries the label "
+                        f"{label!r}"
+                    )
+                elif column and reason == "no-column":
                     print(
                         f"FAIL {row_id}: no column named {column!r} in the table at the line "
                         f"carrying {label!r} in {path} at {commit}"
