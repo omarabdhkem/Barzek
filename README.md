@@ -181,8 +181,10 @@ back to the bounded interpreter only when the translator reports an unsupported
 instruction. The decoder accepts most words and the translator lowers most of
 those, but not all of them: a word the decoder accepts can still be refused by
 the translator - the indirect branch and call instructions among them since the
-v1.1 M3 decode - and then the fallback runs. The external adapter is a
-documented ABI seam rather than an integrated upstream build.
+v1.1 M3 decode - and a word the translator refuses reaches the caller as a named
+refusal rather than the interpreter. The fallback is still reached only for a
+word the decoder itself rejects, and both backends refuse that one. The external
+adapter is a documented ABI seam rather than an integrated upstream build.
 
 | Crate | Contents |
 | --- | --- |
@@ -262,8 +264,9 @@ integration seam. The `NativeBridgeItf` layout follows the public ART header
 - مترجم من ARM64 إلى `x86_64` يدعم الـflags والفروع والـloops. المُفكِّك يقبل
   معظم الكلمات، والمترجم يترجم معظم ما يقبله، وليس كلّه: كلمة يقبلها المُفكِّك
   قد يرفضها المترجم بالاسم - ومنها تعليمتا الفرع والاستدعاء غير المباشرين منذ
-  فكّ ترميز v1.1 M3 - وعندها يعمل المفسّر الاحتياطي. أي كلمة يرفضها المُفكِّك
-  تُرفض بخطأ صريح من المسارين، دون ترجمة جزئية ودون رجوع صامت.
+  فكّ ترميز v1.1 M3 - وتصل الكلمة التي يرفضها المترجم إلى المستدعي كرفض
+  مُسمّى، لا إلى المفسّر: الرجوع إلى المفسّر لا يحدث إلا لكلمة يرفضها المُفكِّك
+  نفسه، وتُرفض حينها بخطأ صريح من المسارين، دون ترجمة جزئية ودون رجوع صامت.
 - التعليمات المدعومة: العمليات الحسابية والمنطقية، والإزاحات، والمقارنة،
   والفروع، والتحميل والتخزين، مع دعم جزئي لصيغ 32-bit. التفاصيل في
   [الجدول](#supported-instructions)، وأي تعليمة أخرى تُرفض بخطأ صريح.
