@@ -278,6 +278,12 @@ quiet week from a stalled one: a report with nothing in line 1 and nothing in li
   loop. The next release starts under the same rules, and no criterion from the
   last one is inherited without being re-read, re-dated and, where its tool has
   changed, restated.
+- **Deleting a branch to amend a commit on an open pull request.** Deleting it
+  closes the pull request, and GitHub will not reopen it: the button stays disabled
+  however many times it is pressed. The amendment is a force-push, or a new commit
+  whose message says what changed. Learned the hard way on 26 December: #99 was
+  closed by a deleted branch and its replacement is #101, which leaves a stranger
+  reading a block verdict with no resolution in the same repository.
 
 ## 6. The clock, and what each check looks at
 
