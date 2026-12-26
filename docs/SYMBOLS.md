@@ -51,7 +51,9 @@ The rules, in order:
 
 1. **The defining object is the object the relocation is in.** That is M1 and it
    is unchanged: a `GLOB_DAT`, `JUMP_SLOT` or `ABS64` whose symbol this object
-   defines is bound to `B + st_value`.
+   defines is bound to `B + st_value`, unless the definition is `STB_GNU_UNIQUE`,
+   which is refused rather than bound. That exception holds for a definition in
+   this object as much as for one in another, and rule 2 gives the reason.
 2. **Otherwise the defining object is one the loader loaded for this one.**
    Dependencies are loaded from `DT_NEEDED`, by soname, from a directory the
    caller names, before any relocation is applied, and the symbol is looked up in
@@ -64,9 +66,8 @@ The rules, in order:
    Binding to one would produce a wrong program silently instead of a refusal, which
    is the failure mode this milestone exists to remove.
 
-   A `STB_GNU_UNIQUE` definition is refused wherever it is reached - in another
-   object, and in the object's own relocation against its own definition - and the
-   refusal names the symbol. Unification is a process-wide rule: the loader keeps
+   A `STB_GNU_UNIQUE` definition is refused rather than bound, and the refusal
+   names the symbol. Unification is a process-wide rule: the loader keeps
    one instance of such a symbol for every object in the process, and makes it
    visible even when the object declares it hidden. This loader does not implement
    that, and binding the first definition it finds would approximate it, so it
@@ -78,7 +79,7 @@ The rules, in order:
    one, for example:
 
 ```
-undefined symbol `__stack_chk_guard`, needed from ld-linux-aarch64.so.1, at relocation offset <offset>
+undefined symbol `__stack_chk_guard`, needed from ld-linux-aarch64.so.1, at relocation offset 0x<offset>
 ```
 
 The offset is the place of the relocation in the object, so it differs from one
