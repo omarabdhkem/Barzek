@@ -8,14 +8,22 @@ table carries the digits.
 
 **A row is not usable until two fields are filled, in this order.** `reviewed_by` names
 the agent that actually did the check - the reviewer, since it runs the command or reads
-the source - with the verdict reference beside it: the head SHA it verified or the date
-the verdict was posted. `accepted_by` names the director of the project, with the date
-they accepted the number for use. Each name sits on the thing it did: the verifier
-verified, the acceptor took responsibility for it being in the paper. A row enters with
-both cells empty. There is no acceptance before a verdict, and no verdict without the
-check that produced it, and the paper's build gate refuses a claim that is missing
-either. Neither cell records authorship: the author of the work is Omar, agents are
-acknowledged as tools, and the paper is not published without his sign-off.
+the source - and beside it the verdict reference: **the URL of the verdict comment on the
+pull request, and the head SHA that comment names**, both. `accepted_by` names the
+maintainer, the role `CONTRIBUTING.md` gives the merge, with the date they accepted the
+number for use. Each name sits on the thing it did: the verifier verified, the maintainer
+took responsibility for it being in the paper. A row enters with both cells empty.
+
+What counts as a verdict is not defined here: it is rules 1 to 3 of `CONTRIBUTING.md`'s
+merge rules, and this register borrows them rather than restating them - a comment on the
+pull request, posted before the merge, signed with the reviewer's role, naming a commit
+and covering the whole pull request. A verdict that names an older head does not carry for
+a newer one, so a row's reference has to name the head the row's source was read at.
+
+There is no acceptance before a verdict, and no verdict without the check that produced
+it, and the paper's build gate refuses a claim missing either cell. Neither cell records
+authorship: the author of the work is the owner, agents are acknowledged as tools, and the
+paper is not published without the owner's sign-off.
 
 **An empty cell means the number is a draft**, whatever its source, and anything quoting
 it says so. Where a row has been signed, both references have to be checkable: a head SHA
@@ -25,6 +33,11 @@ or a date, not a name on its own.
 paper's prose and this file agree from the start, and so that the gap is visible rather
 than discovered later. A number whose source is not recorded here is not used in a
 document, and a macro that pulls a pending row refuses to render.
+
+**A locator is not a lead.** A DOI, URL or title seen in a search result is a lead until
+an index resolves it: two different DOIs surfaced for `C-24`, one of which resolves in
+DBLP and Semantic Scholar and one of which does not resolve at all. A row records the
+locator that was opened, and what part of the document was read.
 
 **What this file is not.** It holds no method and owns no number. Every row cites a
 document or a publication; where the source is a document in this repository, that
@@ -105,16 +118,16 @@ when our corpus does.
 | C-21 | RetDec completion on ARM64, and Anvill on the same set | 79.1% and 15.2% of 8,933 | binary | same paper, Table 1, ARM64 row | none | | |
 | C-22 | Anvill on RISC-V, RetDec on RISC-V, both tools on PowerPC64 | 94.1%, 12.3%, 0.0% of 8,134 | binary | same paper, Table 1 | none | | |
 | C-23 | executed translations that matched their original | 58 of 60 | binary | same paper, §3.5, UQBT validation | none | | |
-| C-24 | learned translation rules | no figure registered | - | ASPLOS 2018; locator pending | none | | |
-| C-25 | parameterised translation rules | no figure registered | - | MICRO 53; locator pending | none | | |
-| C-26 | limited translation coverage stated as a fundamental limitation | no figure registered | - | ATC 2019; locator pending | none | | |
-| C-27 | Digitalis lite tier instruction coverage | about 98% | instruction | Digitalis repository results file; locator pending | none | | |
-| C-28 | SoK on binary lifters, failure statistics per tool | no figure registered | tool | IEEE S&P 2022; locator pending | none | | |
-| C-29 | EFACT mangled-EXF recovery against RetDec and McSema | 96.4% and 97.3% better | function declaration | SPECrate 2017 workload; locator pending | none | | |
-| C-30 | enclave binary compatibility syscall coverage | large majority, not all | syscall | locator pending | none | | |
-| C-31 | a translator tracker's instruction-level blocker from real Android code | no figure registered | instruction | locator pending | none | | |
-| C-32 | prebuilt APKs through one translator's gate | 135 of 137 | application | locator pending | none | | |
-| C-33 | per-title game lists in another translator | no figure registered | title | locator pending | none | | |
+| C-24 | learned translation rules | no figure registered | - | Wang et al., *Enhancing Cross-ISA DBT Through Automatically Learned Translation Rules*, ASPLOS 2018, DOI `10.1145/3173162.3177160`, DBLP `conf/asplos/WangMZY18`. Index record only | none | | |
+| C-25 | parameterised translation rules | no figure registered | - | Jiang et al., *More with Less: Deriving More Translation Rules with Less Training Data for DBTs Using Parameterization*, MICRO-53 2020, DOI `10.1109/MICRO50266.2020.00043`, `microarch.org/micro53/papers/738300a415.pdf`. Title page and front matter, retrieved 2026-12-26 | none | | |
+| C-26 | learned rules raise dynamic and static coverage, and the speedup they buy | dynamic 55.7% to 69.1%, static 52.2% to 61.8% on SPEC CINT2006; up to 1.65x and 1.19x average speedup | percent of instructions; speedup ratio | Song et al., *Unleashing the Power of Learning: An Enhanced Learning-Based Approach for Dynamic Binary Translation*, USENIX ATC 2019, `usenix.org/system/files/atc19-song_0.pdf`, presentation page `usenix.org/conference/atc19/presentation/song`. Abstract, retrieved 2026-12-26. The earlier characterisation of this work as stating coverage is a fundamental limitation came from the authors' slides, not the paper, and is withdrawn | none | | |
+| C-27 | Digitalis lite tier instruction coverage | about 98% | instruction | Digitalis, `CLAUDE.md` at `github.com/DigitalisX64/digitalis`, branch `android-latest-release`, commit `91ce858703d28950dfe494eb18b6a2058dcd6569`. Repository file read, 2026-12-26. It is a file at a commit, not a claim in a README | none | | |
+| C-28 | SoK on binary lifters, failure statistics per tool | no figure registered | tool | *SoK: Demystifying Binary Lifters Through the Lens of Downstream Applications*, IEEE S&P 2022, DOI `10.1109/SP46214.2022.9833799`. Index record plus an excerpt naming Table V; **the table itself was not read**, and nothing from it is quoted until it is | none | | |
+| C-29 | EFACT mangled-EXF recovery against RetDec and McSema | 96.4% and 97.3% better | function declaration | *EFACT: an External Function Auto-Completion Tool to Strengthen Static Binary Lifting*, `arXiv:2405.09132`, no venue found. Abstract, retrieved 2026-12-26 | none | | |
+| C-30 | enclave binary compatibility syscall coverage | large majority, not all | syscall | Cui, Shinde, Sen, Saxena, *Dynamic Binary Translation for SGX Enclaves*, `arXiv:2103.15289`. Sentence verified in the full text, 2026-12-26 | none | | |
+| C-31 | an instruction-level blocker from real code in the sibling ISA: one-register list for the `POP`/`LDMIA` Thumb32 instruction | no figure registered | instruction | QEMU work item 1799, `gitlab.com/qemu-project/qemu/-/work_items/1799`. Page read, 2026-12-26. **AArch32, not AArch64** - 32-bit Arm code on 64-bit Arm platforms, cited as the same phenomenon in the sibling ISA and never as an ARM64 example | none | | |
+| C-32 | prebuilt APKs through one translator's gate | 135 pass, 2 fail, of 137 | application | Digitalis, `docs/RELEASE_NOTES.md`, entry dated 2026-09-13, commit `91ce858703d28950dfe494eb18b6a2058dcd6569`. File read, 2026-12-26 | none | | |
+| C-33 | per-title performance on one board, posted by a user | no figure registered | title, performance | ptitSeb/box64 issue 3593, "Bunch of game performance tested on rk3588", `github.com/ptitSeb/box64/issues/3593`. Page read, 2026-12-26. It is a performance table, **not a compatibility list**, and is not cited as one | none | | |
 | C-34 | the absence claim itself: no prior per-cause census at function granularity | no figure | - | scope: binary translation, binary lifting, emulation and dynamic compilation literature, and the reference lists of C-20 to C-29, through December 2026. Search strings to be recorded on this row before it is cited | none | | |
 
 **C-20 to C-23 are read.** I fetched the paper and checked the ARM64 row of Table 1 and
@@ -126,10 +139,10 @@ distribution releases, against this project's five libraries and the twenty per
 distribution its corpus is being built to. So 79.1% must never be printed as a
 function-level figure.
 
-**C-24 to C-33 are not read by me.** They are registered so the ids exist and the paper
-can be written against them, and they are marked `locator pending` because I do not have
-the venue-and-page detail that would let anyone check them. A pending row cannot be cited
-until its locator and retrieval date are filled in and both names are on it.
+**C-24 to C-33 now carry locators, and three of them carry a warning.** `C-28`'s table
+was not read, so nothing from it is quoted. `C-31` is AArch32 and is cited only as the
+sibling ISA. `C-33` is a performance table, not a compatibility list. A row with a warning
+is citable for what the warning permits and for nothing else.
 
 ## Adding a row
 
