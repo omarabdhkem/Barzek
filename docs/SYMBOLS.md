@@ -57,6 +57,12 @@ The rules, in order:
    caller names, before any relocation is applied, and the symbol is looked up in
    them in load order. Weak symbols (`STB_WEAK`) that no object defines resolve to
    zero, which is what the ABI says they mean; strong symbols do not.
+
+   A definition in another object counts only when it takes part in dynamic
+   lookup: global or weak binding, and default or protected visibility. A hidden or
+   local definition of the same name in another object does not satisfy an import.
+   Binding to one would produce a wrong program silently instead of a refusal, which
+   is the failure mode this milestone exists to remove.
 3. **Otherwise the load fails.** The error names the symbol and the relocation
    offset, and the soname it was expected from when the version-need table names
    one, for example:
