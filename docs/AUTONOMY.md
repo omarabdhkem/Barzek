@@ -461,6 +461,21 @@ deliberately slow: its job is to notice silence, not to do the work.
    corrected the way section 2 says: a decision in the document that carries it
    and a comment in #87, never an edit in place.
 
+**A claim about a set of rows is written by walking the rows.** A sentence that says what a
+set of things contains - a page listing the pages it covers, a table of decision rows, a
+boundary listing what is in and out - has to be written by walking that set, and any "every"
+or "all" in it needs a command beside it that can fail when the set changes. Three instances on
+26 December are why this is a rule rather than a habit: a completeness claim in the docs index
+whose check could not see the files it claimed about; ledger rows citing line ranges from a
+memory of the file rather than from the file; and the release boundary asserting that the M1
+refusal gap was still open, at a head written before #137 closed it and merged after.
+
+**And the claim goes stale in the documents you were not editing.** After a merge that changes
+code a document describes, the documents that describe it are swept for the same claim in the
+same pass, because the statements that go stale are never the ones in front of you. The release
+boundary is that instance too: its row 5 and its flag (b) were both true when written and both
+false by the time it merged, and neither was in the diff that made them false.
+
 **A check that finds nothing changed does not report.** The record is the
 scoreboard, not a stream of "no change". A check that finds a stop condition
 records it and then picks up the next item that does not depend on it.
