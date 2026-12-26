@@ -17,8 +17,10 @@ words, and only where the wording is the evidence.
 
 ## Where this stands
 
-Six conflicts, seven pieces of work that went quiet. Three states, not two: closed
-here, tracked somewhere, and open on the owner.
+Six conflicts, seven pieces of work that went quiet. Each one is in one of four
+states, and the table says which: closed here; tracked outside the repository and
+waiting on him; owned and not done; or open on him. C5 is the one row that is part
+closed and part open, and it says so rather than picking a side.
 
 | conflict | state | where it went |
 | --- | --- | --- |
@@ -26,18 +28,18 @@ here, tracked somewhere, and open on the owner.
 | C2 messages at intervals | **open, and his** | left open below; the page does not choose between the two readings |
 | C3 vendor ROMs, vendor UIs, the emulator | **closed** | `docs/RESTRUCTURING.md`, section 1 |
 | C4 the order of the effort | **closed** | `docs/RESTRUCTURING.md`, which states the sequence |
-| C5 his name on the research | **part closed, and open on him** | the authorship rule is in `research/paper.tex`; the authority to submit, and the venue, are his and unrecorded |
+| C5 his name on the research | **part closed, and open on him** | the authorship rule is in `docs/research/paper.tex`; the authority to submit, and the venue, are his and unrecorded |
 | C6 the out-of-scope list | **closed** | #125 at `d9de280` and #130 at `6cf9a79` |
 
 | work that went quiet | state | where it is held |
 | --- | --- | --- |
 | D1 the emulator repository | **tracked outside the repository, waiting on him** | held as an outcome with a proposal for him to accept or reject, and deliberately not opened as a repository with no scope in it |
-| D2 branch cleanup | **owned, and not done** | assigned to the director by `OWNER.md`, which counts the merged branches and leaves deleting them off the owner's list |
+| D2 branch cleanup | **owned, and not done** | assigned to the director by `docs/OWNER.md`, which counts the merged branches and leaves deleting them off the owner's list |
 | D3 a citable archive | **tracked outside the repository, waiting on him** | held as a reminder for him to enable it; his own condition puts it after the first stable |
 | D4 open communities | **tracked outside the repository** | held in the visibility work, which is parked by design rather than abandoned |
 | D5 the restructuring | **closed** | `docs/RESTRUCTURING.md` |
 | D6 where the research is published | **open on him** | not tracked here; the venue is his decision, and the permission to sign does not carry it |
-| D7 dependabot | **tracked in the repository** | `OWNER.md` item 9, and the director's rule for closing a superseded pull request in `AUTONOMY.md` §2 |
+| D7 dependabot | **tracked in the repository** | `docs/OWNER.md` item 9, and the director's rule for closing a superseded pull request in `docs/AUTONOMY.md` §2 |
 
 ## Conflicts
 
