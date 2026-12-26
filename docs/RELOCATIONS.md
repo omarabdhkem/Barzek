@@ -23,8 +23,13 @@ cannot apply fails at `loadLibrary` with the type, the offset and the symbol nam
 
 ## What the numbers are
 
-Measured on Debian trixie `libc6 2.41-12+deb13u6` arm64 (`libc.so.6`), the same
-object the coverage harness uses:
+Measured on Debian trixie `libc6 2.41-12+deb13u5` arm64 (`libc.so.6`), the object
+`scripts/corpus.lock` pins at
+`0966fc3da1a26cc57647c68b5736f791b6e7eb498173a7993f63b6c89b4ed4f5`, and the same object
+the coverage harness uses. The counts below are identical in `2.41-12+deb13u6`. This page
+named that version from its first commit, the counts were recorded twenty minutes later,
+and the lock was created two hours after that: the measurement predates the lock and named
+the object that was on hand. Both objects were counted separately and agree on every row.
 
 | Section | Entries | Types |
 | --- | --- | --- |

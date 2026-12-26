@@ -7,8 +7,9 @@ cannot be resolved, and how each case is proved.
 ## The problem
 
 M1 taught the loader to apply relocations. It also showed the limit of that:
-23 of the 1195 fixups in Debian `libc6 2.41-12+deb13u6` arm64 name symbols that
-`libc.so.6` does not define. They are not mistakes in the object. `libc.so.6`
+23 of the 1195 fixups in Debian `libc6 2.41-12+deb13u5` arm64, the object
+`scripts/corpus.lock` pins, name symbols that `libc.so.6` does not define; the count is
+identical in `2.41-12+deb13u6`. They are not mistakes in the object. `libc.so.6`
 imports 22 distinct symbols from `ld-linux-aarch64.so.1` and expects the dynamic
 linker to hand it their addresses:
 

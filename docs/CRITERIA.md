@@ -53,8 +53,9 @@ those imports bind to the linker's own copies when it is in the directory the ca
 names, and are refused by name when it is not, so the count above is the M1 record
 rather than the loader's present state.
 
-Those three groups are other milestones' work. What is left of M1's own is the second
-checkable clause, and it is a publication gap rather than a code gap.
+Those three groups are other milestones' work. What M1 had left was the second checkable
+clause, and it was a publication gap rather than a code gap: the counts were published
+without the hash of the object they were measured on.
 
 The refusal path names the symbol. All three arms carry it - `TLS_TPREL64`, `IRELATIVE`
 and the unknown-type fallthrough, at `crates/proxy-bridge/src/elf.rs:1044-1058` - and that
@@ -63,14 +64,13 @@ explicit types, one covers the `RELR` bitmap, and each expected word is the load
 plus the fixture's own declared `st_value` or addend rather than a value read back from the
 loader.
 
-What is not met is "the applied and refused counts published against its `sha256` in
-`scripts/corpus.lock`". `RELOCATIONS.md` publishes 1,156 applied and 39 refused without
-naming the hash, and the object it names is `libc6 2.41-12+deb13u6` while the lock pins
-`2.41-12+deb13u5` at
-`0966fc3da1a26cc57647c68b5736f791b6e7eb498173a7993f63b6c89b4ed4f5`. Until the counts
-carry the hash of the object they were measured on, the clause cannot be checked, and the
-page and the lock disagree about which object that was. M1's remaining gap is a hash and a
-sentence, not a code change.
+"The applied and refused counts published against its `sha256` in
+`scripts/corpus.lock`" is met now that `RELOCATIONS.md` names the object the lock pins,
+`libc6 2.41-12+deb13u5` at
+`0966fc3da1a26cc57647c68b5736f791b6e7eb498173a7993f63b6c89b4ed4f5`, beside the counts,
+and records that the same counts hold in the `2.41-12+deb13u6` the page used to name. Both
+objects were counted separately and agree on every row, so the numbers reproduce from the
+locked object and not only from the one that was on hand when they were recorded.
 
 ## M4 syscall surface
 
