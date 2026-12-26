@@ -12,10 +12,12 @@ count different things:
 - **49.5%, sole cause, on the instrument this page now cites.** 1,829 functions
   are blocked on `BL` to another function and nothing else, 1,216 on a branch
   leaving the function and nothing else, and 281 on `BR`/`BLR` and nothing else:
-  3,326 functions, 35.7% of the corpus, added to the 1,292 that lower. A working
-  call mechanism should land all of them, because nothing else stands in their
-  way. The three counts are `docs/COVERAGE.md`'s cause table at `247ec72`, which
-  `python3 scripts/blocker-report.py` prints.
+  3,326 functions, 35.7% of the corpus, added to the 1,292 that lower, which is
+  4,618 of 9,325. A working call mechanism should land all of them, because
+  nothing else stands in their way. The three counts are `docs/COVERAGE.md`'s
+  cause table at `247ec72`, which `python3 scripts/blocker-report.py` prints. On a
+  tree where those words decode the `BR`/`BLR` row reads 260, the same arithmetic
+  gives 3,305 and 4,597, and step 1 records why the row moves.
 - **62.3%, the three call causes together.** The same three causes, but also
   counting the functions that carry two or three call causes at once, which is
   the greedy order's step 3: 5,814 functions. Those only unblock when every call
@@ -254,6 +256,81 @@ reason. The ten functions between 291 and 281 are that re-attribution's, because
 function whose callee carried a blocker is no longer sole. Both are the same row
 of the same table at different instruments, not two claims about the corpus.
 
+**The row moves when these words decode, and the page records the movement rather
+than the older figure alone.** On the code branch that decodes them, at
+`1f7f342`, the same instrument reads **260 sole and 992 affected** for this row,
+and eleven other rows' affected counts rise with it. The mechanism is the
+instrument's own stop condition: `reachable()` in
+`crates/proxy-bridge/examples/real_coverage.rs` stops walking a body at a word the
+decoder refuses, so once `BR` and `BLR` decode the walk continues past them into
+code it never counted. Part of the 281 was therefore an artifact of where the
+instrument stopped, not a property of the corpus. On that reading the sole-cause
+path is 4,597 functions, 49.3% of 9,325, which is 66 below the floor rather than
+45: the floor is further out of reach, not closer, and the floor itself is
+untouched.
+
+**How many encodings the two mnemonics have in the corpus.** 33, 8 `BR` and 25
+`BLR`, counted inside exported function ranges at `ac587fc` by:
+
+```sh
+python3 - <<'PY'
+import bisect, re, subprocess
+
+LIBS = ['libc.so.6', 'libz.so.1.3.1', 'libsqlite3.so.0.8.6', 'libssl.so.3', 'libstdc++.so.6.0.33']
+BR, BLR = (0xd61f0000, 0xfffffc1f), (0xd63f0000, 0xfffffc1f)
+seen = {'BR': set(), 'BLR': set()}
+
+for lib in LIBS:
+    data = open(lib, 'rb').read()
+    sections = subprocess.run(['readelf', '-SW', lib], capture_output=True, text=True).stdout
+    execs = []
+    for line in sections.splitlines():
+        m = re.match(r'\s*\[\s*\d+\]\s+(\S+)\s+\S+\s+([0-9a-f]+)\s+([0-9a-f]+)\s+([0-9a-f]+)\s+\S+\s+(\S*)', line)
+        if not m:
+            continue
+        name, addr, off, size, flags = m.group(1), int(m.group(2), 16), int(m.group(3), 16), int(m.group(4), 16), m.group(5)
+        if 'X' in flags and size:
+            execs.append((addr, off, size))
+    syms = {}
+    for line in subprocess.run(['readelf', '-sW', lib], capture_output=True, text=True).stdout.splitlines():
+        f = line.split()
+        if len(f) < 8 or f[3] != 'FUNC' or f[6] == 'UND':
+            continue
+        try:
+            value, size = int(f[1], 16), int(f[2], 16)
+        except ValueError:
+            continue
+        if size:
+            syms[f[7].split('@')[0]] = (value, size)
+    ranges = sorted((v, v + s) for v, s in syms.values())
+    starts = [r[0] for r in ranges]
+
+    def in_exported(a):
+        i = bisect.bisect_right(starts, a) - 1
+        return i >= 0 and ranges[i][0] <= a < ranges[i][1]
+
+    for addr, off, size in execs:
+        body = data[off:off + size]
+        for i in range(0, len(body) - 3, 4):
+            if not in_exported(addr + i):
+                continue
+            word = int.from_bytes(body[i:i + 4], 'little')
+            for name, (value, mask) in (('BR', BR), ('BLR', BLR)):
+                if word & mask == value:
+                    seen[name].add(word)
+
+print(f"distinct BR encodings: {len(seen['BR'])}")
+print(f"distinct BLR encodings: {len(seen['BLR'])}")
+print(f"distinct encodings of the two: {len(seen['BR']) + len(seen['BLR'])}")
+PY
+```
+
+```text
+distinct BR encodings: 8
+distinct BLR encodings: 25
+distinct encodings of the two: 33
+```
+
 **The indirect branch is where direct calls go, which is why this row is worth a
 step of its own.** Run at `ee76c6b`, in a directory holding the five objects
 extracted from `scripts/corpus.lock`:
@@ -360,13 +437,13 @@ than from a count.
 
 | step | work | measure |
 | --- | --- | --- |
-| 1 | decode `BR` and `BLR`; keep them refused by the translator until step 3 | the `BR`/`BLR` row leaves the decoder bucket and appears as a translator row; the two distinct words are counted. No cache version is bumped here: `TRANSLATOR_CACHE_VERSION` is for a lowering change, and this step adds no lowering |
+| 1 | decode `BR` and `BLR`; keep them refused by the translator until step 3 | the `BR`/`BLR` row leaves the decoder bucket and appears as a translator row; the two mnemonics are decoded, and the corpus holds 33 distinct encodings of them, 8 `BR` and 25 `BLR`, counted by the command in step 1. No cache version is bumped here: `TRANSLATOR_CACHE_VERSION` is for a lowering change, and this step adds no lowering |
 | 2 | code map, on-demand translation, direct call lowering, the return rule, refusal for a target outside the image | corpus functions lowered, before and after, on the five-library corpus, against the 1,292 that lower at `247ec72` |
-| 3 | indirect call through a resolved GOT slot; refusal for an unresolved one | the functions blocked on `BR`/`BLR` at `247ec72`, named and re-identified, lowered after. **This needs the report to carry per-function identity first:** `blocker-report.json` carries per-cause counts and one example per cause, so the 281 cannot be re-identified as a set, and the row's name changes as soon as the decoder accepts the words. Step 3 therefore starts by adding `(library, symbol, offset, cause set)` per blocked function to the JSON |
+| 3 | indirect call through a resolved GOT slot; refusal for an unresolved one | the functions blocked on `BR`/`BLR` at `247ec72`, named and re-identified from the per-function record step 1 adds, lowered after. **The record is step 1's, not this step's:** it lands with the decode, because the row stops being a decoder row the moment the words are accepted and the functions can no longer be re-identified, and this step is where the record is used |
 | 4 | the shared budget, with the stack guard as the only other bound | a self-call terminates through the budget or a stack-write fault, never by exhausting the host stack, bounded externally by the test so a regression fails instead of hanging |
 | 5 | interpreter parity for all of the above, the decoded indirect branch included | the differential suite's existing fixtures still pass; the new two-body fixture passes against both backends; and a fixture that reaches a callee through a register passes against both, which is the parity ground rule 1 requires for the words step 1 decoded. That fixture is this step's, not step 1's: step 1 refuses the words and cannot exercise them |
 | 6 | the qemu check: a callee reached directly and through a GOT slot | `scripts/oracle-harness.py` passes on the new fixture, with the same final state on both sides |
-| 7 | re-measure and record | `docs/COVERAGE.md` updated with the new table, date, commit and **the same corpus digests**, read from `scripts/corpus.lock` rather than the live index. This depends on the extraction root being keyed by the verified digest, so that a lock entry cannot label stale bytes with its own version; until that is in, a digest printed by the tool does not prove which bytes were measured |
+| 7 | re-measure and record | `docs/COVERAGE.md` updated with the new table, date, commit and **the same corpus digests**, read from `scripts/corpus.lock` rather than the live index. The condition this row used to depend on is met at `ac587fc`: `scripts/blocker-report.py` keys the extraction root by the verified digest, writes a marker carrying the size and the sha256 it verified, and refuses a root that has no such marker, so a lock entry cannot label stale bytes with its own version |
 
 ## Output
 
