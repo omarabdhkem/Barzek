@@ -9,7 +9,8 @@ planner's own and are labelled where they appear.
 and the twelve aliases built on them), because the coverage ranking prices it at
 **+576 functions** and prices the roadmap's next milestone, M4 syscalls, at
 **+185** — the roadmap order and the numbers disagree, and this plan follows the
-numbers.
+numbers. **The owner decided the insertion on 26 December 2026**, so this is not
+a proposal waiting on anyone: M3b is in v1.1, before M4.
 
 ## Why this one, and where the roadmap disagrees with the ranking
 
@@ -53,6 +54,14 @@ in front of M4 and leaves the rest of the order alone.
 bitfield row's sole count below about 180, which is where it stops being worth
 more than M4. That is not what the record says today, and the step-0 measurement
 re-checks it.
+
+**The decision is taken.** The owner approved the insertion on 26 December 2026.
+In his words: everything goes inside this release, this release is the big one,
+and it is meant to be bigger than the eleven releases before it put together.
+That last sentence is now a target with numbers, in
+[`ROADMAP.md`](ROADMAP.md) under "The release target". The argument above stays
+in the document because it is the reasoning the next plan inherits, not because
+the question is still open; nothing here waits on a decision any more.
 
 ## Goal
 
