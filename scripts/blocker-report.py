@@ -458,6 +458,66 @@ def historical_manifest(image: Path, names: Path, label: str, cache: Path) -> Pa
     )
 
 
+def validate_blocked_records(report: dict, source: str) -> None:
+    """Refuse a report whose per-function record does not name every blocked function.
+
+    A record that nothing checks is a record that can go malformed and stay
+    malformed, and this one exists to be the only surviving identity of the
+    functions a row counts: once the decoder accepts the word, the row that
+    counted them changes its name and they cannot be found from a count. So the
+    array has to be present, to hold one record per function the report counts
+    as blocked, and every record has to carry the library, the symbol, the
+    offset and a non-empty cause set.
+    """
+    records = report.get("blocked_functions")
+    if not isinstance(records, list):
+        raise SystemExit(
+            f"{source}: the report carries no blocked_functions array, so the functions it "
+            "counts as blocked cannot be named"
+        )
+    total = report.get("total")
+    if not isinstance(total, dict):
+        raise SystemExit(f"{source}: the report has no totals to check the record against")
+    functions, lowered = total.get("functions"), total.get("lowered")
+    if not isinstance(functions, int) or not isinstance(lowered, int):
+        raise SystemExit(f"{source}: the report has no function totals to check the record against")
+
+    problems: list[str] = []
+    for index, record in enumerate(records):
+        if not isinstance(record, dict):
+            problems.append(f"record {index} is not an object")
+            continue
+        for field in ("library", "symbol"):
+            value = record.get(field)
+            if not isinstance(value, str) or not value.strip():
+                problems.append(f"record {index} has no {field}")
+        if not isinstance(record.get("offset"), int):
+            problems.append(f"record {index} has no integer offset")
+        causes = record.get("causes")
+        if not isinstance(causes, list) or not causes:
+            problems.append(f"record {index} has no cause set")
+        elif not all(isinstance(cause, str) and cause.strip() for cause in causes):
+            problems.append(f"record {index} carries an empty cause")
+    if problems:
+        shown = "; ".join(problems[:5])
+        more = "" if len(problems) <= 5 else f" (and {len(problems) - 5} more)"
+        raise SystemExit(f"{source}: the blocked_functions record is malformed: {shown}{more}")
+
+    blocked = functions - lowered
+    if len(records) != blocked:
+        disagreements = report.get("disagreements")
+        note = (
+            f"; the report also carries {len(disagreements)} disagreement(s), which is one way a "
+            "blocked function can be counted without a record"
+            if isinstance(disagreements, list) and disagreements
+            else ""
+        )
+        raise SystemExit(
+            f"{source}: {len(records)} blocked-function records for {blocked} blocked functions "
+            f"({functions} functions, {lowered} lowered){note}"
+        )
+
+
 def print_table(report: dict, label: str = "Debian trixie, arm64") -> None:
     print()
     header = f"{'library':<22}{'lowered':>9}{'total':>8}{'percent':>9}  package"
@@ -553,6 +613,9 @@ def main() -> int:
     command += ["--json-out", arguments.json_out, "--top", str(arguments.top)]
     print(run(command).stdout)
     report = json.loads(Path(arguments.json_out).read_text())
+    # Before the file is rewritten or a table is printed: a report whose record
+    # is short has already failed at the thing the record exists for.
+    validate_blocked_records(report, str(arguments.json_out))
     label = (
         f"{arguments.distribution}, arm64, pre-registered corpus"
         if arguments.lock
