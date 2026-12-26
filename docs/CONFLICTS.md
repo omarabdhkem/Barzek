@@ -17,10 +17,9 @@ words, and only where the wording is the evidence.
 
 ## Where this stands
 
-Six conflicts, seven pieces of work that went quiet. Each one is in one of four
-states, and the table says which: closed here; tracked outside the repository and
-waiting on him; owned and not done; or open on him. C5 is the one row that is part
-closed and part open, and it says so rather than picking a side.
+Six conflicts and seven pieces of work that went quiet. The table records where
+each one stands, and the state column carries that answer row by row; the sections
+below carry the evidence for it.
 
 | conflict | state | where it went |
 | --- | --- | --- |
