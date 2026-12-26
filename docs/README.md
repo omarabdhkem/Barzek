@@ -2,6 +2,8 @@
 
 This directory contains the project documentation for `Barzek`. The pages that
 carry rules or numbers come first, because those are the ones a reader is held to.
+Every file in the directory is listed below except this index itself: eighteen
+pages, and the two paper sources under `research/`.
 
 ## The pages that own something
 
@@ -11,6 +13,8 @@ carry rules or numbers come first, because those are the ones a reader is held t
 - [Claims](./CLAIMS.md): the register of every claim the project rests on, marked quoted, derived or inference, with its source.
 - [Autonomy](./AUTONOMY.md): what runs while the owner is away, what is decided without him, what waits, and when the loop stops.
 - [Owner](./OWNER.md): the decisions only the owner can make, what each costs, and what happens if none is made.
+- [Decisions](./DECISIONS.md): the ledger of what was decided in the conversation with the owner, each row with the date it was taken and the place here that carries it, and the corrections that are settled.
+- [Conflicts](./CONFLICTS.md): the audit of that conversation against this repository: what the documents contradict, what was decided and never written, and what work stopped being mentioned.
 
 ## The problem statements and the methods
 
