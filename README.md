@@ -144,9 +144,9 @@ must stay inside the function.
   private virtual image.
 - **No ART integration.** Nothing here boots an app, loads a real OEM library
   end to end, or calls into the JVM.
-- **No namespace isolation, relocations, dependency resolution, TLS,
-  constructors, or JNI support.** The loader rejects these explicitly where
-  relevant.
+- **No namespace isolation, TLS, constructors, or JNI support.** The loader
+  rejects these explicitly where relevant. Relocations and `DT_NEEDED` dependency
+  resolution left this list with v1.1 M1 (`d70652b`) and M2 (`41db9b1`).
 - **No memory-model validation.** No litmus tests for ARM64/x86_64 ordering; the
   translated subset has no atomics or shared memory semantics yet.
 - **No production security boundary.** This is a correctness-first proof of
@@ -268,7 +268,7 @@ integration seam. The `NativeBridgeItf` layout follows the public ART header
 
 **ما لا تعمله النسخة الحالية:** ليست محاكيًا كاملًا ولا مترجمًا JIT كاملًا
 لمعمارية ARMv8/v9، ولا يوجد تكامل مع ART، ولا دعم لـNEON/SVE أو
-relocations أو TLS أو JNI، ولا عزل مساحات أسماء.
+TLS أو JNI، ولا عزل مساحات أسماء.
 
 **قيود مهمة:**
 
