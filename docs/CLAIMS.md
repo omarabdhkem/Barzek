@@ -13,12 +13,13 @@ pull request, and the head SHA that comment names**, both. `accepted_by` names t
 or the person the author delegated the signature to, with the date the number was accepted
 for use.
 
-**A delegated signature is marked as one.** Where the author has delegated the signature,
-the cell reads `Omar (delegated, <date>)`: his name because he is the author, the word
-`delegated` because the signature was not made by hand, and the date it was given. A bare
-name is never a delegation, and no delegation covers publishing the paper outside this
-repository: that still happens on the author's own word. Each name sits on the thing it did: the verifier verified, the maintainer
-took responsibility for it being in the paper. A row enters with both cells empty.
+**A delegated signature is marked as one, and names both people.** Where the author has
+delegated the signature, the cell reads `Omar (delegated to <delegate>, <date>)`: his name
+because he is the author, the delegate because that is who signed, and the date it was
+given. A bare name is never a delegation, and no delegation covers publishing the paper
+outside this repository: that still happens on the author's own word. Each name sits on the
+thing it did: the verifier verified, the author or the delegate took responsibility for the
+number being in the paper. A row enters with both cells empty.
 
 What counts as a verdict is not defined here: it is rules 1 to 3 of `CONTRIBUTING.md`'s
 merge rules, and this register borrows them rather than restating them - a comment on the
@@ -184,10 +185,12 @@ Three cells steer the check, and each fails in its own way:
 
 | cell | what it requires | when it fails |
 | --- | --- | --- |
-| `section` | a heading in the cited document whose text contains this value, matched case-insensitively; the figure is then looked for inside that section only | the heading is not in the document at that commit |
-| `expect` | a literal that appears on the line carrying the figure; the figure's numbers must then appear in order on that line, or on the line after it when neither line is a table row | the literal is absent, or the numbers are not on it in order, or the only place they appear is the next table row |
-| `expect>>column` | the same, with the numbers confined to the cell under the named column of the row carrying the literal; the column must be a header of that row's table | the column is not a header of that table, the literal's line is not in a table, or the cell does not carry the numbers |
+| `section` | a heading in the cited document whose text contains this value, matched case-insensitively; the figure is then looked for inside that section only. **An empty cell means the whole document** | the heading is not in the document at that commit |
+| `expect` | a literal that appears on the line carrying the figure; the figure's numbers must then appear in order on that line, or on the line after it when neither line is a table row, which is how a wrapped prose figure passes | the literal is on no line, or the numbers are not on it in order, or the only place they appear is the next table row |
+| `expect>>column` | the same literal, with the numbers confined to the cell under the named column of the row carrying it. The column must be a header of that row's table, matched against the whole header cell and not as a substring, ignoring case and surrounding backticks. There is no line-after allowance here: a table row is one line, so a figure that does not fit its cell is not in it | the column is not a header of that table, the literal's line is not in a table, the label is on no line, or the cell does not carry the numbers |
 
 `>>` exists because one row can carry the same figure under several releases, and without
 the column a number lifted from the neighbouring column passes. `expect` and
-`expect>>column` are one cell: write one or the other, never both.
+`expect>>column` are one cell: write one or the other, never both. A cell that ends in `>>`
+with no column after it fails rather than checking nothing, because a row that claims a
+column and checks none is worse than a row that claims none.
