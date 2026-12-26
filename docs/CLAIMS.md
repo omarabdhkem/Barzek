@@ -9,10 +9,17 @@ table carries the digits.
 **A row is not usable until two fields are filled, in this order.** `reviewed_by` names
 the agent that actually did the check - the reviewer, since it runs the command or reads
 the source - and beside it the verdict reference: **the URL of the verdict comment on the
-pull request, and the head SHA that comment names**, both. `accepted_by` names the
-maintainer, the role `CONTRIBUTING.md` gives the merge, with the date they accepted the
-number for use. Each name sits on the thing it did: the verifier verified, the maintainer
-took responsibility for it being in the paper. A row enters with both cells empty.
+pull request, and the head SHA that comment names**, both. `accepted_by` names the author,
+or the person the author delegated the signature to, with the date the number was accepted
+for use.
+
+**A delegated signature is marked as one, and names both people.** Where the author has
+delegated the signature, the cell reads `Omar (delegated to <delegate>, <date>)`: his name
+because he is the author, the delegate because that is who signed, and the date it was
+given. A bare name is never a delegation, and no delegation covers publishing the paper
+outside this repository: that still happens on the author's own word. Each name sits on the
+thing it did: the verifier verified, the author or the delegate took responsibility for the
+number being in the paper. A row enters with both cells empty.
 
 What counts as a verdict is not defined here: it is rules 1 to 3 of `CONTRIBUTING.md`'s
 merge rules, and this register borrows them rather than restating them - a comment on the
@@ -32,6 +39,18 @@ made most often. What does not exist yet is the paper's build gate: there is no 
 no workflow that refuses a claim missing a signature, so today the signature rule is a rule
 the authors follow rather than one the repository enforces, and this paragraph says so
 instead of promising otherwise.
+
+**One thing is not in the table header: a column inside `expect`.** A row may write
+`"row label>>column header"` instead of a bare label, and the checker then requires the
+figure's tokens to sit inside that column's cell of the row carrying the label, not anywhere
+on the row. This exists because `docs/BENCHMARKS.md` carries the same path under several
+releases: `24.47x` and `34.12x` share a row there, and without the column the check cannot
+tell one from the other. The named column must be a header of the table the label's row sits
+in, matched as a case-insensitive substring of that header cell; when the column is not in
+that table, when the row is not in a table at all, or when the label itself is missing, the
+check fails and its message names the column it looked for. Without `>>` the check is what it
+was: the tokens in order on the label's line, or on the line after it when neither line is a
+table row.
 
 **An empty cell means the number is a draft**, whatever its source, and anything quoting
 it says so. Where a row has been signed, both references have to be checkable: a head SHA
@@ -107,8 +126,8 @@ number lives outside the register. Each keeps the unit it is counted in.
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | C-15 | the roadmap's floor that shipping already guarantees | 5,008 of 9,325 (53.7%) | function | `docs/ROADMAP.md` | "The floor that shipping already guarantees" | "5,008" | `b8aa93f` | not recorded | | |
 | C-16 | M3's floor, fixed before the work | 4,663 of 9,325 (50.0%) | function | `docs/AUTONOMY.md` | "What exists today, and the thing that is wrong with it" | "4,663" | `247ec72` | not recorded | | |
-| C-17 | the project's current translation speed: translator divided by the native C reference in the same run | 13.29x, the lowest of the three columns | ratio to native | `docs/BENCHMARKS.md` | "" | "Translator" | `69426d1` | `876bafd` on `ubuntu-latest` | | |
-| C-18 | the interpreter divided by the same native C reference, same run and same table | 24.47x | ratio to native | `docs/BENCHMARKS.md` | "" | "Interpreter" | `69426d1` | `876bafd` on `ubuntu-latest` | | |
+| C-17 | the project's current translation speed: translator divided by the native C reference in the same run | 13.29x, the lowest of the three columns | ratio to native | `docs/BENCHMARKS.md` | "" | "Translator ÷ native C, same run>>v1.0.0" | `69426d1` | `876bafd` on `ubuntu-latest` | | |
+| C-18 | the interpreter divided by the same native C reference, same run and same table | 24.47x | ratio to native | `docs/BENCHMARKS.md` | "" | "Interpreter ÷ native C, same run>>v1.0.0" | `69426d1` | `876bafd` on `ubuntu-latest` | | |
 | C-19 | relocations applied in the corpus, and refused | 1,156 applied, 39 refused, 1,195 fixups | relocation | `docs/RELOCATIONS.md` | "" | "1,156" | `59ac43d` | `59ac43d` | | |
 
 `C-19` is counted in relocations, not functions, and the 39 refusals are the same unit:
@@ -161,3 +180,17 @@ A row is added in the pull request that first uses the figure, not after. It car
 figure as the source states it, the unit, the source, the commit or locator, and both
 name cells empty. If a figure cannot be written without changing `docs/COVERAGE.md` or
 `scripts/corpus.lock`, it is not added here; it waits until the change that owns it lands.
+
+Three cells steer the check, and each fails in its own way:
+
+| cell | what it requires | when it fails |
+| --- | --- | --- |
+| `section` | a heading in the cited document whose text contains this value, matched case-insensitively; the figure is then looked for inside that section only. **An empty cell means the whole document** | the heading is not in the document at that commit |
+| `expect` | a literal that appears on the line carrying the figure; the figure's numbers must then appear in order on that line, or on the line after it when neither line is a table row, which is how a wrapped prose figure passes | the literal is on no line, or the numbers are not on it in order, or the only place they appear is the next table row |
+| `expect>>column` | the same literal, with the numbers confined to the cell under the named column of the row carrying it. The column must be a header of that row's table, matched against the whole header cell and not as a substring, ignoring case and surrounding backticks. There is no line-after allowance here: a table row is one line, so a figure that does not fit its cell is not in it | the column is not a header of that table, the literal's line is not in a table, the label is on no line, or the cell does not carry the numbers |
+
+`>>` exists because one row can carry the same figure under several releases, and without
+the column a number lifted from the neighbouring column passes. `expect` and
+`expect>>column` are one cell: write one or the other, never both. A cell that ends in `>>`
+with no column after it fails rather than checking nothing, because a row that claims a
+column and checks none is worse than a row that claims none.
