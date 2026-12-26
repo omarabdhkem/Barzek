@@ -16,6 +16,7 @@ pub mod abi;
 pub mod abi_bridge;
 pub mod elf;
 pub mod native_bridge;
+pub mod report;
 
 static BACKEND: &[u8] = b"berberis/digitalis\0";
 
