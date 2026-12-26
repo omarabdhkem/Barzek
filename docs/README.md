@@ -26,6 +26,7 @@ the other validation steps on every pull request.
 - [Symbol binding](./SYMBOLS.md): the v1.1 M2 problem statement, what resolving an import means, and what each refusal says.
 - [Inter-function calls](./CALLS.md): the v1.1 M3 problem statement and the three kinds of call target.
 - [Bitfield](./BITFIELD.md): the v1.1 M3b specification, its pass number, and the arithmetic behind it.
+- [Thread-local storage](./TLS.md): the v1.1 M5 problem statement, the two models the corpus uses, and what the milestone leaves out.
 - [Criteria](./CRITERIA.md): the two pass criteria that could not be checked as written, and what replaced them.
 - [Testing](./TESTING.md): how to run the validation gates, the tests and the benchmarks.
 - [Oracle](./ORACLE.md): the differential harness and its qemu adjudication.
