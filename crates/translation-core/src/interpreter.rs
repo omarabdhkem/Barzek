@@ -140,8 +140,13 @@ impl ReferenceInterpreter {
         for (base, instructions) in &decoded {
             for (index, instruction) in instructions.iter().enumerate() {
                 if let Some(displacement) = branch_displacement(*instruction) {
-                    let target = (index as i64) * 4 + displacement;
-                    if target < 0 || addresses.binary_search(&(base + target as u64)).is_err() {
+                    // The displacement is relative to the instruction, so the
+                    // address the branch names is the body's base plus the
+                    // instruction's offset plus the displacement. A refusal
+                    // names that address, never the body-relative offset.
+                    let offset = (index as i64) * 4 + displacement;
+                    let target = *base as i64 + offset;
+                    if target < 0 || addresses.binary_search(&(target as u64)).is_err() {
                         return Err(TranslationError::InvalidBranchTarget { target });
                     }
                 }
@@ -1228,6 +1233,22 @@ fn add_signed(base: u64, offset: i64) -> Result<u64, TranslationError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_unit_branch_names_its_target_as_a_guest_address() {
+        // A body at 0x1000 whose first instruction branches backwards out of the
+        // unit: the refusal names 0xe00, the address the branch names, and not
+        // the body-relative offset -0x200.
+        let body: Vec<u8> = 0x17ff_ff80u32.to_le_bytes().to_vec();
+        let error = ReferenceInterpreter::compile_unit(&[(0x1000, body.as_slice())], 0x1000)
+            .expect_err("a branch out of the unit is refused");
+        match error {
+            TranslationError::InvalidBranchTarget { target } => {
+                assert_eq!(target, 0xe00, "the refusal names the guest address");
+            }
+            other => panic!("expected InvalidBranchTarget, got {other:?}"),
+        }
+    }
 
     fn plan(words: &[u32]) -> ReferenceInterpreter {
         let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
