@@ -869,7 +869,7 @@ arithmetic, rather than an edit in place.
   in.** The system and default path loads unisolated; an app's own classloader namespace
   fails at namespace creation, because this bridge's `createNamespace` returns null. Both
   are behaviour of the interface this row has to name, and the row claims only what it
-  proves.
+  proves: the path is read from AOSP's loader source, not observed in a running ART.
 
   **What this row still would not prove:** ART calling the bridge for an app process.
   No ART, no zygote, no JNI, no app lifecycle - so an app that boots is not what
