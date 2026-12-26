@@ -800,18 +800,21 @@ fn apply_rela_table(
                 relocation_symbol_address(image, base, tables, symbol_index, offset)?
             }
             R_AARCH64_TLS_TPREL64 => {
+                let symbol = relocation_symbol_name(image, tables, symbol_index, offset)?;
                 return Err(ElfError::Unsupported(format!(
-                    "unsupported relocation R_AARCH64_TLS_TPREL64 ({kind}) at offset 0x{offset:x}"
+                    "unsupported relocation R_AARCH64_TLS_TPREL64 ({kind}) for symbol `{symbol}` at offset 0x{offset:x}"
                 )));
             }
             R_AARCH64_IRELATIVE => {
+                let symbol = relocation_symbol_name(image, tables, symbol_index, offset)?;
                 return Err(ElfError::Unsupported(format!(
-                    "unsupported relocation R_AARCH64_IRELATIVE ({kind}) at offset 0x{offset:x}"
+                    "unsupported relocation R_AARCH64_IRELATIVE ({kind}) for symbol `{symbol}` at offset 0x{offset:x}"
                 )));
             }
             other => {
+                let symbol = relocation_symbol_name(image, tables, symbol_index, offset)?;
                 return Err(ElfError::Unsupported(format!(
-                    "unsupported relocation type {other} at offset 0x{offset:x}"
+                    "unsupported relocation type {other} for symbol `{symbol}` at offset 0x{offset:x}"
                 )));
             }
         };
@@ -893,6 +896,39 @@ fn relocation_place(image: &[u8], offset: u64, kind: u32) -> Result<usize, ElfEr
         )));
     }
     Ok(place)
+}
+
+/// The name a relocation's symbol index refers to, for refusal messages.
+///
+/// A refusal that gives only the type and the offset leaves the reader to index
+/// the dynamic symbol table by hand, and for the named types below the symbol is
+/// the whole question: which import could not be applied. Symbol index 0 is the
+/// null symbol, which names nothing; it is reported as `<none>` rather than
+/// silently omitted, so every refusal says what it had to work with.
+fn relocation_symbol_name(
+    image: &[u8],
+    tables: RelocationTables,
+    symbol_index: u32,
+    offset: u64,
+) -> Result<String, ElfError> {
+    if symbol_index == 0 {
+        return Ok("<none>".into());
+    }
+    let index = symbol_index as usize;
+    if index >= tables.symbol_count {
+        return Err(ElfError::Malformed(format!(
+            "relocation at offset 0x{offset:x} names symbol {index}, outside the dynamic symbol table"
+        )));
+    }
+    let entry = tables.symbol_table + index * SYMBOL_ENTRY_LEN;
+    let name_offset = u32_at(image, entry)? as usize;
+    let name = c_string_at(
+        image,
+        tables.string_table,
+        tables.string_table_size,
+        name_offset,
+    )?;
+    Ok(String::from_utf8_lossy(name).into_owned())
 }
 
 /// Resolve a relocation's symbol to an address in this image.
@@ -1330,21 +1366,39 @@ mod tests {
 
     #[test]
     fn refuses_tls_relocations_by_name() {
-        let bytes = build_elf(&[(0x400, R_AARCH64_TLS_TPREL64, 0, 0)], &[]);
+        let bytes = build_elf(&[(0x400, R_AARCH64_TLS_TPREL64, 1, 0)], &[]);
         let message = LoadedLibrary::from_bytes(&bytes).unwrap_err().to_string();
         assert!(
             message.contains("R_AARCH64_TLS_TPREL64 (1030)") && message.contains("0x400"),
             "the error must name the type and the offset, got `{message}`"
         );
+        assert!(
+            message.contains("`add`"),
+            "the error must name the symbol the relocation applies to, got `{message}`"
+        );
     }
 
     #[test]
     fn refuses_irelative_by_name() {
-        let bytes = build_elf(&[(0x400, R_AARCH64_IRELATIVE, 0, 0x200)], &[]);
+        let bytes = build_elf(&[(0x400, R_AARCH64_IRELATIVE, 2, 0x200)], &[]);
         let message = LoadedLibrary::from_bytes(&bytes).unwrap_err().to_string();
         assert!(
             message.contains("R_AARCH64_IRELATIVE (1032)") && message.contains("0x400"),
             "the error must name the type and the offset, got `{message}`"
+        );
+        assert!(
+            message.contains("`missing`"),
+            "the error must name the symbol the relocation applies to, got `{message}`"
+        );
+    }
+
+    #[test]
+    fn refuses_an_unnamed_relocation_without_inventing_a_symbol() {
+        let bytes = build_elf(&[(0x400, R_AARCH64_IRELATIVE, 0, 0x200)], &[]);
+        let message = LoadedLibrary::from_bytes(&bytes).unwrap_err().to_string();
+        assert!(
+            message.contains("`<none>`"),
+            "a null symbol must be reported as none rather than omitted, got `{message}`"
         );
     }
 
@@ -1364,11 +1418,15 @@ mod tests {
 
     #[test]
     fn refuses_an_unknown_relocation_type() {
-        let bytes = build_elf(&[(0x400, 9999, 0, 0)], &[]);
+        let bytes = build_elf(&[(0x400, 9999, 2, 0)], &[]);
         let message = LoadedLibrary::from_bytes(&bytes).unwrap_err().to_string();
         assert!(
             message.contains("9999") && message.contains("0x400"),
             "the error must name the type and the offset, got `{message}`"
+        );
+        assert!(
+            message.contains("`missing`"),
+            "the generic refusal must name the symbol too, got `{message}`"
         );
     }
 
