@@ -295,21 +295,27 @@ def manifest_symbol_count(path: Path) -> int:
     return count
 
 
+def libraries_without_functions(manifests: list[Path]) -> list[str]:
+    """Libraries that contributed no functions at all, by label."""
+    return [path.stem for path in manifests if manifest_symbol_count(path) == 0]
+
+
 def warn_empty_manifests(manifests: list[Path]) -> None:
     """Say plainly when a library contributed nothing.
 
     A library with no functions is reported as `0 of 0`, which reads like a
     measurement. It is how a truncated libwebkit2gtk looked like one, so it is
-    named as a warning before the table is printed and the totals are called
+    named as a warning before the report is printed and the totals are called
     what they are: smaller than the corpus.
     """
-    empty = [path.stem for path in manifests if manifest_symbol_count(path) == 0]
+    empty = libraries_without_functions(manifests)
     if not empty:
         return
     print(
         f"warning: {len(empty)} of {len(manifests)} libraries yielded 0 functions "
-        f"({', '.join(empty)}). The totals below are smaller than the corpus and are not "
-        f"a measurement; remove those extraction roots and run again.",
+        f"({', '.join(empty)}). The totals below are smaller than the corpus and are not a "
+        f"measurement: each of those manifests names no functions, which is a broken "
+        f"extraction or an empty name list. Fix that and run again.",
         file=sys.stderr,
     )
 
@@ -537,6 +543,10 @@ def main() -> int:
         lock = load_lock(LOCK)
         manifests = corpus_manifests(lock, arguments.library or CORPUS, cache)
 
+    # Before the example prints anything: a reader who sees a table first has
+    # already read it as a measurement.
+    warn_empty_manifests(manifests)
+
     command = [str(example_binary())]
     for manifest in manifests:
         command += ["--manifest", str(manifest)]
@@ -548,6 +558,10 @@ def main() -> int:
         if arguments.lock
         else "Debian trixie, arm64"
     )
+    # A zero-function library qualifies every total above it, so it travels with
+    # the numbers instead of only in the warning: whatever reads this file has to
+    # tell a complete corpus from a short one without parsing prose.
+    report["libraries_without_functions"] = libraries_without_functions(manifests)
     if arguments.lock:
         # The JSON has to say which corpus it measured, or two runs sit side by side
         # and nothing in the file tells them apart.
@@ -557,8 +571,7 @@ def main() -> int:
             "lock_sha256": sha256(lock_path),
             "distribution": arguments.distribution,
         }
-        Path(arguments.json_out).write_text(json.dumps(report, indent=2) + "\n")
-    warn_empty_manifests(manifests)
+    Path(arguments.json_out).write_text(json.dumps(report, indent=2) + "\n")
     print_table(report, label)
     print(f"json: {arguments.json_out}")
     return 0
