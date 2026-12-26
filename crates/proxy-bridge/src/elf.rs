@@ -39,8 +39,13 @@ const SHT_STRTAB: u32 = 3;
 const SHT_DYNSYM: u32 = 11;
 const SHN_UNDEF: u16 = 0;
 
-/// Symbol binding `STB_WEAK`, which an unresolved import is allowed to be.
+/// Symbol binding `STB_GLOBAL`, which a dynamic lookup accepts.
+const STB_GLOBAL: u8 = 1;
+/// Symbol binding `STB_WEAK`, which a dynamic lookup accepts and which an
+/// unresolved import is allowed to be.
 const STB_WEAK: u8 = 2;
+/// Symbol visibility `STV_PROTECTED`, which a dynamic lookup accepts.
+const STV_PROTECTED: u8 = 3;
 
 /// How many `DT_NEEDED` levels the loader follows before it stops.
 const MAX_DEPENDENCY_DEPTH: usize = 8;
@@ -267,7 +272,13 @@ impl RawObject {
         }
     }
 
-    /// The value of a defined symbol with this name, if this object defines one.
+    /// The value of a definition this object exports for a dynamic lookup.
+    ///
+    /// The ABI's dynamic lookup considers global and weak symbols with default
+    /// or protected visibility. A local or hidden definition is not exported to
+    /// another object, so it does not satisfy an import: binding one would
+    /// produce a wrong program silently, which is the defect class this loader
+    /// exists to refuse.
     fn defined_symbol(&self, name: &[u8]) -> Result<Option<u64>, ElfError> {
         for index in 0..self.symbol_count {
             let entry = self.symbol_table + index * SYMBOL_ENTRY_LEN;
@@ -285,6 +296,9 @@ impl RawObject {
                 continue;
             }
             if u16_at(&self.image, entry + 6)? == SHN_UNDEF {
+                continue;
+            }
+            if !dynamically_exported(&self.image, entry)? {
                 continue;
             }
             return Ok(Some(u64_at(&self.image, entry + 8)?));
@@ -572,6 +586,9 @@ impl LoadedLibrary {
                 continue;
             }
             if u16_at(&self.image, entry + 6)? == SHN_UNDEF {
+                continue;
+            }
+            if !dynamically_exported(&self.image, entry)? {
                 continue;
             }
             return Ok(Some(u64_at(&self.image, entry + 8)?));
@@ -1214,6 +1231,21 @@ fn relocation_symbol_address(
     let value = u64_at(image, entry + 8)?;
     base.checked_add(value)
         .ok_or_else(|| ElfError::Malformed("symbol address overflows the address space".into()))
+}
+
+/// Does this symbol table entry export a definition to a dynamic lookup?
+///
+/// Binding must be global or weak, and visibility default or protected. A
+/// local or hidden entry is not visible outside its own object, so it cannot
+/// satisfy another object's import.
+fn dynamically_exported(image: &[u8], entry: usize) -> Result<bool, ElfError> {
+    let info = u8::try_from(u16_at(image, entry + 4)? & 0xff).unwrap_or(0);
+    let other = u8::try_from(u16_at(image, entry + 4)? >> 8).unwrap_or(0);
+    let binding = info >> 4;
+    let visibility = other & 0x3;
+    let binding_ok = binding == STB_GLOBAL || binding == STB_WEAK;
+    let visibility_ok = visibility == 0 || visibility == STV_PROTECTED;
+    Ok(binding_ok && visibility_ok)
 }
 
 /// Find a definition of `name` in the loaded objects, in load order.
@@ -1881,6 +1913,8 @@ mod binding_tests {
         /// Version index to give each symbol, paired with the soname its
         /// version-need entry names. Empty means no version tables.
         version: Option<(u16, &'a str)>,
+        /// Symbols to mark `STV_HIDDEN`, which a dynamic lookup must ignore.
+        hidden: &'a [&'a str],
     }
 
     const IMAGE: usize = 0x800;
@@ -1959,6 +1993,9 @@ mod binding_tests {
             let at = DYNSYM + index * SYMBOL_ENTRY_LEN;
             bytes[at..at + 4].copy_from_slice(&name_offsets[index].to_le_bytes());
             bytes[at + 4] = *info;
+            if spec.hidden.contains(&spec.symbols[index].0) {
+                bytes[at + 5] = 2; // STV_HIDDEN
+            }
             bytes[at + 6..at + 8].copy_from_slice(&section.to_le_bytes());
             bytes[at + 8..at + 16].copy_from_slice(&value.to_le_bytes());
             bytes[at + 16..at + 24].copy_from_slice(&size.to_le_bytes());
@@ -2042,6 +2079,7 @@ mod binding_tests {
             ],
             rela: &[],
             version: None,
+            hidden: &[],
         })
     }
 
@@ -2071,6 +2109,7 @@ mod binding_tests {
             symbols: &symbols,
             rela,
             version,
+            hidden: &[],
         })
     }
 
@@ -2217,5 +2256,101 @@ mod binding_tests {
                 import.name, import.wanted_from, import.resolved_in, import.address
             );
         }
+    }
+
+    /// A provider whose definition of `shared_data` is `STV_HIDDEN`.
+    fn hidden_provider() -> Vec<u8> {
+        build_object(&ObjectSpec {
+            soname: Some("libhidden.so.1"),
+            needed: &[],
+            symbols: &[("", 0, 0, 0, 0), ("shared_data", 0x11, 1, 0x200, 8)],
+            rela: &[],
+            version: None,
+            hidden: &["shared_data"],
+        })
+    }
+
+    /// A provider whose definition of `shared_data` is global and default.
+    fn global_provider() -> Vec<u8> {
+        build_object(&ObjectSpec {
+            soname: Some("libglobal.so.1"),
+            needed: &[],
+            symbols: &[("", 0, 0, 0, 0), ("shared_data", 0x11, 1, 0x300, 8)],
+            rela: &[],
+            version: None,
+            hidden: &[],
+        })
+    }
+
+    #[test]
+    fn a_hidden_definition_does_not_satisfy_an_import() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("libhidden.so.1"), hidden_provider()).unwrap();
+        std::fs::write(directory.path().join("libglobal.so.1"), global_provider()).unwrap();
+        std::fs::write(
+            directory.path().join("libconsumer.so"),
+            build_object(&ObjectSpec {
+                soname: None,
+                needed: &["libhidden.so.1", "libglobal.so.1"],
+                symbols: &[("", 0, 0, 0, 0), ("shared_data", 0x10, 0, 0, 0)],
+                rela: &[(DATA, R_AARCH64_GLOB_DAT, 1, 0)],
+                version: None,
+                hidden: &[],
+            }),
+        )
+        .unwrap();
+
+        let set = LibrarySet::load(&directory.path().join("libconsumer.so"), directory.path())
+            .expect("the consumer must load against the global definition");
+        let global = set
+            .objects()
+            .iter()
+            .find(|object| object.soname() == Some("libglobal.so.1"))
+            .expect("the global provider must be loaded");
+        let hidden = set
+            .objects()
+            .iter()
+            .find(|object| object.soname() == Some("libhidden.so.1"))
+            .expect("the hidden provider must be loaded");
+        assert_eq!(
+            word_at(set.root(), DATA),
+            global.base() + 0x300,
+            "the import must bind to the global definition, not the hidden one in the object loaded first"
+        );
+        assert_ne!(
+            word_at(set.root(), DATA),
+            hidden.base() + 0x200,
+            "a hidden definition is not exported to another object"
+        );
+    }
+
+    #[test]
+    fn refuses_an_import_without_a_version_need_entry() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("libprov.so.1"), provider()).unwrap();
+        std::fs::write(
+            directory.path().join("libconsumer.so"),
+            consumer(
+                &[("missing", 0x10, 0, 0, 0)],
+                &[(DATA, R_AARCH64_GLOB_DAT, 3, 0)],
+            ),
+        )
+        .unwrap();
+
+        let message = LibrarySet::load(&directory.path().join("libconsumer.so"), directory.path())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            message.contains("`missing`"),
+            "the refusal must name the symbol without a version-need entry too, got `{message}`"
+        );
+        assert!(
+            message.contains("0x500"),
+            "the refusal must name the relocation offset, got `{message}`"
+        );
+        assert!(
+            !message.contains("needed from"),
+            "no version-need entry names an object, so the message must not invent one, got `{message}`"
+        );
     }
 }
