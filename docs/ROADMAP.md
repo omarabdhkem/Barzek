@@ -460,11 +460,14 @@ differential suite covers a fixture where the callee is reached both ways.
 (`SXTB` through `BFXIL`, and the immediate shifts). The problem statement, the
 contract and the steps are in [`BITFIELD.md`](BITFIELD.md).
 
-**Pass criterion:** at least 389 of the corpus's functions newly translate,
+**Pass criterion:** at least 345 of the corpus's functions newly translate,
 function by function, and the report's bitfield row reaches zero sole causes.
-389 is the row's sole count in `docs/COVERAGE.md`, so a family that is fully
-implemented must lower all of them; the floor is fixed before the work starts.
-No function that translated at the branch point may stop translating.
+345 is the row's sole count after the instrument change of 26 December 2026.
+**Restated by decision from 389**, which was the same row's sole count under the
+previous instrument: the change re-attributed causes rather than lowering the bar, so
+the old number is kept beside the new one and the reason is recorded here rather than
+the number being quietly reused. A family that is fully implemented must lower all of
+them. No function that translated at the branch point may stop translating.
 
 ### v1.1 M4: a syscall surface
 
@@ -748,11 +751,13 @@ arithmetic, rather than an edit in place.
   changes, rather than comparing across it.
 - *The Android consumer.* **A real Android artifact, loaded by Android's own
   linker.** An arm64 library built with the NDK, loaded by bionic under the
-  `qemu-user` the differential job already pins - verified on 26 December 2026 with
-  API 24 and API 28 system images and an NDK binary, so no device is needed - returns
-  through `proxy-bridge` the same result as the same library run under `qemu-user`
-  alone, and the bridge is reached by the namespace path the runtime uses rather than
-  around it.
+  `qemu-user` the differential job already pins, on an API 24 and an API 28 system
+  image, with no device - returns through `proxy-bridge` the same result as the same
+  library run under `qemu-user` alone, and the bridge is reached by the namespace path
+  the runtime uses rather than around it. **The images, their revisions, the NDK
+  version and the command are part of this row's work**: nothing in the repository
+  records them yet, so the first commit here is the record, and until it exists the
+  gate is a plan rather than a state.
 
   **What satisfies this gate today does not count.** The end-to-end test in
   `crates/proxy-bridge/tests/e2e_native_bridge.rs` writes a synthetic 0x700-byte ELF
@@ -767,10 +772,13 @@ arithmetic, rather than an edit in place.
   (`docs/NATIVE_BRIDGE_CONTRACT.md`) - while AOSP's `libnativebridge` calls
   `NativeBridgeLoadLibraryExt` only when the bridge is compatible with
   `NAMESPACE_VERSION` (3) and `getVendorNamespace` only when it is compatible with 4,
-  and this bridge's `isCompatibleWith` is false for everything above 3. A modern
-  runtime's namespace-aware load therefore ends at a stub or a version refusal before
-  translation begins. That is a missing capability, not a missing device, and it is
-  written here rather than left to be discovered on the first real attempt.
+  and this bridge's `isCompatibleWith` is false for everything above 3. **What that
+  establishes, and what it does not:** the `libnativebridge` half is read from its
+  source. What ART does after a namespace getter returns null is not established here,
+  and this bridge forwards a load whose namespace is `NULL`, so the library may
+  translate without namespace isolation rather than fail to translate at all. The open
+  question is the runtime's own path and the isolation a load is supposed to have - not
+  whether translation is possible - and this gate claims only what it proves.
 
   **What this gate still would not prove:** ART calling the bridge for an app process.
   No ART, no zygote, no JNI, no app lifecycle - so an app that boots is not what
