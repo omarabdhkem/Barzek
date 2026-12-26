@@ -162,23 +162,23 @@ merged pull request with 194 green tests: the fixture put the callee above the
 caller.
 
 **Row 10 is an instrument row, and it is there because the speed goal has no
-instrument.** The numbers quoted in this section are owned by `docs/SCOREBOARD.md`, which
-carries each with its commit and its host; they appear here with the same labels because
-the argument needs them, and the scoreboard is where they change. The only published
-speed number is 13.29x native on one synthetic array sum (`docs/BENCHMARKS.md`), which is a worst case for per-block overhead and is not
-comparable with what other engines publish: Digitalis reports 162 records over 23
-workloads against a native denominator, box64 about 85% of native on a game benchmark,
-FEX 10% to 30% slower than native. 13.29 times native is 7.5% of native, and the
-closest published numbers in this direction - AArch64 guest on an x86-64 host - are
-mc2llvm at 47% of natively compiled x86-64 on statically translated EEMBC and 24.5% on
-dynamically translated SPEC CINT2006, box64 at 53% of native on 7-zip and 27% on dav1d
-on a Raspberry Pi 400, FEX 10% to 30% slower. Rosetta 2's 76% of native on an M1 is not
-evidence here, because a substantial part of it is bought in hardware Apple controls;
-and the figures above 75% in the literature come from source-guided hybridisation or
-from native library calls, not from better instruction selection.
+instrument.** This project's own numbers are owned by `docs/SCOREBOARD.md`, which carries
+each with its commit and its host, and they appear here with the same labels because the
+argument needs them. Numbers from other projects are cited where they are published, with
+a locator, and a figure without one does not appear in this page at all.
 
-**The target is a distribution, not a number.** Digitalis's table carries ten rows with
-a native baseline, and translated as a share of native they run from **15.6% to 74.2%
+The only published speed number of this project's own is **13.29x native on one synthetic
+array sum, measured at `876bafd` on a GitHub Actions `ubuntu-latest` runner**
+(`docs/BENCHMARKS.md`) - a worst case for per-block overhead, and 7.5% of native. The
+closest published number in this direction, AArch64 guest on an x86-64 host, is mc2llvm
+(ICPP-W 2019) at 47% of natively compiled x86-64 on statically translated EEMBC and 24.5%
+on dynamically translated SPEC CINT2006 - and the 24.5% is stated in that paper's abstract
+with no CINT2006 table in the body. Rosetta 2's 76% of native on an M1 is not evidence
+here: a substantial part of it is bought in hardware Apple controls.
+
+**The target is a distribution, not a number.** Digitalis's table
+(`docs/benchmark-results.md`, run `20261019-230410`) carries ten rows with a native
+baseline, and translated as a share of native they run from **15.6% to 74.2%
 with a median of 28.7%**. The spread is the information: the same translator in the
 same run is 74% of native on `bcrypt` and 16% on `pcre2`, so the cost tracks code
 shape. A single target number would hide exactly the thing this project most needs to
@@ -250,9 +250,9 @@ therefore hide the overheads that matter to a translator, translation cost and
 code-cache lookup - and the repository is the implementation: `github.com/rrwhx/btbench`,
 Apache-2.0, `btbench.py` taking a command prefix so any translator is run by passing
 its invocation, with workloads grouped by language. Two caveats belong in the row
-rather than in a later surprise: it is a small project - four stars, two forks, one
-open issue, last pushed October 2024 and marked "under updating" - so adopting it may
-mean contributing the workloads it lacks rather than consuming it, and its groups
+rather than in a later surprise: it is a small project - last pushed October 2024 and
+marked "under updating" - so adopting it may mean contributing the workloads it lacks
+rather than consuming it, and its groups
 include dynamic-language runtimes this engine has no story for yet. A suite invented
 here would be shaped by what the engine already does well, which is the wrong shape
 for a measurement; adopting one is the row's first choice, and inventing is what
