@@ -466,8 +466,13 @@ def validate_blocked_records(report: dict, source: str) -> None:
     functions a row counts: once the decoder accepts the word, the row that
     counted them changes its name and they cannot be found from a count. So the
     array has to be present, to hold one record per function the report counts
-    as blocked, and every record has to carry the library, the symbol, the
-    offset and a non-empty cause set.
+    as blocked, and every record has to carry the library, the symbol and the
+    offset.
+
+    The cause set may be empty. A function can be blocked with no single word
+    explaining it, and that is a shape of the corpus rather than a defect in the
+    record: the identity is what has to survive. The report says how many
+    records carry none, and that number has to agree with the records.
     """
     records = report.get("blocked_functions")
     if not isinstance(records, list):
@@ -494,7 +499,7 @@ def validate_blocked_records(report: dict, source: str) -> None:
         if not isinstance(record.get("offset"), int):
             problems.append(f"record {index} has no integer offset")
         causes = record.get("causes")
-        if not isinstance(causes, list) or not causes:
+        if not isinstance(causes, list):
             problems.append(f"record {index} has no cause set")
         elif not all(isinstance(cause, str) and cause.strip() for cause in causes):
             problems.append(f"record {index} carries an empty cause")
@@ -502,6 +507,19 @@ def validate_blocked_records(report: dict, source: str) -> None:
         shown = "; ".join(problems[:5])
         more = "" if len(problems) <= 5 else f" (and {len(problems) - 5} more)"
         raise SystemExit(f"{source}: the blocked_functions record is malformed: {shown}{more}")
+
+    unattributed = sum(1 for record in records if not record.get("causes"))
+    declared = report.get("blocked_functions_without_cause")
+    if not isinstance(declared, int):
+        raise SystemExit(
+            f"{source}: the report does not say how many blocked functions have no cause, so a "
+            "record with an empty set cannot be told from one that lost its causes"
+        )
+    if declared != unattributed:
+        raise SystemExit(
+            f"{source}: {declared} blocked functions are declared without a cause but "
+            f"{unattributed} records carry an empty cause set"
+        )
 
     blocked = functions - lowered
     if len(records) != blocked:
@@ -635,6 +653,16 @@ def main() -> int:
             "distribution": arguments.distribution,
         }
     Path(arguments.json_out).write_text(json.dumps(report, indent=2) + "\n")
+    unattributed = [
+        f"{record['library']}:{record['symbol']}"
+        for record in report["blocked_functions"]
+        if not record["causes"]
+    ]
+    print(
+        f"blocked functions recorded: {len(report['blocked_functions'])}; "
+        f"with no cause: {len(unattributed)}"
+        + (f" ({', '.join(unattributed)})" if unattributed else "")
+    )
     print_table(report, label)
     print(f"json: {arguments.json_out}")
     return 0
