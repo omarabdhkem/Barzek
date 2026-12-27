@@ -35,6 +35,42 @@ pub fn code_map_for(library: &LoadedLibrary) -> Result<CodeMap, ElfError> {
     code_map_from_bodies(&bodies, &slots).map_err(|error| ElfError::Malformed(error.to_string()))
 }
 
+/// A map built from an image's function rows.
+///
+/// The census reads an image itself rather than through [`LoadedLibrary`], so its
+/// bodies come from `(address, file offset, size)` rows and the image bytes. It
+/// goes through this function instead of assembling a map of its own, which is
+/// what makes the census and the loader one builder with two callers rather than
+/// two builders that happen to agree today.
+///
+/// A row whose bytes are not in the image, or whose size is zero, names no body
+/// and is skipped: a symbol without code is an address the map does not cover
+/// rather than a body of no bytes.
+#[doc(hidden)]
+pub fn code_map_from_function_rows(
+    rows: &[(u64, u64, u64)],
+    bytes: &[u8],
+    slots: &[(u64, u64)],
+) -> Result<CodeMap, CodeMapError> {
+    let mut bodies: Vec<(u64, Vec<u8>)> = Vec::with_capacity(rows.len());
+    for (address, offset, size) in rows {
+        let Ok(offset) = usize::try_from(*offset) else {
+            continue;
+        };
+        let Some(end) = offset.checked_add(usize::try_from(*size).unwrap_or(usize::MAX)) else {
+            continue;
+        };
+        let Some(code) = bytes.get(offset..end) else {
+            continue;
+        };
+        if code.is_empty() {
+            continue;
+        }
+        bodies.push((*address, code.to_vec()));
+    }
+    code_map_from_bodies(&bodies, slots)
+}
+
 /// A map built from function bodies and the slots the loader wrote.
 ///
 /// Every caller that builds a map from an image goes through this: the runtime

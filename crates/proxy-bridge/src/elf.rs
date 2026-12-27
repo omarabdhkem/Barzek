@@ -1842,9 +1842,15 @@ mod tests {
             "the same object names the same body starts through either builder"
         );
 
+        // The behavioural half above compares `code_map_from_bodies` with a
+        // builder that calls it, so it cannot fail for a divergence between the
+        // census and the loader. `tests/census_map.rs` is the guard that can: it
+        // runs both builders on one object and compares the maps. These two
+        // `contains` calls stay as the cheap second line, and they are the half
+        // that notices the census stopping calling the shared builder at all.
         const EXAMPLE: &str = include_str!("../examples/real_coverage.rs");
         assert!(
-            EXAMPLE.contains("code_map_from_bodies"),
+            EXAMPLE.contains("code_map_from_function_rows"),
             "the census has to build its map with the shared builder"
         );
         assert!(
