@@ -1,0 +1,145 @@
+name: Android artifacts
+
+# T1 and T2 from docs/ANDROID_VERIFICATION.md section 3, run against real Android
+# artifacts with no emulator and no device.
+#
+# T1 loads the pinned system image's own bionic libc.so through the engine, calls
+# one exported leaf function, and compares the result with the same symbol called
+# in the same libc under qemu-aarch64.
+#
+# T2 loads a real APK's arm64-v8a library through the engine and binds its imports
+# against that image's libc.so. Loading and relocation only; nothing is executed.
+#
+# What this job does not prove, and says so in its own output rather than leaving
+# a reader to infer it from a green tick:
+#   - the image is API 24, whose libc.so contains no IFUNC at all (the census the
+#     fetch step prints), so nothing here exercises bionic's IFUNC dispatch;
+#   - import binding is by name: the version-need names the object an import was
+#     expected from, and the loader does not compare versions.
+
+on:
+  pull_request:
+    paths:
+      - "scripts/android-artifacts.py"
+      - "scripts/android-image.lock"
+      - "scripts/t1_harness.c"
+      - "crates/proxy-bridge/examples/android_call.rs"
+      - ".github/workflows/android-artifacts.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "scripts/android-artifacts.py"
+      - "scripts/android-image.lock"
+      - "scripts/t1_harness.c"
+      - "crates/proxy-bridge/examples/android_call.rs"
+      - ".github/workflows/android-artifacts.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  artifacts:
+    name: T1 and T2 on real Android artifacts
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install 7z and qemu-user
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends p7zip-full qemu-user-static
+          7z | head -2
+          qemu-aarch64-static --version | head -1
+
+      - name: Fetch the pinned image and APK
+        # Size and digests come from scripts/android-image.lock. A mismatch fails
+        # here rather than being repaired by downloading something newer.
+        run: |
+          set -o pipefail
+          WORK="$RUNNER_TEMP/android"
+          python3 scripts/android-artifacts.py fetch "$WORK" | tee "$WORK-fetch.txt"
+          grep -q "defined FUNC" "$WORK-fetch.txt"
+
+      - name: Build the engine tools
+        run: cargo build --release -p proxy-bridge --example android_call --example symbol_binding
+
+      - name: T1 - call one bionic function through the engine and through qemu
+        shell: bash
+        run: |
+          set -o pipefail
+          WORK="$RUNNER_TEMP/android"
+          NDK="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK:-}}"
+          if [ -z "$NDK" ] || [ ! -d "$NDK" ]; then
+            echo "::error::no Android NDK on this runner; T1 needs one to build its qemu-side harness."
+            echo "ANDROID_NDK_LATEST_HOME=${ANDROID_NDK_LATEST_HOME:-unset} ANDROID_NDK=${ANDROID_NDK:-unset}"
+            exit 1
+          fi
+          CLANG="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
+          "$CLANG" -O1 -o "$WORK/t1_harness" scripts/t1_harness.c
+
+          # The image's libc.so is the library on both sides. The engine reads it
+          # directly; qemu runs the harness with the image's own /system as the
+          # prefix, so its dlopen("libc.so") finds this libc and not the NDK's.
+          LIBC="$WORK/root/lib64/libc.so"
+          STATUS=0
+          for case in "abs -7" "llabs -9"; do
+            set -- $case
+            symbol="$1"; shift
+            engine=$(./target/release/examples/android_call "$LIBC" "$WORK/root/lib64" "$symbol" "$@") || STATUS=1
+            oracle=$(qemu-aarch64-static -L "$WORK/root" "$WORK/t1_harness" "$symbol" "$@") || STATUS=1
+            echo "engine: $engine"
+            echo "qemu:   $oracle"
+            if [ -z "$engine" ] || [ -z "$oracle" ]; then
+              echo "::error::T1 produced no line on one side for $symbol; a comparison of nothing is not a pass."
+              STATUS=1
+              continue
+            fi
+            if [ "$engine" != "$oracle" ]; then
+              echo "::error::T1 disagrees for $symbol: engine '$engine', qemu '$oracle'."
+              STATUS=1
+            fi
+          done
+
+          # A symbol the translator cannot lower must be refused with a reason,
+          # not answered with a number. This is the guard against a tool that
+          # prints something for anything it is asked.
+          if ./target/release/examples/android_call "$LIBC" "$WORK/root/lib64" atoi 42 >/dev/null 2>&1; then
+            echo "::error::T1 answered for atoi, which does not lower; the tool is not reporting refusal."
+            STATUS=1
+          else
+            echo "T1: atoi is refused with a named reason, as it should be."
+          fi
+
+          echo "T1: this image's libc.so defines no IFUNC, so this job proves the loader"
+          echo "and the call path, not bionic's IFUNC dispatch. See issue for the API level that has them."
+          exit $STATUS
+
+      - name: T2 - bind a real APK library's imports against the image's libc
+        shell: bash
+        run: |
+          set -o pipefail
+          WORK="$RUNNER_TEMP/android"
+          ./target/release/examples/symbol_binding \
+            "$WORK/apk/lib/arm64-v8a/libtermux.so" "$WORK/root/lib64" | tee "$WORK-t2.txt"
+
+          summary=$(grep -E '^[0-9]+ of [0-9]+ imports resolve' "$WORK-t2.txt" | tail -1)
+          if [ -z "$summary" ]; then
+            echo "::error::T2 printed no import summary; the object was not inspected."
+            exit 1
+          fi
+          resolved=$(echo "$summary" | sed -E 's/^([0-9]+) of ([0-9]+).*/\1/')
+          total=$(echo "$summary" | sed -E 's/^([0-9]+) of ([0-9]+).*/\2/')
+          if [ "$total" -eq 0 ]; then
+            echo "::error::T2 found no imports to bind; an object with none proves nothing."
+            exit 1
+          fi
+          if [ "$resolved" -ne "$total" ]; then
+            echo "::error::T2 left $((total - resolved)) of $total imports unresolved."
+            exit 1
+          fi
+          echo "T2: $resolved of $total imports resolved, by name. The version-need names the"
+          echo "object each import was expected from; the loader does not compare versions, so"
+          echo "this job does not establish that the right version was selected."
