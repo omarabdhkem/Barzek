@@ -77,7 +77,9 @@ pub fn create_trampoline(
 ///
 /// Mirrors `translation_core::GuestContext`: 31 registers, the guest stack
 /// pointer, the flags, the fault slot and the memory pointer.
-const GUEST_CONTEXT_SIZE: usize = GUEST_REGISTERS * 8 + 32;
+/// Bytes the trampoline reserves for the context: the register file, `sp`,
+/// `flags`, `fault`, the memory pointer, and the chain's remaining steps.
+const GUEST_CONTEXT_SIZE: usize = GUEST_REGISTERS * 8 + 40;
 
 /// Create a W^X trampoline for one translated x86_64 block.
 ///
@@ -139,7 +141,17 @@ fn translated_trampoline(
     let mut code = Vec::with_capacity(block.len() + 512);
     // [rsp] carries the seventh argument; the context sits directly above it,
     // and the frame size leaves rsp 16-byte aligned before the call.
-    let frame = GUEST_CONTEXT_SIZE + 16;
+    // The context sits directly above the slot that carries it, so the frame must
+    // hold the context plus that slot, and it must be eight past a 16-byte
+    // boundary: the caller's `call` left `rsp` eight off one, and subtracting a
+    // frame of the same parity is what puts `rsp` back on a boundary before every
+    // `call` this stub makes into the host. A frame of the wrong parity is not a
+    // cosmetic problem: the Rust helpers it calls use aligned SSE on the stack
+    // and fault on a misaligned one.
+    let mut frame = GUEST_CONTEXT_SIZE + 16;
+    if frame % 16 != 8 {
+        frame += 8;
+    }
     emit_sub_rsp32(&mut code, frame);
     for (register, index) in [(7u8, 0usize), (6, 1), (2, 2), (1, 3), (8, 4), (9, 5)] {
         emit_store_rsp32(&mut code, register, (8 + index * 8) as i32);
@@ -156,6 +168,10 @@ fn translated_trampoline(
     ] {
         emit_store_rsp32(&mut code, 0, (8 + offset) as i32);
     }
+    // The chain's step budget starts full at the host boundary, which is here:
+    // the context carries it so a callee continues it instead of starting over.
+    emit_mov_imm64(&mut code, 0, MAX_EXECUTION_STEPS as u64);
+    emit_store_rsp32(&mut code, 0, (8 + GUEST_REGISTERS * 8 + 32) as i32);
     let allocation_failure_jump = match memory {
         None => {
             emit_mov_imm64(

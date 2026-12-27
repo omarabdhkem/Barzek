@@ -1414,6 +1414,7 @@ fn translator_run(
         sp: memory.stack_pointer(),
         flags: 0,
         fault: 0,
+        steps: translation_core::MAX_EXECUTION_STEPS as u64,
         memory: &mut memory,
     };
 
@@ -1623,6 +1624,7 @@ fn body_falling_off_the_end_reports_invalid_branch_target() {
         sp: memory.stack_pointer(),
         flags: 0,
         fault: 0,
+        steps: translation_core::MAX_EXECUTION_STEPS as u64,
         memory: &mut memory,
     };
     let entry: extern "C" fn(u64, u64, u64, u64, u64, u64, *mut GuestContext) -> u64 = unsafe {
@@ -1810,6 +1812,7 @@ fn an_indirect_call_through_a_bound_got_slot_agrees_with_the_interpreter() {
         sp: translated_memory.stack_pointer(),
         flags: 0,
         fault: 0,
+        steps: translation_core::MAX_EXECUTION_STEPS as u64,
         memory: &mut translated_memory,
     };
     let result = runtime.call(STUB_ADDRESS, &mut context);

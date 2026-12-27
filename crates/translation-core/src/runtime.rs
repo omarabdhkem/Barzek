@@ -148,6 +148,18 @@ impl TranslationRuntime {
     /// non-recursive chain terminates for that reason, and a recursive one is
     /// step 4's chain budget rather than this function's.
     pub fn call(&self, target: u64, context: &mut GuestContext) -> u64 {
+        // The host boundary is where a chain begins, so it is where the
+        // allowance is set. Everything the chain enters from here shares it.
+        context.steps = crate::MAX_EXECUTION_STEPS as u64;
+        self.enter(target, context)
+    }
+
+    /// Enter `target` without touching the chain's allowance.
+    ///
+    /// This is what a call from inside a chain uses: the callee continues the
+    /// budget its caller was given rather than starting a new one. `call` is the
+    /// host boundary and sets the allowance before coming here; nothing else may.
+    fn enter(&self, target: u64, context: &mut GuestContext) -> u64 {
         let entry = match self.block_for(target) {
             Ok(entry) => entry,
             Err(error) => {
@@ -187,7 +199,7 @@ pub unsafe extern "C" fn dispatch_call(
 ) -> u64 {
     // SAFETY: the caller guarantees both pointers are live for the call.
     let (runtime, context) = unsafe { (&*runtime, &mut *context) };
-    runtime.call(target, context)
+    runtime.enter(target, context)
 }
 
 #[cfg(test)]
@@ -210,6 +222,7 @@ mod tests {
             sp: memory.stack_pointer(),
             flags: 0,
             fault: 0,
+            steps: crate::MAX_EXECUTION_STEPS as u64,
             memory,
         }
     }
