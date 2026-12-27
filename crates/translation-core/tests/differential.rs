@@ -11,8 +11,8 @@
 //! other error fails the test loudly.
 
 use translation_core::{
-    ExecutableCode, ExecutionState, GuestMemory, InterpreterBackend, Nzcv, TranslationBackend,
-    TranslationError, TranslationRequest, TranslatorBackend,
+    ExecutableCode, ExecutionState, GuestMemory, InterpreterBackend, Nzcv, Options,
+    TranslationBackend, TranslationError, TranslationRequest, TranslatorBackend,
 };
 
 use translation_core::GuestContext;
@@ -1379,11 +1379,15 @@ fn translator_run(
     backend: &TranslatorBackend,
     code: &[u8],
     case: &FixtureCase,
+    options: Options,
 ) -> Result<ObservedRun, TranslationError> {
-    let block = backend.translate(&TranslationRequest {
-        code,
-        guest_address: GUEST_ADDRESS,
-    })?;
+    let block = backend.translate_with_options(
+        &TranslationRequest {
+            code,
+            guest_address: GUEST_ADDRESS,
+        },
+        options,
+    )?;
     let machine_code = block.code().unwrap_or_else(|| {
         panic!(
             "TranslatorBackend is missing x86_64 code for {}",
@@ -1456,8 +1460,10 @@ fn translator_run(
     })
 }
 
-#[test]
-fn backends_agree_on_every_fixture_case() {
+/// Every fixture case, through the interpreter and through the translator
+/// emitted with `options`. The shape changes the bytes and nothing the block
+/// promises, so the same comparison has to hold for both of them.
+fn compare_every_fixture_case(options: Options) {
     let interpreter = InterpreterBackend::new();
     let translator = TranslatorBackend::new();
     assert_eq!(interpreter.name(), "reference-interpreter");
@@ -1484,7 +1490,7 @@ fn backends_agree_on_every_fixture_case() {
                 ));
             }
 
-            match translator_run(&translator, &code, case) {
+            match translator_run(&translator, &code, case, options) {
                 Ok(translated) => {
                     if translated.state.result != expected.state.result {
                         failures.push(format!(
@@ -1561,8 +1567,21 @@ fn backends_agree_on_every_fixture_case() {
         failures.join("\n")
     );
     eprintln!(
-        "differential: {compared} translated case comparisons, {rejected} explicit UnsupportedInstruction rejections"
+        "differential: {compared} translated case comparisons, {rejected} explicit UnsupportedInstruction rejections, shared_epilogue={}",
+        options.shared_epilogue
     );
+}
+
+#[test]
+fn backends_agree_on_every_fixture_case() {
+    compare_every_fixture_case(Options::default());
+}
+
+#[test]
+fn backends_agree_on_every_fixture_case_with_a_shared_epilogue() {
+    compare_every_fixture_case(Options {
+        shared_epilogue: true,
+    });
 }
 
 #[test]

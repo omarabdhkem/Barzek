@@ -212,6 +212,9 @@ struct Paths {
     /// The same translated block through a trampoline that runs on memory the
     /// caller owns, so no allocation is timed.
     translator_caller_memory: Box<dyn FnMut() -> u64>,
+    /// The same fixture translated with one shared epilogue per block, through
+    /// the same caller-memory trampoline.
+    translator_caller_memory_shared_epilogue: Box<dyn FnMut() -> u64>,
     native: Box<dyn FnMut() -> u64>,
 }
 
@@ -259,6 +262,43 @@ fn build_paths(native: &NativeReference) -> Paths {
         .code()
         .expect("TranslatorBackend returns x86_64 machine code")
         .to_vec();
+    // The same fixture translated with one shared epilogue per block. Same
+    // guest code, same harness, different emitted shape - so a difference
+    // between these two rows is the shape and nothing else.
+    let shared_block = TranslatorBackend::new()
+        .translate_with_options(
+            &TranslationRequest {
+                code: &code,
+                guest_address: 0,
+            },
+            translation_core::Options {
+                shared_epilogue: true,
+            },
+        )
+        .expect("TranslatorBackend lowers the array-sum fixture with a shared epilogue");
+    let shared_translated = shared_block
+        .code()
+        .expect("the shared-epilogue block is machine code")
+        .to_vec();
+    let mut shared_memory = GuestMemory::new().expect("create shared-epilogue guest memory");
+    fill_guest_array(&mut shared_memory, array_address, &values);
+    let mut shared_memory = Arc::new(shared_memory);
+    let shared_executable = create_translated_trampoline_with_memory(
+        &shared_translated,
+        Arc::get_mut(&mut shared_memory).expect("the shared memory is not shared yet"),
+    )
+    .expect("the bridge seals the shared-epilogue trampoline");
+    // SAFETY: same signature as the trampolines above.
+    let shared_trampoline: extern "C" fn(u64, u64, u64, u64, u64, u64) -> u64 =
+        unsafe { std::mem::transmute(shared_executable.as_ptr()) };
+    let shared_result = shared_trampoline(
+        arguments[0],
+        arguments[1],
+        arguments[2],
+        arguments[3],
+        arguments[4],
+        arguments[5],
+    );
     let mut translated_memory = GuestMemory::new().expect("create translated guest memory");
     fill_guest_array(&mut translated_memory, array_address, &values);
     // Both trampolines hold a raw pointer to this region for the rest of the
@@ -327,6 +367,10 @@ fn build_paths(native: &NativeReference) -> Paths {
         caller_memory_result, native_result,
         "the caller-memory trampoline and native C reference disagree on the array-sum fixture"
     );
+    assert_eq!(
+        shared_result, native_result,
+        "the shared-epilogue block and native C reference disagree on the array-sum fixture"
+    );
 
     let interpreter = Box::new(move || {
         plan.execute(
@@ -364,6 +408,20 @@ fn build_paths(native: &NativeReference) -> Paths {
         black_box(&caller_memory_region);
         result
     });
+    let shared_region = Arc::clone(&shared_memory);
+    let translator_caller_memory_shared_epilogue = Box::new(move || {
+        let result = shared_trampoline(
+            black_box(arguments[0]),
+            black_box(arguments[1]),
+            black_box(arguments[2]),
+            black_box(arguments[3]),
+            black_box(arguments[4]),
+            black_box(arguments[5]),
+        );
+        black_box(&shared_executable);
+        black_box(&shared_region);
+        result
+    });
     let native_function = native.array_sum;
     let native = Box::new(move || {
         (native_function)(
@@ -376,6 +434,7 @@ fn build_paths(native: &NativeReference) -> Paths {
         interpreter,
         translator_allocating,
         translator_caller_memory,
+        translator_caller_memory_shared_epilogue,
         native,
     }
 }
@@ -391,6 +450,12 @@ fn bench_backend_comparison(criterion: &mut Criterion, paths: &mut Paths) {
     group.bench_function("translator-array-sum-caller-memory", |bencher| {
         bencher.iter(|| black_box((paths.translator_caller_memory)()));
     });
+    group.bench_function(
+        "translator-array-sum-caller-memory-shared-epilogue",
+        |bencher| {
+            bencher.iter(|| black_box((paths.translator_caller_memory_shared_epilogue)()));
+        },
+    );
     group.bench_function("native-c-array-sum", |bencher| {
         bencher.iter(|| black_box((paths.native)()));
     });

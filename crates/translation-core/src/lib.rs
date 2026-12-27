@@ -29,4 +29,4 @@ pub use interpreter::{
 };
 pub use memory::GuestMemory;
 pub use runtime::{CALL_TARGET_FAULT, TranslationRuntime, dispatch_call};
-pub use translator::{GuestContext, STEP_BUDGET_FAULT, TRANSLATOR_CACHE_VERSION};
+pub use translator::{GuestContext, Options, STEP_BUDGET_FAULT, TRANSLATOR_CACHE_VERSION};

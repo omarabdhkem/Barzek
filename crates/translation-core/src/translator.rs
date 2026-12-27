@@ -26,7 +26,26 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 12;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 13;
+
+/// How a block is emitted, where the shape is a choice rather than a rule.
+///
+/// The default is the shape the engine has always produced. The alternative is
+/// a measurement and, if it earns its place, a decision: it changes the bytes,
+/// not what the block proves, and every field here is part of the code cache
+/// key through [`TRANSLATOR_CACHE_VERSION`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Options {
+    /// Emit one epilogue per block and jump to it from every exit, instead of
+    /// emitting an identical copy of it at each exit path.
+    ///
+    /// The guest state a block leaves behind is the same either way: the shared
+    /// epilogue runs exactly the instructions the inline copies ran, so every
+    /// register, SP and NZCV are written from the frame in the same order. What
+    /// changes is that a faulting access no longer carries its own copy of that
+    /// sequence, and the block's exit paths become a jump to the one at the end.
+    pub shared_epilogue: bool,
+}
 
 /// Offset of guest `Xn` inside the frame.
 const fn register_offset(index: usize) -> usize {
@@ -107,6 +126,15 @@ pub struct GuestContext {
 /// a [`GuestContext`] pointer as its seventh argument, and returns the guest
 /// `X0` in `rax`.
 pub(crate) fn translate(code: &[u8], guest_address: u64) -> Result<Vec<u8>, TranslationError> {
+    translate_with_options(code, guest_address, Options::default())
+}
+
+/// Translate one body with an explicit emission shape.
+pub(crate) fn translate_with_options(
+    code: &[u8],
+    guest_address: u64,
+    options: Options,
+) -> Result<Vec<u8>, TranslationError> {
     if code.is_empty() {
         return Err(TranslationError::EmptyInput);
     }
@@ -139,6 +167,7 @@ pub(crate) fn translate(code: &[u8], guest_address: u64) -> Result<Vec<u8>, Tran
     let blocks = discover_basic_blocks(&instructions)?;
 
     let mut encoder = Encoder::new(guest_address);
+    encoder.shared_epilogue = options.shared_epilogue;
     let mut fixups = Vec::new();
     let mut labels = vec![usize::MAX; instructions.len()];
     encoder.enter();
@@ -185,7 +214,8 @@ pub(crate) fn translate(code: &[u8], guest_address: u64) -> Result<Vec<u8>, Tran
     });
 
     let leave_offset = encoder.code.len();
-    encoder.leave();
+    encoder.emit_epilogue();
+    encoder.patch_epilogue_jumps(leave_offset);
 
     patch_fixups(
         &mut encoder.code,
@@ -315,7 +345,16 @@ pub(crate) fn translate_unit(
     bodies: &[UnitBody<'_>],
     entry: u64,
 ) -> Result<Vec<u8>, TranslationError> {
-    translate_unit_inner(bodies, entry, None)
+    translate_unit_inner(bodies, entry, None, Options::default())
+}
+
+/// Translate a unit with an explicit emission shape.
+pub(crate) fn translate_unit_with_options(
+    bodies: &[UnitBody<'_>],
+    entry: u64,
+    options: Options,
+) -> Result<Vec<u8>, TranslationError> {
+    translate_unit_inner(bodies, entry, None, options)
 }
 
 /// Translate the body at `entry` alone, with its calls resolved by `runtime`.
@@ -323,6 +362,7 @@ pub(crate) fn translate_from_map_on_demand(
     map: &CodeMap,
     entry: u64,
     runtime: u64,
+    options: Options,
 ) -> Result<Vec<u8>, TranslationError> {
     let (region_start, offset) = map
         .region_of(entry)
@@ -350,7 +390,7 @@ pub(crate) fn translate_from_map_on_demand(
         address: entry,
         code: &region[offset..end],
     }];
-    translate_unit_on_demand(&bodies, entry, runtime, map)
+    translate_unit_on_demand(&bodies, entry, runtime, map, options)
 }
 
 /// Translate one body whose calls to other bodies are resolved at run time.
@@ -359,19 +399,22 @@ pub(crate) fn translate_from_map_on_demand(
 /// that produced it, and a call that leaves the body is emitted as a call to that
 /// runtime rather than as a branch to a label. Nothing here needs to know whether
 /// the callee lowers: the runtime decides that when the call executes.
+/// The on-demand path, with an explicit emission shape.
 pub(crate) fn translate_unit_on_demand(
     bodies: &[UnitBody<'_>],
     entry: u64,
     runtime: u64,
     map: &CodeMap,
+    options: Options,
 ) -> Result<Vec<u8>, TranslationError> {
-    translate_unit_inner(bodies, entry, Some((runtime, map)))
+    translate_unit_inner(bodies, entry, Some((runtime, map)), options)
 }
 
 fn translate_unit_inner(
     bodies: &[UnitBody<'_>],
     entry: u64,
     on_demand: Option<(u64, &CodeMap)>,
+    options: Options,
 ) -> Result<Vec<u8>, TranslationError> {
     if bodies.is_empty() {
         return Err(TranslationError::EmptyInput);
@@ -454,6 +497,7 @@ fn translate_unit_inner(
         })?;
 
     let mut encoder = Encoder::new_unit(entry);
+    encoder.shared_epilogue = options.shared_epilogue;
     if let Some((runtime, _)) = on_demand {
         encoder.runtime = Some(runtime);
         encoder.body_range = Some((entry, entry + (bodies[0].code.len() as u64)));
@@ -551,7 +595,8 @@ fn translate_unit_inner(
     });
 
     let leave_offset = encoder.code.len();
-    encoder.leave();
+    encoder.emit_epilogue();
+    encoder.patch_epilogue_jumps(leave_offset);
 
     patch_unit_fixups(
         &mut encoder.code,
@@ -1340,6 +1385,11 @@ struct Encoder {
     /// The guest address range of the body being emitted, when exactly one body
     /// is emitted and a call may leave it.
     body_range: Option<(u64, u64)>,
+    /// Emit one epilogue at the end of the block and jump to it from every exit,
+    /// rather than emitting an identical copy of it at each exit path.
+    shared_epilogue: bool,
+    /// The rel32 displacements of the exit jumps waiting for that epilogue.
+    epilogue_jumps: Vec<usize>,
 }
 
 impl Encoder {
@@ -1350,6 +1400,8 @@ impl Encoder {
             unit_base: None,
             runtime: None,
             body_range: None,
+            shared_epilogue: false,
+            epilogue_jumps: Vec::new(),
         }
     }
 
@@ -1362,6 +1414,8 @@ impl Encoder {
             unit_base: Some(guest_address),
             runtime: None,
             body_range: None,
+            shared_epilogue: false,
+            epilogue_jumps: Vec::new(),
         }
     }
 
@@ -1475,11 +1529,29 @@ impl Encoder {
         self.reload_frame();
     }
 
+    /// Point every recorded exit jump at the shared epilogue.
+    fn patch_epilogue_jumps(&mut self, target: usize) {
+        for site in std::mem::take(&mut self.epilogue_jumps) {
+            self.patch_rel32(site, target);
+        }
+    }
+
     /// Patch a rel32 already reserved at `offset` so it jumps to `target`.
+    ///
+    /// The displacement must fit in a signed 32-bit field. It cannot fail in
+    /// practice - a jump to the shared epilogue is bounded by the length of the
+    /// block it is in, and a block is one function body - but a silent `as i32`
+    /// would truncate into a jump somewhere else entirely, so this refuses
+    /// instead of writing a displacement it cannot represent.
     fn patch_rel32(&mut self, offset: usize, target: usize) {
         let displacement = target as i64 - (offset as i64 + 4);
-        let bytes = (displacement as i32).to_le_bytes();
-        self.code[offset..offset + 4].copy_from_slice(&bytes);
+        let displacement = i32::try_from(displacement).unwrap_or_else(|_| {
+            panic!(
+                "a rel32 displacement of {displacement} bytes does not fit: the block is too \
+                 large for a direct jump, and truncating it would jump somewhere else"
+            )
+        });
+        self.code[offset..offset + 4].copy_from_slice(&displacement.to_le_bytes());
     }
 
     /// Emit a conditional branch whose taken path leaves the body: the taken
@@ -1504,6 +1576,21 @@ impl Encoder {
     }
 
     fn leave(&mut self) {
+        if self.shared_epilogue {
+            // The epilogue is emitted once, at the end of the block; every exit
+            // path reaches it by jumping rather than carrying its own copy.
+            let site = self.jmp_rel32();
+            self.epilogue_jumps.push(site);
+            return;
+        }
+        self.emit_epilogue();
+    }
+
+    /// Write the guest register file back to the context and return.
+    ///
+    /// This is the one sequence every exit path runs, whether it is emitted
+    /// inline at each of them or once at the end of the block.
+    fn emit_epilogue(&mut self) {
         self.load_frame(R11, CONTEXT_SLOT);
         for index in 0..GUEST_REGISTERS {
             self.load_frame(RAX, register_offset(index));
@@ -3022,6 +3109,54 @@ mod tests {
             &mut context,
         );
         (result, context)
+    }
+
+    /// The epilogue begins by loading the context pointer from its frame slot
+    /// (`mov 0x108(%rsp),%r11`) and then guest X0 (`mov 0x0(%rsp),%rax`).
+    /// Counting that pair counts copies of the epilogue, and not the context
+    /// loads the fault check performs, which are followed by a compare.
+    fn epilogue_copies(block: &[u8]) -> usize {
+        // The epilogue's tail: `add rsp, 0x148` (FRAME_SIZE) then `ret`. Nothing
+        // else in a block adds the frame back and returns.
+        const TAIL: [u8; 8] = [0x48, 0x81, 0xc4, 0x48, 0x01, 0x00, 0x00, 0xc3];
+        block.windows(8).filter(|window| *window == TAIL).count()
+    }
+
+    #[test]
+    fn a_dispatch_exit_reaches_the_shared_epilogue_like_every_other_exit() {
+        // cbz x0, 0x2000 leaves the body and is dispatched through the runtime;
+        // ldr x0, [x1] can fault; ret ends the body. Three exit paths, and the
+        // dispatch is the one whose shape a shared epilogue changes most.
+        let mut map = map_of(0x1000, &[0xb400_8000, 0xf940_0020, 0xd65f_03c0]);
+        map.insert(0x2000, [0xd6, 0x5f, 0x03, 0xc0].to_vec())
+            .expect("the dispatch target");
+
+        let inline = translate_from_map_on_demand(&map, 0x1000, 0, Options::default())
+            .expect("the body lowers");
+        let shared = translate_from_map_on_demand(
+            &map,
+            0x1000,
+            0,
+            Options {
+                shared_epilogue: true,
+            },
+        )
+        .expect("the body lowers with a shared epilogue");
+
+        // Three exits in this shape: the dispatched conditional branch, the
+        // faulting load, and the block's own `ret`. The return-dispatch path
+        // jumps to the block's leave rather than carrying a copy of its own.
+        assert_eq!(
+            epilogue_copies(&inline),
+            3,
+            "the inline shape carries one copy per exit, the dispatch included"
+        );
+        assert_eq!(
+            epilogue_copies(&shared),
+            1,
+            "the shared shape carries one copy for the whole block, dispatch included"
+        );
+        assert!(shared.len() < inline.len(), "and it is smaller");
     }
 
     #[test]

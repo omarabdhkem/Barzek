@@ -94,6 +94,16 @@ fn main() {
     // used, and the code map. Which one produced a number is stated with it.
     let map_path = arguments.iter().any(|argument| argument == "--map");
     let reduce_out = flag_value(&arguments, "--reduce").map(PathBuf::from);
+    // Where to append the x86_64 bytes of every function this run lowers, so
+    // the emitted instruction stream can be counted from the output itself.
+    let dump_path = flag_value(&arguments, "--dump").map(PathBuf::from);
+    // Emit one shared epilogue per block instead of one copy per exit path.
+    // Which shape produced a number is stated with it.
+    let options = translation_core::Options {
+        shared_epilogue: arguments
+            .iter()
+            .any(|argument| argument == "--shared-epilogue"),
+    };
     let mut reduced_inputs: Vec<&str> = Vec::new();
     for (index, argument) in arguments.iter().enumerate() {
         if argument == "--reduced"
@@ -112,8 +122,15 @@ fn main() {
     if !(manifests.is_empty() && reduced_inputs.is_empty()) {
         reject_unconsumed(
             &arguments,
-            &["--manifest", "--json-out", "--top", "--reduce", "--reduced"],
-            &["--map"],
+            &[
+                "--manifest",
+                "--json-out",
+                "--top",
+                "--reduce",
+                "--reduced",
+                "--dump",
+            ],
+            &["--map", "--shared-epilogue"],
         );
     }
 
@@ -154,7 +171,7 @@ fn main() {
                 std::process::exit(1);
             }
         };
-        let report = analyse(&[image], top, map_path);
+        let report = analyse(&[image], top, map_path, dump_path.as_deref(), options);
         print_report(&report, top);
         if let Some(path) = json_out {
             write_json(&report, &path);
@@ -178,7 +195,7 @@ fn main() {
             eprintln!("--reduce writes the reduction, not a report; drop --json-out");
             std::process::exit(2);
         }
-        let reduced = reduce(&libraries, map_path);
+        let reduced = reduce(&libraries, map_path, dump_path.as_deref(), options);
         write_reduced(&reduced, &path);
         eprintln!(
             "reduced {} librar{} to {}",
@@ -189,7 +206,7 @@ fn main() {
         report_peak("reduce");
         return;
     }
-    let report = analyse(&libraries, top, map_path);
+    let report = analyse(&libraries, top, map_path, dump_path.as_deref(), options);
     print_report(&report, top);
     if let Some(path) = json_out {
         write_json(&report, &path);
@@ -611,12 +628,23 @@ struct Reduced {
     skipped: Vec<String>,
 }
 
-fn analyse(libraries: &[LibraryImage], top: usize, map_path: bool) -> Report {
-    let reduced = reduce(libraries, map_path);
+fn analyse(
+    libraries: &[LibraryImage],
+    top: usize,
+    map_path: bool,
+    dump_path: Option<&Path>,
+    options: translation_core::Options,
+) -> Report {
+    let reduced = reduce(libraries, map_path, dump_path, options);
     report_from(&reduced, top)
 }
 
-fn reduce(libraries: &[LibraryImage], map_path: bool) -> Reduced {
+fn reduce(
+    libraries: &[LibraryImage],
+    map_path: bool,
+    dump_path: Option<&Path>,
+    options: translation_core::Options,
+) -> Reduced {
     let backend = TranslatorBackend::new();
     let mut tallies: Vec<LibraryTally> = libraries
         .iter()
@@ -632,6 +660,7 @@ fn reduce(libraries: &[LibraryImage], map_path: bool) -> Reduced {
         .collect();
     let mut causes: BTreeMap<String, CauseStat> = BTreeMap::new();
     let mut blocked_functions: Vec<BlockedFunction> = Vec::new();
+    let mut dump: Option<Vec<u8>> = dump_path.map(|_| Vec::new());
     let mut unattributed: Vec<String> = Vec::new();
     let mut disagreements = Vec::new();
     let mut skipped = Vec::new();
@@ -672,12 +701,18 @@ fn reduce(libraries: &[LibraryImage], map_path: bool) -> Reduced {
             let verdict: Result<(), TranslationError> = match &runtime {
                 Some(runtime) => runtime.translates(function.address),
                 None => backend
-                    .translate(&TranslationRequest {
-                        code,
-                        guest_address: function.address,
-                    })
+                    .translate_with_options(
+                        &TranslationRequest {
+                            code,
+                            guest_address: function.address,
+                        },
+                        options,
+                    )
                     .or_else(|_| {
-                        backend.translate_unit(&TranslationUnit::new(&bodies, function.address))
+                        backend.translate_unit_with_options(
+                            &TranslationUnit::new(&bodies, function.address),
+                            options,
+                        )
                     })
                     .map(|_| ()),
             };
@@ -691,6 +726,29 @@ fn reduce(libraries: &[LibraryImage], map_path: bool) -> Reduced {
                 (Ok(_), true) => {
                     tally.lowered += 1;
                     tally.words_in_lowered += code.len() / 4;
+                    if let Some(dump) = dump.as_mut() {
+                        // The same two offers the verdict came from, re-run to
+                        // get the bytes: the body alone, then the unit.
+                        let block = backend
+                            .translate_with_options(
+                                &TranslationRequest {
+                                    code,
+                                    guest_address: function.address,
+                                },
+                                options,
+                            )
+                            .or_else(|_| {
+                                backend.translate_unit_with_options(
+                                    &TranslationUnit::new(&bodies, function.address),
+                                    options,
+                                )
+                            });
+                        if let Ok(block) = block
+                            && let Some(bytes) = block.code()
+                        {
+                            dump.extend_from_slice(bytes);
+                        }
+                    }
                 }
                 (Ok(_), false) => disagreements.push(format!(
                     "{}:{} lowers, but the word scan found {} blocker(s): {}",
@@ -782,6 +840,13 @@ fn reduce(libraries: &[LibraryImage], map_path: bool) -> Reduced {
                 }
             }
         }
+    }
+
+    if let (Some(path), Some(bytes)) = (dump_path, dump.as_ref())
+        && let Err(error) = std::fs::write(path, bytes)
+    {
+        eprintln!("cannot write {}: {error}", path.display());
+        std::process::exit(1);
     }
 
     Reduced {
@@ -1732,7 +1797,13 @@ fn caller_and_callee() -> LibraryImage {
 }
 
 fn self_test() {
-    let report = analyse(&[synthetic()], 10, false);
+    let report = analyse(
+        &[synthetic()],
+        10,
+        false,
+        None,
+        translation_core::Options::default(),
+    );
     assert_eq!(report.total_functions, 3, "three synthetic functions");
     assert_eq!(report.total_lowered, 1, "one of them lowers");
     let svc = &report.causes[CAUSE_SYSTEM_CALL];
@@ -1752,7 +1823,13 @@ fn self_test() {
 
     // The call fixture: the caller is refused on its own and lowers with the
     // callee in the unit, so the call is not a cause.
-    let calls = analyse(&[caller_and_callee()], 10, false);
+    let calls = analyse(
+        &[caller_and_callee()],
+        10,
+        false,
+        None,
+        translation_core::Options::default(),
+    );
     assert_eq!(
         calls.total_functions, 2,
         "a caller and the function it calls"
@@ -1773,7 +1850,13 @@ mod tests {
 
     #[test]
     fn every_blocked_function_has_a_record_with_its_identity_and_cause_set() {
-        let report = analyse(&[synthetic()], 10);
+        let report = analyse(
+            &[synthetic()],
+            10,
+            false,
+            None,
+            translation_core::Options::default(),
+        );
         assert_eq!(
             report.total_functions - report.total_lowered,
             2,
@@ -1800,7 +1883,13 @@ mod tests {
 
     #[test]
     fn the_json_carries_the_records_and_the_reduction_round_trips_them() {
-        let report = analyse(&[synthetic()], 10);
+        let report = analyse(
+            &[synthetic()],
+            10,
+            false,
+            None,
+            translation_core::Options::default(),
+        );
         let json_path = std::env::temp_dir().join("barzek-real-coverage-records.json");
         write_json(&report, &json_path);
         let json = std::fs::read_to_string(&json_path).expect("the report was written");
@@ -1817,7 +1906,15 @@ mod tests {
         // the identity has to survive that round trip or the report from a
         // merged run would name nothing.
         let reduced_path = std::env::temp_dir().join("barzek-real-coverage-records.tsv");
-        write_reduced(&reduce(&[synthetic()]), &reduced_path);
+        write_reduced(
+            &reduce(
+                &[synthetic()],
+                false,
+                None,
+                translation_core::Options::default(),
+            ),
+            &reduced_path,
+        );
         let merged = merge_reduced(&[reduced_path.to_str().expect("a path")]);
         assert_eq!(
             merged.blocked_functions, report.blocked_functions,
@@ -1845,7 +1942,13 @@ mod tests {
 
     #[test]
     fn two_blocker_function_contributes_no_sole_cause() {
-        let report = analyse(&[synthetic()], 10);
+        let report = analyse(
+            &[synthetic()],
+            10,
+            false,
+            None,
+            translation_core::Options::default(),
+        );
         assert_eq!(report.total_functions, 3);
         assert_eq!(report.total_lowered, 1);
         assert_eq!(report.causes[CAUSE_SYSTEM_CALL].sole, 1);
@@ -1881,7 +1984,13 @@ mod tests {
     /// reported as a cause.
     #[test]
     fn a_caller_with_its_callee_lowers_and_reports_no_call_cause() {
-        let report = analyse(&[caller_and_callee()], 10);
+        let report = analyse(
+            &[caller_and_callee()],
+            10,
+            false,
+            None,
+            translation_core::Options::default(),
+        );
         assert_eq!(report.total_functions, 2);
         assert_eq!(report.total_lowered, 2, "both functions lower");
         assert!(
@@ -1898,7 +2007,13 @@ mod tests {
 
     #[test]
     fn greedy_takes_the_sole_cause_first() {
-        let report = analyse(&[synthetic()], 10);
+        let report = analyse(
+            &[synthetic()],
+            10,
+            false,
+            None,
+            translation_core::Options::default(),
+        );
         assert_eq!(report.steps.len(), 2);
         assert_eq!(report.steps[0].causes, vec![CAUSE_SYSTEM_CALL.to_owned()]);
         assert_eq!(report.steps[0].added, 1);

@@ -299,6 +299,25 @@ impl InterpreterBackend {
 }
 
 impl TranslatorBackend {
+    /// Lower a unit with an explicit emission shape.
+    pub fn translate_unit_with_options(
+        &self,
+        unit: &TranslationUnit<'_>,
+        options: crate::translator::Options,
+    ) -> Result<TranslatedBlock, TranslationError> {
+        let bodies: Vec<crate::translator::UnitBody<'_>> = unit
+            .bodies()
+            .iter()
+            .map(|body| crate::translator::UnitBody {
+                address: body.address,
+                code: body.code,
+            })
+            .collect();
+        Ok(TranslatedBlock::new(
+            crate::translator::translate_unit_with_options(&bodies, unit.entry(), options)?,
+        ))
+    }
+
     /// Lower a unit of bodies that call each other into one x86_64 image.
     pub fn translate_unit(
         &self,
@@ -331,6 +350,24 @@ impl TranslatorBackend {
     /// Create a translator backend.
     pub fn new() -> Self {
         Self
+    }
+
+    /// Translate one body with an explicit emission shape.
+    ///
+    /// The shape changes the bytes and nothing else: what the block proves is
+    /// the same, which is why the differential harness can run either one.
+    pub fn translate_with_options(
+        &self,
+        request: &TranslationRequest<'_>,
+        options: crate::translator::Options,
+    ) -> Result<TranslatedBlock, TranslationError> {
+        Ok(TranslatedBlock::new(
+            crate::translator::translate_with_options(
+                request.code,
+                request.guest_address,
+                options,
+            )?,
+        ))
     }
 
     /// Translate the body at `entry` from a code map.
