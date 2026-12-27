@@ -9,7 +9,8 @@
 //! The table covers the supported subset: `ADD`, `SUB`, shifted `ADD`/`SUB`,
 //! `MOVZ`, `MOV`, `AND`, `ORR`, `EOR`, `RET`, and the two branches through a
 //! register, `BR` and `BLR`, which decode so the interpreter can execute them
-//! and the translator can refuse them by name. A decoded word names its
+//! and the translator can refuse them by name unless the code map resolves the
+//! GOT slot the register was loaded from. A decoded word names its
 //! `Arm64Instruction` variant and register fields. An undecodable word names
 //! the error the decoder must return, so a panic fails the test instead of
 //! passing as an error.
