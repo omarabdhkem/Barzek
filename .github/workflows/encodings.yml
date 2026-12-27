@@ -65,12 +65,22 @@ jobs:
           fi
 
       - name: Run the encoding check
+        # `bash -e` does not look inside a pipeline: without pipefail the step
+        # would take `tee`'s status and a failing fixture would go green. The
+        # shell is named here so the flag is explicit rather than inherited.
+        shell: bash
         run: |
+          set -o pipefail
           python3 scripts/check-encodings.py | tee /tmp/encodings.txt
-          # The check's last line is "N verified of M words, U unverified, F failed".
-          # A run that verified nothing, or found no words at all, would otherwise
-          # exit 0 and pass - which is the failure mode this job exists to catch.
-          if ! grep -Eq '^[1-9][0-9]* verified of [1-9][0-9]* words, ' /tmp/encodings.txt; then
-            echo "::error::the check verified no words; it is not testing the fixtures."
+
+          # The check's last line is
+          # "N verified of M words, U unverified, F failed". The guard asserts
+          # what the job means rather than only what it hopes: at least one word
+          # verified, at least one word seen, and zero failed. A summary that
+          # stops matching this shape fails the step instead of silently
+          # satisfying it, so a change to the check's output cannot reopen the
+          # hole where a gate runs and proves nothing.
+          if ! grep -Eq '^[1-9][0-9]* verified of [1-9][0-9]* words, [0-9]+ unverified, 0 failed$' /tmp/encodings.txt; then
+            echo "::error::the summary is not 'N verified of M words, U unverified, 0 failed' with N and M non-zero; read /tmp/encodings.txt."
             exit 1
           fi
