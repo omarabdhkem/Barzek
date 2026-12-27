@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 18;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 19;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -73,6 +73,14 @@ const TEMP2_SLOT: usize = TEMP_SLOT + 8;
 /// Frame slot holding the guest steps this call may still execute.
 const STEPS_SLOT: usize = TEMP2_SLOT + 8;
 
+/// Frame slot holding the guest address the chain continues at, or zero.
+///
+/// A block that calls another body, and a block whose `ret` names an address
+/// outside itself, leave through the epilogue with this set: the chain's
+/// dispatcher reads it from the returned [`crate::Outcome`] and enters that
+/// address in the same host frame. Zero means the chain ended here.
+const NEXT_SLOT: usize = STEPS_SLOT + 8;
+
 /// Bytes the translated function reserves on the host stack.
 ///
 /// The frame holds the register file, stack pointer, flags, context pointer,
@@ -88,7 +96,11 @@ const STEPS_SLOT: usize = TEMP2_SLOT + 8;
 /// aligned at the `call r11` that reaches the memory bridges, which is what the
 /// System V ABI requires before a call. The bridge then pushes one word before
 /// calling the Rust helper, which puts the helper's entry back at eight past.
-const FRAME_SIZE: usize = STEPS_SLOT + 8;
+///
+/// The sixteen bytes past the last slot are the next-address slot and the eight
+/// that keep the parity: a frame of 336 bytes would be zero modulo sixteen and
+/// would put every host call inside the block on a misaligned stack.
+const FRAME_SIZE: usize = NEXT_SLOT + 16;
 
 /// Fault code the block stores when it runs out of guest steps.
 ///
@@ -97,6 +109,13 @@ const FRAME_SIZE: usize = STEPS_SLOT + 8;
 /// same fault epilogue a memory fault uses, so the caller reports exhaustion
 /// the way the interpreter does instead of running forever.
 pub const STEP_BUDGET_FAULT: u64 = 2;
+
+/// Fault code the block stores for a faulting guest access or branch target.
+///
+/// One code covers both because they are the same refusal to the guest: an
+/// address it may not use. `STEP_BUDGET_FAULT` is 2 and the call-target fault
+/// [`crate::CALL_TARGET_FAULT`] is 3.
+pub const GUEST_MEMORY_FAULT: u64 = 1;
 
 /// Guest state the translated block reads on entry and writes on return.
 ///
@@ -1264,10 +1283,6 @@ const R11: u8 = 11;
 
 const RCX: u8 = 1;
 
-const RSI: u8 = 6;
-
-const RDI: u8 = 7;
-
 const RDX: u8 = 2;
 
 unsafe extern "C" {
@@ -1642,6 +1657,10 @@ impl Encoder {
         // allowance once, when it enters the chain.
         self.load_base(R11, std::mem::offset_of!(GuestContext, steps) as i32);
         self.store_frame(STEPS_SLOT, RAX);
+        // A block that ends the chain leaves this at zero; the exits that hand
+        // an address out overwrite it.
+        self.code.extend_from_slice(&[0x31, 0xc0]); // xor eax, eax
+        self.store_frame(NEXT_SLOT, RAX);
     }
 
     /// Charge `steps` guest instructions against the call's budget.
@@ -1692,36 +1711,18 @@ impl Encoder {
         self.store_base(R11, std::mem::offset_of!(GuestContext, steps) as i32, RAX);
     }
 
-    /// Copy the context's guest state back into the frame: the callee ran
-    /// against the context, so the caller's frame is stale when it returns.
-    fn reload_frame(&mut self) {
-        self.load_frame(R11, CONTEXT_SLOT);
-        for index in 0..GUEST_REGISTERS {
-            self.load_base(R11, register_offset(index) as i32);
-            self.store_frame(register_offset(index), RAX);
-        }
-        self.load_base(R11, SP_OFFSET as i32);
-        self.store_frame(SP_OFFSET, RAX);
-        self.load_base(R11, NZCV_OFFSET as i32);
-        self.store_byte_frame(NZCV_OFFSET, RAX);
-        self.load_base(R11, std::mem::offset_of!(GuestContext, steps) as i32);
-        self.store_frame(STEPS_SLOT, RAX);
-    }
-
     /// Emit a call the runtime resolves: the target is an address, not a label,
     /// so the caller lowers whether or not the callee can be translated now.
     fn emit_dispatched_call(&mut self, target: u64) {
-        let runtime = self
-            .runtime
-            .expect("a dispatched call is only emitted with a runtime");
+        // The callee is entered by the chain's dispatcher, not from here: this
+        // block commits its live state to the context, hands the address out
+        // through `Outcome.next`, and returns. A host call per guest level is
+        // what made a deep chain overflow the host stack; a returned address
+        // costs one loop iteration and no stack at all.
         self.commit_frame();
-        let dispatcher = crate::runtime::dispatch_call as *const () as u64;
-        self.mov_imm64(RAX, dispatcher);
-        self.mov_imm64(RDI, runtime);
-        self.mov_imm64(RSI, target);
-        self.load_frame(RDX, CONTEXT_SLOT);
-        self.code.extend_from_slice(&[0xff, 0xd0]); // call rax
-        self.reload_frame();
+        self.mov_imm64(RAX, target);
+        self.store_frame(NEXT_SLOT, RAX);
+        self.leave();
     }
 
     /// Point every recorded exit jump at the shared epilogue.
@@ -1799,6 +1800,11 @@ impl Encoder {
         // caller's caller sees the same allowance the chain has had all along.
         self.load_frame(RAX, STEPS_SLOT);
         self.store_base(R11, std::mem::offset_of!(GuestContext, steps) as i32, RAX);
+        // The block returns `Outcome { result, next }` in `rax:rdx`: the guest
+        // `X0` the chain ends with, where it has always been, and the address the
+        // chain continues at, or zero. Nothing here calls the dispatcher; the dispatcher is the loop
+        // that entered this block, and it is the only host frame the chain grows.
+        self.load_frame(RDX, NEXT_SLOT);
         self.load_frame(RAX, register_offset(0));
         self.adjust_rsp(0, FRAME_SIZE as u32); // add rsp, FRAME_SIZE
         self.code.push(0xc3); // ret
@@ -2976,6 +2982,14 @@ impl Encoder {
                 target: FixupTarget::Instruction(index * 4),
             });
         }
+        // A return to an address this body does not contain is the caller's
+        // continuation: hand it to the dispatcher, which refuses it unless the
+        // map holds a body there. Before the dispatcher loop this was the
+        // branch-target fault, which is why a callee reached through a GOT slot
+        // could not return.
+        self.load_frame(RAX, register_offset(30));
+        self.store_frame(NEXT_SLOT, RAX);
+        self.leave();
     }
 
     /// Dispatch a return inside a translation unit.
@@ -3005,11 +3019,21 @@ impl Encoder {
                 target,
             });
         }
+        // A return to an address this unit does not contain. With a runtime the
+        // chain's dispatcher owns that address: it is the caller's continuation,
+        // in a body this translation has never seen. Without one the unit is a
+        // fixed set of bodies and an address outside it is the branch-target
+        // fault, which is what the caller of this stub emits next.
+        if self.runtime.is_some() {
+            self.load_frame(RAX, register_offset(30));
+            self.store_frame(NEXT_SLOT, RAX);
+            self.leave();
+        }
     }
 
     fn emit_invalid_branch_fault(&mut self) {
         self.load_frame(R11, CONTEXT_SLOT);
-        self.mov_imm64(RAX, 1);
+        self.mov_imm64(RAX, GUEST_MEMORY_FAULT);
         self.store_base(R11, std::mem::offset_of!(GuestContext, fault) as i32, RAX);
     }
 
@@ -3362,9 +3386,9 @@ mod tests {
     /// Counting that pair counts copies of the epilogue, and not the context
     /// loads the fault check performs, which are followed by a compare.
     fn epilogue_copies(block: &[u8]) -> usize {
-        // The epilogue's tail: `add rsp, 0x148` (FRAME_SIZE) then `ret`. Nothing
-        // else in a block adds the frame back and returns.
-        const TAIL: [u8; 8] = [0x48, 0x81, 0xc4, 0x48, 0x01, 0x00, 0x00, 0xc3];
+        // The epilogue's tail: `add rsp, 0x158` (FRAME_SIZE, 344) then `ret`.
+        // Nothing else in a block adds the frame back and returns.
+        const TAIL: [u8; 8] = [0x48, 0x81, 0xc4, 0x58, 0x01, 0x00, 0x00, 0xc3];
         block.windows(8).filter(|window| *window == TAIL).count()
     }
 
@@ -3392,9 +3416,14 @@ mod tests {
         // Three exits in this shape: the dispatched conditional branch, the
         // faulting load, and the block's own `ret`. The return-dispatch path
         // jumps to the block's leave rather than carrying a copy of its own.
+        // Five exits now: the dispatched conditional branch, the faulting load,
+        // the return that ends the chain (`X30 == 0`), the return that hands its
+        // address to the dispatcher, and the invalid-branch stub, which is what
+        // a unit without a runtime falls through to. Every one leaves through the
+        // epilogue.
         assert_eq!(
             epilogue_copies(&inline),
-            3,
+            5,
             "the inline shape carries one copy per exit, the dispatch included"
         );
         assert_eq!(

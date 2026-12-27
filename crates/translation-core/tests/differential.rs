@@ -1306,6 +1306,29 @@ fn indirect_slot_memory(bound: u64) -> GuestMemory {
     memory
 }
 
+/// A slot-reached callee that *returns* into its caller's continuation.
+///
+/// `BLR` overwrites `X30` with its own return address, so a caller that means to
+/// return itself keeps the old one in `X19`; the continuation restores it and
+/// returns. The call therefore leaves the body and comes back, which is the shape
+/// #188's dispatcher loop makes possible: the callee's `RET` names an address in
+/// the caller's continuation body, and the loop re-enters the caller there.
+const RETURNING_IMAGE: &[u32] = &[
+    0xaa1e_03f3, // 0x1000: mov x19, x30
+    0xd000_0010, // 0x1004: adrp x16, #0x2000
+    0x9100_6210, // 0x1008: add x16, x16, #0x18
+    0xf940_0211, // 0x100c: ldr x17, [x16]
+    0xd63f_0220, // 0x1010: blr x17
+    0x8b02_0000, // 0x1014: add x0, x0, x2
+    0xaa13_03fe, // 0x1018: mov x30, x19
+    0xd65f_03c0, // 0x101c: ret
+    0xb100_1c22, // 0x1020: adds x2, x1, #7
+    0xca02_0063, // 0x1024: eor x3, x3, x2
+    0xd65f_03c0, // 0x1028: ret
+];
+
+const RETURNING_BODIES: &[u64] = &[GUEST_ADDRESS, GUEST_ADDRESS + 0x14, GUEST_ADDRESS + 0x20];
+
 fn mapped_fixtures() -> Vec<MappedFixture> {
     let cases = [
         ("x0=5 x1=9", [5u64, 9, 0, 0, 0, 0], 21u64),
@@ -1321,14 +1344,38 @@ fn mapped_fixtures() -> Vec<MappedFixture> {
         result_register: 0,
     })
     .collect();
-    Vec::from([MappedFixture {
-        name: "indirect-call-through-a-slot",
-        image: INDIRECT_IMAGE,
-        bodies: INDIRECT_BODIES,
-        slot: INDIRECT_SLOT,
-        bound: INDIRECT_CALLEE_ADDRESS,
-        cases,
-    }])
+    let returning = [
+        ("x0=5 x1=9", [5u64, 9, 0, 0, 0, 0], 21u64),
+        ("x0=0 x1=0", [0u64, 0, 0, 0, 0, 0], 7u64),
+        ("x0=100 x1=1", [100u64, 1, 0, 0, 0, 0], 108u64),
+    ]
+    .into_iter()
+    .map(|(label, arguments, expected)| FixtureCase {
+        label: label.to_owned(),
+        arguments,
+        memory: indirect_slot_memory(GUEST_ADDRESS + 0x20),
+        expected,
+        result_register: 0,
+    })
+    .collect();
+    Vec::from([
+        MappedFixture {
+            name: "indirect-call-through-a-slot",
+            image: INDIRECT_IMAGE,
+            bodies: INDIRECT_BODIES,
+            slot: INDIRECT_SLOT,
+            bound: INDIRECT_CALLEE_ADDRESS,
+            cases,
+        },
+        MappedFixture {
+            name: "indirect-call-that-returns",
+            image: RETURNING_IMAGE,
+            bodies: RETURNING_BODIES,
+            slot: INDIRECT_SLOT,
+            bound: GUEST_ADDRESS + 0x20,
+            cases: returning,
+        },
+    ])
 }
 
 fn extract_edges_case(a: u64, b: u64, c: u64) -> FixtureCase {
@@ -2044,7 +2091,7 @@ fn oracle_regions(memory: &GuestMemory) -> Vec<(u64, Vec<u8>)> {
 #[test]
 fn an_indirect_call_through_a_bound_got_slot_agrees_with_the_interpreter() {
     const STUB: [u32; 4] = [
-        0xd000_0010, // adrp x16, #0x3000
+        0xd000_0010, // adrp x16, #0x2000
         0x9100_6210, // add  x16, x16, #0x18   -> slot 0x3018
         0xf940_0211, // ldr  x17, [x16]
         0xd61f_0220, // br   x17

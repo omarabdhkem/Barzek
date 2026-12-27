@@ -45,10 +45,10 @@ fn translate(code: &[u32], options: Options) -> Vec<u8> {
 /// that pair counts copies of the epilogue and not the context loads the fault
 /// check performs, which are followed by a compare instead.
 fn epilogue_copies(block: &[u8]) -> usize {
-    // The epilogue's tail: `add rsp, 0x148` (FRAME_SIZE) then `ret`. Nothing
-    // else in a block adds the frame back and returns, so counting it counts
-    // copies of the epilogue and not the register reloads after a call.
-    const TAIL: [u8; 8] = [0x48, 0x81, 0xc4, 0x48, 0x01, 0x00, 0x00, 0xc3];
+    // The epilogue's tail: `add rsp, 0x158` (FRAME_SIZE, 344) then `ret`.
+    // Nothing else in a block adds the frame back and returns, so counting it
+    // counts copies of the epilogue and not the register reloads after a call.
+    const TAIL: [u8; 8] = [0x48, 0x81, 0xc4, 0x58, 0x01, 0x00, 0x00, 0xc3];
     block.windows(8).filter(|window| *window == TAIL).count()
 }
 
@@ -60,10 +60,14 @@ fn the_shared_shape_emits_one_epilogue_and_the_inline_shape_one_per_access() {
     let inline = translate(&code, INLINE);
     let shared = translate(&code, SHARED);
 
+    // Four copies: one per faultable access, and two for the block's own exit,
+    // because the return dispatch has two ways out - the return that ends the
+    // chain and the return that hands its address to the dispatcher - and each
+    // carries a copy when the shape is inline.
     assert_eq!(
         epilogue_copies(&inline),
-        3,
-        "the inline shape carries one copy per faultable access, plus the block's own exit"
+        4,
+        "the inline shape carries one copy per faultable access, plus both of the block's own exits"
     );
     assert_eq!(
         epilogue_copies(&shared),

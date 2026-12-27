@@ -148,6 +148,15 @@ fn translated_trampoline(
     // `call` this stub makes into the host. A frame of the wrong parity is not a
     // cosmetic problem: the Rust helpers it calls use aligned SSE on the stack
     // and fault on a misaligned one.
+    // The rounding below is only correct while the context is a whole number of
+    // eight-byte words, which it is today because every field is a `u64` or a
+    // pointer. A future field that breaks that would produce a frame four bytes
+    // past a boundary, so it fails here rather than as a fault inside a helper.
+    debug_assert_eq!(
+        GUEST_CONTEXT_SIZE % 8,
+        0,
+        "the trampoline frame's alignment parity assumes an eight-byte-multiple context"
+    );
     let mut frame = GUEST_CONTEXT_SIZE + 16;
     if frame % 16 != 8 {
         frame += 8;
