@@ -692,10 +692,11 @@ while the translator cannot return from a dispatched callee, and an unexercised
 change is not coverage. It belongs with the change that makes the returning call
 work, which is #188's.
 
-**Measured, at `0b61008` on the step-5 branch, with `cargo test -p
-translation-core --test differential`:** three case failures on the head before the
-entry fix, all `final guest state differs`, all of them `X16` and `X17`; six tests
-passing after it, three of them the new cases, in both epilogue shapes. No corpus
+**Measured on the step-5 branch with `cargo test -p translation-core --test
+differential`:** three case failures on the head before the entry fix, all `final
+guest state differs`, all of them `X16` and `X17`, read at `0b61008`; six tests
+passing after it, three of them the new cases, in both epilogue shapes, read at
+`fd167af`, which changes the fixture's comments and no word of it. No corpus
 run: nothing in this step is measured on the corpus, and the corpus rows are step
 7's.
 
