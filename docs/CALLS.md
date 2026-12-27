@@ -575,10 +575,12 @@ sets the allowance and then enters. A call from inside a chain goes to
 `enter`, which does not touch the allowance, so a callee continues what its
 caller had left. While both went through `call`, every dispatched callee reset the
 budget to the full allowance and threw away the remainder the caller had handed
-down, which is the one thing this step exists to prevent. `GuestContext` grew one field, which is an
-ABI change: `GUEST_CONTEXT_SIZE` in the bridge goes from `GUEST_REGISTERS * 8 +
-32` to `+ 40`, and the trampoline initialises that word rather than leaving a zero
-budget that would trip on the first block. `TRANSLATOR_CACHE_VERSION` is 17.
+down, which is the one thing this step exists to prevent.
+
+**That costs an ABI change.** `GuestContext` grew one field: `GUEST_CONTEXT_SIZE`
+in the bridge goes from `GUEST_REGISTERS * 8 + 32` to `+ 40`, and the trampoline
+initialises that word rather than leaving a zero budget that would trip on the
+first block. `TRANSLATOR_CACHE_VERSION` is 17.
 
 **Two bounds, proved.** In `crates/translation-core/tests/chain_budget.rs`, each
 case on a thread with a deadline so a regression fails instead of hanging:
