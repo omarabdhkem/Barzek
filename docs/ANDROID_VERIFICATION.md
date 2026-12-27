@@ -2,7 +2,7 @@
 
 Read on 27 December 2026, against `main` as of that day: workflows, `docs/ROADMAP.md`, `docs/OWNER.md`, `docs/NATIVE_BRIDGE_CONTRACT.md`, and the Actions run history. Every claim marked VERIFIED was executed or read in the original source during this investigation. Everything else is marked INFERRED or UNTESTED.
 
-**Headline.** The engine can be checked against real Android code today, for free, on Actions, with no device and no Codespaces. The NativeBridge claim is the part that cannot, and the reason is not the missing device: the bridge refuses the namespace path Android uses to load app libraries. Separately, the v1.1 stable's own Android gate, as written, can be passed without Android at all, so it currently proves less than it reads.
+**Headline.** The engine can be checked against real Android code today, for free, on Actions, with no device and no Codespaces. The NativeBridge claim is the part that cannot, and the reason is not the missing device: the bridge refuses the namespace path Android uses to load app libraries. Separately, the roadmap already excludes the project's own fixture from counting, and records what a consumer would need without gating it; what is missing is not the rule but a check that runs real Android code, which sections 1 to 3 say can be built without a device.
 
 ---
 
@@ -47,7 +47,7 @@ So the Android linker does not make this meaningless. bionic under qemu-user is 
 
 ## 4. The smallest test that means something
 
-**What proves nothing:** the existing e2e, where a host harness written by the project calls the `NativeBridgeItf` vtable against a fixture the project compiled. It exercises the code path, not Android. The roadmap's "Android consumer" gate as written ("the same named library and function run through `proxy-bridge` and returning the same result") is satisfiable by exactly that. So today it is a gate that can pass and prove nothing. That is the criterion to fix, and it is cheaper to fix than to buy a device.
+**What proves nothing:** the existing e2e, where a host harness written by the project calls the `NativeBridgeItf` vtable against a fixture the project compiled. It exercises the code path, not Android. The roadmap already says so: the row claims no consumer, it records what a consumer would need as "recorded rather than gated", and a paragraph headed "What satisfies this row today does not count" names `crates/proxy-bridge/tests/e2e_native_bridge.rs` by path and says a reader would otherwise take it as the milestone being met. So the criterion is not the defect. What is missing is a check that runs real Android code and can be pointed at: that is what the tiers below build, and none of them needs a device.
 
 Three tiers, cheapest first.
 
