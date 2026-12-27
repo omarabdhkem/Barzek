@@ -6,23 +6,27 @@
 pub mod arm64;
 pub mod backend;
 pub mod code_cache;
+pub mod code_map;
 pub mod error;
 pub mod exec_mem;
 pub mod interpreter;
 pub mod memory;
+pub mod runtime;
 pub mod simd_bridge;
 mod translator;
 mod x86_64;
 
 pub use backend::{
-    DynamicBackend, HybridBackend, InterpreterBackend, ReferenceBackend, TranslatedBlock,
-    TranslationBackend, TranslationRequest, TranslationUnit, TranslatorBackend,
+    CachedTranslatorBackend, DynamicBackend, HybridBackend, InterpreterBackend, ReferenceBackend,
+    TranslatedBlock, TranslationBackend, TranslationRequest, TranslationUnit, TranslatorBackend,
     TranslatorInterpreterBackend, UnitBody,
 };
+pub use code_map::{CodeMap, CodeMapError};
 pub use error::TranslationError;
 pub use exec_mem::{ExecutableCode, WritableCode};
 pub use interpreter::{
     ExecutionPlan, ExecutionState, MAX_EXECUTION_STEPS, Nzcv, ReferenceInterpreter,
 };
 pub use memory::GuestMemory;
+pub use runtime::{CALL_TARGET_FAULT, TranslationRuntime, dispatch_call};
 pub use translator::{GuestContext, STEP_BUDGET_FAULT, TRANSLATOR_CACHE_VERSION};

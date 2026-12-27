@@ -598,6 +598,11 @@ The answer, not only the tooling:
 - **Tail calls are resolved, not re-verified.** A `B` outside the body enters the
   target block; that the target's own behaviour is right is the callee's problem,
   the same way a `BL` is.
+- **Before `d9ef3af`, a refusal named the wrong address.** Block discovery
+  reported a branch target as the instruction's offset inside the body plus the
+  displacement, which is the guest address only when the body starts at zero. A
+  refusal read from a run before that commit names a value off by the function's
+  entry address; the refusal was right, the number printed in it was not.
 - **Lazy PLT binding is out of scope.** Only GOT entries the loader has already
   written are followed; a zero slot is refused by name.
 - **This is not an ABI implementation.** The call contract covers moving control

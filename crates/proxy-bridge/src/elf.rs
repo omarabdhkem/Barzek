@@ -647,6 +647,47 @@ impl LoadedLibrary {
         Err(ElfError::SymbolNotFound(name.to_owned()))
     }
 
+    /// Every defined symbol with a size, in symbol-table order.
+    ///
+    /// This is what a code map is built from: the functions the image defines,
+    /// each with the address and the byte count the ELF records for it. An
+    /// undefined symbol names something another image provides and has no code
+    /// here, so it is not one of these.
+    pub fn symbols(&self) -> Result<Vec<Symbol>, ElfError> {
+        let mut symbols = Vec::new();
+        for index in 0..self.symbol_count {
+            let entry = self.symbol_table + index * SYMBOL_ENTRY_LEN;
+            let name_offset = u32_at(&self.image, entry)? as usize;
+            if name_offset == 0 {
+                continue;
+            }
+            let name = c_string_at(
+                &self.image,
+                self.string_table,
+                self.string_table_size,
+                name_offset,
+            )?;
+            let section = u16_at(&self.image, entry + 6)?;
+            if section == SHN_UNDEF {
+                continue;
+            }
+            let size = u64_at(&self.image, entry + 16)?;
+            if size == 0 {
+                continue;
+            }
+            let address = u64_at(&self.image, entry + 8)?;
+            let address = self.base.checked_add(address).ok_or_else(|| {
+                ElfError::Malformed("symbol address overflows the address space".into())
+            })?;
+            symbols.push(Symbol {
+                name: String::from_utf8_lossy(name).into_owned(),
+                address,
+                size,
+            });
+        }
+        Ok(symbols)
+    }
+
     /// Return the ARM64 code bytes for a resolved symbol.
     ///
     /// # Errors
@@ -1618,6 +1659,30 @@ mod tests {
         assert!(
             message.contains("exceeds the") && message.contains("limit"),
             "the error must name the limit, got `{message}`"
+        );
+    }
+
+    #[test]
+    fn a_code_map_covers_the_functions_the_image_defines() {
+        // `build_elf` defines `add` at 0x200 with 8 bytes and leaves `missing`
+        // undefined. The map covers the first and not the second, which is what
+        // makes a call to an unresolved symbol an address outside the map rather
+        // than a body of no bytes.
+        let library = LoadedLibrary::from_bytes(&build_elf(&[], &[])).expect("load the image");
+        let map = crate::code_map::code_map_for(&library).expect("build the map");
+        let symbols = library.symbols().expect("read the symbols");
+        let add = symbols
+            .iter()
+            .find(|symbol| symbol.name == "add")
+            .expect("the defined symbol is in the table");
+        assert_eq!(
+            map.body_at(add.address).map(<[u8]>::len),
+            Some(add.size as usize),
+            "the map holds the symbol's bytes at its address"
+        );
+        assert!(
+            !symbols.iter().any(|symbol| symbol.name == "missing"),
+            "an undefined symbol is not a body"
         );
     }
 

@@ -54,8 +54,8 @@ use proxy_bridge::elf::LoadedLibrary;
 use proxy_bridge::report::{BlockedFunction, json_array};
 use translation_core::arm64::{self, Arm64Instruction, SystemRegister};
 use translation_core::{
-    TranslationBackend, TranslationError, TranslationRequest, TranslationUnit, TranslatorBackend,
-    UnitBody,
+    TranslationBackend, TranslationError, TranslationRequest, TranslationRuntime, TranslationUnit,
+    TranslatorBackend, UnitBody,
 };
 
 /// `RET`, used as the second word of a one-instruction body.
@@ -90,6 +90,9 @@ fn main() {
         }
     }
     let json_out = flag_value(&arguments, "--json-out").map(PathBuf::from);
+    // The two instruments at one head: the unit offering the example has always
+    // used, and the code map. Which one produced a number is stated with it.
+    let map_path = arguments.iter().any(|argument| argument == "--map");
     let reduce_out = flag_value(&arguments, "--reduce").map(PathBuf::from);
     let mut reduced_inputs: Vec<&str> = Vec::new();
     for (index, argument) in arguments.iter().enumerate() {
@@ -110,6 +113,7 @@ fn main() {
         reject_unconsumed(
             &arguments,
             &["--manifest", "--json-out", "--top", "--reduce", "--reduced"],
+            &["--map"],
         );
     }
 
@@ -150,7 +154,7 @@ fn main() {
                 std::process::exit(1);
             }
         };
-        let report = analyse(&[image], top);
+        let report = analyse(&[image], top, map_path);
         print_report(&report, top);
         if let Some(path) = json_out {
             write_json(&report, &path);
@@ -174,7 +178,7 @@ fn main() {
             eprintln!("--reduce writes the reduction, not a report; drop --json-out");
             std::process::exit(2);
         }
-        let reduced = reduce(&libraries);
+        let reduced = reduce(&libraries, map_path);
         write_reduced(&reduced, &path);
         eprintln!(
             "reduced {} librar{} to {}",
@@ -185,7 +189,7 @@ fn main() {
         report_peak("reduce");
         return;
     }
-    let report = analyse(&libraries, top);
+    let report = analyse(&libraries, top, map_path);
     print_report(&report, top);
     if let Some(path) = json_out {
         write_json(&report, &path);
@@ -253,6 +257,7 @@ fn merge_reduced(paths: &[&str]) -> Reduced {
         tallies: Vec::new(),
         causes: BTreeMap::new(),
         blocked_functions: Vec::new(),
+        unattributed: Vec::new(),
         word_counts: BTreeMap::new(),
         disagreements: Vec::new(),
         skipped: Vec::new(),
@@ -365,13 +370,18 @@ fn report_peak(label: &str) {
 /// single-library report, which is a wrong number obtained quietly. Every flag
 /// must be followed by exactly the values it consumes, and anything else is an
 /// error that names the argument it did not consume.
-fn reject_unconsumed(arguments: &[String], single_valued: &[&str]) {
+fn reject_unconsumed(arguments: &[String], single_valued: &[&str], booleans: &[&str]) {
     let mut index = 0;
     while index < arguments.len() {
         let argument = &arguments[index];
         if !argument.starts_with("--") {
             eprintln!("did not consume {argument:?}: a value without a flag before it");
             std::process::exit(2);
+        }
+        // A flag that takes no value consumes one argument, not two.
+        if booleans.contains(&argument.as_str()) {
+            index += 1;
+            continue;
         }
         if !single_valued.contains(&argument.as_str()) {
             eprintln!("did not consume {argument:?}: unknown flag");
@@ -465,6 +475,24 @@ fn read_manifest(path: &Path) -> Result<LibraryImage, String> {
     })
 }
 
+/// A code map holding every function the manifest names, at the address the
+/// manifest gives it. Overlapping regions are the same rule `code_map_for`
+/// uses: an alias at an address already taken is skipped, not an error.
+fn build_code_map(library: &LibraryImage) -> translation_core::CodeMap {
+    let mut map = translation_core::CodeMap::new();
+    for function in &library.functions {
+        let end = function.offset.saturating_add(function.size);
+        let Some(code) = library.bytes.get(function.offset..end) else {
+            continue;
+        };
+        if code.is_empty() {
+            continue;
+        }
+        let _ = map.insert(function.address, code.to_vec());
+    }
+    map
+}
+
 fn parse_number(text: &str) -> Option<u64> {
     let text = text.trim();
     match text.strip_prefix("0x") {
@@ -553,6 +581,7 @@ struct Report {
     causes: BTreeMap<String, CauseStat>,
     blocked_functions: Vec<BlockedFunction>,
     steps: Vec<Step>,
+    unattributed: Vec<String>,
     disagreements: Vec<String>,
     skipped: Vec<String>,
     total_functions: usize,
@@ -576,17 +605,18 @@ struct Reduced {
     tallies: Vec<LibraryTally>,
     causes: BTreeMap<String, CauseStat>,
     blocked_functions: Vec<BlockedFunction>,
+    unattributed: Vec<String>,
     word_counts: BTreeMap<u32, usize>,
     disagreements: Vec<String>,
     skipped: Vec<String>,
 }
 
-fn analyse(libraries: &[LibraryImage], top: usize) -> Report {
-    let reduced = reduce(libraries);
+fn analyse(libraries: &[LibraryImage], top: usize, map_path: bool) -> Report {
+    let reduced = reduce(libraries, map_path);
     report_from(&reduced, top)
 }
 
-fn reduce(libraries: &[LibraryImage]) -> Reduced {
+fn reduce(libraries: &[LibraryImage], map_path: bool) -> Reduced {
     let backend = TranslatorBackend::new();
     let mut tallies: Vec<LibraryTally> = libraries
         .iter()
@@ -602,12 +632,17 @@ fn reduce(libraries: &[LibraryImage]) -> Reduced {
         .collect();
     let mut causes: BTreeMap<String, CauseStat> = BTreeMap::new();
     let mut blocked_functions: Vec<BlockedFunction> = Vec::new();
+    let mut unattributed: Vec<String> = Vec::new();
     let mut disagreements = Vec::new();
     let mut skipped = Vec::new();
     let mut word_counts: BTreeMap<u32, usize> = BTreeMap::new();
 
     for (index, library) in libraries.iter().enumerate() {
         let addresses = function_index(library);
+        // The map path asks the runtime whether a body lowers, which is the
+        // on-demand question: a call out of the body is not resolved here, so a
+        // caller is never refused for a callee's reason.
+        let runtime = map_path.then(|| TranslationRuntime::new(build_code_map(library)));
         for function in &library.functions {
             let end = function.offset.saturating_add(function.size);
             let Some(code) = library.bytes.get(function.offset..end) else {
@@ -634,15 +669,23 @@ fn reduce(libraries: &[LibraryImage]) -> Reduced {
             }
 
             let bodies = unit_bodies(function, code, library, &addresses);
-            let verdict = backend
-                .translate(&TranslationRequest {
-                    code,
-                    guest_address: function.address,
-                })
-                .or_else(|_| {
-                    backend.translate_unit(&TranslationUnit::new(&bodies, function.address))
-                });
-            let found = scan_function(&bodies, &backend, library, &addresses);
+            let verdict: Result<(), TranslationError> = match &runtime {
+                Some(runtime) => runtime.translates(function.address),
+                None => backend
+                    .translate(&TranslationRequest {
+                        code,
+                        guest_address: function.address,
+                    })
+                    .or_else(|_| {
+                        backend.translate_unit(&TranslationUnit::new(&bodies, function.address))
+                    })
+                    .map(|_| ()),
+            };
+            let mut found = scan_function(&bodies, &backend, library, &addresses);
+            if runtime.is_some() {
+                found.remove(CAUSE_CALL_OUTSIDE);
+                found.remove(CAUSE_BRANCH_OUTSIDE);
+            }
 
             match (&verdict, found.is_empty()) {
                 (Ok(_), true) => {
@@ -679,6 +722,31 @@ fn reduce(libraries: &[LibraryImage]) -> Reduced {
                 }
                 (Err(_), false) => {
                     let sole = found.len() == 1;
+                    // The attribution check: a cause has to name a word inside
+                    // this function's own body. A cause whose word is outside
+                    // it, or a record with no cause at all, is a defect in
+                    // attribution rather than a finding about the translator.
+                    // The example names the symbol the word was found in, so the
+                    // symbol has to be this function as well as the offset being
+                    // inside its size: a callee's word inside the caller's size
+                    // range is still the callee's word.
+                    let attributed = found.values().any(|example| {
+                        let Some((symbol, hex)) = example.rsplit_once("+0x") else {
+                            return false;
+                        };
+                        symbol == function.name
+                            && usize::from_str_radix(hex, 16)
+                                .is_ok_and(|offset| offset < function.size)
+                    });
+                    if !attributed {
+                        unattributed.push(format!(
+                            "{}:{} 0x{:x} causes [{}]",
+                            library.name,
+                            function.name,
+                            function.address,
+                            found.keys().cloned().collect::<Vec<_>>().join("; ")
+                        ));
+                    }
                     for (cause, example) in &found {
                         let entry = causes.entry(cause.clone()).or_insert_with(|| CauseStat {
                             affected: 0,
@@ -720,6 +788,7 @@ fn reduce(libraries: &[LibraryImage]) -> Reduced {
         tallies,
         causes,
         blocked_functions,
+        unattributed,
         word_counts,
         disagreements,
         skipped,
@@ -780,6 +849,7 @@ fn report_from(reduced: &Reduced, top: usize) -> Report {
         libraries: tallies,
         causes,
         blocked_functions,
+        unattributed: reduced.unattributed.clone(),
         steps,
         disagreements,
         skipped,
@@ -1513,7 +1583,16 @@ fn write_json(report: &Report, path: &Path) {
             .count()
             .to_string(),
     );
-    out.push_str(",\n  \"blocked_functions\": ");
+    out.push_str(",\n  \"blocked_functions_without_attributed_cause\": ");
+    out.push_str(&report.unattributed.len().to_string());
+    out.push_str(",\n  \"blocked_functions_without_attributed_cause_examples\": [");
+    for (index, example) in report.unattributed.iter().take(20).enumerate() {
+        out.push_str(&quote(example));
+        if index + 1 < report.unattributed.len().min(20) {
+            out.push_str(", ");
+        }
+    }
+    out.push_str("],\n  \"blocked_functions\": ");
     out.push_str(&json_array(&report.blocked_functions));
     out.push_str(",\n  \"greedy\": [\n");
     for (index, step) in report.steps.iter().enumerate() {
@@ -1653,7 +1732,7 @@ fn caller_and_callee() -> LibraryImage {
 }
 
 fn self_test() {
-    let report = analyse(&[synthetic()], 10);
+    let report = analyse(&[synthetic()], 10, false);
     assert_eq!(report.total_functions, 3, "three synthetic functions");
     assert_eq!(report.total_lowered, 1, "one of them lowers");
     let svc = &report.causes[CAUSE_SYSTEM_CALL];
@@ -1673,7 +1752,7 @@ fn self_test() {
 
     // The call fixture: the caller is refused on its own and lowers with the
     // callee in the unit, so the call is not a cause.
-    let calls = analyse(&[caller_and_callee()], 10);
+    let calls = analyse(&[caller_and_callee()], 10, false);
     assert_eq!(
         calls.total_functions, 2,
         "a caller and the function it calls"
