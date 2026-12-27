@@ -362,6 +362,7 @@ pub(crate) fn translate_from_map_on_demand(
     map: &CodeMap,
     entry: u64,
     runtime: u64,
+    options: Options,
 ) -> Result<Vec<u8>, TranslationError> {
     let (region_start, offset) = map
         .region_of(entry)
@@ -389,7 +390,7 @@ pub(crate) fn translate_from_map_on_demand(
         address: entry,
         code: &region[offset..end],
     }];
-    translate_unit_on_demand(&bodies, entry, runtime, map)
+    translate_unit_on_demand_with_options(&bodies, entry, runtime, map, options)
 }
 
 /// Translate one body whose calls to other bodies are resolved at run time.
@@ -404,7 +405,18 @@ pub(crate) fn translate_unit_on_demand(
     runtime: u64,
     map: &CodeMap,
 ) -> Result<Vec<u8>, TranslationError> {
-    translate_unit_inner(bodies, entry, Some((runtime, map)), Options::default())
+    translate_unit_on_demand_with_options(bodies, entry, runtime, map, Options::default())
+}
+
+/// The on-demand path with an explicit emission shape.
+pub(crate) fn translate_unit_on_demand_with_options(
+    bodies: &[UnitBody<'_>],
+    entry: u64,
+    runtime: u64,
+    map: &CodeMap,
+    options: Options,
+) -> Result<Vec<u8>, TranslationError> {
+    translate_unit_inner(bodies, entry, Some((runtime, map)), options)
 }
 
 fn translate_unit_inner(
@@ -1534,10 +1546,21 @@ impl Encoder {
     }
 
     /// Patch a rel32 already reserved at `offset` so it jumps to `target`.
+    ///
+    /// The displacement must fit in a signed 32-bit field. It cannot fail in
+    /// practice - a jump to the shared epilogue is bounded by the length of the
+    /// block it is in, and a block is one function body - but a silent `as i32`
+    /// would truncate into a jump somewhere else entirely, so this refuses
+    /// instead of writing a displacement it cannot represent.
     fn patch_rel32(&mut self, offset: usize, target: usize) {
         let displacement = target as i64 - (offset as i64 + 4);
-        let bytes = (displacement as i32).to_le_bytes();
-        self.code[offset..offset + 4].copy_from_slice(&bytes);
+        let displacement = i32::try_from(displacement).unwrap_or_else(|_| {
+            panic!(
+                "a rel32 displacement of {displacement} bytes does not fit: the block is too \
+                 large for a direct jump, and truncating it would jump somewhere else"
+            )
+        });
+        self.code[offset..offset + 4].copy_from_slice(&displacement.to_le_bytes());
     }
 
     /// Emit a conditional branch whose taken path leaves the body: the taken
@@ -3095,6 +3118,54 @@ mod tests {
             &mut context,
         );
         (result, context)
+    }
+
+    /// The epilogue begins by loading the context pointer from its frame slot
+    /// (`mov 0x108(%rsp),%r11`) and then guest X0 (`mov 0x0(%rsp),%rax`).
+    /// Counting that pair counts copies of the epilogue, and not the context
+    /// loads the fault check performs, which are followed by a compare.
+    fn epilogue_copies(block: &[u8]) -> usize {
+        // The epilogue's tail: `add rsp, 0x148` (FRAME_SIZE) then `ret`. Nothing
+        // else in a block adds the frame back and returns.
+        const TAIL: [u8; 8] = [0x48, 0x81, 0xc4, 0x48, 0x01, 0x00, 0x00, 0xc3];
+        block.windows(8).filter(|window| *window == TAIL).count()
+    }
+
+    #[test]
+    fn a_dispatch_exit_reaches_the_shared_epilogue_like_every_other_exit() {
+        // cbz x0, 0x2000 leaves the body and is dispatched through the runtime;
+        // ldr x0, [x1] can fault; ret ends the body. Three exit paths, and the
+        // dispatch is the one whose shape a shared epilogue changes most.
+        let mut map = map_of(0x1000, &[0xb400_8000, 0xf940_0020, 0xd65f_03c0]);
+        map.insert(0x2000, [0xd6, 0x5f, 0x03, 0xc0].to_vec())
+            .expect("the dispatch target");
+
+        let inline = translate_from_map_on_demand(&map, 0x1000, 0, Options::default())
+            .expect("the body lowers");
+        let shared = translate_from_map_on_demand(
+            &map,
+            0x1000,
+            0,
+            Options {
+                shared_epilogue: true,
+            },
+        )
+        .expect("the body lowers with a shared epilogue");
+
+        // Three exits in this shape: the dispatched conditional branch, the
+        // faulting load, and the block's own `ret`. The return-dispatch path
+        // jumps to the block's leave rather than carrying a copy of its own.
+        assert_eq!(
+            epilogue_copies(&inline),
+            3,
+            "the inline shape carries one copy per exit, the dispatch included"
+        );
+        assert_eq!(
+            epilogue_copies(&shared),
+            1,
+            "the shared shape carries one copy for the whole block, dispatch included"
+        );
+        assert!(shared.len() < inline.len(), "and it is smaller");
     }
 
     #[test]

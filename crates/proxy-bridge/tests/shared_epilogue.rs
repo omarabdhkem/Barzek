@@ -45,12 +45,11 @@ fn translate(code: &[u32], options: Options) -> Vec<u8> {
 /// that pair counts copies of the epilogue and not the context loads the fault
 /// check performs, which are followed by a compare instead.
 fn epilogue_copies(block: &[u8]) -> usize {
-    let context_load: [u8; 8] = [0x4c, 0x8b, 0x9c, 0x24, 0x08, 0x01, 0x00, 0x00];
-    let first_register: [u8; 8] = [0x48, 0x8b, 0x84, 0x24, 0x00, 0x00, 0x00, 0x00];
-    block
-        .windows(16)
-        .filter(|window| window[..8] == context_load && window[8..16] == first_register)
-        .count()
+    // The epilogue's tail: `add rsp, 0x148` (FRAME_SIZE) then `ret`. Nothing
+    // else in a block adds the frame back and returns, so counting it counts
+    // copies of the epilogue and not the register reloads after a call.
+    const TAIL: [u8; 8] = [0x48, 0x81, 0xc4, 0x48, 0x01, 0x00, 0x00, 0xc3];
+    block.windows(8).filter(|window| *window == TAIL).count()
 }
 
 #[test]

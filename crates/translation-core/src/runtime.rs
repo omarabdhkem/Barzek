@@ -46,6 +46,8 @@ pub struct TranslationRuntime {
     cache: Mutex<HashMap<u64, CachedBlock>>,
     translations: AtomicUsize,
     refusal: Mutex<Option<TranslationError>>,
+    /// The emission shape every block this runtime produces is translated with.
+    options: crate::translator::Options,
 }
 
 impl TranslationRuntime {
@@ -56,6 +58,15 @@ impl TranslationRuntime {
             cache: Mutex::new(HashMap::new()),
             translations: AtomicUsize::new(0),
             refusal: Mutex::new(None),
+            options: crate::translator::Options::default(),
+        }
+    }
+
+    /// Create a runtime whose blocks are emitted with an explicit shape.
+    pub fn with_options(map: CodeMap, options: crate::translator::Options) -> Self {
+        Self {
+            options,
+            ..Self::new(map)
         }
     }
 
@@ -96,7 +107,12 @@ impl TranslationRuntime {
         if let Some(block) = self.cache.lock().expect("cache lock").get(&target) {
             return Ok(block.entry);
         }
-        let bytes = translate_from_map_on_demand(&self.map, target, self as *const Self as u64)?;
+        let bytes = translate_from_map_on_demand(
+            &self.map,
+            target,
+            self as *const Self as u64,
+            self.options,
+        )?;
         let code = ExecutableCode::from_code(&bytes).map_err(|error| {
             TranslationError::BackendUnavailable {
                 reason: error.to_string(),
