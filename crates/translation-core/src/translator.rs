@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 21;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 22;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -155,6 +155,15 @@ pub struct GuestContext {
     /// what makes a recursion which returns but never ends terminate, and it is
     /// the only bound on such a chain besides the guest stack guard.
     pub steps: u64,
+    /// This guest thread's thread pointer, as `TPIDR_EL0` reads it.
+    ///
+    /// One value per guest thread, held here rather than in a host register, so
+    /// two threads with two contexts have two pointers and a call boundary
+    /// cannot lose it. The engine sets it when it starts a guest thread; guest
+    /// code reads it and cannot move it. `R_AARCH64_TLS_TPREL64` is computed
+    /// against this same value, so a fixture that reads the register and a
+    /// relocation that writes an offset agree by construction.
+    pub thread_pointer: u64,
 }
 
 /// Translate one function into an x86_64 block.
@@ -2305,7 +2314,21 @@ impl Encoder {
             }
 
             Arm64Instruction::ReadSystemRegister { rd, register } => {
-                self.mov_imm64(RAX, register.value());
+                match register {
+                    // The thread pointer is guest state, not a constant: it is
+                    // read from the context so that two threads differ and a
+                    // call boundary cannot change it.
+                    arm64::SystemRegister::ThreadPointerEl0 => {
+                        self.load_frame(R11, CONTEXT_SLOT);
+                        self.mem_op(
+                            0x8b,
+                            RAX,
+                            R11,
+                            std::mem::offset_of!(GuestContext, thread_pointer) as i32,
+                        );
+                    }
+                    _ => self.mov_imm64(RAX, register.value()),
+                }
                 if rd != 31 {
                     self.store_frame(register_offset(rd as usize), RAX);
                 }
@@ -3505,6 +3528,7 @@ mod tests {
             registers: [0; GUEST_REGISTERS],
             sp: memory.stack_pointer(),
             flags: 0,
+            thread_pointer: 0,
             fault: 0,
             steps: crate::MAX_EXECUTION_STEPS as u64,
             memory: &mut memory,
@@ -3678,6 +3702,7 @@ mod tests {
             registers: [0; GUEST_REGISTERS],
             sp: memory.stack_pointer(),
             flags: 0,
+            thread_pointer: 0,
             fault: 0,
             steps: crate::MAX_EXECUTION_STEPS as u64,
             memory: &mut memory,
@@ -3768,6 +3793,7 @@ mod tests {
             registers: [0; GUEST_REGISTERS],
             sp: memory.stack_pointer(),
             flags: 0,
+            thread_pointer: 0,
             fault: 0,
             steps: crate::MAX_EXECUTION_STEPS as u64,
             memory: &mut memory,
@@ -3984,6 +4010,7 @@ mod tests {
             registers: [0; GUEST_REGISTERS],
             sp: memory.stack_pointer(),
             flags: 0,
+            thread_pointer: 0,
             fault: 0,
             steps: crate::MAX_EXECUTION_STEPS as u64,
             memory: &mut memory,
@@ -4017,6 +4044,7 @@ mod tests {
             registers: [0; GUEST_REGISTERS],
             sp: memory.stack_pointer(),
             flags: 0,
+            thread_pointer: 0,
             fault: 0,
             steps: crate::MAX_EXECUTION_STEPS as u64,
             memory: &mut memory,

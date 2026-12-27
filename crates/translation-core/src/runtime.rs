@@ -288,10 +288,74 @@ mod tests {
             registers: [0; 31],
             sp: memory.stack_pointer(),
             flags: 0,
+            thread_pointer: 0,
             fault: 0,
             steps: crate::MAX_EXECUTION_STEPS as u64,
             memory,
         }
+    }
+
+    /// `mrs x0, tpidr_el0; ret`.
+    const READ_THREAD_POINTER: [u32; 2] = [0xd53b_d040, 0xd65f_03c0];
+
+    #[test]
+    fn the_thread_pointer_is_read_from_the_context_so_two_threads_differ() {
+        let runtime = TranslationRuntime::new(map_of(0x1000, &READ_THREAD_POINTER));
+        let mut first_memory = GuestMemory::new().expect("guest memory");
+        let mut second_memory = GuestMemory::new().expect("guest memory");
+        let mut first = context(&mut first_memory);
+        let mut second = context(&mut second_memory);
+        first.thread_pointer = 0x7f00_0000_1000;
+        second.thread_pointer = 0x7f00_0000_2000;
+
+        assert_eq!(
+            runtime.call(0x1000, &mut first),
+            0x7f00_0000_1000,
+            "the guest reads the thread pointer the engine set for its thread"
+        );
+        assert_eq!(
+            runtime.call(0x1000, &mut second),
+            0x7f00_0000_2000,
+            "a second thread has its own thread pointer"
+        );
+        assert_eq!(
+            first.registers[0], 0x7f00_0000_1000,
+            "the value is in the guest's register file, not in a host register"
+        );
+    }
+
+    #[test]
+    fn the_thread_pointer_survives_a_call_boundary() {
+        // The map splits the caller at its call site, as the loader does: the
+        // call at 0x1000, its continuation at 0x1004, and a callee at 0x2000
+        // that reads the thread pointer and returns it.
+        let mut map = CodeMap::new();
+        map.insert(0x1000, 0x9400_0400u32.to_le_bytes().to_vec())
+            .expect("the call");
+        // The continuation clears its return address and returns, which ends
+        // the chain with the callee's value still in x0.
+        let continuation: Vec<u8> = [0xaa1f_03feu32, 0xd65f_03c0]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect();
+        map.insert(0x1004, continuation)
+            .expect("the caller's continuation");
+        let callee: Vec<u8> = READ_THREAD_POINTER
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect();
+        map.insert(0x2000, callee).expect("the callee");
+        let runtime = TranslationRuntime::new(map);
+        let mut memory = GuestMemory::new().expect("guest memory");
+        let mut context = context(&mut memory);
+        context.thread_pointer = 0x7f00_0000_3000;
+
+        assert_eq!(
+            runtime.call(0x1000, &mut context),
+            0x7f00_0000_3000,
+            "the callee reads the same thread pointer the caller's context carries"
+        );
+        assert_eq!(context.fault, 0, "the chain finished without a fault");
     }
 
     /// `stp; bl +0xfc (-> 0x1100); ldp; ret`
