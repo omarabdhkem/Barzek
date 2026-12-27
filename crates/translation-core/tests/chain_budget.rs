@@ -176,6 +176,53 @@ fn a_dispatched_call_spends_the_callers_allowance() {
     );
 }
 
+/// A cycle of indirect calls through GOT slots, wider than one on-demand unit.
+///
+/// The chain never returns and never ends, so the only thing that can stop it is
+/// the budget it was entered with. Each body is the PLT shape - `adrp x16; add
+/// x16, x16, #off; ldr x17, [x16]; blr x17` - and its slot names the next body,
+/// the last naming the first. An indirect target is resolved to an absolute
+/// address, so the cycle closes backwards without a negative branch displacement,
+/// and the call leaves the body, which is the dispatch this test needs on the
+/// path. A chain of dispatched calls is bounded by the same budget, which is what
+/// the comment above `a_dispatched_call_spends_the_callers_allowance` claims and
+/// what this test proves rather than restates.
+#[test]
+fn a_chain_of_dispatched_calls_trips_the_budget() {
+    const BODIES: usize = 24;
+    // Bodies and slots sit inside the guest stack's mapped range, which is the
+    // only guest memory `GuestMemory::new` maps: the slot has to be readable, and
+    // the code lives in the map rather than in guest memory, so its addresses only
+    // have to be unique. The chain never touches the stack, so nothing it writes
+    // can reach the slots.
+    const BASE: u64 = 0x7ffe_ffff_0000;
+    const SLOTS: u64 = 0x7ffe_ffff_0800;
+    let mut map = CodeMap::new();
+    for index in 0..BODIES {
+        let address = BASE + (index as u64) * 0x10;
+        let slot = SLOTS + (index as u64) * 8;
+        let next = BASE + (((index + 1) % BODIES) as u64) * 0x10;
+        // adrp x16, page(slot): the page delta from this body's own page.
+        let pages = ((slot & !0xfff) as i64 - (address & !0xfff) as i64) >> 12;
+        let adrp = 0x9000_0010u32
+            | (((pages as u32) & 0x3) << 29)
+            | ((((pages as u32) >> 2) & 0x7ffff) << 5);
+        let add = 0x9100_0210u32 | (((slot & 0xfff) as u32) << 10);
+        let body: Vec<u8> = [adrp, add, 0xf940_0211, 0xd63f_0220]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect();
+        map.insert(address, body).expect("one body per call");
+        map.insert_slot(slot, next);
+    }
+    let (_, fault) = run_with_deadline(map, BASE, None)
+        .expect("the chain ends on the budget instead of hanging");
+    assert_eq!(
+        fault, STEP_BUDGET_FAULT,
+        "a dispatched chain spends the allowance it was entered with"
+    );
+}
+
 /// `sub sp, sp, #0x1000; stp x29, x30, [sp, #-16]!; bl 0x1000` to itself: every
 /// entry walks the guest stack down four kilobytes, so the stack guard stops the
 /// chain long before the budget would. The guest stack is 64 KiB here, so about
