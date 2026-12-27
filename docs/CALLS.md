@@ -201,17 +201,29 @@ it replaces a contract the whole engine currently assumes.
    that never returns walks `SP` out of mapped memory and faults on the stack
    write, and one that returns but never ends spends the shared budget.
 
-   **The second half of that sentence is not yet true of the code.** A dispatched
-   call is still a host call per level, so a chain that returns but never ends
-   reaches the host stack before the budget, and it crashes rather than faulting;
-   #188 is the issue that makes the code match this item. Until it lands, the
-   budget is the bound for a chain that stays inside one body, and the host stack
-   is what ends the other. A separate depth
-   limit is deliberately not part of this contract. It would add a third bound
-   on a chain the first two already bound, and a named "too deep" refusal needs
-   its own fault code — today the host boundary reports every fault other than
-   the step budget as a guest memory fault (#90), so that error would arrive
-   mislabelled, which is worse than the fault it replaces.
+   **The code does this.** A block does not call the next block: it returns the
+   guest address the chain continues at, and the dispatcher loop in
+   `TranslationRuntime` enters that address in the frame it already occupies. A
+   call and a return are both a block exit and a loop iteration, so a chain of any
+   depth costs one host frame, and a dispatched callee's `RET` re-enters its caller
+   at the instruction after the call. #188 landed it, with the 200-level chain
+   that used to abort on a 128 KiB thread stack now finishing on it.
+
+   **One requirement comes with it, and it is on whoever builds a map.** The loop
+   enters only an address the map names as a body, because entering a block at a
+   mid-body address would run a plausible wrong program instead of faulting. A
+   return address is inside its caller's body, so a map has to name a body at
+   every address execution can enter, which means splitting a body at its call
+   sites, the same split the per-block analysis already makes. An address outside
+   every region is the call-target fault with the refusal naming it; an address
+   inside a region that no body starts at is the branch-target fault.
+
+   A separate depth limit is deliberately not part of this contract. It would add
+   a third bound on a chain the first two already bound, and a named "too deep"
+   refusal needs its own fault code — today the host boundary reports every fault
+   other than the step budget as a guest memory fault (#90), so that error would
+   arrive mislabelled, which is worse than the fault it replaces.
+
 7. **Tail calls are resolved by the same mechanism.** A `B` whose target is
    outside the body enters the target block without writing `LR`. They are in
    scope because the report's cause table at `247ec72` puts 1,216 functions on
@@ -600,8 +612,9 @@ case on a thread with a deadline so a regression fails instead of hanging:
   instructions differ by ten in `context.steps`, and twenty extra instructions in
   the caller cost twenty: 999,986 at the base case, 999,976 and 999,966. The
   assertion is on the context rather than on a full exhaustion, because
-  exhausting a chain through the dispatcher reaches the host stack (#188) before
-  the budget. On the head before the boundary and the call were separated, the
+  exhausting a chain through the dispatcher used to reach the host stack before
+  the budget; #188 removed that, and the assertion stays on the context because it
+  is the budget this case is about. On the head before the boundary and the call were separated, the
   same test reads 999,988 for a ten-instruction callee, 999,978 for a
   twenty-instruction one, and 999,988 again when the *caller* is twenty
   instructions longer: the callee's length still cost its own instructions,
@@ -636,10 +649,15 @@ frame per chain and re-enters a caller at a guest return address; the unit path
 already does that statically for a fixed set of bodies, and the on-demand path has
 no equivalent, so it is a design of its own rather than a change inside step 4.
 
-Criterion 3 therefore moves to its own issue, with the numbers above and the
-failing deep-chain test as its acceptance criterion. Nothing here is a claim that
-the chain is bounded: it is bounded in guest steps and in guest stack, and not yet
-in host stack.
+Criterion 3 moved to its own issue, #188, with the numbers above and the failing
+deep-chain test as its acceptance criterion. **It has since landed.** A block
+returns the guest address the chain continues at instead of calling the next
+block, and the dispatcher loop enters it in the frame it already has, so the chain
+above is bounded in host stack as well: the same 200-level body that aborted on a
+128 KiB thread stack now finishes on it. The record of that change, including the
+cost it pays and the requirement it puts on a code map, is in #192 and in contract
+item 6 above. What this step claimed at the time — guest steps and guest stack, not
+host stack — was true of the tree it was measured on.
 
 ## Step 5: what it is
 
@@ -674,7 +692,9 @@ back needs the callee to return into the caller's continuation, and a dispatched
 callee's `RET` names an address the block it was lowered in cannot resolve, so it
 faults with the branch-target fault, `1`. That was measured while building the
 fixture - cached addresses `0x1000` and the callee, the continuation never entered -
-and it is the shape #188 is about, so this fixture does not pin it. Two other
+and it was the shape #188 was about, so this fixture does not pin it. #188 landed
+the dispatcher loop, and the returning shape is now a fixture of its own beside
+this one. Two other
 constraints came out of the same measurements: the `adrp`/`add`/`ldr`/`br` run has
 nothing between the load and the branch, because slot resolution is per basic block
 and clears what it knows at every instruction it does not model (a `MOV` between
