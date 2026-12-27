@@ -26,7 +26,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 14;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 15;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -285,7 +285,7 @@ pub(crate) fn translate_from_map(map: &CodeMap, entry: u64) -> Result<Vec<u8>, T
             code: &region[offset..end],
         });
     }
-    translate_unit(&bodies, entry)
+    translate_unit_inner(&bodies, entry, None, Options::default(), Some(map))
 }
 
 /// Every address a body reachable from `entry` calls or branches to, including
@@ -330,6 +330,38 @@ fn call_closure(map: &CodeMap, entry: u64) -> Result<Vec<u64>, TranslationError>
                 continue;
             }
             let target = target as u64;
+            if !map.contains(target) {
+                return Err(TranslationError::CallTargetOutsideImage { target });
+            }
+            if starts.insert(target) {
+                worklist.push(target);
+            }
+        }
+
+        // A `br`/`blr` whose register provably holds a bound GOT slot names its
+        // callee as surely as a direct call does, so the address it resolves to
+        // is a unit start too. The seeding is bounded by construction: only an
+        // address the map already holds is seeded, at most one per resolved
+        // slot, and the visited set that terminates the direct walk terminates
+        // this one as well.
+        let instructions: Option<Vec<Arm64Instruction>> = code[offset..]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .enumerate()
+            .map(|(index, chunk)| arm64::decode(u32::from_le_bytes(*chunk), index * 4).ok())
+            .collect();
+        let Some(instructions) = instructions else {
+            // A word this engine cannot decode stops the indirect scan of this
+            // body; the unit translation reports that word with its offset.
+            continue;
+        };
+        let Ok(indirect) = indirect_targets(&instructions, start, Some(map)) else {
+            // The refusal is the unit translation's to report, with the slot or
+            // the register named. Nothing is seeded from a body that refuses.
+            continue;
+        };
+        for target in indirect.into_values() {
             if !map.contains(target) {
                 return Err(TranslationError::CallTargetOutsideImage { target });
             }
@@ -2174,24 +2206,31 @@ impl Encoder {
             }
             Arm64Instruction::BranchRegister { rn: _ } => {
                 // The target was resolved before lowering started, so this is a
-                // jump to a known address rather than a jump to a register.
-                match self.indirect.get(&(offset / 4)) {
-                    Some(&target) if self.runtime.is_some() => {
+                // jump to an address the map vouched for, not a jump to a
+                // register. Out of the body it dispatches; inside the unit it is
+                // a rel32 to the body that holds the address, exactly as a
+                // direct branch to the same place would be.
+                if let Some(target) = self.indirect.get(&(offset / 4)).copied() {
+                    if self.leaves_body(target) {
                         self.emit_dispatched_call(target);
                         self.leave();
+                        return;
                     }
-                    _ => {
-                        // Without a runtime there is nothing to dispatch
-                        // through; the fault stub is a named refusal at run
-                        // time, which is the contract's answer rather than a
-                        // jump to an address this body cannot vouch for.
-                        let rel32 = self.jmp_rel32();
-                        fixups.push(Fixup {
-                            rel32_offset: rel32,
-                            target: FixupTarget::Invalid,
-                        });
-                    }
+                    let rel32 = self.jmp_rel32();
+                    fixups.push(Fixup {
+                        rel32_offset: rel32,
+                        target: FixupTarget::Guest(target),
+                    });
+                    return;
                 }
+                // Nothing resolved this branch, which the resolution pass
+                // should have refused already. The fault stub is a named
+                // refusal at run time, not a jump to a guess.
+                let rel32 = self.jmp_rel32();
+                fixups.push(Fixup {
+                    rel32_offset: rel32,
+                    target: FixupTarget::Invalid,
+                });
             }
             Arm64Instruction::BranchLinkRegister { rn: _ } => {
                 let return_address = match self.unit_base {
@@ -2200,18 +2239,23 @@ impl Encoder {
                 };
                 self.mov_imm64(RAX, return_address);
                 self.store_frame(register_offset(30), RAX);
-                match self.indirect.get(&(offset / 4)) {
-                    Some(&target) if self.runtime.is_some() => {
+                if let Some(target) = self.indirect.get(&(offset / 4)).copied() {
+                    if self.leaves_body(target) {
                         self.emit_dispatched_call(target);
+                        return;
                     }
-                    _ => {
-                        let rel32 = self.jmp_rel32();
-                        fixups.push(Fixup {
-                            rel32_offset: rel32,
-                            target: FixupTarget::Invalid,
-                        });
-                    }
+                    let rel32 = self.jmp_rel32();
+                    fixups.push(Fixup {
+                        rel32_offset: rel32,
+                        target: FixupTarget::Guest(target),
+                    });
+                    return;
                 }
+                let rel32 = self.jmp_rel32();
+                fixups.push(Fixup {
+                    rel32_offset: rel32,
+                    target: FixupTarget::Invalid,
+                });
             }
             Arm64Instruction::BranchLink { displacement } => {
                 // Inside a unit the return address is a guest address, because
@@ -3322,6 +3366,49 @@ mod tests {
         );
     }
 
+    /// The PLT-shaped stub from the differential fixture, as words:
+    /// `adrp x16, #0x3000; add x16, x16, #0x18; ldr x17, [x16]; br x17`.
+    const PLT_STUB_WORDS: [u32; 4] = [0xd000_0010, 0x9100_6210, 0xf940_0211, 0xd61f_0220];
+    /// `movz x0, #123; ret`, the callee the slot points at.
+    const PLT_CALLEE_WORDS: [u32; 2] = [0xd280_0f60, 0xd65f_03c0];
+
+    /// A map with the stub at 0x1000, the callee at 0x1010, and the slot at
+    /// 0x3018 bound to `binding`.
+    fn plt_map(binding: Option<u64>) -> CodeMap {
+        let bytes = |words: &[u32]| -> Vec<u8> {
+            words.iter().flat_map(|word| word.to_le_bytes()).collect()
+        };
+        let mut map = CodeMap::new();
+        map.insert(0x1000, bytes(&PLT_STUB_WORDS))
+            .expect("stub body");
+        map.insert(0x1010, bytes(&PLT_CALLEE_WORDS))
+            .expect("callee body");
+        if let Some(binding) = binding {
+            map.insert_slot(0x3018, binding);
+        }
+        map
+    }
+
+    #[test]
+    fn the_static_path_lowers_the_plt_stub_to_the_address_the_map_resolved() {
+        // With no slot recorded the static path names the slot instead of
+        // lowering the call, which is the refusal criterion 2 asks for.
+        assert_eq!(
+            translate_from_map(&plt_map(None), 0x1000),
+            Err(TranslationError::UnresolvedCallTarget { slot: 0x3018 })
+        );
+
+        // With the slot bound, the same unit lowers, reaches the callee the
+        // slot names, and returns what the callee returns.
+        let mut memory = GuestMemory::new().expect("guest memory");
+        let mut slot_page = vec![0u8; 0x100];
+        slot_page[0x18..0x20].copy_from_slice(&0x1010u64.to_le_bytes());
+        memory.map_region(0x3000, slot_page).expect("slot page");
+        let (result, context) = run_map_with_memory(&plt_map(Some(0x1010)), 0x1000, [0; 6], memory);
+        assert_eq!(context.fault, 0, "the call ran without a fault");
+        assert_eq!(result, 123, "the static path reaches the resolved callee");
+    }
+
     /// Build a map holding one region at `address` from `words`.
     fn map_of(address: u64, words: &[u32]) -> CodeMap {
         let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
@@ -3332,9 +3419,24 @@ mod tests {
 
     /// Translate from a map and run the result, the way `run` does for one body.
     fn run_map(map: &CodeMap, entry: u64, arguments: [u64; 6]) -> (u64, GuestContext) {
+        run_map_with_memory(
+            map,
+            entry,
+            arguments,
+            GuestMemory::new().expect("guest memory"),
+        )
+    }
+
+    /// Translate from a map and run the result against guest memory the caller
+    /// prepared, for a body whose data has to be there.
+    fn run_map_with_memory(
+        map: &CodeMap,
+        entry: u64,
+        arguments: [u64; 6],
+        mut memory: GuestMemory,
+    ) -> (u64, GuestContext) {
         let block = translate_from_map(map, entry).expect("translate from the map");
         let executable = ExecutableCode::from_code(&block).expect("seal translated block");
-        let mut memory = GuestMemory::new().expect("guest memory");
         let mut context = GuestContext {
             registers: [0; GUEST_REGISTERS],
             sp: memory.stack_pointer(),
