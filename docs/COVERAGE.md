@@ -432,13 +432,13 @@ page attributes those 107 to slot resolution.**
 `0313b87`, where the map held one region per function. Since the dispatcher loop
 (#188, #192) a chain re-enters a caller at the instruction after its call, so the
 map has to name a body at every address execution can enter and a body is split at
-its call sites (#195). The same command at this pull request's head reads 1,399, all of
+its call sites (#195). The same command at #198's head reads 1,399, all of
 the movement in `libc.so.6` (318 to 345): a function whose callee returns is now a
 map function that lowers, where before the return was an address the map did not
 name. The unit-offering row is unchanged at 1,292 because that instrument does not
 build a map; it was not re-run here.
 
-Per library at the same head, code map with the slots: `libc.so.6` 345 of
+Per library at #198's head, code map with the slots: `libc.so.6` 345 of
 2,683, `libz.so.1.3.1` 11 of 88, `libsqlite3.so.0.8.6` 194 of 1,408, `libssl.so.3`
 131 of 604, `libstdc++.so.6.0.33` 718 of 4,542.
 
