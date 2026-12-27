@@ -446,6 +446,117 @@ report test on the new array: every record carries `(library, symbol, offset,
 cause set)`, so that a set of blocked functions can be named from the JSON rather
 than from a count.
 
+## Step 3: what it is
+
+**A PLT stub names its callee in memory, not in the instruction stream.** The
+stub is four instructions: `adrp` puts a page in a register, `add` (or the `ldr`'s
+own offset) names the slot in that page, `ldr` loads what the loader bound there,
+and `br` goes through the register. Nothing in those four words says which
+function they reach. The translator cannot read guest memory, so the map now
+records what the loader wrote into a slot, and the translator resolves the branch
+against that record before lowering starts.
+
+**Three outcomes, and the difference between them is the point.** A slot recorded
+with an address in it lowers as a call to that address: a rel32 to the body that
+holds it when the target is inside the unit, exactly as a direct branch to the same
+place would be, and a dispatched call through the runtime only when the target
+leaves the body and a runtime is present. A slot recorded as zero, or not recorded at all, is
+refused as `UnresolvedCallTarget { slot }`, naming the slot: a value a caller can
+look up and report, not a panic and not a jump. A register holding something the
+analysis cannot follow keeps the `IndirectCall { mnemonic, register, offset }`
+refusal. The analysis clears every register fact on any instruction it does not
+model, and the analysis runs per basic block: every block starts from nothing, so
+a `br` that two paths reach is resolved only when the block that contains it
+establishes the slot itself, and otherwise refused. A register is credited only
+with a value its own block put there.
+
+**The closure follows the slots it can resolve, and the seeding is bounded by
+construction.** `call_closure` seeds a resolved target as a unit start only when
+the map already holds that address, at most one per resolved slot, and the visited
+set that terminates the direct walk terminates this one too. A body that does not
+decode, or whose resolution refuses, seeds nothing.
+
+**The loader records what it writes, and the census models what it would write.**
+`plan_rela_table` marks a place as a GOT slot when the relocation is `GLOB_DAT` or
+`JUMP_SLOT`, and `RawObject::write` records the slot and the value in the same
+iteration that writes it, so the map never carries a second computation of the same
+address. That path is the runtime's. The census cannot use it: every library in the
+pinned corpus is refused by the loader before it writes anything, because they
+carry `TLS_TPREL64`, which is M5's, so `scripts/blocker-report.py` derives the
+slots from the relocation tables instead and `real_coverage` says so in its own
+output on every run: a model of what the loader would write, not a load.
+
+**The numbers, measured 2026-12-27 at `0313b87` on the pinned corpus.** The unit
+offering, which is the instrument `docs/COVERAGE.md` records, reads **1,292 of
+9,325 functions (13.9%)**, unchanged from the baseline. The code map reads **1,372
+of 9,325 (14.7%)**. The code map with every derived slot removed reads **1,372 of
+9,325 (14.7%)**: identical, cause table included. So the slots move nothing in this
+census, and the 80-function difference between the map and the unit offering is the
+map path rather than the slots. Both map figures come from
+
+```sh
+./target/release/examples/real_coverage \
+  --manifest libc6.manifest --manifest zlib1g.manifest \
+  --manifest libsqlite3-0.manifest --manifest libssl3t64.manifest \
+  --manifest libstdc++6.manifest --map [--no-slots]
+```
+
+with the manifests written by `python3 scripts/blocker-report.py` from
+`scripts/corpus.lock`.
+
+**The slots the model derives, and what they are checked against.** libc.so.6 77
+slots and 13 undefined functions; libz.so.1.3.1 55 and 19; libsqlite3.so.0.8.6
+1,386 and 90; libssl.so.3 786 and 598; libstdc++.so.6.0.33 1,585 and 180. Slots
+exceed imports everywhere, which is what a GOT holding data symbols as well as
+functions looks like, and the counts track the objects' import counts, so the parse
+reads real GOT slots rather than something else.
+
+**Why the milestone's fourth criterion is measured and not met.** 977 functions
+carry the indirect cause. Classified by the site of the first `BR`/`BLR` in the
+body, all 977:
+
+| count | what the site is | example |
+| --- | --- | --- |
+| 442 | a function pointer stored in data, reached by a second load off a slot | `libc.so.6:_IO_default_uflow+0x34` |
+| 350 | the branch register comes from a computed value (mov/movz/add) | `libc.so.6:_IO_sgetn+0x3c` |
+| 90 | no `BR`/`BLR` in the named body; the cause came from a callee the unit included | `libc.so.6:_IO_fread+0x0` |
+| 54 | the `ldr`'s base has no producer inside the body | `libc.so.6:_IO_gets+0x2bc` |
+| 25 | no write to the branch register inside the body | `libc.so.6:__call_tls_dtors+0x44` |
+| 9 | the `ldr`'s base is a computed value | `libc.so.6:glob64+0x1808` |
+| 4 | a load from an address that is not a relocation slot | `libc.so.6:__idna_from_dns_encoding+0x64` |
+| 3 | the `ldr`'s base is not `adrp`+`add` | `libc.so.6:gethostbyname2+0x47c` |
+
+**Zero sites are a slot resolved to a non-zero address that still refuses.** That
+is what this census can see, and it is not the same as the pass being free of
+defects: a census of refusals cannot see a resolution that succeeded with the
+wrong address, which is the class the reviewer found by running the translator
+against the interpreter rather than by counting refusals. The regression for that
+is in the tree, and the pass is described above as it now behaves, per block,
+rather than as it behaved when these counts were taken.
+
+**Which rows are proved and which are bounded only.** The 442 is traced: the site
+does `adrp` -> `ldr` (a slot holding a pointer to a data object) -> `ldr` from a
+field of that object -> `br`/`blr`. The field's address is in no relocation table,
+so nothing names it and no map can hold it; the refusal is correct by design. The
+90 is proved in the weaker sense that the named body contains no `BR`/`BLR` at all,
+so the cause belongs to a callee the unit included. The 350, 54, 25, 9, 4 and 3 are
+**not a slot this pass can name**, which is not the same as unreachable by any
+static analysis, and no row here should be read as the stronger claim.
+
+**How those counts were produced.** By a scratch script run outside the tree, not
+by a tested tool: it reads `blocker-report.json`, decodes each site and the writes
+before it, and follows `ldr` -> `add` -> `adrp` to a slot address. It is recorded
+here because the table would otherwise look like the output of the census, and it
+is not. A permanent per-site classifier would enter the tree with its own tests.
+
+**A limit worth stating next to the claims rather than after them.** An indirect
+call whose target is loaded from data is outside what this translator resolves.
+The value lives in guest memory the translator cannot read, and the design refuses
+by name rather than guessing, because a guess here is a jump to an address nothing
+vouched for. 442 of the 977 affected functions are that shape, and reaching them
+would take resolving a guest-memory pointer at run time, which is a different
+design and not a larger version of this one.
+
 ## Steps, each with something measurable
 
 The contract's items cover the milestone, not any one step, so each row below is
