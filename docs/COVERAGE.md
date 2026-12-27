@@ -429,6 +429,21 @@ are identical, so the slots move nothing here and the 107 functions between the 
 and the unit offering belong to the map path, not to the slots. **No part of this
 page attributes those 107 to slot resolution.**
 
+**The count is the strict one: a function must pass the verdict and a clean word
+scan.** The census records a function as lowered only when the runtime's verdict
+accepts the body it actually lowers **and** the per-word scan finds no blocker word
+in that body. Where the two disagree the census keeps the scan's answer, so a
+function that translates while carrying a flagged word is not counted even though
+the engine lowers it. At `a657d93` the same run over the same five manifests
+records **405** such functions against a headline of 1,545, 361 of them in
+`libc.so.6`, 32 in `libstdc++.so.6.0.33`, 10 in `libsqlite3.so.0.8.6` and 2 in
+`libz.so.1.3.1`. The scan is static where the translator is not: it cannot prove a
+flagged word dead, it can read a pool word as an instruction, and it does not know
+which bodies the map splits at their call sites. So the engine lowers more than
+this page's number, and this page reports the stricter count rather than the larger
+one. The size of that gap moves with every lowering change, which is why it is
+stated with the head it was measured at and not carried forward.
+
 **The map rows were re-measured when the map's shape changed.** They read 1,372 at
 `0313b87`, where the map held one region per function. Since the dispatcher loop
 (#188, #192) a chain re-enters a caller at the instruction after its call, so the
