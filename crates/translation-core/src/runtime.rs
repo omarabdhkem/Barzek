@@ -313,10 +313,15 @@ mod tests {
         assert_eq!(context.fault, 0);
         assert_eq!(
             runtime.translations(),
-            3,
-            "the caller, the callee, and the caller's continuation, each on first execution"
+            1,
+            "the caller, its callee and its continuation are one unit: the chain is \
+             entered once and never comes back through the dispatcher"
         );
-        assert_eq!(runtime.cached_addresses(), vec![0x1000, 0x1008, 0x1100]);
+        assert_eq!(
+            runtime.cached_addresses(),
+            vec![0x1000],
+            "the unit is cached under the address it was entered at"
+        );
     }
 
     #[test]
@@ -339,10 +344,76 @@ mod tests {
             !runtime.cached_addresses().contains(&0x1100),
             "the callee was refused and is not cached"
         );
+        assert_eq!(
+            runtime.cached_addresses(),
+            vec![0x1000],
+            "the closure refused, so the unit fell back to the entry body alone - the \
+             caller still lowers, which is the property docs/CALLS.md states"
+        );
         match runtime.refusal() {
             Some(TranslationError::UnsupportedInstruction { .. }) => {}
             other => panic!("expected the callee's refusal, got {other:?}"),
         }
+    }
+
+    /// A chain of `levels` tail calls, each a `b` in its own body, ending in a
+    /// leaf that returns 7.
+    ///
+    /// Tail calls keep the chain about the closure and the bound rather than about
+    /// the return rule, which `a_call_into_another_body_is_resolved_when_it_executes`
+    /// covers with a caller that saves and restores `X30`.
+    fn chain_map(levels: usize) -> CodeMap {
+        let mut map = CodeMap::new();
+        let mut address = 0x1000u64;
+        for _ in 0..levels {
+            let next = address + 0x20;
+            let displacement = (next - address) / 4;
+            let call = 0x1400_0000 | (displacement as u32 & 0x3ff_ffff);
+            map.insert(address, call.to_le_bytes().to_vec())
+                .expect("call body");
+            address = next;
+        }
+        let leaf: Vec<u8> = [0xd280_00e0u32, 0xd65f_03c0]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect();
+        map.insert(address, leaf).expect("leaf body");
+        map
+    }
+
+    #[test]
+    fn a_chain_past_the_unit_bound_dispatches_the_bodies_it_does_not_carry() {
+        // Twenty levels is forty-one bodies: past the bound the remaining calls
+        // dispatch through the loop, and the chain still finishes with the leaf's
+        // value. A bound whose behaviour past it is undefined is worse than none.
+        let runtime = TranslationRuntime::new(chain_map(20));
+        let mut memory = GuestMemory::new().expect("guest memory");
+        let mut context = context(&mut memory);
+        assert_eq!(runtime.call(0x1000, &mut context), 7);
+        assert_eq!(context.fault, 0, "the chain finished without a fault");
+        assert!(
+            runtime.translations() > 1,
+            "a chain longer than the bound is entered again through the dispatcher"
+        );
+        assert!(
+            runtime.translations() < 21,
+            "the bound still keeps the first entry to a bounded number of bodies: {}",
+            runtime.translations()
+        );
+    }
+
+    #[test]
+    fn a_chain_inside_the_unit_bound_is_one_translation() {
+        let runtime = TranslationRuntime::new(chain_map(3));
+        let mut memory = GuestMemory::new().expect("guest memory");
+        let mut context = context(&mut memory);
+        assert_eq!(runtime.call(0x1000, &mut context), 7);
+        assert_eq!(context.fault, 0);
+        assert_eq!(
+            runtime.translations(),
+            1,
+            "four bodies fit the bound, so the chain is one unit"
+        );
     }
 
     #[test]

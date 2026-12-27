@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 19;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 20;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -101,6 +101,17 @@ const NEXT_SLOT: usize = STEPS_SLOT + 8;
 /// that keep the parity: a frame of 336 bytes would be zero modulo sixteen and
 /// would put every host call inside the block on a misaligned stack.
 const FRAME_SIZE: usize = NEXT_SLOT + 16;
+
+/// The most bodies one on-demand unit may carry.
+///
+/// A unit is entered by the dispatcher once and its bodies jump to each other, so
+/// every body in it is translation work the first entry pays for and code the unit
+/// holds. The bound is what keeps that a cost rather than a cliff: past it a call
+/// dispatches exactly as it did before this constant existed, so a deep call graph
+/// costs more loop iterations and never a longer first entry. Sixteen bodies is a
+/// returning chain about seven calls deep, which is the depth the measured shape
+/// has and then some.
+const MAX_ON_DEMAND_UNIT_BODIES: usize = 16;
 
 /// Fault code the block stores when it runs out of guest steps.
 ///
@@ -422,33 +433,139 @@ pub(crate) fn translate_from_map_on_demand(
     runtime: u64,
     options: Options,
 ) -> Result<Vec<u8>, TranslationError> {
+    // The entry body alone is the contract: a caller is judged on its own body,
+    // so a callee's refusal is never the caller's (`docs/CALLS.md`, contract item
+    // 2 and the coverage section's property 3, which is the eager closure's
+    // measurement at `ec42e8d`). The closure below is an optimisation on top of
+    // that contract and never a replacement for it: it is taken only when every
+    // body in it lowers, and otherwise this translates exactly what it always
+    // did and the calls dispatch.
+    let closure = on_demand_unit_bodies(map, entry)?;
+    if closure.len() > 1
+        && let Ok(code) = translate_unit_on_demand(&closure, entry, runtime, map, options)
+    {
+        return Ok(code);
+    }
+    let single = [unit_body_at(map, entry)?];
+    translate_unit_on_demand(&single, entry, runtime, map, options)
+}
+
+/// The body that starts at `address`.
+///
+/// It runs to the next address the map names in the same region, or to the end of
+/// the region: a call into it stops at the next function, and a return address is
+/// a body start because the map is split at call sites.
+fn unit_body_at(map: &CodeMap, address: u64) -> Result<UnitBody<'_>, TranslationError> {
     let (region_start, offset) = map
-        .region_of(entry)
-        .ok_or(TranslationError::CallTargetOutsideImage { target: entry })?;
+        .region_of(address)
+        .ok_or(TranslationError::CallTargetOutsideImage { target: address })?;
     let region = map
         .body_at(region_start)
-        .ok_or(TranslationError::CallTargetOutsideImage { target: entry })?;
-    // The body runs to the next address the map names in the same region, or to
-    // the end of the region: a call into it stops at the next function.
+        .ok_or(TranslationError::CallTargetOutsideImage { target: address })?;
     let mut end = region.len();
-    for address in map.addresses() {
-        if address <= entry {
+    for other in map.addresses() {
+        if other <= address {
             continue;
         }
-        if let Some((other, other_offset)) = map.region_of(address)
-            && other == region_start
+        if let Some((other_region, other_offset)) = map.region_of(other)
+            && other_region == region_start
         {
             end = end.min(other_offset);
         }
     }
     if end <= offset {
-        return Err(TranslationError::CallTargetOutsideImage { target: entry });
+        return Err(TranslationError::CallTargetOutsideImage { target: address });
     }
-    let bodies = [UnitBody {
-        address: entry,
+    Ok(UnitBody {
+        address,
         code: &region[offset..end],
-    }];
-    translate_unit_on_demand(&bodies, entry, runtime, map, options)
+    })
+}
+
+/// The bodies one on-demand unit carries, in address order: the entry, the bodies
+/// it calls or branches to, and the bodies those calls return into, transitively,
+/// up to [`MAX_ON_DEMAND_UNIT_BODIES`].
+///
+/// Only an address the map already holds as a body is followed. An address
+/// outside the image is not made known by the closure: it stays a dispatch, and
+/// the runtime refuses it by name when the call executes. A body past the bound is
+/// not followed either, so a call to it dispatches and the chain pays one loop
+/// iteration instead of a longer first entry - which is the behaviour the bound is
+/// for, and it is defined rather than a cliff.
+fn on_demand_unit_bodies(map: &CodeMap, entry: u64) -> Result<Vec<UnitBody<'_>>, TranslationError> {
+    let mut starts: std::collections::BTreeSet<u64> = [entry].into_iter().collect();
+    let mut queue: std::collections::VecDeque<u64> = [entry].into_iter().collect();
+    while let Some(start) = queue.pop_front() {
+        if starts.len() >= MAX_ON_DEMAND_UNIT_BODIES {
+            break;
+        }
+        let Ok(body) = unit_body_at(map, start) else {
+            continue;
+        };
+        if !body.code.len().is_multiple_of(4) {
+            continue;
+        }
+        let mut instructions = Vec::with_capacity(body.code.len() / 4);
+        let mut decoded = true;
+        for (index, chunk) in body.code.as_chunks::<4>().0.iter().enumerate() {
+            match arm64::decode(u32::from_le_bytes(*chunk), index * 4) {
+                Ok(instruction) => instructions.push(instruction),
+                Err(_) => {
+                    decoded = false;
+                    break;
+                }
+            }
+        }
+        if !decoded {
+            // A word this engine cannot decode is the unit translation's refusal
+            // to report, with its offset. Nothing is followed from here.
+            continue;
+        }
+        let follow = |target: u64,
+                      starts: &mut std::collections::BTreeSet<u64>,
+                      queue: &mut std::collections::VecDeque<u64>| {
+            if starts.len() >= MAX_ON_DEMAND_UNIT_BODIES {
+                return;
+            }
+            if map.body_at(target).is_some() && starts.insert(target) {
+                queue.push_back(target);
+            }
+        };
+        for (index, instruction) in instructions.iter().enumerate() {
+            let here = start + (index as u64) * 4;
+            if let Some(displacement) = branch_displacement(*instruction)
+                && matches!(
+                    instruction,
+                    Arm64Instruction::Branch { .. } | Arm64Instruction::BranchLink { .. }
+                )
+            {
+                let target = here as i64 + displacement;
+                if target >= 0 {
+                    follow(target as u64, &mut starts, &mut queue);
+                }
+            }
+            // A call returns to the instruction after it, and that instruction is
+            // a body start because the map splits bodies at call sites. Including
+            // it is what lets the return be a jump inside the unit rather than an
+            // exit the dispatcher re-enters.
+            if matches!(
+                instruction,
+                Arm64Instruction::BranchLink { .. } | Arm64Instruction::BranchLinkRegister { .. }
+            ) {
+                follow(here + 4, &mut starts, &mut queue);
+            }
+        }
+        if let Ok(indirect) = indirect_targets(&instructions, start, Some(map)) {
+            for target in indirect.into_values() {
+                follow(target, &mut starts, &mut queue);
+            }
+        }
+    }
+    let mut bodies = Vec::with_capacity(starts.len());
+    for start in starts {
+        bodies.push(unit_body_at(map, start)?);
+    }
+    Ok(bodies)
 }
 
 /// Translate one body whose calls to other bodies are resolved at run time.
@@ -559,7 +676,12 @@ fn translate_unit_inner(
     encoder.shared_epilogue = options.shared_epilogue;
     if let Some((runtime, _)) = on_demand {
         encoder.runtime = Some(runtime);
-        encoder.body_range = Some((entry, entry + (bodies[0].code.len() as u64)));
+        // Every body this unit carries counts as "here": a call to one of them is
+        // a jump inside the unit rather than an exit the dispatcher re-enters.
+        encoder.body_ranges = bodies
+            .iter()
+            .map(|body| (body.address, body.address + body.code.len() as u64))
+            .collect();
     }
     let mut fixups = Vec::new();
     let mut labels: Vec<(u64, usize)> = Vec::new();
@@ -629,7 +751,10 @@ fn translate_unit_inner(
     let mut return_addresses: Vec<u64> = Vec::new();
     for (base, instructions) in &decoded {
         for (index, instruction) in instructions.iter().enumerate() {
-            if matches!(instruction, Arm64Instruction::BranchLink { .. }) {
+            if matches!(
+                instruction,
+                Arm64Instruction::BranchLink { .. } | Arm64Instruction::BranchLinkRegister { .. }
+            ) {
                 return_addresses.push(base + (index as u64) * 4 + 4);
             }
         }
@@ -1573,9 +1698,10 @@ struct Encoder {
     /// block calls the runtime at this address, which translates the target the
     /// first time it executes and caches it.
     runtime: Option<u64>,
-    /// The guest address range of the body being emitted, when exactly one body
-    /// is emitted and a call may leave it.
-    body_range: Option<(u64, u64)>,
+    /// The guest address ranges of the bodies this unit carries, when a call may
+    /// leave it. A call to an address inside one of them is a jump within the
+    /// unit; anything else exits to the dispatcher.
+    body_ranges: Vec<(u64, u64)>,
     /// Emit one epilogue at the end of the block and jump to it from every exit,
     /// rather than emitting an identical copy of it at each exit path.
     shared_epilogue: bool,
@@ -1593,7 +1719,7 @@ impl Encoder {
             guest_address,
             unit_base: None,
             runtime: None,
-            body_range: None,
+            body_ranges: Vec::new(),
             shared_epilogue: false,
             epilogue_jumps: Vec::new(),
             indirect: std::collections::BTreeMap::new(),
@@ -1608,7 +1734,7 @@ impl Encoder {
             guest_address,
             unit_base: Some(guest_address),
             runtime: None,
-            body_range: None,
+            body_ranges: Vec::new(),
             shared_epilogue: false,
             epilogue_jumps: Vec::new(),
             indirect: std::collections::BTreeMap::new(),
@@ -1765,10 +1891,13 @@ impl Encoder {
 
     /// Whether a call to `target` leaves the body being emitted.
     fn leaves_body(&self, target: u64) -> bool {
-        match (self.runtime, self.body_range) {
-            (Some(_), Some((start, end))) => target < start || target >= end,
-            _ => false,
+        if self.runtime.is_none() || self.body_ranges.is_empty() {
+            return false;
         }
+        !self
+            .body_ranges
+            .iter()
+            .any(|(start, end)| target >= *start && target < *end)
     }
 
     fn leave(&mut self) {
