@@ -53,7 +53,14 @@ pub struct Outcome {
     pub next: u64,
 }
 
-type BlockEntry = extern "C" fn(u64, u64, u64, u64, u64, u64, *mut GuestContext) -> Outcome;
+/// The block ABI as a callable: guest `X0..=X5`, then the context.
+///
+/// Public because a benchmark measures the block without the dispatcher, and
+/// `#[doc(hidden)]` with [`TranslationRuntime::entry`] for the same reason the
+/// fixtures module is: it is test support, it is not API, and nothing in the
+/// engine calls it.
+#[doc(hidden)]
+pub type BlockEntry = extern "C" fn(u64, u64, u64, u64, u64, u64, *mut GuestContext) -> Outcome;
 
 struct CachedBlock {
     /// Kept alive for as long as the entry is reachable: dropping it unmaps the
@@ -114,6 +121,18 @@ impl TranslationRuntime {
             .collect();
         addresses.sort_unstable();
         addresses
+    }
+
+    /// The resolved entry for `target`, translating it on first use.
+    ///
+    /// The dispatcher's own question, without the loop: a benchmark calls this
+    /// once outside its measurement so it can time the block alone, and the
+    /// difference between that number and `call`'s is the boundary, the lock, the
+    /// lookup and the outcome handling. Test support; nothing in the engine calls
+    /// it.
+    #[doc(hidden)]
+    pub fn entry(&self, target: u64) -> Result<BlockEntry, TranslationError> {
+        self.block_for(target)
     }
 
     /// The last run-time refusal, if the last dispatch could not lower its target.

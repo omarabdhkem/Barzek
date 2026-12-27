@@ -85,6 +85,67 @@ fn main() {
             });
         });
     }
+    // The probe: where the remaining nanoseconds go. One entry of the caller's
+    // block, called directly with the arguments the dispatcher passes, so the
+    // difference between this and `dispatch/returning-call` is the boundary, the
+    // lock, the lookup and the outcome handling rather than the block.
+    let runtime = TranslationRuntime::with_options(map.clone(), Options::default());
+    let mut memory = GuestMemory::new().expect("guest memory");
+    let mut context = GuestContext {
+        registers: [0; 31],
+        sp: memory.stack_pointer(),
+        flags: 0,
+        fault: 0,
+        steps: translation_core::MAX_EXECUTION_STEPS as u64,
+        memory: &mut memory,
+    };
+    let entry = runtime.entry(caller).expect("the caller resolves");
+    // One run outside the measurement, so the entry is warm and the chain is
+    // known to dispatch: the block hands the callee's address back.
+    let first = entry(0, 0, 0, 0, 0, 0, &mut context);
+    assert_eq!(
+        first.result, 123,
+        "one entry runs the whole chain: since #202 the call and the return are jumps inside the unit"
+    );
+    assert_eq!(first.next, 0, "and the chain ends inside that entry");
+    group.bench_function("direct-entry", |bencher| {
+        bencher.iter(|| {
+            context.fault = 0;
+            context.steps = translation_core::MAX_EXECUTION_STEPS as u64;
+            let outcome = entry(0, 0, 0, 0, 0, 0, std::hint::black_box(&mut context));
+            std::hint::black_box(outcome)
+        });
+    });
+
+    // The fixed per-entry overhead with no call and no return in it: a leaf body
+    // that neither calls nor returns, through the whole `call` path.
+    let mut leaf = translation_core::CodeMap::new();
+    leaf.insert(0x1000, vec![0x60, 0x0f, 0x80, 0xd2, 0xc0, 0x03, 0x5f, 0xd6])
+        .expect("the leaf body");
+    let leaf_runtime = TranslationRuntime::new(leaf);
+    let mut leaf_memory = GuestMemory::new().expect("guest memory");
+    let mut leaf_context = GuestContext {
+        registers: [0; 31],
+        sp: leaf_memory.stack_pointer(),
+        flags: 0,
+        fault: 0,
+        steps: translation_core::MAX_EXECUTION_STEPS as u64,
+        memory: &mut leaf_memory,
+    };
+    assert_eq!(
+        leaf_runtime.call(0x1000, &mut leaf_context),
+        123,
+        "the leaf body returns its value"
+    );
+    group.bench_function("leaf-through-runtime", |bencher| {
+        bencher.iter(|| {
+            leaf_context.fault = 0;
+            leaf_context.steps = translation_core::MAX_EXECUTION_STEPS as u64;
+            let result = leaf_runtime.call(std::hint::black_box(0x1000), &mut leaf_context);
+            std::hint::black_box(result)
+        });
+    });
+
     group.finish();
     criterion.final_summary();
 }
