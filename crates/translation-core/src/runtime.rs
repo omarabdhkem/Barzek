@@ -335,6 +335,38 @@ mod tests {
         assert_eq!(runtime.translations(), 0);
     }
 
+    /// A PLT-shaped stub: `adrp x16, #0x3000; add x16, x16, #0x18; ldr x17,
+    /// [x16]; br x17`. The register names no callee; the slot does.
+    const PLT_STUB: [u32; 4] = [0xd000_0010, 0x9100_6210, 0xf940_0211, 0xd61f_0220];
+
+    #[test]
+    fn an_indirect_call_to_an_address_outside_the_image_is_refused_by_address() {
+        // The slot the loader recorded holds an address no region covers. The
+        // refusal names that address, at the moment it is known, and the call
+        // does not run: no panic, and no jump to a value the map cannot vouch
+        // for.
+        let mut map = map_of(0x1000, &PLT_STUB);
+        map.insert_slot(0x3018, 0x9000);
+        let runtime = TranslationRuntime::new(map);
+        let mut memory = GuestMemory::new().expect("guest memory");
+        // The stub's `ldr` reads the slot, so the page it lives in has to be
+        // there; what it reads is not what the call goes through, the map is.
+        memory.map_zeroed(0x3000, 0x100).expect("slot page");
+        let mut context = context(&mut memory);
+        assert_eq!(runtime.call(0x1000, &mut context), 0);
+        assert_eq!(context.fault, CALL_TARGET_FAULT);
+        assert_eq!(
+            runtime.refusal(),
+            Some(TranslationError::CallTargetOutsideImage { target: 0x9000 }),
+            "the refusal names the address the slot held"
+        );
+        assert_eq!(
+            runtime.cached_addresses(),
+            vec![0x1000],
+            "only the caller was translated; the refused target never was"
+        );
+    }
+
     #[test]
     fn the_callee_returns_to_its_caller_with_the_callers_return_address_restored() {
         let runtime = TranslationRuntime::new(map_of(0x1000, &CALLEE));
