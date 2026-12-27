@@ -33,6 +33,10 @@ the other validation steps on every pull request.
 - [Benchmarks](./BENCHMARKS.md): the speed measurement, its host, and what it does not measure.
 - [Translation model](./TRANSLATION_MODEL.md): what a translated block is, and what the engine guarantees about one.
 - [NativeBridge ABI contract](./NATIVE_BRIDGE_CONTRACT.md): the exported `NativeBridgeItf` surface, the supported entry points, and the safety and compatibility expectations.
+- [Related-work evidence](./RELATED_WORK_EVIDENCE.md): the arm64-to-x86_64 study gathered on 26 December 2026, with a source for every claim and its inferences labelled, read as evidence of what other engines do rather than of what this one does.
+- [Android verification](./ANDROID_VERIFICATION.md): what can and cannot be verified against real AArch64 Android from this project's position, gathered on 27 December 2026, with every claim marked VERIFIED, INFERRED or UNTESTED and an explicit list of what is not verified.
+- [DBT literature](./DBT_LITERATURE.md): the classic dynamic-binary-translation papers read against this engine, with the sources it came from, what each one measured, and the ones it could not get named rather than guessed at.
+- [Speed gap](./SPEED_GAP.md): where the difference between a 13.29x translator and a 1.4x one comes from, technique by technique, with what each engine publishes and what this one does not yet have, and every inference labelled as one.
 
 ## The research record
 
