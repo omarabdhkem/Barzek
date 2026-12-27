@@ -641,6 +641,70 @@ failing deep-chain test as its acceptance criterion. Nothing here is a claim tha
 the chain is bounded: it is bounded in guest steps and in guest stack, and not yet
 in host stack.
 
+## Step 5: what it is
+
+**It is a fixture, and it found a defect rather than confirming one.** The fixture
+is a PLT-shaped body: `adrp` puts a page in `X16`, `add` names the slot, `ldr`
+loads what the loader bound there, `br` goes through the register it loaded. The
+body never names the callee. The only thing that says where the call goes is the
+slot, and that binding exists twice on purpose - in guest memory for the
+interpreter, in the code map for the translator - so a disagreement between the
+two records fails the comparison instead of being papered over. It joins
+`compare_every_fixture_case`, so it is compared by the suite's own code on every
+pull request, in both epilogue shapes, and the comparison is the suite's: the
+return value, all of `X0..=X30`, `SP`, `NZCV` and the final memory image.
+
+**What it caught is a caller's register file erased by a callee.** On the head
+before this step, three cases, three failures, all `final guest state differs`, and
+the same two registers every time: the interpreter ended with `X16 = 0x3018` and
+`X17 = 0x1010`, the page and the slot value the stub had loaded, and the translator
+ended with both zero. The return value, `X0..=X3`, `SP` and `NZCV` all matched, so
+the indirect call itself worked. The block entry zeroed `X6..=X30` instead of
+loading them from the context, which is invisible while a body runs alone and wrong
+the moment one body dispatches another: the callee's write-back then erases the
+caller's registers. The commit before a dispatched call already put them in the
+context, and nothing read them back out. The entry now loads `X6..=X30` from the
+context; a host entry whose context holds zeros still gets zeros. That changes the
+emitted x86_64, so `TRANSLATOR_CACHE_VERSION` is 18.
+
+**The shape is the shape the path has now, and the shape it does not have is
+recorded rather than assumed.** The branch is `BR` and not `BLR`: the callee's
+result is the body's result, so nothing comes back to the stub. A call that comes
+back needs the callee to return into the caller's continuation, and a dispatched
+callee's `RET` names an address the block it was lowered in cannot resolve, so it
+faults with the branch-target fault, `1`. That was measured while building the
+fixture - cached addresses `0x1000` and the callee, the continuation never entered -
+and it is the shape #188 is about, so this fixture does not pin it. Two other
+constraints came out of the same measurements: the `adrp`/`add`/`ldr`/`br` run has
+nothing between the load and the branch, because slot resolution is per basic block
+and clears what it knows at every instruction it does not model (a `MOV` between
+them is refused as an indirect call naming `X17` at offset 20); and the callee sits
+inside the image, because the interpreter refuses a register target outside the
+image it was given.
+
+**The interpreter needed nothing for this shape, and needs one thing for the next.**
+Its unit model executes the `BR` through the slot the fixture exercises, with the
+branch target resolved against the image. A return from a call made through a
+register is a different matter: `unit_return_addresses` is built from `BranchLink`
+alone, so a `BLR`'s return address is not in it and the `RET` is refused as an
+invalid branch target. That was fixed and then reverted: no fixture can exercise it
+while the translator cannot return from a dispatched callee, and an unexercised
+change is not coverage. It belongs with the change that makes the returning call
+work, which is #188's.
+
+**Measured on the step-5 branch with `cargo test -p translation-core --test
+differential`:** three case failures on the head before the entry fix, all `final
+guest state differs`, all of them `X16` and `X17`, read at `0b61008`; six tests
+passing after it, three of them the new cases, in both epilogue shapes, read at
+`fd167af`, which changes the fixture's comments and no word of it. No corpus
+run: nothing in this step is measured on the corpus, and the corpus rows are step
+7's.
+
+**What this step does not do.** It adds no lowering - the slot path is step 3's and
+this measures it. It does not adjudicate the fixture on qemu, which is step 6's,
+though the fixture is the natural input for it. It does not make a call that
+returns work, which is #188's.
+
 ## Steps, each with something measurable
 
 The contract's items cover the milestone, not any one step, so each row below is
