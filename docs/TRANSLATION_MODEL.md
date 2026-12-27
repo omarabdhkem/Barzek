@@ -105,10 +105,14 @@ answer different questions, and the invariant between them is that everything
 in `is_supported` has a lowering arm.
 
 During a staged window `TranslatorInterpreterBackend` sends that function to
-the interpreter, which is what the seam is for. As of v0.9 the window is empty:
-every variant the decoder produces is lowered, so the fallback is reachable
-only for a word the decoder itself rejects, and both backends refuse that one.
-The seam stays for the next family.
+the interpreter, which is what the seam is for. As of v0.9 the window was
+empty: every variant the decoder produced was lowered, so the fallback was
+reachable only for a word the decoder itself rejects, and both backends refuse
+that one. The v1.1 M3 decode opened it again, but not to the seam: `BR` and
+`BLR` now decode and the translator refuses them by name until the indirect call
+lands. What opened is the set of words a caller can be refused by name, not the
+set that reaches the interpreter; the fallback is still reached only for a word
+the decoder rejects. The seam stays for the next family.
 
 ## Families the engine does not support
 
