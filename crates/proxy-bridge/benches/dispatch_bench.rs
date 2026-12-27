@@ -146,6 +146,95 @@ fn main() {
         });
     });
 
+    // Cause 1, the per-block host frame: a body that needs no frame. `ret` is one
+    // guest instruction and touches nothing, so whatever this row costs is the
+    // entry, the epilogue and the call - the frame a block pays whether or not it
+    // uses it.
+    let mut empty = translation_core::CodeMap::new();
+    empty
+        .insert(0x1000, 0xd65f_03c0u32.to_le_bytes().to_vec())
+        .expect("the empty body");
+    let empty_runtime = TranslationRuntime::new(empty);
+    let mut empty_memory = GuestMemory::new().expect("guest memory");
+    let mut empty_context = GuestContext {
+        registers: [0; 31],
+        sp: empty_memory.stack_pointer(),
+        flags: 0,
+        fault: 0,
+        steps: translation_core::MAX_EXECUTION_STEPS as u64,
+        memory: &mut empty_memory,
+    };
+    let empty_entry = empty_runtime
+        .entry(0x1000)
+        .expect("the empty body resolves");
+    let first_empty = empty_entry(0, 0, 0, 0, 0, 0, &mut empty_context);
+    assert_eq!(first_empty.next, 0, "the empty body ends the chain");
+    group.bench_function("direct-entry-empty", |bencher| {
+        bencher.iter(|| {
+            empty_context.fault = 0;
+            empty_context.steps = translation_core::MAX_EXECUTION_STEPS as u64;
+            let outcome = empty_entry(0, 0, 0, 0, 0, 0, std::hint::black_box(&mut empty_context));
+            std::hint::black_box(outcome)
+        });
+    });
+
+    // The call itself, with no block behind it: the same signature, called through
+    // a pointer, returning without touching anything. The difference from the empty
+    // body above is the block's own code - the frame setup and the epilogue that a
+    // body pays whether or not it uses them.
+    extern "C" fn nothing(
+        _: u64,
+        _: u64,
+        _: u64,
+        _: u64,
+        _: u64,
+        _: u64,
+        _: *mut GuestContext,
+    ) -> translation_core::runtime::Outcome {
+        translation_core::runtime::Outcome::default()
+    }
+    let nothing_entry: translation_core::runtime::BlockEntry = nothing;
+    group.bench_function("direct-entry-nothing", |bencher| {
+        bencher.iter(|| {
+            let outcome = nothing_entry(0, 0, 0, 0, 0, 0, std::hint::black_box(&mut empty_context));
+            std::hint::black_box(outcome)
+        });
+    });
+
+    // The two memory instructions the returning caller pays for, without the call:
+    // `stp; ldp; ret` in one body, entered directly. Lowered memory accesses go
+    // through a host helper, so this is what the pair of them costs.
+    let mut memory_body = translation_core::CodeMap::new();
+    let words: Vec<u8> = [0xa9bf_7bfdu32, 0xa8c1_7bfd, 0xd65f_03c0]
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+    memory_body.insert(0x1000, words).expect("the memory body");
+    let memory_runtime = TranslationRuntime::new(memory_body);
+    let mut memory_memory = GuestMemory::new().expect("guest memory");
+    let mut memory_context = GuestContext {
+        registers: [0; 31],
+        sp: memory_memory.stack_pointer(),
+        flags: 0,
+        fault: 0,
+        steps: translation_core::MAX_EXECUTION_STEPS as u64,
+        memory: &mut memory_memory,
+    };
+    let memory_entry = memory_runtime
+        .entry(0x1000)
+        .expect("the memory body resolves");
+    let first_memory = memory_entry(0, 0, 0, 0, 0, 0, &mut memory_context);
+    assert_eq!(first_memory.next, 0, "the memory body ends the chain");
+    group.bench_function("direct-entry-memory", |bencher| {
+        bencher.iter(|| {
+            memory_context.fault = 0;
+            memory_context.steps = translation_core::MAX_EXECUTION_STEPS as u64;
+            memory_context.sp = memory_memory.stack_pointer();
+            let outcome = memory_entry(0, 0, 0, 0, 0, 0, std::hint::black_box(&mut memory_context));
+            std::hint::black_box(outcome)
+        });
+    });
+
     group.finish();
     criterion.final_summary();
 }
