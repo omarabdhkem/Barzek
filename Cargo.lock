@@ -433,6 +433,7 @@ name = "proxy-bridge"
 version = "0.6.0"
 dependencies = [
  "cc",
+ "criterion",
  "tempfile",
  "thiserror",
  "translation-core",
