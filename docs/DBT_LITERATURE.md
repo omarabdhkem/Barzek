@@ -55,7 +55,7 @@ This is the highest-value and cheapest item. Dynamo's measured gain came overwhe
 
 Concretely, for a translator that has none of this yet: a saturating counter per region exit (the exit path already exists), a hotness threshold at which a region is translated again, and re-formation along the observed hot path instead of re-optimizing the statically guessed one. All three would be new. That is what makes this the cheapest item on the list rather than a rewrite: the counters are cheap, and nothing in the current design has to be removed to add them.
 
-One caution from the same paper. The part of Dynamo's gain that modern hardware absorbs is the *layout* part (fall-through, fewer taken branches). The part it does not absorb is the *inlining* part: Dynamo grew traces across calls and returns, and eliminated the return branch when the matching call was already in the trace. Barzek's regions end at calls, so it never does this. If there is one thing in Dynamo to copy literally, it is that. `[inference: the paper does not split its 6 points between layout and inlining]`
+One caution from the same paper. The part of Dynamo's gain that modern hardware absorbs is the *layout* part (fall-through, fewer taken branches). The part it does not absorb is the *inlining* part: Dynamo grew traces across calls and returns, and eliminated the return branch when the matching call was already in the trace. Barzek calls the callee as a separate body rather than growing the region through it, so it never does this. If there is one thing in Dynamo to copy literally, it is that. `[inference: the paper does not split its 6 points between layout and inlining]`
 
 **2. Fix the register mapping across the whole image, and pay for it with a check at the region head.**
 
