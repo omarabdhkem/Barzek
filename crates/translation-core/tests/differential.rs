@@ -1268,21 +1268,30 @@ const INDIRECT_SLOT: u64 = 0x3018;
 /// The image the interpreter would see if the two bodies were one, contiguous
 /// and in address order, with no data in the middle of it.
 ///
-/// The branch is `BR`, not `BLR`: the callee's result is this body's result, so
-/// nothing comes back to the stub and the two bodies are a tail call and a callee.
-/// That is the shape the indirect path has today. A call that comes back needs the
-/// callee to return into the caller's continuation, and a dispatched callee's
-/// `RET` is an address the block it was lowered in cannot name, so it faults; that
-/// is #188's shape and it is not what this fixture pins.
+/// Read the words against the addresses: the body is at `0x1000`, so
+/// `adrp x16, #0x2000` names the page at `0x3000`, and the `add` takes `X16` to
+/// `0x3018`, the slot the loader bound. The `br` at `0x100c` is the last word of
+/// the first body and reaches the callee at `0x1010`, which leaves `X2`, `X3` and
+/// the flags defined before it returns.
+///
+/// The branch is `BR` and not `BLR`: the callee's result is this body's result, so
+/// nothing comes back to the stub. That is the shape the indirect path has today.
+/// A call that comes back needs the callee to return into the caller's
+/// continuation, and a dispatched callee's `RET` names an address the block it was
+/// lowered in cannot resolve, so it faults; that is #188's shape and it is not
+/// what this fixture pins.
+///
+/// Each comment is the instruction and nothing else, because the encoding oracle
+/// assembles it and compares it with the word.
 const INDIRECT_IMAGE: &[u32] = &[
-    0xd000_0010, // 0x1000: adrp x16, #0x3000
-    0x9100_6210, // 0x1004: add  x16, x16, #0x18     -> slot 0x3018
-    0xf940_0211, // 0x1008: ldr  x17, [x16]
-    0xd61f_0220, // 0x100c: br   x17                -> the callee
-    0xb100_1c22, // 0x1010: adds x2, x1, #7
-    0xca02_0063, // 0x1014: eor  x3, x3, x2
-    0x8b02_0000, // 0x1018: add  x0, x0, x2
-    0xd65f_03c0, // 0x101c: ret
+    0xd000_0010, // adrp x16, #0x2000
+    0x9100_6210, // add x16, x16, #0x18
+    0xf940_0211, // ldr x17, [x16]
+    0xd61f_0220, // br x17
+    0xb100_1c22, // adds x2, x1, #7
+    0xca02_0063, // eor x3, x3, x2
+    0x8b02_0000, // add x0, x0, x2
+    0xd65f_03c0, // ret
 ];
 
 const INDIRECT_BODIES: &[u64] = &[INDIRECT_ENTRY, INDIRECT_CALLEE_ADDRESS];
