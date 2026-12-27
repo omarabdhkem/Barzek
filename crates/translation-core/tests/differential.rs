@@ -137,7 +137,7 @@ const HINT_SEQUENCE: &[u32] = &[
     0xd503_233f, // paciasp
     0xd503_23bf, // autiasp
     0x9100_0400, // add x0, x0, #1
-    0xd503_20ff, // wfi
+    0xd503_20ff, // xpaclri
     0xd65f_03c0, // ret
 ];
 
