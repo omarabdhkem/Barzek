@@ -121,7 +121,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-
+          WORK="$RUNNER_TEMP/android"
           ./target/release/examples/symbol_binding \
             "$WORK/apk/lib/arm64-v8a/libtermux.so" "$WORK/root/lib64" | tee "$WORK-t2.txt"
 
