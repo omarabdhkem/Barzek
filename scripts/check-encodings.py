@@ -117,6 +117,47 @@ def fixture_words(path: str) -> list[tuple[int, int, int, str]]:
     return found
 
 
+CONST_ARRAY = re.compile(r"^const (\w+): &\[u32\] = &\[$")
+
+
+def const_array_words(path: str) -> list[tuple[str, int, int, str]]:
+    """(array, line number, word, comment) for every top-level fixture array word.
+
+    The differential tests take their bodies from `const NAME: &[u32] = &[...]`
+    arrays at the top of the file, and `fixture_words` above never read them: it
+    only looks between `code: &[` and `],`. That left 133 instruction words with
+    instruction comments outside the check, which is how `0xd503_20ff` carried a
+    `wfi` comment while encoding `xpaclri`. These are the same three
+    requirements, on the other half of the file.
+    """
+    found = []
+    current: str | None = None
+    with open(path, encoding="utf-8") as handle:
+        for number, line in enumerate(handle, start=1):
+            match = CONST_ARRAY.match(line)
+            if match is not None:
+                current = match.group(1)
+                continue
+            if current is not None and line.strip() == "];":
+                current = None
+                continue
+            if current is None:
+                continue
+            word = WORD.search(line)
+            if word is None:
+                continue
+            comment = COMMENT.search(line)
+            found.append(
+                (
+                    current,
+                    number,
+                    int(word.group(1).replace("_", ""), 16),
+                    comment.group(1) if comment else "",
+                )
+            )
+    return found
+
+
 def decode_words(path: str) -> list[tuple[int, int]]:
     """(line number, word) for every constant passed to decode(...)."""
     found = []
@@ -135,6 +176,36 @@ def main() -> int:
     for number, word, offset, comment in fixture_words(FIXTURES):
         total += 1
         where = f"{FIXTURES}:{number}"
+        instruction = disassemble(word)
+        if instruction is None:
+            print(f"FAIL {where}: 0x{word:08x} is not an A64 instruction")
+            failures += 1
+            continue
+        round_trip = assemble(instruction)
+        if round_trip != word.to_bytes(4, "little"):
+            print(
+                f"FAIL {where}: 0x{word:08x} disassembles to {instruction!r}, "
+                f"which assembles to {round_trip.hex() if round_trip else 'nothing'}"
+            )
+            failures += 1
+            continue
+        if not comment:
+            continue
+        claim = assemble(strip_prose(comment))
+        if claim is None:
+            unverified += 1
+            print(f"skip {where}: comment is not an instruction: {comment!r}")
+            continue
+        if claim != word.to_bytes(4, "little"):
+            print(
+                f"FAIL {where}: comment {comment!r} assembles to {claim.hex()}, "
+                f"but the fixture uses 0x{word:08x}"
+            )
+            failures += 1
+
+    for array, number, word, comment in const_array_words(FIXTURES):
+        total += 1
+        where = f"{FIXTURES}:{number} ({array})"
         instruction = disassemble(word)
         if instruction is None:
             print(f"FAIL {where}: 0x{word:08x} is not an A64 instruction")
