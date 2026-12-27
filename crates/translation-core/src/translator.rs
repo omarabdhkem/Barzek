@@ -26,7 +26,26 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 12;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 13;
+
+/// How a block is emitted, where the shape is a choice rather than a rule.
+///
+/// The default is the shape the engine has always produced. The alternative is
+/// a measurement and, if it earns its place, a decision: it changes the bytes,
+/// not what the block proves, and every field here is part of the code cache
+/// key through [`TRANSLATOR_CACHE_VERSION`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Options {
+    /// Emit one epilogue per block and jump to it from every exit, instead of
+    /// emitting an identical copy of it at each exit path.
+    ///
+    /// The guest state a block leaves behind is the same either way: the shared
+    /// epilogue runs exactly the instructions the inline copies ran, so every
+    /// register, SP and NZCV are written from the frame in the same order. What
+    /// changes is that a faulting access no longer carries its own copy of that
+    /// sequence, and the block's exit paths become a jump to the one at the end.
+    pub shared_epilogue: bool,
+}
 
 /// Offset of guest `Xn` inside the frame.
 const fn register_offset(index: usize) -> usize {
@@ -107,6 +126,15 @@ pub struct GuestContext {
 /// a [`GuestContext`] pointer as its seventh argument, and returns the guest
 /// `X0` in `rax`.
 pub(crate) fn translate(code: &[u8], guest_address: u64) -> Result<Vec<u8>, TranslationError> {
+    translate_with_options(code, guest_address, Options::default())
+}
+
+/// Translate one body with an explicit emission shape.
+pub(crate) fn translate_with_options(
+    code: &[u8],
+    guest_address: u64,
+    options: Options,
+) -> Result<Vec<u8>, TranslationError> {
     if code.is_empty() {
         return Err(TranslationError::EmptyInput);
     }
@@ -139,6 +167,7 @@ pub(crate) fn translate(code: &[u8], guest_address: u64) -> Result<Vec<u8>, Tran
     let blocks = discover_basic_blocks(&instructions)?;
 
     let mut encoder = Encoder::new(guest_address);
+    encoder.shared_epilogue = options.shared_epilogue;
     let mut fixups = Vec::new();
     let mut labels = vec![usize::MAX; instructions.len()];
     encoder.enter();
@@ -185,7 +214,8 @@ pub(crate) fn translate(code: &[u8], guest_address: u64) -> Result<Vec<u8>, Tran
     });
 
     let leave_offset = encoder.code.len();
-    encoder.leave();
+    encoder.emit_epilogue();
+    encoder.patch_epilogue_jumps(leave_offset);
 
     patch_fixups(
         &mut encoder.code,
@@ -315,7 +345,16 @@ pub(crate) fn translate_unit(
     bodies: &[UnitBody<'_>],
     entry: u64,
 ) -> Result<Vec<u8>, TranslationError> {
-    translate_unit_inner(bodies, entry, None)
+    translate_unit_inner(bodies, entry, None, Options::default())
+}
+
+/// Translate a unit with an explicit emission shape.
+pub(crate) fn translate_unit_with_options(
+    bodies: &[UnitBody<'_>],
+    entry: u64,
+    options: Options,
+) -> Result<Vec<u8>, TranslationError> {
+    translate_unit_inner(bodies, entry, None, options)
 }
 
 /// Translate the body at `entry` alone, with its calls resolved by `runtime`.
@@ -365,13 +404,14 @@ pub(crate) fn translate_unit_on_demand(
     runtime: u64,
     map: &CodeMap,
 ) -> Result<Vec<u8>, TranslationError> {
-    translate_unit_inner(bodies, entry, Some((runtime, map)))
+    translate_unit_inner(bodies, entry, Some((runtime, map)), Options::default())
 }
 
 fn translate_unit_inner(
     bodies: &[UnitBody<'_>],
     entry: u64,
     on_demand: Option<(u64, &CodeMap)>,
+    options: Options,
 ) -> Result<Vec<u8>, TranslationError> {
     if bodies.is_empty() {
         return Err(TranslationError::EmptyInput);
@@ -454,6 +494,7 @@ fn translate_unit_inner(
         })?;
 
     let mut encoder = Encoder::new_unit(entry);
+    encoder.shared_epilogue = options.shared_epilogue;
     if let Some((runtime, _)) = on_demand {
         encoder.runtime = Some(runtime);
         encoder.body_range = Some((entry, entry + (bodies[0].code.len() as u64)));
@@ -551,7 +592,8 @@ fn translate_unit_inner(
     });
 
     let leave_offset = encoder.code.len();
-    encoder.leave();
+    encoder.emit_epilogue();
+    encoder.patch_epilogue_jumps(leave_offset);
 
     patch_unit_fixups(
         &mut encoder.code,
@@ -1340,6 +1382,11 @@ struct Encoder {
     /// The guest address range of the body being emitted, when exactly one body
     /// is emitted and a call may leave it.
     body_range: Option<(u64, u64)>,
+    /// Emit one epilogue at the end of the block and jump to it from every exit,
+    /// rather than emitting an identical copy of it at each exit path.
+    shared_epilogue: bool,
+    /// The rel32 displacements of the exit jumps waiting for that epilogue.
+    epilogue_jumps: Vec<usize>,
 }
 
 impl Encoder {
@@ -1350,6 +1397,8 @@ impl Encoder {
             unit_base: None,
             runtime: None,
             body_range: None,
+            shared_epilogue: false,
+            epilogue_jumps: Vec::new(),
         }
     }
 
@@ -1362,6 +1411,8 @@ impl Encoder {
             unit_base: Some(guest_address),
             runtime: None,
             body_range: None,
+            shared_epilogue: false,
+            epilogue_jumps: Vec::new(),
         }
     }
 
@@ -1475,6 +1526,13 @@ impl Encoder {
         self.reload_frame();
     }
 
+    /// Point every recorded exit jump at the shared epilogue.
+    fn patch_epilogue_jumps(&mut self, target: usize) {
+        for site in std::mem::take(&mut self.epilogue_jumps) {
+            self.patch_rel32(site, target);
+        }
+    }
+
     /// Patch a rel32 already reserved at `offset` so it jumps to `target`.
     fn patch_rel32(&mut self, offset: usize, target: usize) {
         let displacement = target as i64 - (offset as i64 + 4);
@@ -1504,6 +1562,21 @@ impl Encoder {
     }
 
     fn leave(&mut self) {
+        if self.shared_epilogue {
+            // The epilogue is emitted once, at the end of the block; every exit
+            // path reaches it by jumping rather than carrying its own copy.
+            let site = self.jmp_rel32();
+            self.epilogue_jumps.push(site);
+            return;
+        }
+        self.emit_epilogue();
+    }
+
+    /// Write the guest register file back to the context and return.
+    ///
+    /// This is the one sequence every exit path runs, whether it is emitted
+    /// inline at each of them or once at the end of the block.
+    fn emit_epilogue(&mut self) {
         self.load_frame(R11, CONTEXT_SLOT);
         for index in 0..GUEST_REGISTERS {
             self.load_frame(RAX, register_offset(index));
