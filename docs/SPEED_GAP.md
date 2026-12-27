@@ -8,6 +8,8 @@ A ranked account of what separates a 13.29x translator from a 1.4x one, with the
 2. **Part of the 13.29x is probably a baseline artifact.** 0.2493 us for 1024 u64 additions is 0.243 ns per element, about 0.75 cycles at 3 GHz. A scalar dependent-add loop does not go that fast; the C reference at `-O2` is very likely vectorised or unrolled. Disassemble the reference before quoting the ratio.
 3. **Register allocation is the single change that moves it most**, by a wide margin over everything else on the list. The rest of the queue is real but is worth single digits to tens of percent on this fixture, and matters mostly on code the fixture does not contain.
 
+**Checked: the `-O2` reference is not vectorised.** On gcc 11.4 the reference loop disassembles to a scalar dependent chain - `add (%rdi),%rax`, a pointer increment, a compare and a branch - with no SSE or AVX instruction in it, and building it with `-fno-tree-vectorize` produces byte-identical code. Its measured cost there is 0.258 to 0.262 ns per element, which is what that scalar loop costs and what the published 0.243 ns per element describes: about one cycle per element on a faster core. A vectorised build does exist and runs at 0.135 ns per element, so a vectorised baseline would put the ratio near 24x rather than 13.29x; the published figure is not that. The limit on this check is the compiler: gcc 12 and later enable `-ftree-vectorize` at `-O2`, the published run used a CI image whose gcc version is not recorded in the table, and the certain check is one line in that job - disassemble the reference it builds.
+
 ## 1. What the fast engines measure, technique by technique
 
 All figures below are the source's own, on the workload named in the same row.
