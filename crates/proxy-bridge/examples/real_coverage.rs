@@ -435,6 +435,14 @@ struct LibraryImage {
     deb_sha256: String,
     bytes: Vec<u8>,
     functions: Vec<FunctionRow>,
+    /// The GOT slots the relocation tables name, and what they hold.
+    ///
+    /// These are a model of what the runtime loader would write, derived from
+    /// the image's relocation tables, not a run of the loader: the corpus
+    /// libraries do not load (they carry `TLS_TPREL64`, which is M5's), so
+    /// there is no load to observe. Nothing outside this census reads a slot
+    /// from here; the runtime records slots from the loader's own write.
+    slots: Vec<(u64, u64)>,
 }
 
 /// Read the TSV manifest written by `scripts/blocker-report.py`.
@@ -450,6 +458,7 @@ fn read_manifest(path: &Path) -> Result<LibraryImage, String> {
     let mut deb_sha256 = String::new();
     let mut image_path: Option<PathBuf> = None;
     let mut raw = Vec::new();
+    let mut slots = Vec::new();
     for line in text.lines() {
         if line.trim().is_empty() || line.starts_with('#') {
             continue;
@@ -468,6 +477,13 @@ fn read_manifest(path: &Path) -> Result<LibraryImage, String> {
                 let size = parse_number(size)
                     .ok_or_else(|| format!("bad size in manifest line: {line}"))?;
                 raw.push((symbol.to_string(), address, offset as usize, size as usize));
+            }
+            ["slot", place, value, ..] => {
+                let place = parse_number(place)
+                    .ok_or_else(|| format!("bad slot address in manifest line: {line}"))?;
+                let value = parse_number(value)
+                    .ok_or_else(|| format!("bad slot value in manifest line: {line}"))?;
+                slots.push((place, value));
             }
             _ => return Err(format!("unrecognised manifest line: {line}")),
         }
@@ -489,6 +505,7 @@ fn read_manifest(path: &Path) -> Result<LibraryImage, String> {
         deb_sha256,
         bytes,
         functions,
+        slots,
     })
 }
 
@@ -506,6 +523,9 @@ fn build_code_map(library: &LibraryImage) -> translation_core::CodeMap {
             continue;
         }
         let _ = map.insert(function.address, code.to_vec());
+    }
+    for (place, value) in &library.slots {
+        map.insert_slot(*place, *value);
     }
     map
 }
@@ -559,6 +579,7 @@ fn load_through_loader(so_path: &Path, names_path: &Path) -> Result<LibraryImage
         deb_sha256: String::new(),
         bytes,
         functions,
+        slots: Vec::new(),
     })
 }
 
@@ -671,6 +692,17 @@ fn reduce(
         // The map path asks the runtime whether a body lowers, which is the
         // on-demand question: a call out of the body is not resolved here, so a
         // caller is never refused for a callee's reason.
+        if map_path {
+            // Said in the output, every run, because the number below rests on
+            // it: the slots are derived from the relocation tables, not read out
+            // of a load. The runtime loader refuses these images before it
+            // writes anything, so there is no load to observe.
+            eprintln!(
+                "{}: {} GOT slots derived from the relocation tables (a model of what the loader would write, not a load)",
+                library.name,
+                library.slots.len()
+            );
+        }
         let runtime = map_path.then(|| TranslationRuntime::new(build_code_map(library)));
         for function in &library.functions {
             let end = function.offset.saturating_add(function.size);
@@ -1761,6 +1793,7 @@ fn synthetic() -> LibraryImage {
         deb_sha256: String::new(),
         bytes,
         functions,
+        slots: Vec::new(),
     }
 }
 
@@ -1793,6 +1826,7 @@ fn caller_and_callee() -> LibraryImage {
         deb_sha256: String::new(),
         bytes,
         functions,
+        slots: Vec::new(),
     }
 }
 

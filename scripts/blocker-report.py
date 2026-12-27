@@ -345,6 +345,41 @@ def function_symbols(library: Path) -> list[tuple[str, int, int]]:
     return sorted((name, value, size) for name, (value, size) in found.items())
 
 
+def got_slots(library: Path) -> list[tuple[int, int, str]]:
+    """The GOT slots this object's relocation tables name, and what they hold.
+
+    This is a **model of what the runtime loader would write, not a run of it**.
+    The loader refuses these images before it writes anything (the corpus
+    libraries carry `TLS_TPREL64`, which is M5's), so there is no load to observe
+    and nothing to duplicate: the classification is the only computation there
+    is. It lives here, in the census, and nowhere else; the runtime path records
+    slots from the loader's own write and never from this.
+
+    A `GLOB_DAT` or `JUMP_SLOT` entry writes the symbol's address into the word
+    at its offset, so the slot's value is the symbol's value in this object.
+    A symbol this object does not define has no value here - the loader would
+    bind it from another object - and it is recorded as zero, which the
+    translator refuses by name rather than guessing.
+    """
+    output = run(["readelf", "-rW", str(library)]).stdout
+    slots: list[tuple[int, int, str]] = []
+    for line in output.splitlines():
+        parts = line.split()
+        if len(parts) < 4:
+            continue
+        kind = parts[2]
+        if kind not in ("R_AARCH64_GLOB_DAT", "R_AARCH64_JUMP_SLOT"):
+            continue
+        try:
+            place = int(parts[0], 16)
+            value = int(parts[3], 16)
+        except ValueError:
+            continue
+        name = parts[4] if len(parts) > 4 else ""
+        slots.append((place, value, name))
+    return slots
+
+
 def write_manifest(
     path: Path,
     library: Path,
@@ -352,6 +387,7 @@ def write_manifest(
     package: str,
     digest: str,
     symbols: list[tuple[str, int, int]],
+    slots: list[tuple[int, int, str]] | None = None,
 ) -> Path:
     lines = [
         "# barzek-blocker-manifest 1",
@@ -365,6 +401,11 @@ def write_manifest(
         # `code_for` indexes the image file by address, and reproducing that is
         # what keeps these numbers comparable with the earlier measurement.
         lines.append(f"function\t{name}\t0x{value:x}\t0x{value:x}\t{size}")
+    for place, value, name in slots or []:
+        # A model of what the loader would write into the slot, derived from the
+        # relocation table. `real_coverage` says so in its own output, and no
+        # runtime path reads a slot from here.
+        lines.append(f"slot\t0x{place:x}\t0x{value:x}\t{name}")
     path.write_text("\n".join(lines) + "\n")
     return path
 
@@ -387,6 +428,7 @@ def corpus_manifests(
         root = extract(package, fields, cache)
         library = find_library(root, package, fields["Library"])
         symbols = function_symbols(library)
+        slots = got_slots(library)
         label = library.name
         manifest = write_manifest(
             cache / f"{package}.manifest",
@@ -395,6 +437,7 @@ def corpus_manifests(
             f"{package} {fields['Version']}",
             fields["SHA256"],
             symbols,
+            slots,
         )
         print(
             f"{package} {fields['Version']}: {len(symbols)} exported functions in {library.name}",
@@ -413,6 +456,7 @@ def corpus2_manifests(
         root = extract(package, fields, cache, mirror)
         library = find_library(root, package, fields["Library"])
         symbols = function_symbols(library)
+        slots = got_slots(library)
         manifest = write_manifest(
             cache / f"{package}-{fields['Library']}.manifest",
             library,
@@ -420,6 +464,7 @@ def corpus2_manifests(
             f"{package} {fields['Version']}",
             fields["SHA256"],
             symbols,
+            slots,
         )
         print(
             f"{package} {fields['Version']}: {len(symbols)} exported functions in {library.name}",
