@@ -390,7 +390,7 @@ pub(crate) fn translate_from_map_on_demand(
         address: entry,
         code: &region[offset..end],
     }];
-    translate_unit_on_demand_with_options(&bodies, entry, runtime, map, options)
+    translate_unit_on_demand(&bodies, entry, runtime, map, options)
 }
 
 /// Translate one body whose calls to other bodies are resolved at run time.
@@ -399,17 +399,8 @@ pub(crate) fn translate_from_map_on_demand(
 /// that produced it, and a call that leaves the body is emitted as a call to that
 /// runtime rather than as a branch to a label. Nothing here needs to know whether
 /// the callee lowers: the runtime decides that when the call executes.
+/// The on-demand path, with an explicit emission shape.
 pub(crate) fn translate_unit_on_demand(
-    bodies: &[UnitBody<'_>],
-    entry: u64,
-    runtime: u64,
-    map: &CodeMap,
-) -> Result<Vec<u8>, TranslationError> {
-    translate_unit_on_demand_with_options(bodies, entry, runtime, map, Options::default())
-}
-
-/// The on-demand path with an explicit emission shape.
-pub(crate) fn translate_unit_on_demand_with_options(
     bodies: &[UnitBody<'_>],
     entry: u64,
     runtime: u64,
