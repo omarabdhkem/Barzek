@@ -567,7 +567,15 @@ in `GuestContext`, which is the one piece of state a call chain shares: the bloc
 loads it on entry, the commit before a dispatched call hands the remainder to the
 callee, the reload after it takes back what the callee left, and the epilogue
 writes it out. The host boundary sets the allowance once, when it enters a chain,
-and the C-ABI trampoline does the same. `GuestContext` grew one field, which is an
+and the C-ABI trampoline does the same.
+
+**The boundary and the call are two different entries, and the first version of
+this step conflated them.** `TranslationRuntime::call` is the host boundary: it
+sets the allowance and then enters. A call from inside a chain goes to
+`enter`, which does not touch the allowance, so a callee continues what its
+caller had left. While both went through `call`, every dispatched callee reset the
+budget to the full allowance and threw away the remainder the caller had handed
+down, which is the one thing this step exists to prevent. `GuestContext` grew one field, which is an
 ABI change: `GUEST_CONTEXT_SIZE` in the bridge goes from `GUEST_REGISTERS * 8 +
 32` to `+ 40`, and the trampoline initialises that word rather than leaving a zero
 budget that would trip on the first block. `TRANSLATOR_CACHE_VERSION` is 17.
@@ -575,9 +583,19 @@ budget that would trip on the first block. `TRANSLATOR_CACHE_VERSION` is 17.
 **Two bounds, proved.** In `crates/translation-core/tests/chain_budget.rs`, each
 case on a thread with a deadline so a regression fails instead of hanging:
 
-- a chain that never returns trips the shared budget. The body is `bl` to its own
-  start with the return address inside it, so the call is legal and the chain
-  simply never ends; it finishes on `STEP_BUDGET_FAULT`.
+- a chain that never returns inside one body trips the budget it was entered
+  with. The body is `bl` to its own start with the return address inside it, so
+  the call is legal and the chain simply never ends; it finishes on
+  `STEP_BUDGET_FAULT`. This covers the in-body branch path only.
+- a dispatched call spends the caller's allowance. Two callees that differ by ten
+  instructions differ by ten in `context.steps`, and twenty extra instructions in
+  the caller cost twenty: 999,986 at the base case, 999,976 and 999,966. The
+  assertion is on the context rather than on a full exhaustion, because
+  exhausting a chain through the dispatcher reaches the host stack (#188) before
+  the budget. On the head before the boundary and the call were separated, the
+  same test reads 999,978 for a ten-instruction callee and 999,988 for a
+  twenty-instruction one: the larger callee left *more* budget, which is the
+  defect in one line.
 - the stack guard is the other bound. The body is `stp x29, x30, [sp, #-16]!`
   then the same `bl`, on a 4 KiB guest stack, so `SP` walks out of mapped memory
   in a few hundred entries: it finishes on a guest memory fault, not on the
