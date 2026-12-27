@@ -9,6 +9,11 @@
 //! A symbol with no size has no body to translate, and a symbol another image
 //! provides has no code here; both are left out, so a call to one of them is an
 //! address the map does not cover rather than a body of zero bytes.
+//!
+//! A function is not one region: a chain re-enters a caller at the instruction
+//! after its call, and the dispatcher only enters an address the map names as a
+//! body, so a body is split at its call sites. That is what
+//! [`split_at_call_sites`] does, and every builder of a map goes through it.
 
 use translation_core::{CodeMap, CodeMapError};
 
@@ -20,18 +25,70 @@ use crate::elf::{ElfError, LoadedLibrary};
 /// skipped rather than refused: the map's job is to say what code lives at an
 /// address, and two names do not make two answers.
 pub fn code_map_for(library: &LoadedLibrary) -> Result<CodeMap, ElfError> {
-    let mut map = CodeMap::new();
+    let mut bodies: Vec<(u64, Vec<u8>)> = Vec::new();
     for symbol in library.symbols()? {
-        let code = library.code_for(&symbol)?.to_vec();
-        match map.insert(symbol.address, code) {
-            Ok(()) | Err(CodeMapError::OverlappingRegion { .. }) => {}
-            Err(error) => return Err(ElfError::Malformed(error.to_string())),
-        }
+        bodies.push((symbol.address, library.code_for(&symbol)?.to_vec()));
     }
     // What the loader wrote into a GOT slot is the only thing that tells the
     // translator where an indirect call goes, so it travels with the map.
-    for (slot, value) in library.got_slots() {
+    let slots: Vec<(u64, u64)> = library.got_slots().to_vec();
+    code_map_from_bodies(&bodies, &slots).map_err(|error| ElfError::Malformed(error.to_string()))
+}
+
+/// A map built from function bodies and the slots the loader wrote.
+///
+/// Every caller that builds a map from an image goes through this: the runtime
+/// loader through [`code_map_for`], and the census through the same function, so
+/// the two cannot map the same image differently.
+///
+/// Each body is split at its call sites by [`split_at_call_sites`], because a
+/// return address is an address execution enters and the map has to name it. Two
+/// names for one address are one body, so an overlap is skipped rather than
+/// refused: a symbol's range can include bytes another symbol already named.
+pub fn code_map_from_bodies(
+    bodies: &[(u64, Vec<u8>)],
+    slots: &[(u64, u64)],
+) -> Result<CodeMap, CodeMapError> {
+    let mut map = CodeMap::new();
+    for (address, code) in bodies {
+        for (region, bytes) in split_at_call_sites(*address, code) {
+            match map.insert(region, bytes.to_vec()) {
+                Ok(()) | Err(CodeMapError::OverlappingRegion { .. }) => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    for (slot, value) in slots {
         map.insert_slot(*slot, *value);
     }
     Ok(map)
+}
+
+/// The regions a body at `address` is entered at: its start, and the instruction
+/// after every call in it.
+///
+/// `BL` writes the address of the next instruction to `X30` and `BLR` writes the
+/// same, so both are a place execution comes back to. A call that is the last
+/// word of the body has no instruction after it and splits nothing.
+///
+/// The scan is over the encodings, not over a decode: a word that happens to look
+/// like a call inside a literal pool splits the body there, which costs one
+/// translation of a range that is never entered and never changes what runs.
+pub fn split_at_call_sites(address: u64, code: &[u8]) -> Vec<(u64, &[u8])> {
+    let mut starts: Vec<usize> = vec![0];
+    for (index, chunk) in code.as_chunks::<4>().0.iter().enumerate() {
+        let word = u32::from_le_bytes(*chunk);
+        let is_call = word & 0xfc00_0000 == 0x9400_0000 // BL
+            || word & 0xffff_fc1f == 0xd63f_0000; // BLR
+        let next = index + 1;
+        if is_call && next * 4 < code.len() {
+            starts.push(next * 4);
+        }
+    }
+    let mut regions = Vec::with_capacity(starts.len());
+    for (position, start) in starts.iter().enumerate() {
+        let end = starts.get(position + 1).copied().unwrap_or(code.len());
+        regions.push((address + *start as u64, &code[*start..end]));
+    }
+    regions
 }

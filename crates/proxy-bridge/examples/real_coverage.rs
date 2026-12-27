@@ -529,7 +529,10 @@ fn read_manifest(path: &Path) -> Result<LibraryImage, String> {
 /// manifest gives it. Overlapping regions are the same rule `code_map_for`
 /// uses: an alias at an address already taken is skipped, not an error.
 fn build_code_map(library: &LibraryImage) -> translation_core::CodeMap {
-    let mut map = translation_core::CodeMap::new();
+    // The same builder the runtime loader uses, so the census and the
+    // production path cannot map one image differently. It splits every body at
+    // its call sites, which is what the dispatcher needs to re-enter a caller.
+    let mut bodies: Vec<(u64, Vec<u8>)> = Vec::new();
     for function in &library.functions {
         let end = function.offset.saturating_add(function.size);
         let Some(code) = library.bytes.get(function.offset..end) else {
@@ -538,12 +541,10 @@ fn build_code_map(library: &LibraryImage) -> translation_core::CodeMap {
         if code.is_empty() {
             continue;
         }
-        let _ = map.insert(function.address, code.to_vec());
+        bodies.push((function.address, code.to_vec()));
     }
-    for (place, value) in &library.slots {
-        map.insert_slot(*place, *value);
-    }
-    map
+    proxy_bridge::code_map::code_map_from_bodies(&bodies, &library.slots)
+        .expect("the corpus map has no overlapping region a body does not already name")
 }
 
 /// The same map with every derived slot removed, for the isolation control.

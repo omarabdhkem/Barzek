@@ -1716,6 +1716,213 @@ mod tests {
         );
     }
 
+    /// The image `build_elf` produces, patched into one whose function calls
+    /// another and returns.
+    ///
+    /// `build_elf` gives one defined symbol at `0x200`, and `0x200` is where the
+    /// version table lives, so the caller moves to `0x300` and a second symbol is
+    /// added at `0x340`. Both sit in the image's free range, inside the one
+    /// `PT_LOAD`, and the hash's symbol count and the version table are extended
+    /// to match, which is what makes the loader see two functions.
+    fn build_elf_with_a_call() -> Vec<u8> {
+        const DYNSTR: usize = 0x0b0;
+        const DYNSYM: usize = 0x100;
+        const CALLER: usize = 0x300;
+        const CALLEE: usize = 0x340;
+        const SYMBOL_ENTRY: usize = 24;
+
+        let mut bytes = build_elf(&[], &[]);
+        // "callee" follows the existing strings, at offset 32.
+        let name = b"callee\0";
+        bytes[DYNSTR + 32..DYNSTR + 32 + name.len()].copy_from_slice(name);
+        // `add` becomes the caller: its address moves to 0x300 and its size grows
+        // to sixteen bytes, which is one region before the split and two after
+        // it.
+        let caller_symbol = DYNSYM + SYMBOL_ENTRY;
+        bytes[caller_symbol + 8..caller_symbol + 16]
+            .copy_from_slice(&(CALLER as u64).to_le_bytes());
+        bytes[caller_symbol + 16..caller_symbol + 24].copy_from_slice(&16u64.to_le_bytes());
+        // The third symbol, which `build_elf` leaves undefined as `missing`, is
+        // reused as `callee`: the symbol table ends where the hash table starts,
+        // so there is no room for a fourth entry. This image is built for these
+        // tests only, and the undefined-symbol case has its own image.
+        let callee_symbol = DYNSYM + 2 * SYMBOL_ENTRY;
+        bytes[callee_symbol..callee_symbol + 4].copy_from_slice(&32u32.to_le_bytes());
+        bytes[callee_symbol + 4..callee_symbol + 6].copy_from_slice(&0x12u16.to_le_bytes());
+        bytes[callee_symbol + 6..callee_symbol + 8].copy_from_slice(&1u16.to_le_bytes());
+        bytes[callee_symbol + 8..callee_symbol + 16]
+            .copy_from_slice(&(CALLEE as u64).to_le_bytes());
+        bytes[callee_symbol + 16..callee_symbol + 24].copy_from_slice(&8u64.to_le_bytes());
+        // The string table's declared size has to cover the name just appended,
+        // or the loader refuses the symbol table.
+        const DYNAMIC: usize = 0x500;
+        const DT_NULL: u64 = 0;
+        const DT_STRSZ: u64 = 10;
+        let mut at = DYNAMIC;
+        while at < 0x600 {
+            let tag = u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+            if tag == DT_NULL {
+                break;
+            }
+            if tag == DT_STRSZ {
+                let size = (32 + name.len()) as u64;
+                bytes[at + 8..at + 16].copy_from_slice(&size.to_le_bytes());
+                break;
+            }
+            at += 16;
+        }
+
+        // stp x29, x30, [sp, #-16]!; bl callee; ldp x29, x30, [sp], #16; ret
+        let caller: [u32; 4] = [0xa9bf_7bfd, 0x9400_000f, 0xa8c1_7bfd, 0xd65f_03c0];
+        for (index, word) in caller.iter().enumerate() {
+            let at = CALLER + index * 4;
+            bytes[at..at + 4].copy_from_slice(&word.to_le_bytes());
+        }
+        // movz x0, #123; ret
+        let callee: [u32; 2] = [0xd280_0f60, 0xd65f_03c0];
+        for (index, word) in callee.iter().enumerate() {
+            let at = CALLEE + index * 4;
+            bytes[at..at + 4].copy_from_slice(&word.to_le_bytes());
+        }
+        bytes
+    }
+
+    /// A map from a loaded object has to name a body at every address execution
+    /// can enter, and a call's return address is one of those.
+    ///
+    /// At the head before the split this test fails on the return: the caller's
+    /// region covers its `bl`, the callee returns to `0x308`, and the dispatcher
+    /// finds no body starting there, which is the branch-target fault.
+    #[test]
+    fn a_function_that_calls_and_returns_runs_through_a_map_from_a_loaded_object() {
+        let library =
+            LoadedLibrary::from_bytes(&build_elf_with_a_call()).expect("load the patched image");
+        let map = crate::code_map::code_map_for(&library).expect("build the map");
+
+        let runtime = translation_core::TranslationRuntime::new(map);
+        let mut memory = translation_core::GuestMemory::new().expect("guest memory");
+        let mut context = translation_core::GuestContext {
+            registers: [0; 31],
+            sp: memory.stack_pointer(),
+            flags: 0,
+            fault: 0,
+            steps: translation_core::MAX_EXECUTION_STEPS as u64,
+            memory: &mut memory,
+        };
+        let caller = library
+            .symbols()
+            .expect("read the symbols")
+            .into_iter()
+            .find(|symbol| symbol.name == "add")
+            .expect("the caller is in the symbol table")
+            .address;
+        let result = runtime.call(caller, &mut context);
+
+        assert_eq!(context.fault, 0, "the chain finishes without a fault");
+        assert_eq!(
+            result, 123,
+            "the callee's value comes back through the caller"
+        );
+        assert_eq!(runtime.refusal(), None, "nothing was refused");
+    }
+
+    /// The property, counted rather than asserted in the abstract: every call in
+    /// every body the map holds has its return address named as a body start.
+    #[test]
+    fn every_call_return_address_in_the_map_is_a_body() {
+        let library =
+            LoadedLibrary::from_bytes(&build_elf_with_a_call()).expect("load the patched image");
+        let map = crate::code_map::code_map_for(&library).expect("build the map");
+
+        // Counted the same way the splitter does, so the numbers below are what
+        // the assertion covers rather than a claim about everything.
+        let mut bodies = 0usize;
+        let mut calls = 0usize;
+        let mut returns = 0usize;
+        for address in map.addresses().collect::<Vec<_>>() {
+            let Some(code) = map.body_at(address) else {
+                continue;
+            };
+            bodies += 1;
+            for (index, chunk) in code.as_chunks::<4>().0.iter().enumerate() {
+                let word = u32::from_le_bytes(*chunk);
+                let is_call =
+                    word & 0xfc00_0000 == 0x9400_0000 || word & 0xffff_fc1f == 0xd63f_0000;
+                if !is_call {
+                    continue;
+                }
+                calls += 1;
+                let return_address = address + (index as u64 + 1) * 4;
+                returns += 1;
+                assert!(
+                    map.body_at(return_address).is_some(),
+                    "no body starts at the return address {return_address:#x} of the call at {:#x}",
+                    address + index as u64 * 4
+                );
+            }
+        }
+        eprintln!(
+            "bodies {bodies}, calls {calls}, return addresses {returns} in the patched object"
+        );
+        assert!(
+            bodies >= 3,
+            "the entry, the caller's continuation and the callee"
+        );
+        assert_eq!(calls, 1, "one call in this object");
+        assert_eq!(
+            returns, calls,
+            "every call has a return address that is a body"
+        );
+    }
+
+    /// The two builders of a map from an image call one function, so the census
+    /// and the runtime loader cannot map the same image differently.
+    ///
+    /// The census builder lives in an example, which a test cannot import, so the
+    /// last assertion reads the example's source: it has to call the shared
+    /// builder and it must not insert regions itself. That is what fails if the
+    /// example is left on the old shape.
+    #[test]
+    fn the_two_builders_of_a_map_agree_on_which_addresses_are_bodies() {
+        let library =
+            LoadedLibrary::from_bytes(&build_elf_with_a_call()).expect("load the patched image");
+        let from_loader = crate::code_map::code_map_for(&library).expect("build the map");
+
+        // The same object, described the way the census describes one: a list of
+        // bodies and a list of slots.
+        let bodies: Vec<(u64, Vec<u8>)> = library
+            .symbols()
+            .expect("read the symbols")
+            .iter()
+            .filter(|symbol| symbol.size > 0)
+            .map(|symbol| {
+                (
+                    symbol.address,
+                    library.code_for(symbol).expect("read the code").to_vec(),
+                )
+            })
+            .collect();
+        let slots: Vec<(u64, u64)> = library.got_slots().to_vec();
+        let from_bodies =
+            crate::code_map::code_map_from_bodies(&bodies, &slots).expect("build the map");
+
+        assert_eq!(
+            from_loader.addresses().collect::<Vec<_>>(),
+            from_bodies.addresses().collect::<Vec<_>>(),
+            "the same object names the same body starts through either builder"
+        );
+
+        const EXAMPLE: &str = include_str!("../examples/real_coverage.rs");
+        assert!(
+            EXAMPLE.contains("code_map_from_bodies"),
+            "the census has to build its map with the shared builder"
+        );
+        assert!(
+            !EXAMPLE.contains("map.insert(function.address"),
+            "the census must not insert one region per function of its own"
+        );
+    }
+
     #[test]
     fn rejects_non_elf_input() {
         let error = LoadedLibrary::from_bytes(b"not an elf").unwrap_err();

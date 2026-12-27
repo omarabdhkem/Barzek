@@ -420,13 +420,27 @@ uses. Both run over the same five manifests from `scripts/corpus.lock`.
 | instrument | functions lowered | of | share |
 | --- | --- | --- | --- |
 | unit offering (the instrument above) | 1,292 | 9,325 | 13.9% |
-| code map, GOT slots derived from the relocation tables | 1,372 | 9,325 | 14.7% |
-| code map, the same slots removed (`--no-slots`) | 1,372 | 9,325 | 14.7% |
+| code map, GOT slots derived from the relocation tables | 1,399 | 9,325 | 15.0% |
+| code map, the same slots removed (`--no-slots`) | 1,399 | 9,325 | 15.0% |
 
 The third row is the control that makes the second one readable: the two map runs
-are identical, so the slots move nothing here and the 80 functions between the map
+are identical, so the slots move nothing here and the 107 functions between the map
 and the unit offering belong to the map path, not to the slots. **No part of this
-page attributes those 80 to slot resolution.**
+page attributes those 107 to slot resolution.**
+
+**The map rows were re-measured when the map's shape changed.** They read 1,372 at
+`0313b87`, where the map held one region per function. Since the dispatcher loop
+(#188, #192) a chain re-enters a caller at the instruction after its call, so the
+map has to name a body at every address execution can enter and a body is split at
+its call sites (#195). The same command at #198's head reads 1,399, all of
+the movement in `libc.so.6` (318 to 345): a function whose callee returns is now a
+map function that lowers, where before the return was an address the map did not
+name. The unit-offering row is unchanged at 1,292 because that instrument does not
+build a map; it was not re-run here.
+
+Per library at #198's head, code map with the slots: `libc.so.6` 345 of
+2,683, `libz.so.1.3.1` 11 of 88, `libsqlite3.so.0.8.6` 194 of 1,408, `libssl.so.3`
+131 of 604, `libstdc++.so.6.0.33` 718 of 4,542.
 
 **The slots in the map run are a model, not a load.** Every library in this corpus
 is refused by the runtime loader before it writes a relocation, because they carry
