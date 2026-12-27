@@ -12,8 +12,8 @@
 
 use translation_core::{
     CodeMap, ExecutableCode, ExecutionState, GuestMemory, InterpreterBackend, Nzcv, Options,
-    TranslationBackend, TranslationError, TranslationRequest, TranslationRuntime,
-    TranslatorBackend,
+    TranslationBackend, TranslationError, TranslationRequest, TranslationRuntime, TranslationUnit,
+    TranslatorBackend, UnitBody,
 };
 
 use translation_core::GuestContext;
@@ -1185,6 +1185,143 @@ fn fixtures() -> Vec<Fixture> {
     ])
 }
 
+/// A fixture whose body reaches its callee through a register: a PLT-shaped stub
+/// loads a GOT slot, calls through the register it loaded, and returns into a
+/// continuation that keeps working with what the callee left behind.
+///
+/// It is a separate list from [`fixtures`] because it needs more than one body.
+/// The stub names no callee: the only thing that says where the call goes is the
+/// slot the loader bound, and that binding exists twice - in guest memory, where
+/// the interpreter reads it, and in the code map, where the translator reads it.
+/// The fixture is worth having because those two records of the same binding have
+/// to agree, and because the state comparison is what catches it when they do not.
+///
+/// The bodies are the shape the engine has now: the call is the last word of its
+/// body, the instruction after it starts a body of its own, and the callee is a
+/// third. The interpreter's per-block model returns to a body start, so a stub
+/// that kept working inside the body it called from would be a return address it
+/// refuses - the fixture would then measure the refusal rather than the call.
+struct MappedFixture {
+    name: &'static str,
+    /// The image the interpreter executes, contiguous from [`GUEST_ADDRESS`].
+    image: &'static [u32],
+    /// The addresses that start a body: the entry, the continuation after the
+    /// call, and the callee.
+    bodies: &'static [u64],
+    /// The GOT slot the stub loads.
+    slot: u64,
+    /// The address the loader bound in that slot.
+    bound: u64,
+    cases: Vec<FixtureCase>,
+}
+
+impl MappedFixture {
+    /// The words of the body starting at `address`, up to the next body.
+    fn body(&self, address: u64) -> Vec<u8> {
+        let start = usize::try_from((address - GUEST_ADDRESS) / 4).unwrap();
+        let end = self
+            .bodies
+            .iter()
+            .copied()
+            .filter(|candidate| *candidate > address)
+            .min()
+            .map_or(self.image.len(), |next| {
+                usize::try_from((next - GUEST_ADDRESS) / 4).unwrap()
+            });
+        instruction_bytes(&self.image[start..end])
+    }
+
+    /// The image the interpreter would see if the three bodies were one: kept for
+    /// the oracle dump and for naming a rejected instruction's word.
+    fn image(&self) -> Vec<u8> {
+        instruction_bytes(self.image)
+    }
+
+    /// The bodies as `(address, code)` pairs, in address order.
+    fn body_codes(&self) -> Vec<(u64, Vec<u8>)> {
+        self.bodies
+            .iter()
+            .map(|address| (*address, self.body(*address)))
+            .collect()
+    }
+
+    /// The map the translator reads the binding from: one body per address, and
+    /// the slot pointing at the callee.
+    fn code_map(&self) -> CodeMap {
+        let mut map = CodeMap::new();
+        for address in self.bodies {
+            map.insert(*address, self.body(*address))
+                .unwrap_or_else(|error| panic!("{}: body {address:#x}: {error}", self.name));
+        }
+        map.insert_slot(self.slot, self.bound);
+        map
+    }
+}
+
+const INDIRECT_ENTRY: u64 = GUEST_ADDRESS;
+const INDIRECT_CALLEE_ADDRESS: u64 = GUEST_ADDRESS + 0x10;
+
+/// The GOT slot the stub loads, in a page of its own so a stray write to it
+/// shows up in the memory comparison rather than inside the code image.
+const INDIRECT_SLOT: u64 = 0x3018;
+
+/// The image the interpreter would see if the two bodies were one, contiguous
+/// and in address order, with no data in the middle of it.
+///
+/// The branch is `BR`, not `BLR`: the callee's result is this body's result, so
+/// nothing comes back to the stub and the two bodies are a tail call and a callee.
+/// That is the shape the indirect path has today. A call that comes back needs the
+/// callee to return into the caller's continuation, and a dispatched callee's
+/// `RET` is an address the block it was lowered in cannot name, so it faults; that
+/// is #188's shape and it is not what this fixture pins.
+const INDIRECT_IMAGE: &[u32] = &[
+    0xd000_0010, // 0x1000: adrp x16, #0x3000
+    0x9100_6210, // 0x1004: add  x16, x16, #0x18     -> slot 0x3018
+    0xf940_0211, // 0x1008: ldr  x17, [x16]
+    0xd61f_0220, // 0x100c: br   x17                -> the callee
+    0xb100_1c22, // 0x1010: adds x2, x1, #7
+    0xca02_0063, // 0x1014: eor  x3, x3, x2
+    0x8b02_0000, // 0x1018: add  x0, x0, x2
+    0xd65f_03c0, // 0x101c: ret
+];
+
+const INDIRECT_BODIES: &[u64] = &[INDIRECT_ENTRY, INDIRECT_CALLEE_ADDRESS];
+
+/// Guest memory with the slot page mapped and the callee's address bound in it,
+/// which is the only thing that tells the interpreter where the call goes.
+fn indirect_slot_memory(bound: u64) -> GuestMemory {
+    let mut memory = GuestMemory::new().unwrap();
+    let mut page = vec![0u8; 0x100];
+    page[0x18..0x20].copy_from_slice(&bound.to_le_bytes());
+    memory.map_region(0x3000, page).unwrap();
+    memory
+}
+
+fn mapped_fixtures() -> Vec<MappedFixture> {
+    let cases = [
+        ("x0=5 x1=9", [5u64, 9, 0, 0, 0, 0], 21u64),
+        ("x0=0 x1=0", [0u64, 0, 0, 0, 0, 0], 7u64),
+        ("x0=100 x1=1", [100u64, 1, 0, 0, 0, 0], 108u64),
+    ]
+    .into_iter()
+    .map(|(label, arguments, expected)| FixtureCase {
+        label: label.to_owned(),
+        arguments,
+        memory: indirect_slot_memory(INDIRECT_CALLEE_ADDRESS),
+        expected,
+        result_register: 0,
+    })
+    .collect();
+    Vec::from([MappedFixture {
+        name: "indirect-call-through-a-slot",
+        image: INDIRECT_IMAGE,
+        bodies: INDIRECT_BODIES,
+        slot: INDIRECT_SLOT,
+        bound: INDIRECT_CALLEE_ADDRESS,
+        cases,
+    }])
+}
+
 fn extract_edges_case(a: u64, b: u64, c: u64) -> FixtureCase {
     FixtureCase {
         label: format!("a={a:#x} b={b:#x} c={c:#x}"),
@@ -1462,6 +1599,103 @@ fn translator_run(
     })
 }
 
+/// The oracle for a fixture whose bodies call each other.
+///
+/// The interpreter plans a *unit*: bodies that share one register file and one
+/// step budget, with a call's return address resolved against every body. That
+/// is the shape the translator's map has, so the two are compared as the same
+/// program rather than as a body and a stack of special cases.
+fn interpreter_run_unit(
+    backend: &InterpreterBackend,
+    fixture: &MappedFixture,
+    case: &FixtureCase,
+) -> ObservedRun {
+    let owned = fixture.body_codes();
+    let bodies: Vec<UnitBody<'_>> = owned
+        .iter()
+        .map(|(address, code)| UnitBody {
+            address: *address,
+            code,
+        })
+        .collect();
+    let unit = TranslationUnit::new(&bodies, GUEST_ADDRESS);
+    let block = backend
+        .translate_unit(&unit)
+        .unwrap_or_else(|error| panic!("interpreter rejected {}: {error}", case.label));
+    let plan = block.execution_plan().unwrap_or_else(|| {
+        panic!(
+            "interpreter is missing an execution plan for {}",
+            case.label
+        )
+    });
+    let mut memory = case.memory.clone();
+    let state = plan
+        .execute_with_state(case.arguments, &mut memory, MAX_STEPS)
+        .unwrap_or_else(|error| panic!("interpreter failed on {}: {error}", case.label));
+    ObservedRun { state, memory }
+}
+
+/// The same comparison, through the shape an indirect call has to be run in: a
+/// map carrying both bodies and the slot the stub loads, and a runtime that
+/// dispatches the call the stub makes.
+///
+/// The binding exists twice in this shape - in guest memory for the interpreter
+/// and in the map for the translator - and neither is derived from the other
+/// here. A case whose two records disagree fails in the comparison below rather
+/// than being papered over.
+fn translator_run_through_map(
+    map: &CodeMap,
+    case: &FixtureCase,
+    options: Options,
+) -> Result<ObservedRun, TranslationError> {
+    let runtime = TranslationRuntime::with_options(map.clone(), options);
+    let mut memory = case.memory.clone();
+    // The guest arguments arrive in X0..=X5, which is where the entry contract
+    // puts them for a block entered from the host. A dispatched call does not
+    // take arguments from the host, so they are seeded here and the block reads
+    // them out of the context like any other register.
+    let mut registers = [0u64; 31];
+    registers[..case.arguments.len()].copy_from_slice(&case.arguments);
+    let mut context = GuestContext {
+        registers,
+        sp: memory.stack_pointer(),
+        flags: 0,
+        fault: 0,
+        steps: translation_core::MAX_EXECUTION_STEPS as u64,
+        memory: &mut memory,
+    };
+    let result = runtime.call(GUEST_ADDRESS, &mut context);
+    if let Some(refusal) = runtime.refusal() {
+        return Err(refusal);
+    }
+    assert_eq!(
+        context.fault, 0,
+        "{}: the dispatched call reported fault {} instead of running",
+        case.label, context.fault
+    );
+    assert_eq!(
+        context.flags & !0xff,
+        0,
+        "{}: the translated block left bits outside the NZCV byte set",
+        case.label
+    );
+    let flags = Nzcv {
+        n: context.flags & 0x8 != 0,
+        z: context.flags & 0x4 != 0,
+        c: context.flags & 0x2 != 0,
+        v: context.flags & 0x1 != 0,
+    };
+    Ok(ObservedRun {
+        state: ExecutionState {
+            result,
+            registers: context.registers,
+            sp: context.sp,
+            flags,
+        },
+        memory,
+    })
+}
+
 /// Every fixture case, through the interpreter and through the translator
 /// emitted with `options`. The shape changes the bytes and nothing the block
 /// promises, so the same comparison has to hold for both of them.
@@ -1471,84 +1705,41 @@ fn compare_every_fixture_case(options: Options) {
     assert_eq!(interpreter.name(), "reference-interpreter");
     assert_eq!(translator.name(), "reference-translator");
 
-    let mut compared = 0usize;
-    let mut rejected = 0usize;
-    let mut failures: Vec<String> = Vec::new();
+    let mut tally = Tally::default();
     for fixture in fixtures() {
         let code = instruction_bytes(fixture.code);
         for case in &fixture.cases {
             let expected = interpreter_run(&interpreter, &code, case);
-            let slot = case.result_register as usize;
-            if expected.state.registers[slot] != case.expected {
-                failures.push(format!(
-                    "{}/{}: interpreter result 0x{:x} != expected 0x{:x} (register x{slot})",
-                    fixture.name, case.label, expected.state.registers[slot], case.expected
-                ));
-            }
-            if slot == 0 && expected.state.registers[0] != expected.state.result {
-                failures.push(format!(
-                    "{}/{}: return value must equal X0",
-                    fixture.name, case.label
-                ));
-            }
-
-            match translator_run(&translator, &code, case, options) {
-                Ok(translated) => {
-                    if translated.state.result != expected.state.result {
-                        failures.push(format!(
-                            "{}/{}: translated return value 0x{:x} != interpreter 0x{:x}",
-                            fixture.name, case.label, translated.state.result, expected.state.result
-                        ));
-                    }
-                    if translated.state != expected.state {
-                        failures.push(format!(
-                            "{}/{}: final guest state differs: translated {:?} != interpreter {:?}",
-                            fixture.name, case.label, translated.state, expected.state
-                        ));
-                    }
-                    if translated.memory != expected.memory {
-                        failures.push(format!(
-                            "{}/{}: final guest memory image differs",
-                            fixture.name, case.label
-                        ));
-                    }
-                    compared += 1;
-                }
-                Err(TranslationError::UnsupportedInstruction { word, offset }) => {
-                    assert_eq!(
-                        offset % 4,
-                        0,
-                        "{} / {}: rejection offset {offset} is not instruction-aligned",
-                        fixture.name,
-                        case.label
-                    );
-                    let actual = code
-                        .get(offset..offset + 4)
-                        .and_then(|bytes| bytes.try_into().ok())
-                        .map(u32::from_le_bytes)
-                        .unwrap_or_else(|| {
-                            panic!(
-                                "{} / {}: rejection offset {offset} is outside the function",
-                                fixture.name, case.label
-                            )
-                        });
-                    assert_eq!(
-                        actual, word,
-                        "{} / {}: rejection must identify an instruction in the fixture",
-                        fixture.name, case.label
-                    );
-                    rejected += 1;
-                }
-                Err(error) => failures.push(format!(
-                    "{} / {}: TranslatorBackend returned an unexpected error instead of a block or UnsupportedInstruction: {error}",
-                    fixture.name, case.label
-                )),
-            }
+            let translated = translator_run(&translator, &code, case, options);
+            compare_case(fixture.name, case, &expected, translated, &code, &mut tally);
+        }
+    }
+    // The same comparison for the fixtures whose body reaches its callee through
+    // a register. They run here, inside the suite's own loop, so the shape is
+    // guarded on every pull request by the comparison that already covers the
+    // single-body fixtures, including the registers, the flags and the memory
+    // image and not only the return value.
+    for fixture in mapped_fixtures() {
+        let map = fixture.code_map();
+        for case in &fixture.cases {
+            let expected = interpreter_run_unit(&interpreter, &fixture, case);
+            let translated = translator_run_through_map(&map, case, options);
+            // The rejection check reads a single code image, and this fixture has
+            // three bodies; the address it would name is inside one of them.
+            let image = fixture.image();
+            compare_case(
+                fixture.name,
+                case,
+                &expected,
+                translated,
+                &image,
+                &mut tally,
+            );
         }
     }
 
     assert!(
-        compared > 0,
+        tally.compared > 0,
         "no fixture case exercised translated code; the translator path is missing"
     );
     // v0.9 lowered the variable shifts, which were the last instructions
@@ -1559,19 +1750,107 @@ fn compare_every_fixture_case(options: Options) {
     // record in writing why the decoder produces something the translator
     // cannot, since today no such instruction exists.
     assert_eq!(
-        rejected, 0,
+        tally.rejected, 0,
         "no fixture may be rejected by the translator; one that is needs a decision, not a silent skip"
     );
     assert!(
-        failures.is_empty(),
+        tally.failures.is_empty(),
         "{} fixture case failure(s):\n{}",
-        failures.len(),
-        failures.join("\n")
+        tally.failures.len(),
+        tally.failures.join("\n")
     );
     eprintln!(
-        "differential: {compared} translated case comparisons, {rejected} explicit UnsupportedInstruction rejections, shared_epilogue={}",
-        options.shared_epilogue
+        "differential: {} translated case comparisons, {} explicit UnsupportedInstruction rejections, shared_epilogue={}",
+        tally.compared, tally.rejected, options.shared_epilogue
     );
+}
+
+/// What a suite run has counted so far.
+#[derive(Default)]
+struct Tally {
+    compared: usize,
+    rejected: usize,
+    failures: Vec<String>,
+}
+
+/// One fixture case: what the oracle says, against what the translator produced.
+///
+/// Every field the contract calls live at the exit the fixture takes is compared
+/// here, for both fixture shapes: the return value, the whole register file, the
+/// stack pointer, the flags and the final memory image.
+fn compare_case(
+    name: &str,
+    case: &FixtureCase,
+    expected: &ObservedRun,
+    translated: Result<ObservedRun, TranslationError>,
+    code: &[u8],
+    tally: &mut Tally,
+) {
+    let slot = case.result_register as usize;
+    if expected.state.registers[slot] != case.expected {
+        tally.failures.push(format!(
+            "{}/{}: interpreter result 0x{:x} != expected 0x{:x} (register x{slot})",
+            name, case.label, expected.state.registers[slot], case.expected
+        ));
+    }
+    if slot == 0 && expected.state.registers[0] != expected.state.result {
+        tally.failures.push(format!(
+            "{}/{}: return value must equal X0",
+            name, case.label
+        ));
+    }
+
+    match translated {
+        Ok(translated) => {
+            if translated.state.result != expected.state.result {
+                tally.failures.push(format!(
+                    "{}/{}: translated return value 0x{:x} != interpreter 0x{:x}",
+                    name, case.label, translated.state.result, expected.state.result
+                ));
+            }
+            if translated.state != expected.state {
+                tally.failures.push(format!(
+                    "{}/{}: final guest state differs: translated {:?} != interpreter {:?}",
+                    name, case.label, translated.state, expected.state
+                ));
+            }
+            if translated.memory != expected.memory {
+                tally.failures.push(format!(
+                    "{}/{}: final guest memory image differs",
+                    name, case.label
+                ));
+            }
+            tally.compared += 1;
+        }
+        Err(TranslationError::UnsupportedInstruction { word, offset }) => {
+            assert_eq!(
+                offset % 4,
+                0,
+                "{name} / {}: rejection offset {offset} is not instruction-aligned",
+                case.label
+            );
+            let actual = code
+                .get(offset..offset + 4)
+                .and_then(|bytes| bytes.try_into().ok())
+                .map(u32::from_le_bytes)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{name} / {}: rejection offset {offset} is outside the function",
+                        case.label
+                    )
+                });
+            assert_eq!(
+                actual, word,
+                "{name} / {}: rejection must identify an instruction in the fixture",
+                case.label
+            );
+            tally.rejected += 1;
+        }
+        Err(error) => tally.failures.push(format!(
+            "{name} / {}: TranslatorBackend returned an unexpected error instead of a block or UnsupportedInstruction: {error}",
+            case.label
+        )),
+    }
 }
 
 #[test]
