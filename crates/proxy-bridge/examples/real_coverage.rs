@@ -532,18 +532,21 @@ fn build_code_map(library: &LibraryImage) -> translation_core::CodeMap {
     // The same builder the runtime loader uses, so the census and the
     // production path cannot map one image differently. It splits every body at
     // its call sites, which is what the dispatcher needs to re-enter a caller.
-    let mut bodies: Vec<(u64, Vec<u8>)> = Vec::new();
-    for function in &library.functions {
-        let end = function.offset.saturating_add(function.size);
-        let Some(code) = library.bytes.get(function.offset..end) else {
-            continue;
-        };
-        if code.is_empty() {
-            continue;
-        }
-        bodies.push((function.address, code.to_vec()));
-    }
-    proxy_bridge::code_map::code_map_from_bodies(&bodies, &library.slots)
+    // The rows are this file's, the map is not: the splitting lives in the
+    // library, behind the same function the guard test compares with the loader's
+    // builder, so the census cannot map an image its own way.
+    let rows: Vec<(u64, u64, u64)> = library
+        .functions
+        .iter()
+        .map(|function| {
+            (
+                function.address,
+                function.offset as u64,
+                function.size as u64,
+            )
+        })
+        .collect();
+    proxy_bridge::code_map::code_map_from_function_rows(&rows, &library.bytes, &library.slots)
         .expect("the corpus map has no overlapping region a body does not already name")
 }
 
