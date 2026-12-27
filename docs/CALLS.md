@@ -26,10 +26,10 @@ count different things:
   they rest on are stated with the steps table. **No head has produced 4,337,
   under either instrument.** It is what the cause table at `247ec72` implies. Two
   heads have been measured twice: the eager head `ec42e8d` (not an ancestor of this
-  branch) came in below its own control, and the step-2 head `7e8a4bf` came in above
-  it. Both pairs are recorded at step 7 with their heads and the command, and this
-  page does not restate them. 4,337 is a projection, not a state any milestone has
-  reached.
+  branch) came in below its own control, and the step-2 head `7e8a4bf`, which is not
+  an ancestor of this branch either, came in above it. Both pairs are recorded at
+  step 7 with their heads and the command, and this page does not restate them.
+  4,337 is a projection, not a state any milestone has reached.
 - **62.3%, the three call causes together.** The same three causes, but also
   counting the functions that carry two or three call causes at once, which is
   the greedy order's step 3: 5,814 functions. Those only unblock when every call
@@ -521,12 +521,13 @@ them is a number that will be quoted without them:
    that lower today, and those 1,292 are exactly the population the 33 came from.
    It moves them into the blocked count without giving them a cause at all, which
    is why no sole column records them, and a sum of removals cannot express it. The
-   step-2 head `7e8a4bf` came in above its control rather than below it, on the pinned
-   corpus - the five libraries in `scripts/corpus.lock`, Debian trixie arm64, 9,325
-   functions - which is the design change doing what it was changed to do; that is a
-   statement about a total and not about monotonicity. A total above the control is
-   compatible with the same functions still being lost, and the only thing that answers
-   it is the per-function record at that head, which step 7 carries.
+   step-2 head `7e8a4bf`, not an ancestor of this branch, came in above its control
+   rather than below it, on the pinned corpus - the five libraries in
+   `scripts/corpus.lock`, Debian trixie arm64, 9,325 functions - which is the design
+   change doing what it was changed to do; that is a statement about a total and not
+   about monotonicity. A total above the control is compatible with the same functions
+   still being lost, and the only thing that answers it is the per-function record at
+   that head, which step 7 carries.
 
 Two more are easy to miss and cheap to hold: "lowered" has to mean the same
 predicate at both ends, and both readings have to come from one instrument at one
