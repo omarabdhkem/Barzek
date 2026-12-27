@@ -93,6 +93,9 @@ fn main() {
     // The two instruments at one head: the unit offering the example has always
     // used, and the code map. Which one produced a number is stated with it.
     let map_path = arguments.iter().any(|argument| argument == "--map");
+    // The isolation control: the map path with the derived slots left out, so a
+    // number can be attributed to the slots rather than to the map.
+    let slots_in_map = !arguments.iter().any(|argument| argument == "--no-slots");
     let reduce_out = flag_value(&arguments, "--reduce").map(PathBuf::from);
     // Where to append the x86_64 bytes of every function this run lowers, so
     // the emitted instruction stream can be counted from the output itself.
@@ -130,7 +133,7 @@ fn main() {
                 "--reduced",
                 "--dump",
             ],
-            &["--map", "--shared-epilogue"],
+            &["--map", "--no-slots", "--shared-epilogue"],
         );
     }
 
@@ -171,7 +174,7 @@ fn main() {
                 std::process::exit(1);
             }
         };
-        let report = analyse(&[image], top, map_path, dump_path.as_deref(), options);
+        let report = analyse(&[image], top, map_path, true, dump_path.as_deref(), options);
         print_report(&report, top);
         if let Some(path) = json_out {
             write_json(&report, &path);
@@ -195,7 +198,13 @@ fn main() {
             eprintln!("--reduce writes the reduction, not a report; drop --json-out");
             std::process::exit(2);
         }
-        let reduced = reduce(&libraries, map_path, dump_path.as_deref(), options);
+        let reduced = reduce(
+            &libraries,
+            map_path,
+            slots_in_map,
+            dump_path.as_deref(),
+            options,
+        );
         write_reduced(&reduced, &path);
         eprintln!(
             "reduced {} librar{} to {}",
@@ -206,7 +215,14 @@ fn main() {
         report_peak("reduce");
         return;
     }
-    let report = analyse(&libraries, top, map_path, dump_path.as_deref(), options);
+    let report = analyse(
+        &libraries,
+        top,
+        map_path,
+        slots_in_map,
+        dump_path.as_deref(),
+        options,
+    );
     print_report(&report, top);
     if let Some(path) = json_out {
         write_json(&report, &path);
@@ -530,6 +546,21 @@ fn build_code_map(library: &LibraryImage) -> translation_core::CodeMap {
     map
 }
 
+/// The same map with every derived slot removed, for the isolation control.
+fn without_slots(
+    map: &translation_core::CodeMap,
+    library: &LibraryImage,
+) -> translation_core::CodeMap {
+    let mut bare = translation_core::CodeMap::new();
+    for address in map.addresses() {
+        if let Some(code) = map.body_at(address) {
+            let _ = bare.insert(address, code.to_vec());
+        }
+    }
+    let _ = library;
+    bare
+}
+
 fn parse_number(text: &str) -> Option<u64> {
     let text = text.trim();
     match text.strip_prefix("0x") {
@@ -653,16 +684,18 @@ fn analyse(
     libraries: &[LibraryImage],
     top: usize,
     map_path: bool,
+    slots_in_map: bool,
     dump_path: Option<&Path>,
     options: translation_core::Options,
 ) -> Report {
-    let reduced = reduce(libraries, map_path, dump_path, options);
+    let reduced = reduce(libraries, map_path, slots_in_map, dump_path, options);
     report_from(&reduced, top)
 }
 
 fn reduce(
     libraries: &[LibraryImage],
     map_path: bool,
+    slots_in_map: bool,
     dump_path: Option<&Path>,
     options: translation_core::Options,
 ) -> Reduced {
@@ -692,7 +725,7 @@ fn reduce(
         // The map path asks the runtime whether a body lowers, which is the
         // on-demand question: a call out of the body is not resolved here, so a
         // caller is never refused for a callee's reason.
-        if map_path {
+        if map_path && slots_in_map {
             // Said in the output, every run, because the number below rests on
             // it: the slots are derived from the relocation tables, not read out
             // of a load. The runtime loader refuses these images before it
@@ -703,7 +736,13 @@ fn reduce(
                 library.slots.len()
             );
         }
-        let runtime = map_path.then(|| TranslationRuntime::new(build_code_map(library)));
+        let runtime = map_path.then(|| {
+            let mut map = build_code_map(library);
+            if !slots_in_map {
+                map = without_slots(&map, library);
+            }
+            TranslationRuntime::new(map)
+        });
         for function in &library.functions {
             let end = function.offset.saturating_add(function.size);
             let Some(code) = library.bytes.get(function.offset..end) else {
@@ -1835,6 +1874,7 @@ fn self_test() {
         &[synthetic()],
         10,
         false,
+        true,
         None,
         translation_core::Options::default(),
     );
@@ -1861,6 +1901,7 @@ fn self_test() {
         &[caller_and_callee()],
         10,
         false,
+        true,
         None,
         translation_core::Options::default(),
     );
