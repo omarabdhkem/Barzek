@@ -197,6 +197,45 @@ fn main() {
         });
     }
 
+    // The reviewer's row: the same two memory instructions in a three-body unit.
+    // The chain's block carries three bodies and the `stp; ldp; ret` block carries
+    // one, so if the memory helper reaches a different path in a three-body unit
+    // this row is where that shows: the guest work here is `stp; bl; ldp; ret` plus
+    // a `ret` callee and a `ret` continuation, and the callee does nothing.
+    let mut three = translation_core::CodeMap::new();
+    three
+        .insert(0x1000, vec![0xfd, 0x7b, 0xbf, 0xa9, 0x3f, 0x00, 0x00, 0x94])
+        .expect("the caller's entry");
+    three
+        .insert(0x1008, vec![0xfd, 0x7b, 0xc1, 0xa8, 0xc0, 0x03, 0x5f, 0xd6])
+        .expect("the caller's continuation");
+    three
+        .insert(0x1100, 0xd65f_03c0u32.to_le_bytes().to_vec())
+        .expect("the callee");
+    let three_runtime = TranslationRuntime::new(three);
+    let mut three_memory = GuestMemory::new().expect("guest memory");
+    let three_sp = three_memory.stack_pointer();
+    let mut three_context = GuestContext {
+        registers: [0; 31],
+        sp: three_sp,
+        flags: 0,
+        fault: 0,
+        steps: translation_core::MAX_EXECUTION_STEPS as u64,
+        memory: &mut three_memory,
+    };
+    let three_entry = three_runtime.entry(0x1000).expect("the unit resolves");
+    let three_warm = three_entry(0, 0, 0, 0, 0, 0, &mut three_context);
+    assert_eq!(three_warm.next, 0, "the three-body unit ends the chain");
+    group.bench_function("direct-entry-three-body-memory", |bencher| {
+        bencher.iter(|| {
+            three_context.fault = 0;
+            three_context.steps = translation_core::MAX_EXECUTION_STEPS as u64;
+            three_context.sp = three_sp;
+            let outcome = three_entry(0, 0, 0, 0, 0, 0, std::hint::black_box(&mut three_context));
+            std::hint::black_box(outcome)
+        });
+    });
+
     // The call itself, with no block behind it: the same signature, called through
     // a stable pointer, returning without touching anything. The difference from
     // `direct-entry-ret` is the block's own code - the frame setup and the epilogue
