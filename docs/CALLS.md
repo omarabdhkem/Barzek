@@ -557,6 +557,60 @@ vouched for. 442 of the 977 affected functions are that shape, and reaching them
 would take resolving a guest-memory pointer at run time, which is a different
 design and not a larger version of this one.
 
+## Step 4: what it is
+
+**The budget belongs to the chain, not to the entry.** Contract item 6. The step
+budget used to live in the translated block's own frame and was set to the full
+allowance on every entry, so a callee started a fresh allowance and a recursion
+that returned but never ended could refresh its way past any bound. It now lives
+in `GuestContext`, which is the one piece of state a call chain shares: the block
+loads it on entry, the commit before a dispatched call hands the remainder to the
+callee, the reload after it takes back what the callee left, and the epilogue
+writes it out. The host boundary sets the allowance once, when it enters a chain,
+and the C-ABI trampoline does the same. `GuestContext` grew one field, which is an
+ABI change: `GUEST_CONTEXT_SIZE` in the bridge goes from `GUEST_REGISTERS * 8 +
+32` to `+ 40`, and the trampoline initialises that word rather than leaving a zero
+budget that would trip on the first block. `TRANSLATOR_CACHE_VERSION` is 17.
+
+**Two bounds, proved.** In `crates/translation-core/tests/chain_budget.rs`, each
+case on a thread with a deadline so a regression fails instead of hanging:
+
+- a chain that never returns trips the shared budget. The body is `bl` to its own
+  start with the return address inside it, so the call is legal and the chain
+  simply never ends; it finishes on `STEP_BUDGET_FAULT`.
+- the stack guard is the other bound. The body is `stp x29, x30, [sp, #-16]!`
+  then the same `bl`, on a 4 KiB guest stack, so `SP` walks out of mapped memory
+  in a few hundred entries: it finishes on a guest memory fault, not on the
+  budget, which is the identity criterion 5 asks for.
+
+**The third criterion did not hold, and the record is the measurement rather than
+a claim.** A chain of nested guest calls, run on a thread with a 128 KiB stack,
+passes at 100 levels and aborts with a host stack overflow at 200. Measured at
+`2553c23` with
+
+```sh
+cargo test -p translation-core --test chain_budget
+```
+
+on a body of `stp x29, x30, [sp, #-16]!; bl next; ldp x29, x30, [sp], #16; ret`
+repeated once per level. That is between 655 and 1310 bytes of host stack per
+guest call, and at the default 8 MiB thread stack it puts the crash somewhere
+between 6,000 and 12,000 levels.
+
+The cause is visible in the lowering: a dispatched call is `call rax` into
+`dispatch_call`, which translates the callee and enters it, so each guest level is
+a host frame. Contract item 6 says the opposite — a call is a jump inside the same
+host frame — so the code is out of conformance with the contract rather than the
+contract being wrong. Making it a jump needs a dispatcher loop that keeps one host
+frame per chain and re-enters a caller at a guest return address; the unit path
+already does that statically for a fixed set of bodies, and the on-demand path has
+no equivalent, so it is a design of its own rather than a change inside step 4.
+
+Criterion 3 therefore moves to its own issue, with the numbers above and the
+failing deep-chain test as its acceptance criterion. Nothing here is a claim that
+the chain is bounded: it is bounded in guest steps and in guest stack, and not yet
+in host stack.
+
 ## Steps, each with something measurable
 
 The contract's items cover the milestone, not any one step, so each row below is
