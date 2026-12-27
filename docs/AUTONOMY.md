@@ -225,13 +225,19 @@ effect.
 3. **Block chaining, and a guest-to-host address map.** Near zero on the current
    fixture and an order of magnitude on real code - and the same missing piece that
    leaves `BR` and `BLR` unsupported.
-4. **The optimiser rung: registers in host registers inside a block, spilling the
-   rest.** Bounded by the measured 1.0x to 1.6x, not by the 3 to 3.5x this page
+4. **Register allocation, first-tier work: registers in host registers inside a
+   block, spilling the rest.** A fixed mapping of a few registers inside a block is
+   what Digitalis's lite allocator already does; the second tier's allocation is SSA,
+   global linear scan and loop hoisting, which is a different investment. Bounded by
+   the measured 1.0x to 1.6x, quoted as the bound on the optimising tier rather than as
+   a prediction for this engine's first tier, and not by the 3 to 3.5x this page
    predicted earlier from architecture alone: that figure was an estimate about how
-   much per-block overhead could be removed, not a rung anyone measured. The premise
-   still needs correcting before the work starts - the host is register-poor, 15
-   allocatable general registers against the guest's 31, so the win is that the engine
-   uses none of them today, not that there is room.
+   much per-block overhead could be removed, not a rung anyone measured, and the
+   register-allocation row in `docs/SPEED_GAP.md` carries the dated withdrawal. The
+   premise still needs correcting before the work starts - the host is register-poor,
+   15 allocatable general registers against the guest's 31, so the win is that the
+   engine uses none of them today, not that there is room - and the registers this
+   engine can actually pin are six, set by the `call *%r11` constraint under System V.
 
 After those: flag residency, small on this fixture because the loop branches on `CBZ`
 and moderate on real integer code; then region shaping from measured edges at gear-up
