@@ -72,6 +72,17 @@ The question's premise needs one correction, because it decides the ranking. Thi
 Ranked by gain on this engine per unit of cost:
 
 1. **Register allocation in the first tier.** Removes most of the memory traffic and, more importantly, breaks the store-to-load round trip on loop-carried values. Predicted: the array sum from 13.29x to roughly 3x to 3.5x. Cost: moderate. Barzek already decodes the whole function in two passes, so per-block liveness is available without restructuring.
+
+   *Corrected 27 December 2026.* The 3x to 3.5x is withdrawn wherever it appears on
+   this page. It was an estimate about how much per-block overhead could be removed,
+   not a rung anyone measured, and the stream says the overhead is not where it put
+   it: on the pinned corpus the emitted stream at `ebf8818` is 70.4% exit-path
+   register-file writeback, and removing that duplication entirely (#174, head
+   `f39cca9`) cut the stream by 53.2% with no measurable speed change in the benchmark
+   that pull request records. The band to read this row against is 1.0x to 1.6x
+   (`docs/AUTONOMY.md`, "The first moves", item 4). The ranking still holds inside the
+   optimiser tier; the tier itself comes after the first gear, which is where the
+   order of magnitude is.
 2. **Block chaining and the guest-to-host map.** Near zero on this fixture (the loop is a local jump inside one function), large on real code: Dynamo reports an order of magnitude without linking, and QEMU's chaining patches are still worth 6% to 10% on top of an already chained TCG. Cost: high, and it is the same missing piece that makes `BR`/`BLR` unsupported today, so it buys coverage as well as speed.
 3. **Flag residency.** Small on this fixture, because the loop branches on `CBZ`/`CBNZ` and a wrapping `ADD`, not on NZCV. Moderate on real integer code. Cost: low to moderate, but it breaks Barzek's "one representation" invariant and the differential harness that depends on it, so the test strategy changes with it.
 4. **Region formation beyond basic blocks (loop closing, superblocks).** Worth the region prologue and epilogue per iteration, which register allocation already shrinks. Marginal gain drops sharply once state is register-resident. Cost: moderate.
