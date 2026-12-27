@@ -197,6 +197,117 @@ fn main() {
         });
     }
 
+    // The same body with the stack at the far end of the scan. `resolve` walks
+    // `regions` in base order and the stack sits at the top of the address space, so
+    // filling the low addresses pushes it to the sixty-fourth entry: this row is the
+    // scan the emitted path pays for the two accesses in `stp; ldp; ret`, and the
+    // difference from the row above is what the scan costs in situ.
+    let mut full_map = translation_core::CodeMap::new();
+    full_map
+        .insert(
+            0x1000,
+            [0xa9bf_7bfdu32, 0xa8c1_7bfd, 0xd65f_03c0]
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("one body");
+    let full_runtime = TranslationRuntime::new(full_map);
+    let mut full_memory = GuestMemory::new().expect("guest memory");
+    for index in 0..63u64 {
+        full_memory
+            .map_region(0x1000_0000 + index * 0x1000, vec![0u8; 0x1000])
+            .expect("one of sixty-three extra regions");
+    }
+    let full_sp = full_memory.stack_pointer();
+    let mut full_context = GuestContext {
+        registers: [0; 31],
+        sp: full_sp,
+        flags: 0,
+        fault: 0,
+        steps: translation_core::MAX_EXECUTION_STEPS as u64,
+        memory: &mut full_memory,
+    };
+    let full_entry = full_runtime.entry(0x1000).expect("the body resolves");
+    let full_warm = full_entry(0, 0, 0, 0, 0, 0, &mut full_context);
+    assert_eq!(
+        full_warm.next, 0,
+        "the sixty-four-region body ends the chain"
+    );
+    assert_eq!(
+        full_context.fault, 0,
+        "and it did not fault on the stack store"
+    );
+    group.bench_function("direct-entry-stp-ldp-ret-64-regions", |bencher| {
+        bencher.iter(|| {
+            full_context.fault = 0;
+            full_context.steps = translation_core::MAX_EXECUTION_STEPS as u64;
+            full_context.sp = full_sp;
+            let outcome = full_entry(0, 0, 0, 0, 0, 0, std::hint::black_box(&mut full_context));
+            std::hint::black_box(outcome)
+        });
+    });
+
+    // The same sixty-four regions with the accessed address in the first one: `sp`
+    // points into the lowest region, so `resolve` stops at its first entry. Same
+    // memory, same body, same region count as the row above; the difference between
+    // the two is the scan and nothing else.
+    // A second sandbox with the same sixty-three extra regions, so the row below
+    // does not alias the one above; the two are laid out identically.
+    let mut low_memory = GuestMemory::new().expect("guest memory");
+    for index in 0..63u64 {
+        low_memory
+            .map_region(0x1000_0000 + index * 0x1000, vec![0u8; 0x1000])
+            .expect("one of sixty-three extra regions");
+    }
+    let mut low_context = GuestContext {
+        registers: [0; 31],
+        sp: 0x1000_0800,
+        flags: 0,
+        fault: 0,
+        steps: translation_core::MAX_EXECUTION_STEPS as u64,
+        memory: &mut low_memory,
+    };
+    let low_warm = full_entry(0, 0, 0, 0, 0, 0, &mut low_context);
+    assert_eq!(low_warm.next, 0, "the low-stack body ends the chain");
+    assert_eq!(
+        low_context.fault, 0,
+        "and it did not fault on the low stack store"
+    );
+    group.bench_function("direct-entry-stp-ldp-ret-64-regions-low-sp", |bencher| {
+        bencher.iter(|| {
+            low_context.fault = 0;
+            low_context.steps = translation_core::MAX_EXECUTION_STEPS as u64;
+            low_context.sp = 0x1000_0800;
+            let outcome = full_entry(0, 0, 0, 0, 0, 0, std::hint::black_box(&mut low_context));
+            std::hint::black_box(outcome)
+        });
+    });
+
+    // The floor with sixty-four regions: a body that touches nothing must not care
+    // how many regions the sandbox holds, or the scan is reaching a body with no
+    // access in it and the subtraction above is not the scan.
+    let mut ret_map = translation_core::CodeMap::new();
+    ret_map
+        .insert(0x1000, 0xd65f_03c0u32.to_le_bytes().to_vec())
+        .expect("one body");
+    let ret_runtime = TranslationRuntime::new(ret_map);
+    let ret_entry = ret_runtime.entry(0x1000).expect("the body resolves");
+    let ret64_warm = ret_entry(0, 0, 0, 0, 0, 0, &mut low_context);
+    assert_eq!(
+        ret64_warm.next, 0,
+        "the sixty-four-region ret body ends the chain"
+    );
+    group.bench_function("direct-entry-ret-64-regions", |bencher| {
+        bencher.iter(|| {
+            low_context.fault = 0;
+            low_context.steps = translation_core::MAX_EXECUTION_STEPS as u64;
+            low_context.sp = 0x1000_0800;
+            let outcome = ret_entry(0, 0, 0, 0, 0, 0, std::hint::black_box(&mut low_context));
+            std::hint::black_box(outcome)
+        });
+    });
+
     // The reviewer's row: the same two memory instructions in a three-body unit.
     // The chain's block carries three bodies and the `stp; ldp; ret` block carries
     // one, so if the memory helper reaches a different path in a three-body unit
@@ -271,6 +382,44 @@ fn main() {
             let outcome =
                 nothing_entry(0, 0, 0, 0, 0, 0, std::hint::black_box(&mut nothing_context));
             std::hint::black_box(outcome)
+        });
+    });
+
+    // The scan, from the public API. The same address read against a memory where
+    // its region is the first one and against a memory where it is the
+    // sixty-fourth, which is the linear scan `resolve` does with a bounds check per
+    // access. The difference is what the scan costs per region; what is left is the
+    // load and the call.
+    let base = 0x1000_0000u64;
+    // `GuestMemory::new` already holds the stack region, so sixty-three more fill
+    // the sixty-four a sandbox can have.
+    let address = base + 62 * 0x1000 + 0x10;
+    let mut first = GuestMemory::new().expect("guest memory");
+    first
+        .map_region(address & !0xfff, vec![0u8; 0x1000])
+        .expect("one region");
+    let mut last = GuestMemory::new().expect("guest memory");
+    for index in 0..63u64 {
+        last.map_region(base + index * 0x1000, vec![0u8; 0x1000])
+            .expect("one of sixty-three extra regions");
+    }
+    group.bench_function("memory/read-u64-first-region", |bencher| {
+        bencher.iter(|| {
+            let value = first.read_u64(std::hint::black_box(address));
+            std::hint::black_box(value)
+        });
+    });
+    group.bench_function("memory/read-u64-sixty-fourth-region", |bencher| {
+        bencher.iter(|| {
+            let value = last.read_u64(std::hint::black_box(address));
+            std::hint::black_box(value)
+        });
+    });
+    group.bench_function("memory/write-u64-first-region", |bencher| {
+        bencher.iter(|| {
+            first
+                .write_u64(std::hint::black_box(address), std::hint::black_box(7))
+                .expect("the address is mapped")
         });
     });
 
