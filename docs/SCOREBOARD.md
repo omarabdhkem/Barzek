@@ -202,7 +202,7 @@ their own.
 
 | value | what it is | commit | source |
 | --- | --- | --- | --- |
-| **1,156 of 1,195** | `libc.so.6` fixups applied by the loader | `d70652b` | `docs/RELOCATIONS.md`; 1,094 `RELR` plus 101 explicit relocations |
+| **1,156 of 1,195** | `libc.so.6` fixups the implemented types cover, counted by classifying the object's tables outside the loader; no load of this object applies them, because it carries fixups M1 refuses | `d70652b` | `docs/RELOCATIONS.md`; 1,094 `RELR` plus 101 explicit relocations |
 | **39 refused** | 14 `TLS_TPREL64`, 2 `IRELATIVE`, 23 against the 22 symbols imported from `ld.so` | `d70652b` | `docs/RELOCATIONS.md` |
 
 The applied count was published as 1,179 with the same 23 listed as refused, which summed

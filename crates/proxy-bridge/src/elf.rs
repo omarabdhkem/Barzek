@@ -122,14 +122,90 @@ pub enum ElfError {
     #[error("invalid ELF image: {0}")]
     Malformed(String),
     /// The file is a valid ELF but outside the supported subset.
+    ///
+    /// A refusal that is a set of relocation fixups carries every one of them,
+    /// not the first: one run has to say what the whole image needs.
     #[error("unsupported ELF image: {0}")]
-    Unsupported(String),
+    Unsupported(UnsupportedDetail),
     /// The requested symbol was not found in the dynamic symbol table.
     #[error("symbol `{0}` was not found")]
     SymbolNotFound(String),
     /// The symbol exists but does not have a usable code size.
     #[error("symbol `{0}` has no usable code size")]
     SymbolWithoutCode(String),
+}
+
+/// What makes an image unsupported: one reason, or the set of fixups refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UnsupportedDetail {
+    /// One reason that is not a relocation fixup.
+    Message(String),
+    /// Every fixup in the set this loader refused, in the order the relocation
+    /// tables list them. A set with no refusal is not an error, so this is
+    /// never constructed empty.
+    Fixups(Vec<RefusedFixup>),
+}
+
+/// One relocation fixup the loader refused.
+///
+/// The message is the line a single refusal printed, so a reader who has seen
+/// the old error recognises every line of the new one; the fields are there so
+/// a caller can group or count refusals without parsing that line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefusedFixup {
+    /// Relocation type, the low 32 bits of `Elf64_Rela`'s `r_info`.
+    pub kind: u32,
+    /// Offset within the object's image the fixup writes.
+    pub offset: u64,
+    /// The symbol the fixup names.
+    pub symbol: String,
+    /// Why it was refused, in the words the single refusal used.
+    pub message: String,
+}
+
+impl From<String> for UnsupportedDetail {
+    fn from(message: String) -> Self {
+        Self::Message(message)
+    }
+}
+
+impl From<&str> for UnsupportedDetail {
+    fn from(message: &str) -> Self {
+        Self::Message(message.to_owned())
+    }
+}
+
+impl std::fmt::Display for UnsupportedDetail {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Message(message) => formatter.write_str(message),
+            Self::Fixups(fixups) => {
+                // One refusal reads exactly as it did before this carried a
+                // collection: a reader recognises the message they saw.
+                if let [only] = fixups.as_slice() {
+                    return formatter.write_str(&only.message);
+                }
+                writeln!(
+                    formatter,
+                    "the loader refuses {} fixups in this set:",
+                    fixups.len()
+                )?;
+                for (index, fixup) in fixups.iter().enumerate() {
+                    let separator = if index + 1 == fixups.len() { "" } else { "\n" };
+                    write!(formatter, "  {}{separator}", fixup.message)?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+impl ElfError {
+    /// An image outside the supported subset for a reason that is not a
+    /// refused fixup.
+    fn unsupported(message: impl Into<String>) -> Self {
+        Self::Unsupported(UnsupportedDetail::Message(message.into()))
+    }
 }
 
 /// One resolved function symbol from the guest image.
@@ -203,7 +279,7 @@ fn read_object_file(path: &Path) -> Result<Vec<u8>, ElfError> {
             })?
             .len();
         if len > MAX_IMAGE_SIZE as u64 {
-            return Err(ElfError::Unsupported(format!(
+            return Err(ElfError::unsupported(format!(
                 "file of {len} bytes exceeds the {MAX_IMAGE_SIZE}-byte limit"
             )));
         }
@@ -220,7 +296,7 @@ fn read_object_file(path: &Path) -> Result<Vec<u8>, ElfError> {
             source,
         })?;
         if bytes.len() > MAX_IMAGE_SIZE {
-            return Err(ElfError::Unsupported(format!(
+            return Err(ElfError::unsupported(format!(
                 "file of {} bytes exceeds the {MAX_IMAGE_SIZE}-byte limit",
                 bytes.len()
             )));
@@ -241,7 +317,11 @@ impl LoadedLibrary {
         // A single object is its own scope: nothing else can define an import,
         // so an import it does not define is refused by name rather than bound
         // to zero.
-        let plan = plan_relocations(&object, &[&object])?;
+        let mut refusals = Vec::new();
+        let plan = plan_relocations(&object, &[&object], &mut refusals)?;
+        if !refusals.is_empty() {
+            return Err(ElfError::Unsupported(UnsupportedDetail::Fixups(refusals)));
+        }
         object.write(plan)?;
         object.write_relr()?;
         Ok(object.into_library())
@@ -415,7 +495,7 @@ fn parse_object(bytes: &[u8]) -> Result<RawObject, ElfError> {
     }
 
     if loads.is_empty() {
-        return Err(ElfError::Unsupported("no PT_LOAD segments".into()));
+        return Err(ElfError::unsupported("no PT_LOAD segments"));
     }
 
     let mut image_len = 0usize;
@@ -445,11 +525,11 @@ fn parse_object(bytes: &[u8]) -> Result<RawObject, ElfError> {
         let memory_end = usize::try_from(segment.virtual_address)
             .ok()
             .and_then(|start| start.checked_add(segment.memory_size))
-            .ok_or_else(|| ElfError::Unsupported("PT_LOAD address is too large".into()))?;
+            .ok_or_else(|| ElfError::unsupported("PT_LOAD address is too large"))?;
         image_len = image_len.max(memory_end);
     }
     if image_len > MAX_IMAGE_SIZE {
-        return Err(ElfError::Unsupported(format!(
+        return Err(ElfError::unsupported(format!(
             "guest image of {image_len} bytes exceeds the {MAX_IMAGE_SIZE}-byte limit"
         )));
     }
@@ -457,7 +537,7 @@ fn parse_object(bytes: &[u8]) -> Result<RawObject, ElfError> {
     let mut image = vec![0u8; image_len];
     for segment in &loads {
         let start = usize::try_from(segment.virtual_address)
-            .map_err(|_| ElfError::Unsupported("PT_LOAD address is too large".into()))?;
+            .map_err(|_| ElfError::unsupported("PT_LOAD address is too large"))?;
         image[start..start + segment.file_size]
             .copy_from_slice(&bytes[segment.file_offset..segment.file_offset + segment.file_size]);
     }
@@ -473,18 +553,18 @@ fn parse_object(bytes: &[u8]) -> Result<RawObject, ElfError> {
         .symbol_table
         .or(sections.dynamic_symbol_table)
         .ok_or_else(|| {
-            ElfError::Unsupported("no dynamic symbol table (DT_SYMTAB or .dynsym) was found".into())
+            ElfError::unsupported("no dynamic symbol table (DT_SYMTAB or .dynsym) was found")
         })?;
     let string_table = dynamic_entries
         .string_table
         .or(sections.dynamic_string_table)
         .ok_or_else(|| {
-            ElfError::Unsupported("no dynamic string table (DT_STRTAB or .dynstr) was found".into())
+            ElfError::unsupported("no dynamic string table (DT_STRTAB or .dynstr) was found")
         })?;
     let string_table_size = dynamic_entries
         .string_table_size
         .or(sections.dynamic_string_table_size)
-        .ok_or_else(|| ElfError::Unsupported("dynamic string table size is unknown".into()))?;
+        .ok_or_else(|| ElfError::unsupported("dynamic string table size is unknown"))?;
     let symbol_count = match dynamic_entries.hash_table {
         Some(hash_address) => {
             let offset = guest_address_to_offset(hash_address, &image)?;
@@ -493,8 +573,8 @@ fn parse_object(bytes: &[u8]) -> Result<RawObject, ElfError> {
             u32_at(&image, offset + 4)? as usize
         }
         None => sections.dynamic_symbol_count.ok_or_else(|| {
-            ElfError::Unsupported(
-                "dynamic symbol count is unknown (no DT_HASH and no .dynsym section)".into(),
+            ElfError::unsupported(
+                "dynamic symbol count is unknown (no DT_HASH and no .dynsym section)",
             )
         })?,
     };
@@ -780,22 +860,20 @@ impl Header {
             return Err(ElfError::Malformed("bad ELF magic".into()));
         }
         if bytes[4] != ELFCLASS64 {
-            return Err(ElfError::Unsupported("only ELF64 is supported".into()));
+            return Err(ElfError::unsupported("only ELF64 is supported"));
         }
         if bytes[5] != ELFDATA2LSB {
-            return Err(ElfError::Unsupported(
-                "only little-endian ELF is supported".into(),
-            ));
+            return Err(ElfError::unsupported("only little-endian ELF is supported"));
         }
         let kind = u16_at(bytes, 16)?;
         if kind != ET_DYN {
-            return Err(ElfError::Unsupported(format!(
+            return Err(ElfError::unsupported(format!(
                 "only ET_DYN shared objects are supported (e_type = {kind})"
             )));
         }
         let machine = u16_at(bytes, 18)?;
         if machine != EM_AARCH64 {
-            return Err(ElfError::Unsupported(format!(
+            return Err(ElfError::unsupported(format!(
                 "only EM_AARCH64 is supported (e_machine = {machine})"
             )));
         }
@@ -861,7 +939,7 @@ impl DynamicEntries {
                 }
                 DT_SYMENT => {
                     if value as usize != SYMBOL_ENTRY_LEN {
-                        return Err(ElfError::Unsupported(format!(
+                        return Err(ElfError::unsupported(format!(
                             "DT_SYMENT of {value} is not {SYMBOL_ENTRY_LEN}"
                         )));
                     }
@@ -875,7 +953,7 @@ impl DynamicEntries {
                 }
                 DT_RELAENT => {
                     if value as usize != RELA_ENTRY_LEN {
-                        return Err(ElfError::Unsupported(format!(
+                        return Err(ElfError::unsupported(format!(
                             "DT_RELAENT of {value} is not {RELA_ENTRY_LEN}"
                         )));
                     }
@@ -911,7 +989,7 @@ impl DynamicEntries {
                     })?)
                 }
                 DT_RELRENT if value != 8 => {
-                    return Err(ElfError::Unsupported(format!(
+                    return Err(ElfError::unsupported(format!(
                         "DT_RELRENT of {value} is not 8"
                     )));
                 }
@@ -966,6 +1044,7 @@ impl RelocationTables<'_> {
 fn plan_relocations(
     object: &RawObject,
     scope: &[&RawObject],
+    refusals: &mut Vec<RefusedFixup>,
 ) -> Result<Vec<(usize, u64, bool)>, ElfError> {
     let tables = object.tables();
     let mut plan = Vec::new();
@@ -977,6 +1056,7 @@ fn plan_relocations(
             size,
             tables,
             scope,
+            refusals,
         )?);
     }
     if let (Some(table), Some(size)) = (object.dynamic.jump_table, object.dynamic.jump_size) {
@@ -988,9 +1068,10 @@ fn plan_relocations(
                 size,
                 tables,
                 scope,
+                refusals,
             )?),
             Some(other) => {
-                return Err(ElfError::Unsupported(format!(
+                return Err(ElfError::unsupported(format!(
                     "DT_PLTREL of {other} is not Elf64_Rela ({DT_RELA_KIND})"
                 )));
             }
@@ -1066,6 +1147,7 @@ fn plan_rela_table(
     size: usize,
     tables: RelocationTables,
     scope: &[&RawObject],
+    refusals: &mut Vec<RefusedFixup>,
 ) -> Result<Vec<(usize, u64, bool)>, ElfError> {
     if !size.is_multiple_of(RELA_ENTRY_LEN) {
         return Err(ElfError::Malformed(format!(
@@ -1092,38 +1174,34 @@ fn plan_rela_table(
         let symbol_index = (info >> 32) as u32;
         let place = relocation_place(image, offset, kind)?;
 
-        let value = match kind {
-            R_AARCH64_RELATIVE => base.checked_add(addend).ok_or_else(|| {
-                ElfError::Malformed("relative relocation overflows the address space".into())
-            })?,
-            R_AARCH64_ABS64 => {
-                let symbol =
-                    relocation_symbol_address(image, base, tables, symbol_index, offset, scope)?;
-                symbol.checked_add(addend).ok_or_else(|| {
-                    ElfError::Malformed("absolute relocation overflows the address space".into())
-                })?
-            }
-            R_AARCH64_GLOB_DAT | R_AARCH64_JUMP_SLOT => {
-                relocation_symbol_address(image, base, tables, symbol_index, offset, scope)?
-            }
-            R_AARCH64_TLS_TPREL64 => {
+        let value = match relocation_value(
+            image,
+            base,
+            RelocationEntry {
+                kind,
+                symbol_index,
+                offset,
+                addend,
+            },
+            tables,
+            scope,
+        ) {
+            Ok(value) => value,
+            // A refused fixup is collected rather than returned, so the error
+            // that ends the load names every one in the set. The plan keeps
+            // only the fixups that were accepted, and a load with any refusal
+            // still fails before a byte is written.
+            Err(ElfError::Unsupported(detail)) => {
                 let symbol = relocation_symbol_name(image, tables, symbol_index, offset)?;
-                return Err(ElfError::Unsupported(format!(
-                    "unsupported relocation R_AARCH64_TLS_TPREL64 ({kind}) for symbol `{symbol}` at offset 0x{offset:x}"
-                )));
+                refusals.push(RefusedFixup {
+                    kind,
+                    offset,
+                    symbol,
+                    message: detail.to_string(),
+                });
+                continue;
             }
-            R_AARCH64_IRELATIVE => {
-                let symbol = relocation_symbol_name(image, tables, symbol_index, offset)?;
-                return Err(ElfError::Unsupported(format!(
-                    "unsupported relocation R_AARCH64_IRELATIVE ({kind}) for symbol `{symbol}` at offset 0x{offset:x}"
-                )));
-            }
-            other => {
-                let symbol = relocation_symbol_name(image, tables, symbol_index, offset)?;
-                return Err(ElfError::Unsupported(format!(
-                    "unsupported relocation type {other} for symbol `{symbol}` at offset 0x{offset:x}"
-                )));
-            }
+            Err(other) => return Err(other),
         };
         // The third field says whether this place is a GOT slot: a `GLOB_DAT` or
         // `JUMP_SLOT` fixup writes the address of a function into a word that a
@@ -1133,6 +1211,71 @@ fn plan_rela_table(
         plan.push((place, value, got_slot));
     }
     Ok(plan)
+}
+
+/// The value one fixup writes, or why it is refused.
+///
+/// The refusal is returned as an error so the caller can collect it: which
+/// types are refused is decided here and nowhere else, so a type cannot be
+/// accepted by one path and refused by another.
+/// One `Elf64_Rela` entry, as the table records it.
+struct RelocationEntry {
+    /// Relocation type, the low 32 bits of `r_info`.
+    kind: u32,
+    /// Index into the dynamic symbol table.
+    symbol_index: u32,
+    /// Offset within the object's image the fixup writes.
+    offset: u64,
+    /// Addend the entry carries.
+    addend: u64,
+}
+
+fn relocation_value(
+    image: &[u8],
+    base: u64,
+    entry: RelocationEntry,
+    tables: RelocationTables,
+    scope: &[&RawObject],
+) -> Result<u64, ElfError> {
+    let RelocationEntry {
+        kind,
+        symbol_index,
+        offset,
+        addend,
+    } = entry;
+    match kind {
+        R_AARCH64_RELATIVE => base.checked_add(addend).ok_or_else(|| {
+            ElfError::Malformed("relative relocation overflows the address space".into())
+        }),
+        R_AARCH64_ABS64 => {
+            let symbol =
+                relocation_symbol_address(image, base, tables, symbol_index, offset, scope)?;
+            symbol.checked_add(addend).ok_or_else(|| {
+                ElfError::Malformed("absolute relocation overflows the address space".into())
+            })
+        }
+        R_AARCH64_GLOB_DAT | R_AARCH64_JUMP_SLOT => {
+            relocation_symbol_address(image, base, tables, symbol_index, offset, scope)
+        }
+        R_AARCH64_TLS_TPREL64 => {
+            let symbol = relocation_symbol_name(image, tables, symbol_index, offset)?;
+            Err(ElfError::unsupported(format!(
+                "unsupported relocation R_AARCH64_TLS_TPREL64 ({kind}) for symbol `{symbol}` at offset 0x{offset:x}"
+            )))
+        }
+        R_AARCH64_IRELATIVE => {
+            let symbol = relocation_symbol_name(image, tables, symbol_index, offset)?;
+            Err(ElfError::unsupported(format!(
+                "unsupported relocation R_AARCH64_IRELATIVE ({kind}) for symbol `{symbol}` at offset 0x{offset:x}"
+            )))
+        }
+        other => {
+            let symbol = relocation_symbol_name(image, tables, symbol_index, offset)?;
+            Err(ElfError::unsupported(format!(
+                "unsupported relocation type {other} for symbol `{symbol}` at offset 0x{offset:x}"
+            )))
+        }
+    }
 }
 
 /// Apply a `.relr.dyn` table, whose entries are packed `R_AARCH64_RELATIVE`
@@ -1295,7 +1438,7 @@ fn relocation_symbol_address(
             .import_source(image, index)
             .map(|soname| format!(", needed from {soname}"))
             .unwrap_or_default();
-        return Err(ElfError::Unsupported(format!(
+        return Err(ElfError::unsupported(format!(
             "undefined symbol `{name}`{wanted}, at relocation offset 0x{offset:x}"
         )));
     }
@@ -1307,7 +1450,7 @@ fn relocation_symbol_address(
     // path reached it.
     let info = u8::try_from(u16_at(image, entry + 4)? & 0xff).unwrap_or(0);
     if info >> 4 == STB_GNU_UNIQUE {
-        return Err(ElfError::Unsupported(format!(
+        return Err(ElfError::unsupported(format!(
             "symbol `{}` has STB_GNU_UNIQUE binding ({STB_GNU_UNIQUE}); unique binding is not supported, at relocation offset 0x{offset:x}",
             String::from_utf8_lossy(name)
         )));
@@ -1347,7 +1490,7 @@ fn resolve_import(name: &[u8], scope: &[&RawObject]) -> Result<Option<u64>, ElfE
             continue;
         };
         if binding == STB_GNU_UNIQUE {
-            return Err(ElfError::Unsupported(format!(
+            return Err(ElfError::unsupported(format!(
                 "symbol `{}` in {} has STB_GNU_UNIQUE binding ({STB_GNU_UNIQUE}); unique binding is not supported",
                 String::from_utf8_lossy(name),
                 object.soname.as_deref().unwrap_or("<no soname>")
@@ -1447,14 +1590,21 @@ impl LibrarySet {
             }
         }
         if apply {
+            // Every object is planned before the refusals are judged, so the
+            // error names every refused fixup in the set rather than the first
+            // one the root happened to meet.
+            let mut refusals = Vec::new();
             let plans = {
                 let scope: Vec<&RawObject> = objects.iter().collect();
                 let mut plans = Vec::with_capacity(objects.len());
                 for object in &objects {
-                    plans.push(plan_relocations(object, &scope)?);
+                    plans.push(plan_relocations(object, &scope, &mut refusals)?);
                 }
                 plans
             };
+            if !refusals.is_empty() {
+                return Err(ElfError::Unsupported(UnsupportedDetail::Fixups(refusals)));
+            }
             for (object, plan) in objects.iter_mut().zip(plans) {
                 object.write(plan)?;
                 object.write_relr()?;
@@ -1984,6 +2134,59 @@ mod tests {
     }
 
     #[test]
+    fn reports_every_refused_fixup_in_one_error() {
+        let bytes = build_elf(
+            &[
+                (0x400, R_AARCH64_TLS_TPREL64, 1, 0),
+                (0x408, R_AARCH64_IRELATIVE, 1, 0),
+                (0x410, 0x1234, 1, 0),
+            ],
+            &[],
+        );
+        let message = LoadedLibrary::from_bytes(&bytes).unwrap_err().to_string();
+        let tls = message
+            .find("R_AARCH64_TLS_TPREL64")
+            .unwrap_or_else(|| panic!("the TLS refusal must be named, got `{message}`"));
+        let ifunc = message
+            .find("R_AARCH64_IRELATIVE")
+            .unwrap_or_else(|| panic!("the IRELATIVE refusal must be named, got `{message}`"));
+        let unknown = message
+            .find("unsupported relocation type 4660")
+            .unwrap_or_else(|| panic!("the unknown type must be named, got `{message}`"));
+        assert!(
+            tls < ifunc && ifunc < unknown,
+            "the refusals keep the order the table lists them in, got `{message}`"
+        );
+        assert!(
+            message.contains("3 fixups"),
+            "the error says how many it refuses, got `{message}`"
+        );
+        assert_eq!(
+            message.lines().count(),
+            4,
+            "one line for the count and one per refused fixup, got `{message}`"
+        );
+        for offset in ["0x400", "0x408", "0x410"] {
+            assert!(
+                message.contains(offset),
+                "every refusal names its offset, {offset} is missing from `{message}`"
+            );
+        }
+    }
+
+    #[test]
+    fn a_single_refusal_reads_as_it_did() {
+        let bytes = build_elf(&[(0x400, R_AARCH64_TLS_TPREL64, 1, 0)], &[]);
+        let message = LoadedLibrary::from_bytes(&bytes).unwrap_err().to_string();
+        assert_eq!(
+            message,
+            "unsupported ELF image: unsupported relocation R_AARCH64_TLS_TPREL64 (1030) for \
+             symbol `add` at offset 0x400",
+            "one refusal prints the message it always printed, with no count line"
+        );
+    }
+
+    #[test]
     fn refuses_tls_relocations_by_name() {
         let bytes = build_elf(&[(0x400, R_AARCH64_TLS_TPREL64, 1, 0)], &[]);
         let message = LoadedLibrary::from_bytes(&bytes).unwrap_err().to_string();
@@ -2311,6 +2514,53 @@ mod binding_tests {
             word_at(consumer, DATA),
             consumer.base() + 0x200,
             "a fixup bound to the consumer's own zero-filled slot is the bug"
+        );
+    }
+
+    #[test]
+    fn reports_every_refused_fixup_across_the_set() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(
+            directory.path().join("libdep.so.1"),
+            build_object(&ObjectSpec {
+                soname: Some("libdep.so.1"),
+                needed: &[],
+                symbols: &[("", 0, 0, 0, 0), ("dep_data", 0x11, 1, 0x200, 8)],
+                rela: &[(0x400, R_AARCH64_TLS_TPREL64, 1, 0)],
+                version: None,
+                hidden: &[],
+            }),
+        )
+        .unwrap();
+        std::fs::write(
+            directory.path().join("libroot.so"),
+            build_object(&ObjectSpec {
+                soname: None,
+                needed: &["libdep.so.1"],
+                symbols: &[("", 0, 0, 0, 0), ("root_fn", 0x12, 1, 0x200, 8)],
+                rela: &[(0x400, R_AARCH64_IRELATIVE, 1, 0)],
+                version: None,
+                hidden: &[],
+            }),
+        )
+        .unwrap();
+
+        let message = LibrarySet::load(&directory.path().join("libroot.so"), directory.path())
+            .unwrap_err()
+            .to_string();
+        let root = message
+            .find("R_AARCH64_IRELATIVE")
+            .unwrap_or_else(|| panic!("the root's refusal must be named, got `{message}`"));
+        let dependency = message
+            .find("R_AARCH64_TLS_TPREL64")
+            .unwrap_or_else(|| panic!("the dependency's refusal must be named, got `{message}`"));
+        assert!(
+            root < dependency,
+            "the set reports in load order, root first, got `{message}`"
+        );
+        assert!(
+            message.contains("`root_fn`") && message.contains("`dep_data`"),
+            "each refusal names the symbol it applies to, got `{message}`"
         );
     }
 
