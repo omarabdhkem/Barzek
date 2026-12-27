@@ -199,7 +199,14 @@ it replaces a contract the whole engine currently assumes.
    for a depth counter to protect. What bounds a chain that never returns is
    therefore the shared budget together with the guest stack guard: a recursion
    that never returns walks `SP` out of mapped memory and faults on the stack
-   write, and one that returns but never ends trips the budget. A separate depth
+   write, and one that returns but never ends spends the shared budget.
+
+   **The second half of that sentence is not yet true of the code.** A dispatched
+   call is still a host call per level, so a chain that returns but never ends
+   reaches the host stack before the budget, and it crashes rather than faulting;
+   #188 is the issue that makes the code match this item. Until it lands, the
+   budget is the bound for a chain that stays inside one body, and the host stack
+   is what ends the other. A separate depth
    limit is deliberately not part of this contract. It would add a third bound
    on a chain the first two already bound, and a named "too deep" refusal needs
    its own fault code — today the host boundary reports every fault other than
@@ -595,9 +602,12 @@ case on a thread with a deadline so a regression fails instead of hanging:
   assertion is on the context rather than on a full exhaustion, because
   exhausting a chain through the dispatcher reaches the host stack (#188) before
   the budget. On the head before the boundary and the call were separated, the
-  same test reads 999,978 for a ten-instruction callee and 999,988 for a
-  twenty-instruction one: the larger callee left *more* budget, which is the
-  defect in one line.
+  same test reads 999,988 for a ten-instruction callee, 999,978 for a
+  twenty-instruction one, and 999,988 again when the *caller* is twenty
+  instructions longer: the callee's length still cost its own instructions,
+  because the callee reset the budget and charged itself, and the caller's length
+  cost nothing at all, because the reset threw the caller's spending away. That
+  second half is the defect in one line.
 - the stack guard is the other bound. The body is `stp x29, x30, [sp, #-16]!`
   then the same `bl`, on a 4 KiB guest stack, so `SP` walks out of mapped memory
   in a few hundred entries: it finishes on a guest memory fault, not on the
