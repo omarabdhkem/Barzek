@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 17;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 18;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -1616,14 +1616,22 @@ impl Encoder {
         for (index, host) in ARGUMENT_REGISTERS.into_iter().enumerate() {
             self.store_frame(register_offset(index), host);
         }
-        self.code.extend_from_slice(&[0x31, 0xc0]); // xor eax, eax
-        for index in ARGUMENT_REGISTERS.len()..GUEST_REGISTERS {
-            self.store_frame(register_offset(index), RAX);
-        }
         // The seventh argument sits one word above the return address, which
         // is FRAME_SIZE past the reserved frame.
         self.load_frame(R11, FRAME_SIZE + 8);
         self.store_frame(CONTEXT_SLOT, R11);
+        // `X6..=X30` come out of the context rather than being zeroed here. The
+        // entry contract carries `X0..=X5` in the host's argument registers, and
+        // nothing carries the rest: a block entered by `dispatch_call` is entered
+        // by the same contract, so zeroing these would give a callee an empty
+        // register file and its write-back would erase the caller's. The context
+        // is where the caller's file is, so that is where they come from. A host
+        // entry whose context holds zeros still gets zeros, which is what it had
+        // before.
+        for index in ARGUMENT_REGISTERS.len()..GUEST_REGISTERS {
+            self.load_base(R11, register_offset(index) as i32);
+            self.store_frame(register_offset(index), RAX);
+        }
         self.load_base(R11, SP_OFFSET as i32);
         self.store_frame(SP_OFFSET, RAX);
         self.load_base(R11, NZCV_OFFSET as i32);
