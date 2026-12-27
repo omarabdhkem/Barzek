@@ -35,6 +35,7 @@ the other validation steps on every pull request.
 - [NativeBridge ABI contract](./NATIVE_BRIDGE_CONTRACT.md): the exported `NativeBridgeItf` surface, the supported entry points, and the safety and compatibility expectations.
 - [Related-work evidence](./RELATED_WORK_EVIDENCE.md): the arm64-to-x86_64 study gathered on 26 December 2026, with a source for every claim and its inferences labelled, read as evidence of what other engines do rather than of what this one does.
 - [Android verification](./ANDROID_VERIFICATION.md): what can and cannot be verified against real AArch64 Android from this project's position, gathered on 27 December 2026, with every claim marked VERIFIED, INFERRED or UNTESTED and an explicit list of what is not verified.
+- [DBT literature](./DBT_LITERATURE.md): the classic dynamic-binary-translation papers read against this engine, with the sources it came from, what each one measured, and the ones it could not get named rather than guessed at.
 
 ## The research record
 
