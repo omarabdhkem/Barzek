@@ -99,9 +99,10 @@ fn a_chain_that_never_returns_inside_one_body_trips_the_budget() {
 /// A dispatched call spends the caller's allowance: the callee's instructions
 /// come out of the same budget the caller was given, and so do the caller's.
 ///
-/// The assertion is on `context.steps`, because exhausting a chain through the
-/// dispatcher reaches #188's host stack before the budget, and this test is
-/// about the budget.
+/// The assertion is on `context.steps` and not on a fault, because this test is
+/// about what the callee spends, not about what ends the chain: the budget is the
+/// bound for a chain that stays inside one body, and a chain of dispatched calls
+/// is bounded by the same budget since #188 gave it one host frame.
 #[test]
 fn a_dispatched_call_spends_the_callers_allowance() {
     // The caller is `bl callee; ret`. The callees differ by exactly ten
