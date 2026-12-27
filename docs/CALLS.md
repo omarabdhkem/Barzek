@@ -463,7 +463,10 @@ refused as `UnresolvedCallTarget { slot }`, naming the slot: a value a caller ca
 look up and report, not a panic and not a jump. A register holding something the
 analysis cannot follow keeps the `IndirectCall { mnemonic, register, offset }`
 refusal. The analysis clears every register fact on any instruction it does not
-model, so a register is never credited with a value it may not still hold.
+model, and the analysis runs per basic block: every block starts from nothing, so
+a `br` that two paths reach is resolved only when the block that contains it
+establishes the slot itself, and otherwise refused. A register is credited only
+with a value its own block put there.
 
 **The closure follows the slots it can resolve, and the seeding is bounded by
 construction.** `call_closure` seeds a resolved target as a unit start only when
@@ -481,7 +484,7 @@ carry `TLS_TPREL64`, which is M5's, so `scripts/blocker-report.py` derives the
 slots from the relocation tables instead and `real_coverage` says so in its own
 output on every run: a model of what the loader would write, not a load.
 
-**The numbers, measured 2026-12-27 at `01159c4` on the pinned corpus.** The unit
+**The numbers, measured 2026-12-27 at `0313b87` on the pinned corpus.** The unit
 offering, which is the instrument `docs/COVERAGE.md` records, reads **1,292 of
 9,325 functions (13.9%)**, unchanged from the baseline. The code map reads **1,372
 of 9,325 (14.7%)**. The code map with every derived slot removed reads **1,372 of
@@ -506,32 +509,37 @@ exceed imports everywhere, which is what a GOT holding data symbols as well as
 functions looks like, and the counts track the objects' import counts, so the parse
 reads real GOT slots rather than something else.
 
-**Why the milestone's fourth criterion is measured and not met.** 978 functions
-carry the indirect cause (593 of them sole). Classified by the site of the first
-`BR`/`BLR` in the body, all 978:
+**Why the milestone's fourth criterion is measured and not met.** 977 functions
+carry the indirect cause. Classified by the site of the first `BR`/`BLR` in the
+body, all 977:
 
 | count | what the site is | example |
 | --- | --- | --- |
 | 442 | a function pointer stored in data, reached by a second load off a slot | `libc.so.6:_IO_default_uflow+0x34` |
-| 351 | the branch register comes from a computed value (mov/movz/add) | `libc.so.6:_IO_sgetn+0x3c` |
-| 90 | no `BR`/`BLR` in the named body; the cause came from a callee in the unit | `libc.so.6:_IO_fread+0x0` |
+| 350 | the branch register comes from a computed value (mov/movz/add) | `libc.so.6:_IO_sgetn+0x3c` |
+| 90 | no `BR`/`BLR` in the named body; the cause came from a callee the unit included | `libc.so.6:_IO_fread+0x0` |
 | 54 | the `ldr`'s base has no producer inside the body | `libc.so.6:_IO_gets+0x2bc` |
 | 25 | no write to the branch register inside the body | `libc.so.6:__call_tls_dtors+0x44` |
 | 9 | the `ldr`'s base is a computed value | `libc.so.6:glob64+0x1808` |
 | 4 | a load from an address that is not a relocation slot | `libc.so.6:__idna_from_dns_encoding+0x64` |
 | 3 | the `ldr`'s base is not `adrp`+`add` | `libc.so.6:gethostbyname2+0x47c` |
 
-**Zero sites are a slot resolved to a non-zero address that still refuses**, which
-is the measurement that says the resolution pass has no defect: every site traced
-to a slot with a value in it lowered.
+**Zero sites are a slot resolved to a non-zero address that still refuses.** That
+is what this census can see, and it is not the same as the pass being free of
+defects: a census of refusals cannot see a resolution that succeeded with the
+wrong address, which is the class the reviewer found by running the translator
+against the interpreter rather than by counting refusals. The regression for that
+is in the tree, and the pass is described above as it now behaves, per block,
+rather than as it behaved when these counts were taken.
 
 **Which rows are proved and which are bounded only.** The 442 is traced: the site
 does `adrp` -> `ldr` (a slot holding a pointer to a data object) -> `ldr` from a
 field of that object -> `br`/`blr`. The field's address is in no relocation table,
 so nothing names it and no map can hold it; the refusal is correct by design. The
-351, 54, 25, 9, 4 and 3 are **not a slot this pass can name**, which is not the
-same as unreachable by any static analysis, and no row here should be read as the
-stronger claim.
+90 is proved in the weaker sense that the named body contains no `BR`/`BLR` at all,
+so the cause belongs to a callee the unit included. The 350, 54, 25, 9, 4 and 3 are
+**not a slot this pass can name**, which is not the same as unreachable by any
+static analysis, and no row here should be read as the stronger claim.
 
 **How those counts were produced.** By a scratch script run outside the tree, not
 by a tested tool: it reads `blocker-report.json`, decodes each site and the writes
@@ -543,7 +551,7 @@ is not. A permanent per-site classifier would enter the tree with its own tests.
 call whose target is loaded from data is outside what this translator resolves.
 The value lives in guest memory the translator cannot read, and the design refuses
 by name rather than guessing, because a guess here is a jump to an address nothing
-vouched for. 442 of the 978 affected functions are that shape, and reaching them
+vouched for. 442 of the 977 affected functions are that shape, and reaching them
 would take resolving a guest-memory pointer at run time, which is a different
 design and not a larger version of this one.
 

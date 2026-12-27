@@ -410,7 +410,7 @@ Across the corpus: 9,444 of 514,929 instructions sit inside a lowered function
 (1.8%). Distinct words: 93,852 of 100,788 lower; the translator accepts the
 encoding of 493,984 of 514,929 occurrences (95.9%).
 
-## Re-measured 2026-12-27 at `01159c4`, with the code map beside it
+## Re-measured 2026-12-27 at `0313b87`, with the code map beside it
 
 The step-3 change resolves an indirect call through a GOT slot the map records, so
 this page carries the same tree measured twice: the unit offering above, which is
@@ -438,7 +438,7 @@ model derives 77 slots for `libc.so.6`, 55 for `libz.so.1.3.1`, 1,386 for
 `libsqlite3.so.0.8.6`, 786 for `libssl.so.3` and 1,585 for `libstdc++.so.6.0.33`,
 against 13, 19, 90, 598 and 180 undefined functions in the same objects.
 
-The command, run from the tree at `01159c4`:
+The command, run from the tree at `0313b87`:
 
 ```sh
 ./target/release/examples/real_coverage \
@@ -449,7 +449,7 @@ The command, run from the tree at `01159c4`:
 
 The unit-offering row is `python3 scripts/blocker-report.py`, which is the command
 this page already records. `docs/CALLS.md`'s step-3 section carries the per-site
-classification of the 978 functions that still carry an indirect cause, and which
+classification of the 977 functions that still carry an indirect cause, and which
 of those buckets is proved rather than bounded.
 
 ## The same tree with the previous tool: 1,291, and why it moved by one
