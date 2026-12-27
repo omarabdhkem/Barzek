@@ -11,8 +11,9 @@
 //! other error fails the test loudly.
 
 use translation_core::{
-    ExecutableCode, ExecutionState, GuestMemory, InterpreterBackend, Nzcv, Options,
-    TranslationBackend, TranslationError, TranslationRequest, TranslatorBackend,
+    CodeMap, ExecutableCode, ExecutionState, GuestMemory, InterpreterBackend, Nzcv, Options,
+    TranslationBackend, TranslationError, TranslationRequest, TranslationRuntime,
+    TranslatorBackend,
 };
 
 use translation_core::GuestContext;
@@ -1742,4 +1743,82 @@ fn oracle_regions(memory: &GuestMemory) -> Vec<(u64, Vec<u8>)> {
         .filter(|(base, _)| *base < 0x7ff0_0000_0000)
         .map(|(base, bytes)| (base, bytes.to_vec()))
         .collect()
+}
+
+/// A PLT-shaped stub reaches an imported function in four instructions: `adrp`
+/// names a page, `add` names the slot in that page, `ldr` loads what the loader
+/// bound there, and `br` goes through the register. Nothing in the stub names
+/// the callee, so the interpreter reads the slot out of guest memory and the
+/// translator reads it out of the code map. The two must agree, and they agree
+/// only if the map records what the loader actually wrote.
+#[test]
+fn an_indirect_call_through_a_bound_got_slot_agrees_with_the_interpreter() {
+    const STUB: [u32; 4] = [
+        0xd000_0010, // adrp x16, #0x3000
+        0x9100_6210, // add  x16, x16, #0x18   -> slot 0x3018
+        0xf940_0211, // ldr  x17, [x16]
+        0xd61f_0220, // br   x17
+    ];
+    const CALLEE: [u32; 2] = [0xd280_0f60, 0xd65f_03c0]; // movz x0, #123; ret
+    const SLOT: u64 = 0x3018;
+    const STUB_ADDRESS: u64 = 0x1000;
+    // The callee sits directly after the stub, so the interpreter's code image
+    // is six decodable words with no data in the middle of it.
+    const CALLEE_ADDRESS: u64 = 0x1010;
+
+    let words_to_bytes =
+        |words: &[u32]| -> Vec<u8> { words.iter().flat_map(|w| w.to_le_bytes()).collect() };
+
+    // The slot lives in guest memory, where the loader wrote it, and that is the
+    // only thing that tells either backend where the call goes.
+    let mut memory = GuestMemory::new().expect("guest memory");
+    let mut slot_page = vec![0u8; 0x100];
+    slot_page[0x18..0x20].copy_from_slice(&CALLEE_ADDRESS.to_le_bytes());
+    memory.map_region(0x3000, slot_page).expect("slot page");
+
+    // The interpreter: one image, a real load from the slot, a branch through
+    // the register it loaded.
+    let mut image = words_to_bytes(&STUB);
+    image.extend(words_to_bytes(&CALLEE));
+    let interpreter = InterpreterBackend::new();
+    let block = interpreter
+        .translate(&TranslationRequest {
+            code: &image,
+            guest_address: STUB_ADDRESS,
+        })
+        .expect("the interpreter accepts the stub");
+    let plan = block
+        .execution_plan()
+        .expect("the interpreter returns a plan");
+    let mut interpreter_memory = memory.clone();
+    let interpreted = plan
+        .execute_with_state([0; 6], &mut interpreter_memory, MAX_STEPS)
+        .expect("the interpreter runs the stub");
+
+    // The translator: two bodies in the map, and the slot recorded as the
+    // loader bound it.
+    let mut map = CodeMap::new();
+    map.insert(STUB_ADDRESS, words_to_bytes(&STUB))
+        .expect("stub body");
+    map.insert(CALLEE_ADDRESS, words_to_bytes(&CALLEE))
+        .expect("callee body");
+    map.insert_slot(SLOT, CALLEE_ADDRESS);
+    let runtime = TranslationRuntime::new(map);
+    let mut translated_memory = memory.clone();
+    let mut context = translation_core::GuestContext {
+        registers: [0; 31],
+        sp: translated_memory.stack_pointer(),
+        flags: 0,
+        fault: 0,
+        memory: &mut translated_memory,
+    };
+    let result = runtime.call(STUB_ADDRESS, &mut context);
+
+    assert_eq!(runtime.refusal(), None, "the call resolved and dispatched");
+    assert_eq!(context.fault, 0, "the call ran without a fault");
+    assert_eq!(interpreted.registers[0], 123, "the interpreter returns 123");
+    assert_eq!(
+        result, interpreted.registers[0],
+        "the translator returns what the interpreter returns"
+    );
 }

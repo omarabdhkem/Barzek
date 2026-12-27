@@ -159,6 +159,9 @@ pub struct LoadedLibrary {
     needed: Vec<String>,
     version_sources: Vec<(u16, String)>,
     version_symbols: Option<usize>,
+    /// The GOT slots this object's relocations bound, as the loader wrote them:
+    /// the guest address of the slot and the value it holds.
+    got_slots: Vec<(u64, u64)>,
 }
 
 impl std::fmt::Debug for LoadedLibrary {
@@ -262,6 +265,9 @@ struct RawObject {
     dynamic: DynamicEntries,
     version_sources: Vec<(u16, String)>,
     version_symbols: Option<usize>,
+    /// The GOT slots this object's relocations bound, as the loader wrote them:
+    /// the guest address of the slot and the value it holds.
+    got_slots: Vec<(u64, u64)>,
 }
 
 impl RawObject {
@@ -312,8 +318,8 @@ impl RawObject {
     }
 
     /// Write the planned `Elf64_Rela` fixups into the image.
-    fn write(&mut self, plan: Vec<(usize, u64)>) -> Result<(), ElfError> {
-        for (place, value) in plan {
+    fn write(&mut self, plan: Vec<(usize, u64, bool)>) -> Result<(), ElfError> {
+        for (place, value, got_slot) in plan {
             let end = place
                 .checked_add(8)
                 .ok_or_else(|| ElfError::Malformed("relocation place overflow".into()))?;
@@ -321,6 +327,13 @@ impl RawObject {
                 ElfError::Malformed("relocation place is outside the image".into())
             })?;
             word.copy_from_slice(&value.to_le_bytes());
+            if got_slot {
+                // Recorded here, from the value this loop just wrote, rather
+                // than recomputed from the relocation later: a second
+                // computation of the same address is how a slot ends up
+                // recorded as something the object does not hold.
+                self.got_slots.push((self.base + place as u64, value));
+            }
         }
         Ok(())
     }
@@ -348,6 +361,7 @@ impl RawObject {
             needed: self.needed,
             version_sources: self.version_sources,
             version_symbols: self.version_symbols,
+            got_slots: self.got_slots,
         }
     }
 }
@@ -543,6 +557,7 @@ fn parse_object(bytes: &[u8]) -> Result<RawObject, ElfError> {
         dynamic: dynamic_entries,
         version_sources,
         version_symbols,
+        got_slots: Vec::new(),
     })
 }
 
@@ -550,6 +565,16 @@ impl LoadedLibrary {
     /// Return the SHA-256 digest of the ELF bytes this image was loaded from.
     pub fn elf_digest(&self) -> ElfDigest {
         self.elf_digest
+    }
+
+    /// The GOT slots this object's relocations bound, as the loader wrote them.
+    ///
+    /// Each entry is the guest address of a `GLOB_DAT` or `JUMP_SLOT` place and
+    /// the value the loader wrote there. A PLT stub loads one of these words and
+    /// branches through it, so this is what the code map records and what makes
+    /// an indirect call resolvable instead of refusable.
+    pub fn got_slots(&self) -> &[(u64, u64)] {
+        &self.got_slots
     }
 
     /// Base address of the mapped image in host memory.
@@ -941,7 +966,7 @@ impl RelocationTables<'_> {
 fn plan_relocations(
     object: &RawObject,
     scope: &[&RawObject],
-) -> Result<Vec<(usize, u64)>, ElfError> {
+) -> Result<Vec<(usize, u64, bool)>, ElfError> {
     let tables = object.tables();
     let mut plan = Vec::new();
     if let (Some(table), Some(size)) = (object.dynamic.rela_table, object.dynamic.rela_size) {
@@ -1041,7 +1066,7 @@ fn plan_rela_table(
     size: usize,
     tables: RelocationTables,
     scope: &[&RawObject],
-) -> Result<Vec<(usize, u64)>, ElfError> {
+) -> Result<Vec<(usize, u64, bool)>, ElfError> {
     if !size.is_multiple_of(RELA_ENTRY_LEN) {
         return Err(ElfError::Malformed(format!(
             "relocation table size {size} is not a multiple of {RELA_ENTRY_LEN}"
@@ -1100,7 +1125,12 @@ fn plan_rela_table(
                 )));
             }
         };
-        plan.push((place, value));
+        // The third field says whether this place is a GOT slot: a `GLOB_DAT` or
+        // `JUMP_SLOT` fixup writes the address of a function into a word that a
+        // PLT stub loads and branches through, which is the word the code map
+        // has to record.
+        let got_slot = matches!(kind, R_AARCH64_GLOB_DAT | R_AARCH64_JUMP_SLOT);
+        plan.push((place, value, got_slot));
     }
     Ok(plan)
 }
@@ -1892,6 +1922,45 @@ mod tests {
             word_at_offset(&library, DATA as usize + 24),
             base + 0x200,
             "JUMP_SLOT writes the symbol address"
+        );
+    }
+
+    #[test]
+    fn the_map_records_the_got_slots_the_loader_wrote() {
+        const DATA: u64 = 0x400;
+        let bytes = build_elf(
+            &[
+                (DATA, R_AARCH64_RELATIVE, 0, 0x40),
+                (DATA + 16, R_AARCH64_GLOB_DAT, 1, 0),
+                (DATA + 24, R_AARCH64_JUMP_SLOT, 1, 0),
+            ],
+            &[],
+        );
+        let library = LoadedLibrary::from_bytes(&bytes).expect("the object must load");
+        let base = library.base();
+        let slots = library.got_slots();
+        assert_eq!(
+            slots.len(),
+            2,
+            "the two GOT slots are recorded, and the RELATIVE place is not"
+        );
+        assert!(
+            slots.contains(&(base + DATA + 16, base + 0x200)),
+            "GLOB_DAT's slot and the value written to it, got {slots:?}"
+        );
+        assert!(
+            slots.contains(&(base + DATA + 24, base + 0x200)),
+            "JUMP_SLOT's slot and the value written to it, got {slots:?}"
+        );
+
+        // The map the translator reads carries the same words.
+        let map = crate::code_map::code_map_for(&library).expect("the map builds");
+        assert_eq!(map.slot_value(base + DATA + 16), Some(base + 0x200));
+        assert_eq!(map.slot_value(base + DATA + 24), Some(base + 0x200));
+        assert_eq!(
+            map.slot_value(base + DATA),
+            None,
+            "a RELATIVE place is not a slot"
         );
     }
 

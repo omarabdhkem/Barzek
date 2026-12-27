@@ -72,6 +72,14 @@ pub enum TranslationError {
         /// Byte offset of the instruction within the input.
         offset: usize,
     },
+    /// A call through a GOT slot that the loader left zero.
+    #[error(
+        "indirect call through the GOT slot at 0x{slot:x}, which holds no address: the loader did not bind it, and lazy binding is refused rather than emulated"
+    )]
+    UnresolvedCallTarget {
+        /// Address of the slot, as the caller can look it up.
+        slot: u64,
+    },
     /// A branch through a register whose value is outside the body being executed.
     #[error(
         "indirect call `{mnemonic}` through X{register} to 0x{target:x}, which is outside the body being executed"

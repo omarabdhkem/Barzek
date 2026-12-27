@@ -57,6 +57,14 @@ impl std::error::Error for CodeMapError {}
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CodeMap {
     regions: BTreeMap<u64, Vec<u8>>,
+    /// Addresses the loader bound, and the value it wrote there.
+    ///
+    /// A PLT stub reaches an imported function by loading its GOT slot and
+    /// branching through the register. The translator cannot read guest memory,
+    /// so the loader records what it wrote: a slot that is here resolves to a
+    /// known address, and a slot the stub names that is *not* here is refused by
+    /// name rather than guessed at.
+    slots: BTreeMap<u64, u64>,
 }
 
 impl CodeMap {
@@ -98,6 +106,25 @@ impl CodeMap {
     /// region is inside the image and is not a body.
     pub fn contains(&self, address: u64) -> bool {
         self.region_of(address).is_some()
+    }
+
+    /// Record what the loader wrote into a GOT slot.
+    ///
+    /// A PLT stub reaches an imported function by loading a slot and branching
+    /// through the register. The slot lives in guest memory the translator does
+    /// not read, so the loader records here what it wrote, and the translator
+    /// resolves the call against that record instead of guessing.
+    pub fn insert_slot(&mut self, address: u64, value: u64) {
+        self.slots.insert(address, value);
+    }
+
+    /// The value the loader wrote into a slot, if it recorded one.
+    ///
+    /// `None` means the map does not know this address as a slot at all, which
+    /// is a different answer from a slot recorded as zero: zero is a slot the
+    /// loader left unbound, and it is refused as such.
+    pub fn slot_value(&self, address: u64) -> Option<u64> {
+        self.slots.get(&address).copied()
     }
 
     /// The region covering `address`, with the offset of the address inside it.
