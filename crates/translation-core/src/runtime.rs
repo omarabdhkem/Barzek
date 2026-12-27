@@ -2,8 +2,10 @@
 //!
 //! A call that leaves the body being translated is not resolved when the body is
 //! translated. The emitted block carries the address of the [`TranslationRuntime`]
-//! that produced it and calls [`dispatch_call`], which translates the target the
-//! first time it executes and caches the block by the address it was entered at.
+//! that produced it hands the address back to the dispatcher loop in
+//! [`TranslationRuntime`], which translates the target the first time it
+//! executes, caches the block by the address it was entered at, and enters it in
+//! the same host frame.
 //!
 //! The dispatcher follows the shape the memory helpers already use: the emitter
 //! binds an `extern "C"` function with `sym` (see `read_memory_helper8` in
@@ -28,7 +30,30 @@ use crate::translator::{GuestContext, translate_from_map_on_demand};
 /// from [`crate::STEP_BUDGET_FAULT`], which is `2`.
 pub const CALL_TARGET_FAULT: u64 = 3;
 
-type BlockEntry = extern "C" fn(u64, u64, u64, u64, u64, u64, *mut GuestContext) -> u64;
+/// What a block hands back to the chain's dispatcher.
+///
+/// The block ABI: guest `X0..=X5` arrive in the host argument registers, the
+/// context arrives seventh, and this comes back in `rax:rdx`. `next` is the
+/// guest address the chain continues at, or zero when the chain ended; `result`
+/// is the guest `X0` the chain ended with.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Outcome {
+    /// The guest `X0` the chain ended with.
+    ///
+    /// First, so it comes back in `rax` where the block ABI has always put the
+    /// result: a caller that enters a block directly, without a dispatcher, reads
+    /// the guest `X0` exactly as it did before this type existed.
+    pub result: u64,
+    /// The guest address the chain continues at, or zero when it ended.
+    ///
+    /// Second, in `rdx`, which the block ABI did not previously define. Only the
+    /// dispatcher loop reads it, and it is the one thing a direct caller cannot
+    /// act on: it has no map to enter the address through.
+    pub next: u64,
+}
+
+type BlockEntry = extern "C" fn(u64, u64, u64, u64, u64, u64, *mut GuestContext) -> Outcome;
 
 struct CachedBlock {
     /// Kept alive for as long as the entry is reachable: dropping it unmaps the
@@ -140,66 +165,89 @@ impl TranslationRuntime {
         self.block_for(target).map(|_| ())
     }
 
-    /// Run the block at `target` against `context` and return the guest `X0`.
+    /// Run the chain entered at `target` against `context` and return the guest
+    /// `X0`.
     ///
-    /// The callee is entered with `X30 = 0`, so its outermost `ret` leaves to
-    /// the host and control comes back here rather than into the caller's own
-    /// block; the caller's return address is restored before returning. A
-    /// non-recursive chain terminates for that reason, and a recursive one is
-    /// step 4's chain budget rather than this function's.
+    /// This is the host boundary, so it is where the chain's allowance is set
+    /// and where `X30` is cleared: the outermost `ret` then names zero, which is
+    /// the one address a chain cannot continue at, so the chain ends instead of
+    /// returning into a host frame that is not there. The guest's own `X30` is
+    /// put back before this returns, so the host's register file is untouched.
     pub fn call(&self, target: u64, context: &mut GuestContext) -> u64 {
-        // The host boundary is where a chain begins, so it is where the
-        // allowance is set. Everything the chain enters from here shares it.
         context.steps = crate::MAX_EXECUTION_STEPS as u64;
-        self.enter(target, context)
-    }
-
-    /// Enter `target` without touching the chain's allowance.
-    ///
-    /// This is what a call from inside a chain uses: the callee continues the
-    /// budget its caller was given rather than starting a new one. `call` is the
-    /// host boundary and sets the allowance before coming here; nothing else may.
-    fn enter(&self, target: u64, context: &mut GuestContext) -> u64 {
-        let entry = match self.block_for(target) {
-            Ok(entry) => entry,
-            Err(error) => {
-                *self.refusal.lock().expect("refusal lock") = Some(error);
-                context.fault = CALL_TARGET_FAULT;
-                return 0;
-            }
-        };
         let saved_return = context.registers[30];
         context.registers[30] = 0;
-        let [x0, x1, x2, x3, x4, x5] = [
-            context.registers[0],
-            context.registers[1],
-            context.registers[2],
-            context.registers[3],
-            context.registers[4],
-            context.registers[5],
-        ];
-        let result = entry(x0, x1, x2, x3, x4, x5, context);
-        context.registers[0] = result;
+        let result = self.run_chain(target, context);
         context.registers[30] = saved_return;
         result
     }
-}
 
-/// The entry an emitted block calls when a call leaves its own body.
-///
-/// # Safety
-///
-/// `runtime` must point at a live [`TranslationRuntime`] and `context` at a live
-/// [`GuestContext`]; both are supplied by the block, which the translator emits
-/// with the runtime's address baked in.
-pub unsafe extern "C" fn dispatch_call(
-    runtime: *const TranslationRuntime,
-    target: u64,
-    context: *mut GuestContext,
-) -> u64 {
-    // SAFETY: the caller guarantees both pointers are live for the call.
-    let (runtime, context) = unsafe { (&*runtime, &mut *context) };
-    runtime.enter(target, context)
+    /// The dispatcher: one host frame for the whole chain.
+    ///
+    /// Each iteration enters one block and reads the address it handed back. A
+    /// block returns to this loop rather than calling the next block, so a chain
+    /// of any depth runs inside the frame this loop already occupies, and what
+    /// bounds it is the guest's own budget and stack rather than the host's.
+    ///
+    /// An address is entered only when the map holds a *body* there. A return
+    /// address the guest computed itself can be anything, and translating from a
+    /// mid-body address would run a plausible wrong program instead of reporting
+    /// the fault the same return reports today.
+    fn run_chain(&self, mut target: u64, context: &mut GuestContext) -> u64 {
+        loop {
+            let entry = match self.block_for(target) {
+                Ok(entry) => entry,
+                Err(error) => {
+                    *self.refusal.lock().expect("refusal lock") = Some(error);
+                    context.fault = CALL_TARGET_FAULT;
+                    return 0;
+                }
+            };
+            let [x0, x1, x2, x3, x4, x5] = [
+                context.registers[0],
+                context.registers[1],
+                context.registers[2],
+                context.registers[3],
+                context.registers[4],
+                context.registers[5],
+            ];
+            let outcome = entry(x0, x1, x2, x3, x4, x5, context);
+            if context.fault != 0 {
+                // The block recorded what went wrong and committed the state it
+                // faulted in; a fault ends the chain.
+                return 0;
+            }
+            if outcome.next == 0 {
+                context.registers[0] = outcome.result;
+                return outcome.result;
+            }
+            if self.map.body_at(outcome.next).is_none() {
+                // The chain may enter only an address the map names as a body.
+                // Two different cases arrive here and they keep the two fault
+                // identities they had before the loop existed:
+                //
+                // - an address outside every mapped region, which is what a call
+                //   to an address the image does not hold has always been: the
+                //   refusal names it, and the fault is `CALL_TARGET_FAULT`;
+                // - an address inside a region that no body starts at, which is a
+                //   return the guest computed wrongly: the branch-target fault.
+                //   Translating from there would run a plausible wrong program.
+                if self.map.region_of(outcome.next).is_none() {
+                    let error = self.block_for(outcome.next).err().unwrap_or(
+                        TranslationError::CallTargetOutsideImage {
+                            target: outcome.next,
+                        },
+                    );
+                    *self.refusal.lock().expect("refusal lock") = Some(error);
+                    context.fault = CALL_TARGET_FAULT;
+                    return 0;
+                }
+                context.fault = crate::GUEST_MEMORY_FAULT;
+                return 0;
+            }
+            target = outcome.next;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -232,9 +280,22 @@ mod tests {
 
     fn two_regions(callee: &[u32]) -> CodeMap {
         let mut map = CodeMap::new();
-        let caller: Vec<u8> = CALLER.iter().flat_map(|word| word.to_le_bytes()).collect();
         let callee: Vec<u8> = callee.iter().flat_map(|word| word.to_le_bytes()).collect();
-        map.insert(0x1000, caller).expect("caller region");
+        // The caller is named twice: its entry, and the instruction its call
+        // returns to. A chain re-enters a caller at that address, so the map has
+        // to name it, and a region cannot overlap another, so the body is split
+        // there. That split is the loader's job, and it is the same split the
+        // per-block analysis makes at every call site.
+        let head: Vec<u8> = CALLER[..2]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect();
+        let tail: Vec<u8> = CALLER[2..]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect();
+        map.insert(0x1000, head).expect("caller entry");
+        map.insert(0x1008, tail).expect("caller continuation");
         map.insert(0x1100, callee).expect("callee region");
         map
     }
@@ -252,10 +313,10 @@ mod tests {
         assert_eq!(context.fault, 0);
         assert_eq!(
             runtime.translations(),
-            2,
-            "the caller and then the callee, each on first execution"
+            3,
+            "the caller, the callee, and the caller's continuation, each on first execution"
         );
-        assert_eq!(runtime.cached_addresses(), vec![0x1000, 0x1100]);
+        assert_eq!(runtime.cached_addresses(), vec![0x1000, 0x1008, 0x1100]);
     }
 
     #[test]

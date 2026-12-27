@@ -179,7 +179,16 @@ impl ReferenceInterpreter {
         let mut unit_return_addresses: Vec<u64> = Vec::new();
         for (base, body) in &decoded {
             for (index, instruction) in body.iter().enumerate() {
-                if matches!(instruction, I::BranchLink { .. }) {
+                // A return address is the instruction after a call, and which
+                // encoding made the call does not matter: `BL` names its target
+                // in the displacement and `BLR` reads it out of a register, and
+                // both write the same kind of address to `X30`. Leaving `BLR` out
+                // refused every return from a call made through a register, which
+                // is a case the decoder has always produced.
+                if matches!(
+                    instruction,
+                    I::BranchLink { .. } | I::BranchLinkRegister { .. }
+                ) {
                     unit_return_addresses.push(base + (index as u64) * 4 + 4);
                 }
             }

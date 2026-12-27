@@ -126,11 +126,27 @@ fn a_dispatched_call_spends_the_callers_allowance() {
     let budget_after = |caller_extra: usize, callee_len: usize| -> u64 {
         let mut map = CodeMap::new();
         let caller_words = caller(caller_extra);
+        // The caller is named at its entry and at the instruction its call
+        // returns to, because the dispatcher re-enters it there. A map that
+        // named only the entry would fault on the return and this test would
+        // then be measuring the steps of a chain that never came back.
+        let split = 1 + caller_extra + 1;
         map.insert(
             0x1000,
-            caller_words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+            caller_words[..split]
+                .iter()
+                .flat_map(|w| w.to_le_bytes())
+                .collect(),
         )
-        .expect("the caller");
+        .expect("the caller's entry");
+        map.insert(
+            0x1000 + (split as u64) * 4,
+            caller_words[split..]
+                .iter()
+                .flat_map(|w| w.to_le_bytes())
+                .collect(),
+        )
+        .expect("the caller's continuation");
         map.insert(
             0x2000,
             short_callee(callee_len)
@@ -176,5 +192,147 @@ fn a_chain_that_never_returns_faults_on_the_stack_write() {
     assert_ne!(
         fault, STEP_BUDGET_FAULT,
         "the stack guard is the bound here, not the budget"
+    );
+}
+
+/// A chain deeper than the host stack it runs on.
+///
+/// This is #188's acceptance test. Each level is a body of its own,
+/// `stp x29, x30, [sp, #-16]!; bl next` followed by a continuation body holding
+/// `ldp x29, x30, [sp], #16; ret`, and the deepest calls a body that returns a
+/// constant. Two hundred levels used to abort on a 128 KiB thread stack, at 655
+/// to 1310 bytes of host stack per level; the dispatcher loop enters every body
+/// in the frame it already has, so the chain now finishes inside that stack.
+#[test]
+fn a_deep_chain_of_calls_completes_inside_a_small_host_stack() {
+    const LEVELS: u64 = 200;
+    const LEVEL_SIZE: u64 = 0x20;
+    const BASE: u64 = 0x1000;
+    const TERMINAL: u64 = BASE + LEVELS * LEVEL_SIZE;
+
+    let mut map = CodeMap::new();
+    for level in 0..LEVELS {
+        let entry = BASE + level * LEVEL_SIZE;
+        let continuation = entry + 0x08;
+        let next = entry + LEVEL_SIZE;
+        let displacement = ((next as i64 - (entry as i64 + 4)) / 4) as u32 & 0x03ff_ffff;
+        let head: Vec<u8> = [0xa9bf_7bfdu32, 0x9400_0000 | displacement]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect();
+        let tail: Vec<u8> = [0xa8c1_7bfdu32, 0xd65f_03c0]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect();
+        map.insert(entry, head).expect("a level's entry");
+        map.insert(continuation, tail)
+            .expect("a level's continuation");
+    }
+    // movz x0, #7; ret
+    map.insert(
+        TERMINAL,
+        [0xd280_00e0u32, 0xd65f_03c0]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect(),
+    )
+    .expect("the deepest body");
+
+    let (result, fault) = run_with_deadline(map, BASE, Some(128 * 1024))
+        .expect("a 128 KiB host stack carries the whole chain");
+    assert_eq!(fault, 0, "the chain finishes without a fault");
+    assert_eq!(
+        result, 7,
+        "the deepest body's value comes back through 200 returns"
+    );
+}
+
+/// A return to an address no body starts at faults, and the code there does not
+/// run.
+///
+/// The guest sets `X30` to an address inside its own body and returns. Entering
+/// a block at a mid-body address would run a plausible wrong program, so the
+/// dispatcher refuses the address instead, with the fault a bad branch target has
+/// always raised.
+#[test]
+fn a_return_to_an_address_no_body_starts_at_faults() {
+    // movz x30, #0x1008; ret; then, at 0x1008, movz x0, #0xbeef; ret.
+    let map = map_of(
+        0x1000,
+        &[0xd282_011e, 0xd65f_03c0, 0xd297_dde0, 0xd65f_03c0],
+    );
+    let (result, fault) = run_with_deadline(map, 0x1000, None)
+        .expect("a refused return ends the chain instead of hanging");
+    assert_eq!(
+        fault, GUEST_MEMORY_FAULT,
+        "a return to a mid-body address is the branch-target fault"
+    );
+    assert_ne!(
+        result, 0xbeef,
+        "the code at the address returned to must not have run"
+    );
+}
+
+/// The chain start clears `X30`, and a nested call leaves the caller's own
+/// `X30` as it found it.
+///
+/// The callee reads `X30` and returns it, so the caller can keep the value the
+/// callee saw; the caller then restores `X30` from the stack and returns that, so
+/// the chain's result is the value the chain start gave it. Between them the two
+/// values say that a nested call does not disturb the caller's link register.
+#[test]
+fn a_chain_start_clears_x30_and_a_nested_call_does_not_disturb_it() {
+    let mut map = CodeMap::new();
+    // 0x1000: stp x29, x30, [sp, #-16]!; bl 0x2000
+    map.insert(
+        0x1000,
+        [0xa9bf_7bfdu32, 0x9400_03ff]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect(),
+    )
+    .expect("the caller's entry");
+    // 0x1008: mov x2, x0; ldp x29, x30, [sp], #16; mov x0, x30; ret
+    map.insert(
+        0x1008,
+        [0xaa00_03e2u32, 0xa8c1_7bfd, 0xaa1e_03e0, 0xd65f_03c0]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect(),
+    )
+    .expect("the caller's continuation");
+    // 0x2000: mov x0, x30; ret
+    map.insert(
+        0x2000,
+        [0xaa1e_03e0u32, 0xd65f_03c0]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect(),
+    )
+    .expect("the callee");
+
+    let (sender, receiver) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("x30".to_owned())
+        .spawn(move || {
+            let runtime = TranslationRuntime::new(map);
+            let mut memory = GuestMemory::new().expect("guest memory");
+            let mut context = context(&mut memory);
+            let result = runtime.call(0x1000, &mut context);
+            let _ = sender.send((result, context.fault, context.registers[2]));
+        })
+        .expect("the chain runs on its own thread");
+    let (result, fault, callee_saw) = receiver
+        .recv_timeout(DEADLINE)
+        .expect("the chain finishes inside the deadline");
+
+    assert_eq!(fault, 0, "no fault");
+    assert_eq!(
+        result, 0,
+        "the caller's X30 is the value the chain start gave it"
+    );
+    assert_eq!(
+        callee_saw, 0x1008,
+        "the callee sees the instruction after the call as its X30"
     );
 }

@@ -28,5 +28,7 @@ pub use interpreter::{
     ExecutionPlan, ExecutionState, MAX_EXECUTION_STEPS, Nzcv, ReferenceInterpreter,
 };
 pub use memory::GuestMemory;
-pub use runtime::{CALL_TARGET_FAULT, TranslationRuntime, dispatch_call};
-pub use translator::{GuestContext, Options, STEP_BUDGET_FAULT, TRANSLATOR_CACHE_VERSION};
+pub use runtime::{CALL_TARGET_FAULT, Outcome, TranslationRuntime};
+pub use translator::{
+    GUEST_MEMORY_FAULT, GuestContext, Options, STEP_BUDGET_FAULT, TRANSLATOR_CACHE_VERSION,
+};
