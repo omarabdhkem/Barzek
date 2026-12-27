@@ -148,6 +148,9 @@ impl TranslationRuntime {
     /// non-recursive chain terminates for that reason, and a recursive one is
     /// step 4's chain budget rather than this function's.
     pub fn call(&self, target: u64, context: &mut GuestContext) -> u64 {
+        // The host boundary is where a chain begins, so it is where the
+        // allowance is set. Everything the chain enters from here shares it.
+        context.steps = crate::MAX_EXECUTION_STEPS as u64;
         let entry = match self.block_for(target) {
             Ok(entry) => entry,
             Err(error) => {
@@ -210,6 +213,7 @@ mod tests {
             sp: memory.stack_pointer(),
             flags: 0,
             fault: 0,
+            steps: crate::MAX_EXECUTION_STEPS as u64,
             memory,
         }
     }

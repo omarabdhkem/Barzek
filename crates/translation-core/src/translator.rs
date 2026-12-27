@@ -16,7 +16,6 @@ use std::collections::BTreeSet;
 use crate::arm64::{self, Arm64Instruction};
 use crate::code_map::CodeMap;
 use crate::error::TranslationError;
-use crate::interpreter::MAX_EXECUTION_STEPS;
 use crate::memory::GuestMemory;
 
 /// Guest general-purpose registers, `X0..=X30`.
@@ -26,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 16;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 17;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -118,6 +117,14 @@ pub struct GuestContext {
     pub fault: u64,
     /// Guest memory the block reads and writes through.
     pub memory: *mut GuestMemory,
+    /// Guest steps the whole call chain may still execute.
+    ///
+    /// One budget for the chain, not one per entry: a block loads this on entry
+    /// and writes the remainder back on exit, so a callee continues the
+    /// allowance its caller had left instead of getting a fresh one. That is
+    /// what makes a recursion which returns but never ends terminate, and it is
+    /// the only bound on such a chain besides the guest stack guard.
+    pub steps: u64,
 }
 
 /// Translate one function into an x86_64 block.
@@ -1622,9 +1629,10 @@ impl Encoder {
         self.load_base(R11, NZCV_OFFSET as i32);
         self.and_immediate(RAX, 0xff);
         self.store_byte_frame(NZCV_OFFSET, RAX);
-        // The budget is per call, like the interpreter's: the block is entered
-        // once per call, so the charge starts from the full allowance here.
-        self.mov_imm64(RAX, MAX_EXECUTION_STEPS as u64);
+        // The budget belongs to the call chain, not to this entry: a callee is
+        // entered with whatever its caller had left. The host boundary sets the
+        // allowance once, when it enters the chain.
+        self.load_base(R11, std::mem::offset_of!(GuestContext, steps) as i32);
         self.store_frame(STEPS_SLOT, RAX);
     }
 
@@ -1671,6 +1679,9 @@ impl Encoder {
         self.store_base(R11, SP_OFFSET as i32, RAX);
         self.load_byte_frame_zero(RAX, NZCV_OFFSET);
         self.store_base(R11, NZCV_OFFSET as i32, RAX);
+        // The callee continues this chain's budget rather than starting a new one.
+        self.load_frame(RAX, STEPS_SLOT);
+        self.store_base(R11, std::mem::offset_of!(GuestContext, steps) as i32, RAX);
     }
 
     /// Copy the context's guest state back into the frame: the callee ran
@@ -1685,6 +1696,8 @@ impl Encoder {
         self.store_frame(SP_OFFSET, RAX);
         self.load_base(R11, NZCV_OFFSET as i32);
         self.store_byte_frame(NZCV_OFFSET, RAX);
+        self.load_base(R11, std::mem::offset_of!(GuestContext, steps) as i32);
+        self.store_frame(STEPS_SLOT, RAX);
     }
 
     /// Emit a call the runtime resolves: the target is an address, not a label,
@@ -1774,6 +1787,10 @@ impl Encoder {
         self.store_base(R11, SP_OFFSET as i32, RAX);
         self.load_byte_frame_zero(RAX, NZCV_OFFSET);
         self.store_base(R11, NZCV_OFFSET as i32, RAX);
+        // What is left of the chain's budget goes back to the context, so the
+        // caller's caller sees the same allowance the chain has had all along.
+        self.load_frame(RAX, STEPS_SLOT);
+        self.store_base(R11, std::mem::offset_of!(GuestContext, steps) as i32, RAX);
         self.load_frame(RAX, register_offset(0));
         self.adjust_rsp(0, FRAME_SIZE as u32); // add rsp, FRAME_SIZE
         self.code.push(0xc3); // ret
@@ -3313,6 +3330,7 @@ mod tests {
             sp: memory.stack_pointer(),
             flags: 0,
             fault: 0,
+            steps: crate::MAX_EXECUTION_STEPS as u64,
             memory: &mut memory,
         };
         let entry: extern "C" fn(u64, u64, u64, u64, u64, u64, *mut GuestContext) -> u64 = unsafe {
@@ -3480,6 +3498,7 @@ mod tests {
             sp: memory.stack_pointer(),
             flags: 0,
             fault: 0,
+            steps: crate::MAX_EXECUTION_STEPS as u64,
             memory: &mut memory,
         };
         let entry_point: extern "C" fn(u64, u64, u64, u64, u64, u64, *mut GuestContext) -> u64 = unsafe {
@@ -3569,6 +3588,7 @@ mod tests {
             sp: memory.stack_pointer(),
             flags: 0,
             fault: 0,
+            steps: crate::MAX_EXECUTION_STEPS as u64,
             memory: &mut memory,
         };
         let entry: extern "C" fn(u64, u64, u64, u64, u64, u64, *mut GuestContext) -> u64 = unsafe {
@@ -3784,6 +3804,7 @@ mod tests {
             sp: memory.stack_pointer(),
             flags: 0,
             fault: 0,
+            steps: crate::MAX_EXECUTION_STEPS as u64,
             memory: &mut memory,
         };
         let entry: extern "C" fn(u64, u64, u64, u64, u64, u64, *mut GuestContext) -> u64 = unsafe {
@@ -3816,6 +3837,7 @@ mod tests {
             sp: memory.stack_pointer(),
             flags: 0,
             fault: 0,
+            steps: crate::MAX_EXECUTION_STEPS as u64,
             memory: &mut memory,
         };
         let entry: extern "C" fn(u64, u64, u64, u64, u64, u64, *mut GuestContext) -> u64 = unsafe {

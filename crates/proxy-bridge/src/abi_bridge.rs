@@ -77,7 +77,9 @@ pub fn create_trampoline(
 ///
 /// Mirrors `translation_core::GuestContext`: 31 registers, the guest stack
 /// pointer, the flags, the fault slot and the memory pointer.
-const GUEST_CONTEXT_SIZE: usize = GUEST_REGISTERS * 8 + 32;
+/// Bytes the trampoline reserves for the context: the register file, `sp`,
+/// `flags`, `fault`, the memory pointer, and the chain's remaining steps.
+const GUEST_CONTEXT_SIZE: usize = GUEST_REGISTERS * 8 + 40;
 
 /// Create a W^X trampoline for one translated x86_64 block.
 ///
@@ -156,6 +158,10 @@ fn translated_trampoline(
     ] {
         emit_store_rsp32(&mut code, 0, (8 + offset) as i32);
     }
+    // The chain's step budget starts full at the host boundary, which is here:
+    // the context carries it so a callee continues it instead of starting over.
+    emit_mov_imm64(&mut code, 0, MAX_EXECUTION_STEPS as u64);
+    emit_store_rsp32(&mut code, 0, (8 + GUEST_REGISTERS * 8 + 32) as i32);
     let allocation_failure_jump = match memory {
         None => {
             emit_mov_imm64(
