@@ -734,20 +734,23 @@ registers available to pin are fewer than the architecture suggests, too: the me
 helpers are reached with `call *%r11` under System V, so a pinned guest register has
 to live in rbx, rbp or r12-r15.
 
-**The band it is read against.** The measured rung for register allocation is 1.0x to
-1.6x on real workloads, median near 1.4x and under 1.0x on branchy code
+**The band it is read against, and the tier it belongs to.** The only measured figure
+in this family for what an allocation tier buys is 1.0x to 1.6x, lite to second gear
 (`docs/AUTONOMY.md`, "The first moves", item 4; the ranked table in
-`docs/SPEED_GAP.md`). That, not 3x to 3.5x, is the number M6 is judged by, and this
-engine sits at the bottom of it because the host is register-poor: 15 allocatable
+`docs/SPEED_GAP.md`). It is quoted here as the bound on the optimising tier, not as a
+prediction for this milestone. What M6 specifies is first-tier work: a fixed mapping of
+a few registers inside a block with the rest spilled, which is what Digitalis's lite
+allocator does, not the second tier's SSA, global linear scan and loop hoisting. This
+engine sits at the bottom of the band because the host is register-poor: 15 allocatable
 general registers against the guest's 31.
 
-**Pass criterion:** a fixed mapping of six guest registers, behind a flag, measured
-on a workload that is not the five-instruction fixture - the benchmark suite, or the
-first program that runs through the engine - and published as a pair: emitted
-instructions and time, both at one head, with the command. The fixture is explicitly
-not the measurement, because the epilogue removal cut the stream by 53.2% there and
-moved nothing measurable. If the win on the real workload is inside the band's noise,
-that finding replaces the milestone and this page records it.
+**Pass criterion:** a fixed mapping of the six registers this engine can actually pin,
+behind a flag, measured on a workload that is not the five-instruction fixture - the
+benchmark suite, or the first program that runs through the engine - and published as
+a pair: emitted instructions and time, both at one head, with the command. The
+fixture is explicitly not the measurement, because the epilogue removal cut the stream
+by 53.2% there and moved nothing measurable. If the win on the real workload is inside
+the band's noise, that finding replaces the milestone and this page records it.
 
 **Ordering, and what the first gear does to it.** M6 keeps its slot in v1.1 and its
 place in the list above: moving a milestone out of the release is a release-boundary
