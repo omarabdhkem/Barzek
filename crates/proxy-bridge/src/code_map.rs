@@ -28,5 +28,10 @@ pub fn code_map_for(library: &LoadedLibrary) -> Result<CodeMap, ElfError> {
             Err(error) => return Err(ElfError::Malformed(error.to_string())),
         }
     }
+    // What the loader wrote into a GOT slot is the only thing that tells the
+    // translator where an indirect call goes, so it travels with the map.
+    for (slot, value) in library.got_slots() {
+        map.insert_slot(*slot, *value);
+    }
     Ok(map)
 }
