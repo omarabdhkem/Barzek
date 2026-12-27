@@ -84,6 +84,20 @@ which is 1,156 + 23: the undefined-symbol refusals were counted as applied and
 as refused at once. A fixup that names a symbol imported from another object is
 refused, not applied, so 1,156 is the number this record should have carried.
 
+**This table is a classification, not a load.** No run of the loader produced
+1,156: the count classifies the object's relocation tables against the
+implemented-type rules, outside the loader, and it is `docs/ROADMAP.md`'s split
+that adds up to it (1,094 `RELATIVE` from RELR, 50 `GLOB_DAT`, 5 `JUMP_SLOT`, 7
+`ABS64`). A load cannot produce it, because `libc.so.6` carries fixups this
+milestone refuses and a refused fixup ends the load before any fixup is written.
+The 39 is a single-object count for the same reason: it classifies the object
+alone, and 23 of it are the imports that only a load without the dynamic linker
+in scope refuses. `LibrarySet::inspect` over the same directory binds all 22 of
+those symbols, `__tls_get_addr` included, so a load with `ld-linux-aarch64.so.1`
+in the directory refuses the 14 `TLS_TPREL64` and the 2 `IRELATIVE` and nothing
+else. The pages that carried this number as the loader's have been corrected;
+what it is, is the classification above.
+
 The 23 relocations name **22 distinct symbols**: `_rtld_global` takes two of them,
 one `GLOB_DAT` and one `ABS64`. Of the 23, 13 are `JUMP_SLOT`, 9 are `GLOB_DAT`
 and 1 is `ABS64`. A reader counting names here will find one fewer than the count
@@ -109,9 +123,17 @@ narrower M7 that would pass by choosing an easier library.
 The error is `ElfError::Unsupported`, and it reads, for example:
 
 ```
-unsupported relocation R_AARCH64_TLS_TPREL64 (1031) at offset 0x1afd58
+unsupported ELF image: unsupported relocation R_AARCH64_TLS_TPREL64 (1030) for symbol `add` at offset 0x400
 ```
 
+**The error reports the whole set, not the first fixup it meets.** Since #183 the
+loader plans every object in the set, collects every fixup it refuses, and fails
+once with all of them: one line per refusal, each naming its type, its offset and
+its symbol, in the order the relocation tables list them, under a line that says
+how many there are. A single refusal still reads as the line above, with no count
+line, so a reader who has seen the old message recognises the new one. The
+refusal list itself is unchanged: `TLS_TPREL64` and `IRELATIVE` stay refused, and
+so does every type this milestone does not implement.
 ## What this milestone does not do
 
 This describes M1 at `d70652b`. Symbol binding across objects landed in v1.1 M2 at
