@@ -80,7 +80,7 @@ what I would change, and why:
 | M3 inter-function calls | Unchanged. A PLT stub is an ELF/AArch64 construct. |
 | M4 syscall surface | **Changes meaning.** It was written as "what a library actually calls", chosen while looking at an Android libc. Under the engine framing the guest ABI is Linux AArch64 and the host ABI is Linux x86_64, and the criterion should say which ABI it is translating between rather than which library motivated it. Android's syscall numbers are a different table and would be a separate consumer concern. |
 | M5 TLS | Unchanged in meaning, and now covers both models the corpus uses. The TLS models are AArch64/Linux, not Android. |
-| M6 register allocation | Unchanged. |
+| M6 register allocation | **Changes meaning.** The criterion was a measured margin with no band to read it against; it now names the band (1.0x to 1.6x from `docs/AUTONOMY.md`), the workload (not the fixture), and what a null result does. The 3x to 3.5x prediction is withdrawn. |
 | M7 a real library runs unmodified | **Changes meaning, and is the one that needs a decision.** Its library comes from the Debian corpus, which is already Linux rather than Android, so the criterion survives; but the sentence "a real aarch64 library" should name a Linux AArch64 library explicitly, and the Android demonstration should be a separate, later statement about `proxy-bridge`. Otherwise passing M7 reads as an Android claim it is not making. |
 
 Two additions I would propose with it, both small:
@@ -226,7 +226,7 @@ until this lands.
 | M5 TLS, the models the corpus uses | not started | [`TLS.md`](TLS.md); initial-exec and `TLSDESC`; both, or `libstdc++` cannot load |
 | M5b ifunc resolvers | not started | owner's decision, 26 December 2026; the beta's library cannot load without it |
 | M6b the run-share harness | not started | required before M6; the number it produces is the stable's gate |
-| M6 register allocation | not started | |
+| M6 register allocation | not started | the 3x to 3.5x prediction is withdrawn; the stream measurement at `ebf8818` and the shape change in #174 (`f39cca9`) are in the M6 section |
 | M7 a real library runs unmodified | not started | |
 
 ### One release, two tags: `v1.1.0-beta`, then `v1.1.0`
@@ -712,13 +712,60 @@ suite, and they are not the control any more. The beta's named library and named
 function join the control when the beta's own gate lands, and this page records
 them then.
 
-### v1.1 M6: register allocation
+### v1.1 M6: register allocation, re-scoped to what the emitted stream is
 
-**Pass criterion:** the `backend_comparison` translator row improves by a
-measured margin on the same host and the same fixture, with the differential
-suite unchanged and the real-code coverage numbers not lower. If the
-measurement says allocation is not where the gap is, that finding replaces the
-milestone and this page records it.
+**What the stream is.** On the pinned corpus the translator's emitted stream at
+`ebf8818` is 438,177 instructions for the 1,292 functions that lower, counted from
+`real_coverage --dump` by `scripts/exit-copy-census.py`, over the five libraries in
+`scripts/corpus.lock`. 70.4% of that stream is one sequence: the exit-path
+register-file writeback, 4,672 copies of it at 66 instructions each. Emitting the
+sequence once per block instead of once per exit takes the stream to 204,957
+instructions, 53.2% fewer, behind a flag that is off by default (#174, head
+`f39cca9`, which records the benchmark and both shapes). The shape changed by more
+than half and the fixture's speed did not move measurably, which is the most useful
+thing this milestone has been told.
+
+**Why the premise does not survive.** M6 was written as "register allocation,
+predicted 3x to 3.5x". That figure was an estimate about how much per-block overhead
+could be removed, not a rung anyone measured, and the stream puts the overhead
+somewhere a register allocator cannot reach: 70.4% of it is the exit copy, and what
+allocation can remove is the frame traffic that carries operands inside a block. The
+registers available to pin are fewer than the architecture suggests, too: the memory
+helpers are reached with `call *%r11` under System V, so a pinned guest register has
+to live in rbx, rbp or r12-r15.
+
+**The band it is read against, and the tier it belongs to.** The only measured figure
+in this family for what an allocation tier buys is 1.0x to 1.6x, lite to second gear
+(`docs/AUTONOMY.md`, "The first moves", item 4; the ranked table in
+`docs/SPEED_GAP.md`). It is quoted here as the bound on the optimising tier, not as a
+prediction for this milestone. What M6 specifies is first-tier work: a fixed mapping of
+a few registers inside a block with the rest spilled, which is what Digitalis's lite
+allocator does, not the second tier's SSA, global linear scan and loop hoisting. This
+engine sits at the bottom of the band because the host is register-poor: 15 allocatable
+general registers against the guest's 31.
+
+**Pass criterion:** a fixed mapping of the six registers this engine can actually pin,
+behind a flag, measured on a workload that is not the five-instruction fixture - the
+benchmark suite, or the first program that runs through the engine - and published as
+a pair: emitted instructions and time, both at one head, with the command. The
+fixture is explicitly not the measurement, because the epilogue removal cut the stream
+by 53.2% there and moved nothing measurable. If the win on the real workload is inside
+the band's noise, that finding replaces the milestone and this page records it.
+
+**Ordering, and what the first gear does to it.** M6 keeps its slot in v1.1 and its
+place in the list above: moving a milestone out of the release is a release-boundary
+decision, not a documentation one, and the criterion is written so that a null result
+needs no such decision. What the evidence does say is where the order of magnitude
+is. The rungs put the first gear at 14.9x to 63.5x over an interpreter and the
+optimiser rung at 1.0x to 1.6x on top of the first gear, and this project is at 1.84x
+over its own interpreter, so the missing order of magnitude is the first gear's and
+the allocation win sits on the other side of it. The stream says the same from inside
+this engine: the bookkeeping that dominates it is not what costs the time on the
+fixture. So M6, run before the first gear, should be expected to land at the bottom of
+its band or inside the noise, and the criterion above says what that means. If the
+order is ever revisited, the optimiser rung belongs after the first gear, and which
+piece of the first gear carries it here - dispatch, chaining, or the guest-to-host
+map - is not measured yet; finding that is what the first-gear milestone is for.
 
 ### v1.1 M7: a real aarch64 library runs unmodified, and everything is re-measured
 

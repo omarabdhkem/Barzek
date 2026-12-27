@@ -71,7 +71,25 @@ The question's premise needs one correction, because it decides the ranking. Thi
 
 Ranked by gain on this engine per unit of cost:
 
-1. **Register allocation in the first tier.** Removes most of the memory traffic and, more importantly, breaks the store-to-load round trip on loop-carried values. Predicted: the array sum from 13.29x to roughly 3x to 3.5x. Cost: moderate. Barzek already decodes the whole function in two passes, so per-block liveness is available without restructuring.
+1. **Register allocation in the first tier.** Removes most of the memory traffic and, more importantly, breaks the store-to-load round trip on loop-carried values. Cost: moderate. Barzek already decodes the whole function in two passes, so per-block liveness is available without restructuring.
+
+   *Corrected 27 December 2026.* This row predicted the array sum going from 13.29x to
+   roughly 3x to 3.5x. That prediction is withdrawn. It was an estimate about how much
+   per-block overhead could be removed, not a rung anyone measured, and the stream says
+   the overhead is not where it put it: on the pinned corpus the emitted stream at
+   `ebf8818` is 70.4% exit-path register-file writeback, and removing that duplication
+   entirely (#174, head `f39cca9`) cut the stream by 53.2% with no measurable speed
+   change in the benchmark that pull request records.
+
+   Two things replace it. The tier: the technique this row names - a fixed mapping of a
+   few registers inside a block with the rest spilled - is first-tier work, which is
+   what Digitalis's lite allocator already does; the second tier's allocation is SSA,
+   global linear scan and loop hoisting, which is row 5 below and a different
+   investment. The number: the only measured figure in this family for what an
+   allocation tier buys is 1.0x to 1.6x, lite to second gear (`docs/AUTONOMY.md`, "The
+   first moves", item 4), and it is quoted here as the bound on the optimising tier,
+   not as a prediction for this engine's first tier. The ranking among first-tier moves
+   is unchanged.
 2. **Block chaining and the guest-to-host map.** Near zero on this fixture (the loop is a local jump inside one function), large on real code: Dynamo reports an order of magnitude without linking, and QEMU's chaining patches are still worth 6% to 10% on top of an already chained TCG. Cost: high, and it is the same missing piece that makes `BR`/`BLR` unsupported today, so it buys coverage as well as speed.
 3. **Flag residency.** Small on this fixture, because the loop branches on `CBZ`/`CBNZ` and a wrapping `ADD`, not on NZCV. Moderate on real integer code. Cost: low to moderate, but it breaks Barzek's "one representation" invariant and the differential harness that depends on it, so the test strategy changes with it.
 4. **Region formation beyond basic blocks (loop closing, superblocks).** Worth the region prologue and epilogue per iteration, which register allocation already shrinks. Marginal gain drops sharply once state is register-resident. Cost: moderate.
@@ -108,14 +126,14 @@ One diagnostic supports the split. Barzek's translator is only 1.84x faster than
 
 ### The single change that moves it most
 
-**Keep guest registers in host registers inside a block, with the rest spilled to the frame, and stop re-loading them per instruction.** Everything else on the list is smaller on this fixture, and the largest of the rest (chaining) is structurally invisible to it. Predicted effect: 13.29x to roughly 3x to 3.5x, with the array-sum loop fitting comfortably in seven mapped registers (base, index, sum, limit, plus three temps), which is exactly the cap Digitalis's allocator settled on.
+**Keep guest registers in host registers inside a block, with the rest spilled to the frame, and stop re-loading them per instruction.** Everything else on the list is smaller on this fixture, and the largest of the rest (chaining) is structurally invisible to it. The array-sum loop fits in seven mapped registers (base, index, sum, limit, plus three temps) - seven is **Digitalis's cap**, the number its allocator settled on, not a measurement of this engine. This engine's own practical pin is six, because the memory helpers are reached with `call *%r11` under System V and a pinned guest register has to live in rbx, rbp or r12-r15. The effect is not predicted here as a ratio: what the tiering measurements give is 1.0x to 1.6x for a further allocation tier, and the shape measurement in `docs/ROADMAP.md`'s M6 section is why this page does not promise more.
 
 ### The measurement that would confirm it
 
 1. Confirm the baseline on the compiler the published run used. The disassembly is done (see the note under Headline): the reference is a scalar dependent chain, so the ratio is not measuring a vectorised baseline. What remains is the version: gcc 12 and later vectorise at `-O2`, the CI image's gcc is not recorded in the table, and the certain fix is one line in that job, either recording the version or building the reference with `-fno-tree-vectorize`.
 2. `perf stat` retired instructions and L1 data accesses per element, translated against native. The prediction is 15 to 20 host instructions and 11 memory operations per element translated, against 4 to 5 and 1 to 2 native. That single ratio settles whether the gap is inflation or state traffic.
 3. A register-only variant of the fixture, with the array held in registers and no guest memory traffic. If the ratio stays near 10x, the cost is inflation; if it collapses, it is state traffic.
-4. An ablation, not an argument: a fixed mapping of eight guest registers behind a flag, same fixture, same host, before and after. Predicted 3x to 3.5x. If it lands there, the ranking above is confirmed and the rest of the queue can be ordered behind it.
+4. An ablation, not an argument: a fixed mapping of eight guest registers behind a flag, same fixture, same host, before and after. Eight is **the ablation's own size** and it is above this engine's practical pin of six; it was not chosen for that reason, since it predates this discussion, so the run measures the shape of the ceiling rather than what M6 would ship. Read it against the 1.0x to 1.6x band rather than against a predicted ratio, and read it on a real workload as well as this fixture: the shape change in `docs/ROADMAP.md`'s M6 section moved the stream by 53.2% on the fixture and moved nothing measurable in time, so a fixture-only ablation cannot rank anything.
 5. The same fixture at 100x the trip count and with a 25-instruction body, to separate per-block fixed cost from per-instruction cost. A large drop with the larger body means per-block overhead; no drop means code quality.
 6. Two of Digitalis's own rows, bcrypt and zstd, run through Barzek on the same host. That turns 13.29x against 1.4x into two comparable numbers, and it is the only way the published figure becomes comparable to anything.
 
