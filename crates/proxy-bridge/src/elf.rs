@@ -2669,6 +2669,46 @@ mod binding_tests {
         }
     }
 
+    /// The pin #218's first acceptance names: `libc.so.6` does not load at this
+    /// head, and the error says why by type and by symbol. The commit that makes
+    /// libc load moves this test to assert a successful load, so the expectation
+    /// moves deliberately rather than a comment quietly going stale.
+    #[test]
+    fn libc_does_not_load_yet_and_says_why() {
+        let path = std::path::Path::new("/tmp/libc6/usr/lib/aarch64-linux-gnu/libc.so.6");
+        if !path.is_file() {
+            eprintln!("skipped: the corpus object is not at {}", path.display());
+            return;
+        }
+        let error = LibrarySet::load(path, path.parent().unwrap())
+            .expect_err("libc.so.6 must not load at this head");
+        assert!(
+            matches!(error, ElfError::Unsupported(_)),
+            "the refusal is an unsupported image, not a malformed one: {error}"
+        );
+        let message = error.to_string();
+        // One run, every refusal: the counts are the issue's, and before #183
+        // establishing them took one run per refusal.
+        assert_eq!(
+            message.matches("R_AARCH64_TLS_TPREL64").count(),
+            14,
+            "libc carries 14 TLS_TPREL64 fixups, got `{message}`"
+        );
+        assert_eq!(
+            message.matches("R_AARCH64_IRELATIVE").count(),
+            2,
+            "libc carries 2 IRELATIVE fixups, got `{message}`"
+        );
+        assert!(
+            message.contains("for symbol `__libc_dlerror_result`"),
+            "at least one refusal names its symbol, got `{message}`"
+        );
+        assert!(
+            message.contains("the loader refuses 16 fixups in this set"),
+            "the error says how many it refuses, got `{message}`"
+        );
+    }
+
     /// A provider whose definition of `shared_data` is `STV_HIDDEN`.
     fn hidden_provider() -> Vec<u8> {
         build_object(&ObjectSpec {
