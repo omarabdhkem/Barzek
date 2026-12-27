@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 20;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 21;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -639,17 +639,24 @@ fn translate_unit_inner(
             let Some(displacement) = branch_displacement(*instruction) else {
                 continue;
             };
+            // `target` is body-relative, so a branch that leaves its body
+            // backwards is a negative offset naming a lower address - not an
+            // invalid target. The question is whether the address it names is
+            // reachable, and that is asked of the address, the way
+            // `discover_unit_blocks` asks it. Asking the offset first refused a
+            // backward branch to a body the map holds, which is the same
+            // situation a forward branch out of the body is in.
             let target = (index as i64) * 4 + displacement;
-            if target < 0 {
-                return Err(TranslationError::InvalidBranchTarget { target });
+            let absolute = *base as i64 + target;
+            if absolute < 0 {
+                return Err(TranslationError::InvalidBranchTarget { target: absolute });
             }
-            if !has_address(base + target as u64) {
+            if !has_address(absolute as u64) {
                 // With a runtime, a call may leave the body: the target has to
                 // be an address the map holds, and it is resolved on execution.
-                let dispatchable =
-                    on_demand.is_some_and(|(_, map)| map.contains(base + target as u64));
+                let dispatchable = on_demand.is_some_and(|(_, map)| map.contains(absolute as u64));
                 if !dispatchable {
-                    return Err(TranslationError::InvalidBranchTarget { target });
+                    return Err(TranslationError::InvalidBranchTarget { target: absolute });
                 }
             }
         }
@@ -840,7 +847,12 @@ fn discover_unit_blocks(
             if !has_address(target as u64) && !dispatchable(target as u64) {
                 return Err(TranslationError::InvalidBranchTarget { target });
             }
-            if offset % 4 != 0 || offset >= (len as i64) * 4 {
+            // A target below this body's start leaves the body just as a target
+            // past its end does: it is a terminator here, not a local edge. Without
+            // the lower bound the wrapped offset is used as an index, which is why
+            // the branch validation has to admit a backward target before this can
+            // be asked about one.
+            if offset < 0 || offset % 4 != 0 || offset >= (len as i64) * 4 {
                 return Ok(None);
             }
             Ok(Some((offset / 4) as usize))
@@ -1745,7 +1757,10 @@ impl Encoder {
     fn branch_fixup_target(&self, offset: usize, displacement: i64) -> FixupTarget {
         let target = branch_target(offset, displacement);
         match self.unit_base {
-            Some(base) => FixupTarget::Guest(base + target as u64),
+            // `target` is body-relative and may be negative: a branch that
+            // leaves its body backwards names a lower address, so the addition is
+            // wrapping rather than overflowing.
+            Some(base) => FixupTarget::Guest(base.wrapping_add(target as u64)),
             None => FixupTarget::Instruction(target),
         }
     }
