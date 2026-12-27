@@ -228,7 +228,7 @@ fn fixtures() -> Vec<Fixture> {
             name: "multiply-mix",
             code: &[
                 0x9b01_7c06, // mul x6, x0, x1
-                0x9b03_1047, // madd x7, x2, x3, x4
+                0x9b03_1048, // madd x7, x2, x3, x4
                 0x9b02_9008, // msub x8, x0, x2, x4
                 0x9bc1_7c09, // umulh x9, x0, x1
                 0x93c1_200a, // extr x10, x0, x1, #8
