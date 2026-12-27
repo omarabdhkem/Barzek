@@ -457,8 +457,10 @@ records what the loader wrote into a slot, and the translator resolves the branc
 against that record before lowering starts.
 
 **Three outcomes, and the difference between them is the point.** A slot recorded
-with an address in it lowers as a dispatched call to that address, the same path a
-resolved direct call takes. A slot recorded as zero, or not recorded at all, is
+with an address in it lowers as a call to that address: a rel32 to the body that
+holds it when the target is inside the unit, exactly as a direct branch to the same
+place would be, and a dispatched call through the runtime only when the target
+leaves the body and a runtime is present. A slot recorded as zero, or not recorded at all, is
 refused as `UnresolvedCallTarget { slot }`, naming the slot: a value a caller can
 look up and report, not a panic and not a jump. A register holding something the
 analysis cannot follow keeps the `IndirectCall { mnemonic, register, offset }`
