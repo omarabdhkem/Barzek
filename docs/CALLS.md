@@ -24,10 +24,12 @@ count different things:
   1,292 + 1,829 + 1,216 = 4,337 for step 2 and 4,618 for step 3. Both are
   projections from the cause table rather than predictions, and the conditions
   they rest on are stated with the steps table. **No head has produced 4,337,
-  under either instrument.** It is what the cause table at `247ec72` implies,
-  and the one head measured twice so far, `ec42e8d` (not an ancestor of this
-  branch), landed 33 functions below its own control rather than at the
-  projection. It is a projection, not a state any milestone has reached.
+  under either instrument.** It is what the cause table at `247ec72` implies. Two
+  heads have been measured twice: the eager head `ec42e8d` (not an ancestor of this
+  branch) came in below its own control, and the step-2 head `7e8a4bf` came in above
+  it. Both pairs are recorded at step 7 with their heads and the command, and this
+  page does not restate them. 4,337 is a projection, not a state any milestone has
+  reached.
 - **62.3%, the three call causes together.** The same three causes, but also
   counting the functions that carry two or three call causes at once, which is
   the greedy order's step 3: 5,814 functions. Those only unblock when every call
@@ -458,12 +460,12 @@ the register-reached fixture its own step can be the first to exercise.
 | step | work | measure |
 | --- | --- | --- |
 | 1 | decode `BR` and `BLR`; keep them refused by the translator until step 3 | the `BR`/`BLR` row leaves the decoder bucket and appears as a translator row; the two mnemonics are decoded, and the corpus holds 33 distinct encodings of them, 8 `BR` and 25 `BLR`, counted by the command in step 1. No cache version is bumped here: `TRANSLATOR_CACHE_VERSION` is for a lowering change, and this step adds no lowering |
-| 2 | code map; on-demand translation cached by address; direct call lowering; a direct branch to another function's entry; the return rule; and the outside-image refusal at translation time, `CallTargetOutsideImage { target }`. The chain budget is step 4's, not this step's: the contract's item 6 is what makes a recursive chain terminate, so this step's fixtures are non-recursive | corpus functions lowered at one head, measured twice: the unit offering as the control and the code map as this step's own reading, published as a pair with that head and the command. The two-body fixture passes against both backends, which is a direct call reaching a callee outside its own body |
+| 2 | code map; on-demand translation cached by address; direct call lowering; a direct branch to another function's entry; the return rule; and the outside-image refusal at translation time, `CallTargetOutsideImage { target }`. The chain budget is step 4's, not this step's: the contract's item 6 is what makes a recursive chain terminate, so this step's fixtures are non-recursive | corpus functions lowered at one head, measured twice: the unit offering as the control and the code map as this step's own reading, published as a pair with that head and the command. A pair is two totals, and what says whether a function lost its lowering under the map is the per-function record beside it rather than the total, so both are recorded at step 7. The two-body fixture passes against both backends, which is a direct call reaching a callee outside its own body |
 | 3 | indirect call through a resolved GOT slot; refusal for an unresolved one; and the runtime half of the outside-image refusal, naming the address when it is first known only then, because an indirect call's target is a register's value and cannot be known when the body is translated | the functions blocked on `BR`/`BLR` at `247ec72`, named and re-identified from the per-function record step 1 adds, lowered after. **The record is step 1's, not this step's:** it lands with the decode, because the row stops being a decoder row the moment the words are accepted and the functions can no longer be re-identified, and this step is where the record is used |
 | 4 | the shared budget, with the stack guard as the only other bound | a self-call terminates through the budget or a stack-write fault, never by exhausting the host stack, bounded externally by the test so a regression fails instead of hanging |
 | 5 | interpreter parity for all of the above, the decoded indirect branch included | the differential suite's existing fixtures still pass; and a fixture that reaches a callee through a register passes against both backends, which is the parity ground rule 1 requires for the words step 1 decoded. That fixture is this step's, not step 1's: step 1 refuses the words and cannot exercise them, and the two-body fixture the direct call needs is step 2's, where the map and the return rule land |
 | 6 | the qemu check: a callee reached directly and through a GOT slot | `scripts/oracle-harness.py` passes on the new fixture, with the same final state on both sides |
-| 7 | re-measure and record | `docs/COVERAGE.md` updated with the new table, date, commit and **the same corpus digests**, read from `scripts/corpus.lock` rather than the live index. The condition this row used to depend on is met at `ac587fc`: `scripts/blocker-report.py` keys the extraction root by the verified digest, writes a marker carrying the size and the sha256 it verified, and refuses a root that has no such marker, so a lock entry cannot label stale bytes with its own version. **The reading this step records is the code-map instrument's own**, taken here with its own commit and added as a third row beside the two the page already carries: it does not replace the 1,292 and the 3,326, which are taken with the unit offering, and step 2's pair is taken at one head, the unit offering as the control and the code map as that step's own reading, so that the two are comparable |
+| 7 | re-measure and record | `docs/COVERAGE.md` updated with the new table, date, commit and **the same corpus digests**, read from `scripts/corpus.lock` rather than the live index. The condition this row used to depend on is met at `ac587fc`: `scripts/blocker-report.py` keys the extraction root by the verified digest, writes a marker carrying the size and the sha256 it verified, and refuses a root that has no such marker, so a lock entry cannot label stale bytes with its own version. **The reading this step records is the code-map instrument's own**, taken here with its own commit and added as a third row beside the two the page already carries: it does not replace the 1,292 and the 3,326, which are taken with the unit offering, and step 2's pair is taken at one head, the unit offering as the control and the code map as that step's own reading, so that the two are comparable. **The record carries three things this row is judged on:** the step-2 pair with its head and the command; the per-function record beside it, so a function that lost its lowering is named rather than netted out of a total; and the attribution counts for both instruments, because a pair of totals with a partly unattributed record does not say why either number is what it is |
 
 **The arithmetic in rows 2 and 3 is a count, not a projection.** 1,292 lowered and
 3,326 blocked are disjoint by construction, and the three sole columns are disjoint
@@ -486,8 +488,10 @@ them is a number that will be quoted without them:
    control, 1,259 against 1,292, and no library gained. Both numbers are at
    `ec42e8d`, the eager head, which is not an ancestor of the branch this page
    lives on: that branch is kept as the record of why the design changed, so the
-   numbers stay checkable there. Additivity in this table is a design property of
-   the mechanism, not arithmetic.
+   numbers stay checkable there. The step-2 head is where the on-demand design is
+   measured and its pair is recorded at step 7; the eager head stays named here
+   because it is the reason the property is written down at all. Additivity in this
+   table is a design property of the mechanism, not arithmetic.
 4. **The attribution is complete for the function's own body, and it is not.** The
    walk stops at a word the decoder refuses, so a blocker after that word is
    invisible. Step 1 is where that became visible: once the walk continued past
@@ -501,14 +505,28 @@ them is a number that will be quoted without them:
    story does not see them, and "nothing else stands in their way" stays a claim
    about the instrument rather than about the corpus. Both counts and the
    per-function record behind them are the writer's measurement, in the record
-   `blocker-report.json` carries.
+   `blocker-report.json` carries. With the corrected check the record still carries
+   unattributed rows in both instruments, 1,041 in the control and 649 in the map
+   path, so the attribution is not complete there either. Those two counts are
+   measured with the check that landed as `51d1ebc`, an ancestor of this branch and
+   not its tip, on the same pinned corpus as the pair; that commit's own message
+   reports larger counts on a rebuilt 9,555-function corpus, which is a different
+   corpus and not the one used here. The earlier figure of 20 came from a check that
+   ignored the symbol name, and a check that does not read the name is not measuring
+   attribution.
 5. **The mechanism removes the cause and adds none.** 1,259 against 1,292 is a
    measured violation: 33 functions that lowered under the unit offering stop
    lowering under the code map. The sharper form is what makes it invisible: the
    mechanism takes functions out of the first term of the projection, the 1,292
    that lower today, and those 1,292 are exactly the population the 33 came from.
    It moves them into the blocked count without giving them a cause at all, which
-   is why no sole column records them, and a sum of removals cannot express it.
+   is why no sole column records them, and a sum of removals cannot express it. The
+   step-2 head `7e8a4bf` came in above its control rather than below it, on the pinned
+   corpus - the five libraries in `scripts/corpus.lock`, Debian trixie arm64, 9,325
+   functions - which is the design change doing what it was changed to do; that is a
+   statement about a total and not about monotonicity. A total above the control is
+   compatible with the same functions still being lost, and the only thing that answers
+   it is the per-function record at that head, which step 7 carries.
 
 Two more are easy to miss and cheap to hold: "lowered" has to mean the same
 predicate at both ends, and both readings have to come from one instrument at one
@@ -582,13 +600,14 @@ The answer, not only the tooling:
   says functions lower; it does not say they compute the right thing, and it does
   not say they run: imports, TLS and the syscall surface can still stop a
   function at run time.
-- **A mechanism can add a cause, so a sum of removals is not a floor.** The map
-  path's first measurement at `ec42e8d`, the eager head and not an ancestor of this
-  branch, came in 33 below the control, 1,259 against 1,292, with no library gaining:
-  functions that lower under the unit offering stop lowering under the code map.
-  The conditions under which the arithmetic in rows 2 and 3 becomes a projection
-  are stated with the steps table, and monotonicity is the one already measured
-  false rather than argued.
+- **A mechanism can add a cause, so a sum of removals is not a floor.** It was
+  measured at the eager head `ec42e8d`, not an ancestor of this branch: functions
+  that lower under the unit offering stop lowering under the code map, and no library
+  gained. The later head's total came out above its own control, which shows the
+  design change moved the total and does not show that nothing was lost; the
+  per-function record at step 7 is what answers that. The conditions under which the
+  arithmetic in rows 2 and 3 becomes a projection are stated with the steps table, and
+  monotonicity is the one measured false rather than argued.
 - **Recursion is bounded, not proven.** A recursive fixture must terminate and
   agree with the interpreter; nothing here claims anything about deep recursion,
   stack growth, or a callee that never returns.
