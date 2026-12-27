@@ -130,7 +130,14 @@ it replaces a contract the whole engine currently assumes.
 2. **A direct call inside the image, outside the body,** lowers to a call into
    the block for that address, translated on demand and cached by address.
    `LR` receives the address of the following instruction, as the architecture
-   says.
+   says. The unit translated on demand is not only the entry body: it carries the
+   bodies the entry calls or branches to and the bodies those calls return into,
+   up to a bounded number, so that a call and a return inside it are jumps rather
+   than an exit the dispatcher re-enters. The bound and the fallback are part of
+   this item rather than an optimisation beside it: past the bound a call
+   dispatches as before, and if any body in the unit refuses, the unit is the
+   entry body alone. That fallback is what keeps item 2's own property - a caller
+   is judged on its own body - true under the wider unit.
 3. **A call outside the loaded image is refused by name**, never executed:
    `CallTargetOutsideImage { target }` when the address is known to be outside
    every mapped region at translation time, and a runtime refusal naming the
@@ -771,6 +778,19 @@ them is a number that will be quoted without them:
    measured and its pair is recorded at step 7; the eager head stays named here
    because it is the reason the property is written down at all. Additivity in this
    table is a design property of the mechanism, not arithmetic.
+
+   **A unit that carries more than the entry body does not change this**, and the
+   distinction is the fallback rather than the closure. The on-demand unit now
+   carries the bodies the entry calls and returns into, bounded, so a chain that
+   stays in the image runs in one frame; but it is attempted, not imposed. If any
+   body in it refuses, the unit is the entry body alone and the calls dispatch,
+   which is what the eager head at `ec42e8d` could not do and why it lost 33
+   functions. So a caller still lowers exactly when it lowered, the census verdict
+   is unchanged by construction, and the closure is paid for only where it
+   translates whole. The measurement that keeps this honest is the census itself:
+   every function's verdict is the runtime's `translates` question, so a change to
+   the unit that moves the verdict count is visible in the same number this page
+   is about.
 4. **The attribution is complete for the function's own body, and it is not.** The
    walk stops at a word the decoder refuses, so a blocker after that word is
    invisible. Step 1 is where that became visible: once the walk continued past
