@@ -422,6 +422,7 @@ uses. Both run over the same five manifests from `scripts/corpus.lock`.
 | unit offering (the instrument above) | 1,292 | 9,325 | 13.9% |
 | code map, GOT slots derived from the relocation tables | 1,399 | 9,325 | 15.0% |
 | code map, the same slots removed (`--no-slots`) | 1,399 | 9,325 | 15.0% |
+| code map, at `5895f9e`, after the branch validation asked reachability first | **1,545** | **9,325** | **16.6%** |
 
 The third row is the control that makes the second one readable: the two map runs
 are identical, so the slots move nothing here and the 107 functions between the map
@@ -441,6 +442,24 @@ build a map; it was not re-run here.
 Per library at #198's head, code map with the slots: `libc.so.6` 345 of
 2,683, `libz.so.1.3.1` 11 of 88, `libsqlite3.so.0.8.6` 194 of 1,408, `libssl.so.3`
 131 of 604, `libstdc++.so.6.0.33` 718 of 4,542.
+
+**Re-measured 2026-12-27 at `5895f9e`: the branch validation was asking the wrong
+question.** 1,399 becomes **1,545 of 9,325 (16.6%)**, and the movement is not
+drift. The unit refused a branch on its body-relative offset before asking whether
+the address it named was reachable, so a branch that leaves its body backwards to a
+body the map holds was refused as an invalid target (#203). It now asks the address
+first, the way `discover_unit_blocks` already did, and the refusals that were
+correct stay: a backward branch below every region is still `InvalidBranchTarget`.
+
+Per library at `5895f9e`: `libc.so.6` **489** of 2,683 (18.2%), `libz.so.1.3.1`
+11 of 88, `libsqlite3.so.0.8.6` 194 of 1,408, `libssl.so.3` 131 of 604,
+`libstdc++.so.6.0.33` **720** of 4,542 (15.9%). The 146 functions are 144 in
+`libc.so.6` and 2 in `libstdc++.so.6.0.33`, which is the shape to expect from this
+cause: libc is dense with calls to functions defined earlier in the same object,
+and the small libraries have little to gain.
+
+The 1,399 row above stays as the record of what the page said at #198's head, and
+the difference between the two rows is one validation order, not coverage drift.
 
 **The slots in the map run are a model, not a load.** Every library in this corpus
 is refused by the runtime loader before it writes a relocation, because they carry
