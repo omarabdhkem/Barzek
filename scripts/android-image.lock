@@ -1,0 +1,11 @@
+# Barzek Android artifacts, pinned.
+#
+# Read by scripts/android-artifacts.py. Every download is verified against the
+# size and SHA-256 here before it is extracted, and the live index is never
+# consulted for a run. The image's publisher lists a SHA-1 rather than a SHA-256,
+# so both are recorded: the SHA-1 is checked against the published value and the
+# SHA-256 is ours, taken from the verified download on 2026-12-27.
+#
+# package	version	filename	size	sha256	url	sha1
+system-image-android-24-default-arm64-v8a	9	arm64-v8a-24_r09.zip	305854153	3c3a70dcffe8c162984ec190fc3388bf237b241b3ba80bf7aa5c86e130d8f59b	https://dl.google.com/android/repository/sys-img/android/arm64-v8a-24_r09.zip	e88ebdf4533efa0370603ee4ab0e7834e0cc364f
+termux-apk	1022	com.termux_1022.apk	114920926	fdd476982cd74f2f00aac12d3683b1fa260a0b2d146411b94e09d773be3a7b56	https://f-droid.org/repo/com.termux_1022.apk	-
