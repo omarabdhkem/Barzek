@@ -410,6 +410,48 @@ Across the corpus: 9,444 of 514,929 instructions sit inside a lowered function
 (1.8%). Distinct words: 93,852 of 100,788 lower; the translator accepts the
 encoding of 493,984 of 514,929 occurrences (95.9%).
 
+## Re-measured 2026-12-27 at `01159c4`, with the code map beside it
+
+The step-3 change resolves an indirect call through a GOT slot the map records, so
+this page carries the same tree measured twice: the unit offering above, which is
+the instrument this page records, and the code map, which is the shape the runtime
+uses. Both run over the same five manifests from `scripts/corpus.lock`.
+
+| instrument | functions lowered | of | share |
+| --- | --- | --- | --- |
+| unit offering (the instrument above) | 1,292 | 9,325 | 13.9% |
+| code map, GOT slots derived from the relocation tables | 1,372 | 9,325 | 14.7% |
+| code map, the same slots removed (`--no-slots`) | 1,372 | 9,325 | 14.7% |
+
+The third row is the control that makes the second one readable: the two map runs
+are identical, so the slots move nothing here and the 80 functions between the map
+and the unit offering belong to the map path, not to the slots. **No part of this
+page attributes those 80 to slot resolution.**
+
+**The slots in the map run are a model, not a load.** Every library in this corpus
+is refused by the runtime loader before it writes a relocation, because they carry
+`TLS_TPREL64`, which is M5's; `scripts/blocker-report.py` therefore derives the
+slots from the relocation tables and `real_coverage` prints, per library, that the
+slots are a model of what the loader would write rather than a load. The runtime
+path is unaffected: it records slots from the loader's own write. Per library the
+model derives 77 slots for `libc.so.6`, 55 for `libz.so.1.3.1`, 1,386 for
+`libsqlite3.so.0.8.6`, 786 for `libssl.so.3` and 1,585 for `libstdc++.so.6.0.33`,
+against 13, 19, 90, 598 and 180 undefined functions in the same objects.
+
+The command, run from the tree at `01159c4`:
+
+```sh
+./target/release/examples/real_coverage \
+  --manifest libc6.manifest --manifest zlib1g.manifest \
+  --manifest libsqlite3-0.manifest --manifest libssl3t64.manifest \
+  --manifest libstdc++6.manifest --map [--no-slots]
+```
+
+The unit-offering row is `python3 scripts/blocker-report.py`, which is the command
+this page already records. `docs/CALLS.md`'s step-3 section carries the per-site
+classification of the 978 functions that still carry an indirect cause, and which
+of those buckets is proved rather than bounded.
+
 ## The same tree with the previous tool: 1,291, and why it moved by one
 
 The previous tool translated each function as a body of its own and declared any

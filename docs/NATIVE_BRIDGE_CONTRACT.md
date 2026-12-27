@@ -332,6 +332,24 @@ Unsupported instructions are delegated by
 performance claims: the reference path is a correctness oracle, not an
 optimizing translator.
 
+### Indirect calls through a GOT slot
+
+A PLT stub reaches an imported function by loading a GOT slot and branching
+through the register. The slot's contents are guest memory, which the translator
+does not read, so the loader records what it wrote into each `GLOB_DAT` and
+`JUMP_SLOT` place and the code map carries it. The translator resolves the branch
+against that record before lowering: a slot holding an address lowers as a call to
+that address, and a slot holding zero, or no record at all, is refused as
+`TranslationError::UnresolvedCallTarget { slot }` - naming the slot, because a
+slot is a value a caller can look up and report.
+
+Two limits belong with that. A call whose target is loaded from data rather than
+from a GOT slot is refused, not guessed: the value lives in guest memory the
+translator cannot read, and resolving it would need a run-time read that this
+contract does not provide. And a register holding anything the resolution pass
+cannot follow keeps the existing `TranslationError::IndirectCall { mnemonic,
+register, offset }` refusal, which names the register instead of a slot.
+
 ### External backend delegation
 
 `HybridBackend` probes `DynamicBackend` during initialization. It uses the
