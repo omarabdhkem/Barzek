@@ -108,10 +108,12 @@ fn main() {
         "one entry runs the whole chain: since #202 the call and the return are jumps inside the unit"
     );
     assert_eq!(first.next, 0, "and the chain ends inside that entry");
+    let chain_sp = context.sp;
     group.bench_function("direct-entry", |bencher| {
         bencher.iter(|| {
             context.fault = 0;
             context.steps = translation_core::MAX_EXECUTION_STEPS as u64;
+            context.sp = chain_sp;
             let outcome = entry(0, 0, 0, 0, 0, 0, std::hint::black_box(&mut context));
             std::hint::black_box(outcome)
         });
@@ -143,6 +145,132 @@ fn main() {
             leaf_context.steps = translation_core::MAX_EXECUTION_STEPS as u64;
             let result = leaf_runtime.call(std::hint::black_box(0x1000), &mut leaf_context);
             std::hint::black_box(result)
+        });
+    });
+
+    // One shape, built one way. Each row is a body in a map of one region, entered
+    // through the same resolved entry, with the same reset before every iteration,
+    // so each increment is a subtraction inside one shape rather than a difference
+    // between two code shapes.
+    //
+    // `ret`, then `stp; ret`, then `stp; ldp; ret`: the memory term is the third
+    // minus the second, and the first is the floor for entering a translated body
+    // at all.
+    let bodies: [(&str, Vec<u32>); 3] = [
+        ("direct-entry-ret", vec![0xd65f_03c0]),
+        ("direct-entry-stp-ret", vec![0xa9bf_7bfd, 0xd65f_03c0]),
+        (
+            "direct-entry-stp-ldp-ret",
+            vec![0xa9bf_7bfd, 0xa8c1_7bfd, 0xd65f_03c0],
+        ),
+    ];
+    for (label, words) in bodies {
+        let mut body_map = translation_core::CodeMap::new();
+        body_map
+            .insert(
+                0x1000,
+                words.iter().flat_map(|word| word.to_le_bytes()).collect(),
+            )
+            .expect("one body");
+        let body_runtime = TranslationRuntime::new(body_map);
+        let mut body_memory = GuestMemory::new().expect("guest memory");
+        let sp = body_memory.stack_pointer();
+        let mut body_context = GuestContext {
+            registers: [0; 31],
+            sp,
+            flags: 0,
+            fault: 0,
+            steps: translation_core::MAX_EXECUTION_STEPS as u64,
+            memory: &mut body_memory,
+        };
+        let body_entry = body_runtime.entry(0x1000).expect("the body resolves");
+        let warm = body_entry(0, 0, 0, 0, 0, 0, &mut body_context);
+        assert_eq!(warm.next, 0, "{label}: the body ends the chain");
+        group.bench_function(label, |bencher| {
+            bencher.iter(|| {
+                body_context.fault = 0;
+                body_context.steps = translation_core::MAX_EXECUTION_STEPS as u64;
+                body_context.sp = sp;
+                let outcome = body_entry(0, 0, 0, 0, 0, 0, std::hint::black_box(&mut body_context));
+                std::hint::black_box(outcome)
+            });
+        });
+    }
+
+    // The reviewer's row: the same two memory instructions in a three-body unit.
+    // The chain's block carries three bodies and the `stp; ldp; ret` block carries
+    // one, so if the memory helper reaches a different path in a three-body unit
+    // this row is where that shows: the guest work here is `stp; bl; ldp; ret` plus
+    // a `ret` callee and a `ret` continuation, and the callee does nothing.
+    let mut three = translation_core::CodeMap::new();
+    three
+        .insert(0x1000, vec![0xfd, 0x7b, 0xbf, 0xa9, 0x3f, 0x00, 0x00, 0x94])
+        .expect("the caller's entry");
+    three
+        .insert(0x1008, vec![0xfd, 0x7b, 0xc1, 0xa8, 0xc0, 0x03, 0x5f, 0xd6])
+        .expect("the caller's continuation");
+    three
+        .insert(0x1100, 0xd65f_03c0u32.to_le_bytes().to_vec())
+        .expect("the callee");
+    let three_runtime = TranslationRuntime::new(three);
+    let mut three_memory = GuestMemory::new().expect("guest memory");
+    let three_sp = three_memory.stack_pointer();
+    let mut three_context = GuestContext {
+        registers: [0; 31],
+        sp: three_sp,
+        flags: 0,
+        fault: 0,
+        steps: translation_core::MAX_EXECUTION_STEPS as u64,
+        memory: &mut three_memory,
+    };
+    let three_entry = three_runtime.entry(0x1000).expect("the unit resolves");
+    let three_warm = three_entry(0, 0, 0, 0, 0, 0, &mut three_context);
+    assert_eq!(three_warm.next, 0, "the three-body unit ends the chain");
+    group.bench_function("direct-entry-three-body-memory", |bencher| {
+        bencher.iter(|| {
+            three_context.fault = 0;
+            three_context.steps = translation_core::MAX_EXECUTION_STEPS as u64;
+            three_context.sp = three_sp;
+            let outcome = three_entry(0, 0, 0, 0, 0, 0, std::hint::black_box(&mut three_context));
+            std::hint::black_box(outcome)
+        });
+    });
+
+    // The call itself, with no block behind it: the same signature, called through
+    // a stable pointer, returning without touching anything. The difference from
+    // `direct-entry-ret` is the block's own code - the frame setup and the epilogue
+    // a body pays whether or not it uses them. A stable pointer bounds the indirect
+    // call from below; it says nothing about a real call site whose target changes.
+    extern "C" fn nothing(
+        _: u64,
+        _: u64,
+        _: u64,
+        _: u64,
+        _: u64,
+        _: u64,
+        _: *mut GuestContext,
+    ) -> translation_core::runtime::Outcome {
+        translation_core::runtime::Outcome::default()
+    }
+    let nothing_entry: translation_core::runtime::BlockEntry = nothing;
+    let mut nothing_memory = GuestMemory::new().expect("guest memory");
+    let nothing_sp = nothing_memory.stack_pointer();
+    let mut nothing_context = GuestContext {
+        registers: [0; 31],
+        sp: nothing_sp,
+        flags: 0,
+        fault: 0,
+        steps: translation_core::MAX_EXECUTION_STEPS as u64,
+        memory: &mut nothing_memory,
+    };
+    group.bench_function("direct-entry-nothing", |bencher| {
+        bencher.iter(|| {
+            nothing_context.fault = 0;
+            nothing_context.steps = translation_core::MAX_EXECUTION_STEPS as u64;
+            nothing_context.sp = nothing_sp;
+            let outcome =
+                nothing_entry(0, 0, 0, 0, 0, 0, std::hint::black_box(&mut nothing_context));
+            std::hint::black_box(outcome)
         });
     });
 
