@@ -16,6 +16,11 @@ translation-core = { path = "../translation-core" }
 
 [dev-dependencies]
 tempfile.workspace = true
+criterion.workspace = true
+
+[[bench]]
+name = "dispatch_bench"
+harness = false
 
 [build-dependencies]
 cc.workspace = true

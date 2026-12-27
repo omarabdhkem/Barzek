@@ -16,6 +16,8 @@ pub mod abi;
 pub mod abi_bridge;
 pub mod code_map;
 pub mod elf;
+#[doc(hidden)]
+pub mod fixtures;
 pub mod native_bridge;
 pub mod report;
 
