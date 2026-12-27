@@ -1,0 +1,86 @@
+name: Encoding oracle
+
+# The fixtures are hand-typed instruction words, and each one carries a comment
+# naming the instruction it is supposed to be. The interpreter and the translator
+# both decode whatever constant they are handed, so they agree with each other
+# and with a wrong fixture; only an assembler outside this repository can
+# disagree. `scripts/check-encodings.py` is that outside opinion - the check that
+# caught the CTR_EL0 error recorded in `docs/ORACLE.md` - and until now it was a
+# local-only gate that CI did not run (`docs/BITFIELD.md` row 2, and
+# `CONTRIBUTING.md`'s note that CI does not install `llvm-mc`).
+#
+# This job runs the check as it is. Nothing about what it proves changes: the
+# same script, the same fixtures, the same three requirements per word. The job
+# installs `llvm-mc` because the check needs one, which is the only difference
+# between running it here and running it on a laptop.
+#
+# LLVM is pinned twice over: the runner image is pinned to `ubuntu-24.04` rather
+# than `latest`, and the job asserts the LLVM major version it got, so a runner
+# that moves to a different assembler fails loudly here instead of quietly
+# changing what the fixtures were verified against.
+
+on:
+  pull_request:
+    paths:
+      - "crates/translation-core/tests/differential.rs"
+      - "crates/translation-core/src/arm64.rs"
+      - "scripts/check-encodings.py"
+      - "Makefile"
+      - ".github/workflows/encodings.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "crates/translation-core/tests/differential.rs"
+      - "crates/translation-core/src/arm64.rs"
+      - "scripts/check-encodings.py"
+      - "Makefile"
+      - ".github/workflows/encodings.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  encodings:
+    name: Encoding oracle
+    runs-on: ubuntu-24.04
+    env:
+      # The major version the fixtures are verified against. Changing this is a
+      # deliberate act with a re-run of the check behind it, not a drift.
+      LLVM_MAJOR: "18"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install the pinned LLVM
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends "llvm-${LLVM_MAJOR}"
+          sudo ln -sf "/usr/bin/llvm-mc-${LLVM_MAJOR}" /usr/local/bin/llvm-mc
+          llvm-mc --version | head -3
+          if ! llvm-mc --version | grep -q "LLVM version ${LLVM_MAJOR}\."; then
+            echo "::error::llvm-mc is not the pinned LLVM ${LLVM_MAJOR}; re-pin deliberately."
+            exit 1
+          fi
+
+      - name: Run the encoding check
+        # `bash -e` does not look inside a pipeline: without pipefail the step
+        # would take `tee`'s status and a failing fixture would go green. The
+        # shell is named here so the flag is explicit rather than inherited.
+        shell: bash
+        run: |
+          set -o pipefail
+          python3 scripts/check-encodings.py | tee /tmp/encodings.txt
+
+          # The check's last line is
+          # "N verified of M words, U unverified, F failed". The guard asserts
+          # what the job means rather than only what it hopes: at least one word
+          # verified, at least one word seen, and zero failed. A summary that
+          # stops matching this shape fails the step instead of silently
+          # satisfying it, so a change to the check's output cannot reopen the
+          # hole where a gate runs and proves nothing.
+          if ! grep -Eq '^[1-9][0-9]* verified of [1-9][0-9]* words, [0-9]+ unverified, 0 failed$' /tmp/encodings.txt; then
+            echo "::error::the summary is not 'N verified of M words, U unverified, 0 failed' with N and M non-zero; read /tmp/encodings.txt."
+            exit 1
+          fi

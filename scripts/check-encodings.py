@@ -20,8 +20,9 @@ constant that is not a valid instruction there is reported as a skip, because
 some tests deliberately feed words the decoder must reject.
 
 Usage: `make fixtures-check`, or `python3 scripts/check-encodings.py`. Needs
-`llvm-mc` on PATH (LLVM 15 or newer). This is a local check; CI does not
-install llvm-mc.
+`llvm-mc` on PATH (LLVM 15 or newer). CI runs it in the `Encoding oracle` job
+(`.github/workflows/encodings.yml`), which installs and pins LLVM 18, so this
+is not a local-only check.
 """
 
 from __future__ import annotations

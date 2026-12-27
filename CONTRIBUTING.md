@@ -109,9 +109,10 @@ only the disassembly shows it.
 make fixtures-check
 ```
 
-It needs `llvm-mc` on `PATH` (LLVM 15 or newer). CI does not install `llvm-mc`,
-so this is a local check: run it whenever you change fixtures and say in the
-pull request that you did.
+It needs `llvm-mc` on `PATH` (LLVM 15 or newer). CI runs it in the `Encoding
+oracle` job (`.github/workflows/encodings.yml`), which installs and pins LLVM 18
+on `ubuntu-24.04`, so a fixture change is checked whether or not you run it
+locally. Running `make fixtures-check` yourself is still the faster loop.
 
 The assembler and the disassembler disagree on some system register names:
 `ctr_el0` assembles to the `S3_0` form while `CTR_EL0` assembles to `S3_3`,
