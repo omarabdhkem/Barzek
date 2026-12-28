@@ -779,6 +779,35 @@ impl ReferenceInterpreter {
                     write_register(&mut registers, rd, left & immediate);
                     next_pc
                 }
+                I::AndsShifted {
+                    rd,
+                    rn,
+                    rm,
+                    shift,
+                    amount,
+                    invert,
+                    wide,
+                } => {
+                    let bits = if wide { 64u32 } else { 32 };
+                    let left = read_zero_register(&registers, rn);
+                    let right = read_zero_register(&registers, rm);
+                    let (shifted, carry) = shift_with_carry(right, shift, amount, bits, nzcv.c);
+                    let right = if invert { !shifted } else { shifted };
+                    let result = if wide {
+                        left & right
+                    } else {
+                        u64::from((left as u32) & (right as u32))
+                    };
+                    write_register(&mut registers, rd, result);
+                    let sign = if wide { 1u64 << 63 } else { 1u64 << 31 };
+                    nzcv = Nzcv {
+                        n: result & sign != 0,
+                        z: result == 0,
+                        c: carry,
+                        v: false,
+                    };
+                    next_pc
+                }
                 I::AndsImmediate {
                     rd,
                     rn,
@@ -1667,6 +1696,44 @@ fn shift_value(value: u64, shift: Shift, amount: u8) -> u64 {
         // it appears and it is handled where it is decoded.
         Shift::Ror => value.rotate_right(u32::from(amount)),
     }
+}
+
+/// Shift an operand and report the bit the shifter carries out.
+///
+/// The carry is the bit the architecture names, which is not always the last
+/// bit shifted out: `LSL #n` carries out bit `bits - n`, `LSR #n` carries out
+/// bit `n - 1`, `ASR #n` carries out the sign bit, and a shift of zero leaves
+/// the carry unchanged rather than clearing it.
+fn shift_with_carry(
+    value: u64,
+    shift: Shift,
+    amount: u8,
+    bits: u32,
+    carry_in: bool,
+) -> (u64, bool) {
+    let amount = u32::from(amount);
+    if amount == 0 {
+        return (value, carry_in);
+    }
+    let mask = if bits == 64 {
+        u64::MAX
+    } else {
+        u64::from(u32::MAX)
+    };
+    let value = value & mask;
+    let carry_bit = match shift {
+        Shift::Lsl => bits - amount,
+        Shift::Lsr => amount - 1,
+        Shift::Asr => bits - 1,
+        Shift::Ror => amount - 1,
+    };
+    let carry = (value >> carry_bit) & 1 != 0;
+    let shifted = if bits == 64 {
+        shift_value(value, shift, amount as u8)
+    } else {
+        shift_value32(value, shift, amount as u8)
+    };
+    (shifted & mask, carry)
 }
 
 /// Shift a 32-bit guest value; the result stays zero-extended in the low word.

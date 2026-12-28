@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 47;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 48;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -1323,6 +1323,7 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::OrrImmediate { .. }
             | Arm64Instruction::EorImmediate { .. }
             | Arm64Instruction::AndsImmediate { .. }
+            | Arm64Instruction::AndsShifted { .. }
             | Arm64Instruction::AndImmediate32 { .. }
             | Arm64Instruction::OrrImmediate32 { .. }
             | Arm64Instruction::EorImmediate32 { .. }
@@ -3104,6 +3105,25 @@ impl Encoder {
                 immediate,
                 wide,
             } => self.lower_ands_immediate(rd, rn, immediate, wide),
+            Arm64Instruction::AndsShifted {
+                rd,
+                rn,
+                rm,
+                shift,
+                amount,
+                invert,
+                wide,
+            } => self.lower_ands_shifted(
+                rd,
+                rn,
+                rm,
+                SecondSource {
+                    shift,
+                    amount,
+                    invert,
+                },
+                wide,
+            ),
             Arm64Instruction::OrrImmediate32 { rd, rn, immediate } => {
                 self.lower_logical_immediate(0x0b, rd, rn, u64::from(immediate), false);
             }
@@ -4646,6 +4666,89 @@ impl Encoder {
         if rd != 31 {
             self.store_register_or_discard(rd, RAX);
         }
+    }
+
+    /// `ANDS`/`BICS` against a shifted register, and the `TST`/`BICS`-twin
+    /// forms that discard the destination.
+    ///
+    /// The flags are the point of the form, and the carry is the part that goes
+    /// wrong quietly: `LSL #n` carries out bit `bits - n`, `LSR #n` carries out
+    /// bit `n - 1`, `ASR #n` carries out the sign bit, and a shift of zero
+    /// leaves the carry unchanged rather than clearing it. The host's own shift
+    /// instructions leave exactly that bit in CF, so the carry is taken from
+    /// there; a shift of zero emits no host shift at all, so the carry comes
+    /// from the flags the block already holds.
+    fn lower_ands_shifted(&mut self, rd: u8, rn: u8, rm: u8, source: SecondSource, wide: bool) {
+        let SecondSource {
+            shift,
+            amount,
+            invert,
+        } = source;
+        if wide {
+            self.load_operand(RAX, rn);
+            self.load_operand(R11, rm);
+            self.shift_immediate(R11, shift, amount);
+        } else {
+            self.load_operand32(RAX, rn);
+            self.load_operand32(R11, rm);
+            self.shift_immediate32(R11, shift, amount);
+        }
+        // The carry is taken here, immediately after the shift: every later
+        // instruction in this lowering that touches a byte or shifts would
+        // overwrite CF, and CF is the only place the shifter's carry-out lives.
+        if amount == 0 {
+            // C unchanged: keep the bit the flags already hold.
+            self.code.extend_from_slice(&[0x0f, 0xb6, 0x94, 0x24]); // movzx edx, byte [rsp+disp32]
+            self.code
+                .extend_from_slice(&(NZCV_OFFSET as u32).to_le_bytes());
+            self.code.extend_from_slice(&[0x83, 0xe2, 0x02]); // and edx, 2
+        } else if shift == arm64::Shift::Asr {
+            // An arithmetic shift carries out the sign bit, not the last bit
+            // shifted out, so the host's CF is not the answer here: the sign is
+            // read from the shifted value, which still holds it.
+            if wide {
+                self.code.extend_from_slice(&[0x49, 0x89, 0xda]); // mov rdx, r11
+                self.code.extend_from_slice(&[0x48, 0xc1, 0xea, 63]); // shr rdx, 63
+            } else {
+                self.code.extend_from_slice(&[0x41, 0x89, 0xda]); // mov edx, r11d
+                self.code.extend_from_slice(&[0xc1, 0xea, 31]); // shr edx, 31
+            }
+            self.code.extend_from_slice(&[0x83, 0xe2, 0x01]); // and edx, 1
+            self.code.extend_from_slice(&[0xc1, 0xe2, 0x01]); // shl edx, 1
+        } else {
+            self.code.extend_from_slice(&[0x0f, 0x92, 0xc2]); // setc dl
+            self.code.extend_from_slice(&[0x0f, 0xb6, 0xd2]); // movzx edx, dl
+            self.code.extend_from_slice(&[0xc1, 0xe2, 0x01]); // shl edx, 1
+        }
+        if invert {
+            if wide {
+                self.code.extend_from_slice(&[0x49, 0xf7, 0xd3]); // not r11
+            } else {
+                self.code.extend_from_slice(&[0x41, 0xf7, 0xd3]); // not r11d
+            }
+        }
+        if wide {
+            self.code.extend_from_slice(&[0x4c, 0x21, 0xd8]); // and rax, r11
+        } else {
+            self.code.extend_from_slice(&[0x44, 0x21, 0xd8]); // and eax, r11d
+        }
+        self.store_register_or_discard(rd, RAX);
+        // N and Z come from the result the same way every other flag-setting
+        // logical form in this engine reads them: a `test` of the destination
+        // width, then the host's own SF and ZF. The narrow `test eax, eax` is
+        // what makes N the result's bit 31 rather than bit 7.
+        if wide {
+            self.code.extend_from_slice(&[0x48, 0x85, 0xc0]); // test rax, rax
+        } else {
+            self.code.extend_from_slice(&[0x85, 0xc0]); // test eax, eax
+        }
+        self.code.extend_from_slice(&[0x0f, 0x98, 0xc0]); // sets al
+        self.code.extend_from_slice(&[0x0f, 0x94, 0xc1]); // setz cl
+        self.code.extend_from_slice(&[0xc0, 0xe0, 0x03]); // shl al, 3
+        self.code.extend_from_slice(&[0xc0, 0xe1, 0x02]); // shl cl, 2
+        self.code.extend_from_slice(&[0x08, 0xc8]); // or al, cl
+        self.code.extend_from_slice(&[0x08, 0xd0]); // or al, dl
+        self.store_byte_frame(NZCV_OFFSET, RAX);
     }
 
     /// Logical immediate: one expanded mask, applied to `X` or `W` operands.
