@@ -190,6 +190,39 @@ RUSTFLAGS="-Zsanitizer=thread" \
 ThreadSanitizer is a nightly-only Rust feature, so it is not part of the
 required CI gate.
 
+## Instruments a host turns on
+
+Two rings answer questions a frame dump cannot, and both are fixed arrays on
+`GuestMemory` with no allocation.
+
+- **Stack-pointer writes.** On by default. `stack_pointer_history()` returns
+  `(guest pc, sp)` for the last thirty-two writes, oldest first: the instruction
+  that moved SP and where it moved it to. `set_stack_pointer_recording(false)`
+  turns it off.
+- **Writes to one register.** Off by default. `TranslationRuntime::watch_register(Some(n))`
+  makes every instruction that writes guest register `n` record
+  `(guest pc, value)` in the ring `register_history()` returns;
+  `watch_register(None)` turns it off and `clear_register_history()` empties it
+  between runs. The choice is made while blocks are translated, so the setter
+  clears the block cache, and a run that watches nothing emits nothing at all.
+  `a_watch_on_any_register_leaves_every_fixture_case_unchanged` is the proof
+  that the instrument is inert.
+
+Known limits of the register watch, both deliberate and both with the reason:
+
+- **Vector registers are not watched.** The watch hooks the frame slot a guest
+  register is stored to, and the vector file lives in `GuestMemory` rather than
+  in the frame, so watching one would need a second hook in every vector
+  lowering rather than one in the store every lowering already uses.
+- **A write to X30 by `bl` or `blr` is not recorded.** The record is emitted at
+  the end of the instruction, which is where the lowering holds nothing live in
+  a host register, and a branch has already left by then. Recording it would
+  mean emitting the record before the branch, where the lowering still holds the
+  address and the link value in registers.
+- **Watching 31 records SP twice**, once in each ring: `register_offset(31)` is
+  the frame's stack-pointer slot, so a watch on it and the SP ring are the same
+  writes.
+
 ## What is benchmarked today
 
 All benchmark inputs and outputs pass through `std::hint::black_box`, so the

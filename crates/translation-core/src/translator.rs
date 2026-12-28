@@ -5491,6 +5491,68 @@ mod tests {
     }
 
     #[test]
+    fn every_guest_register_store_in_the_lowering_is_guarded() {
+        // A decoded destination of 31 is the zero register or the stack pointer,
+        // and `register_offset(31)` is the frame's stack-pointer slot: a lowering
+        // that stores a destination without deciding which of the two 31 means
+        // writes the guest's SP, and three bugs tonight came from that one slot.
+        // This is the check that keeps a new lowering from doing it silently, and
+        // it is a search over the lowering's own source rather than a list
+        // somebody maintains by hand.
+        //
+        // Every shape that names a register slot is here with the reason it is
+        // safe:
+        //
+        // - `register_offset(30)` twice: `bl` and `blr` write the link register,
+        //   which is a real register and cannot be the zero register;
+        // - `register_offset(index)` twice: the block entry copying the guest's
+        //   register file from the context, where the loop stops below 31;
+        // - `register_offset(index as usize)` once: inside the discarding
+        //   helper, which is the guard;
+        // - `register_offset(rs as usize)` once: a store-exclusive's status
+        //   register, written under an `rs != 31` test;
+        // - `sp_or_register_offset(rd as usize)` four times: add and sub
+        //   immediate, where the ISA says 31 is SP, and each is followed by the
+        //   stack-pointer record;
+        // - `disp` once and `base_disp` twice: inside the writeback helper and
+        //   the vector writebacks, which decide what 31 means before they get
+        //   there and are called under an `rn != 31` test.
+        let source = include_str!("translator.rs");
+        let mut found: Vec<String> = Vec::new();
+        for line in source.lines() {
+            let Some(rest) = line.split("store_frame(").nth(1) else {
+                continue;
+            };
+            let argument = rest.split(',').next().unwrap_or_default().trim();
+            if argument.contains("register_offset") || argument == "disp" || argument == "base_disp"
+            {
+                found.push(argument.to_string());
+            }
+        }
+        found.sort();
+        let expected = vec![
+            "base_disp",
+            "base_disp",
+            "disp",
+            "register_offset(30)",
+            "register_offset(30)",
+            "register_offset(index as usize)",
+            "register_offset(index)",
+            "register_offset(index)",
+            "register_offset(rs as usize)",
+            "sp_or_register_offset(rd as usize)",
+            "sp_or_register_offset(rd as usize)",
+            "sp_or_register_offset(rd as usize)",
+            "sp_or_register_offset(rd as usize)",
+        ];
+        assert_eq!(
+            found, expected,
+            "a lowering stores a guest register without going through a guard: decide whether 31 \
+             is the zero register or SP, and add the shape here with the reason it is safe"
+        );
+    }
+
+    #[test]
     fn lowers_movz_at_all_halfword_positions() {
         let immediate = 0x1234u64;
         for hw in 0..4 {
