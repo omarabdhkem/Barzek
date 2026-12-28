@@ -516,18 +516,11 @@ pub(crate) fn translate_from_map_on_demand(
 /// `unit_body_at` answers with a body that begins at the address it is given, so
 /// it cannot answer this: a mid-body address needs the body it sits inside.
 fn containing_body_start(map: &CodeMap, address: u64) -> Option<u64> {
-    let (region, _) = map.region_of(address)?;
-    let mut best: Option<u64> = None;
-    for start in map.addresses() {
-        if start > address || map.region_of(start)?.0 != region {
-            continue;
-        }
-        let body = map.body_at(start)?;
-        if address < start + body.len() as u64 {
-            best = Some(best.map_or(start, |current| current.max(start)));
-        }
-    }
-    best
+    // `region_of` answers with the region that covers the address and where the
+    // address sits inside it, which is exactly the body that holds it: a region
+    // is a body in this map. Asking `body_at` instead answers only for a body's
+    // first address, so it says `None` for every address in the middle.
+    map.region_of(address).map(|(start, _)| start)
 }
 
 fn unit_body_at(map: &CodeMap, address: u64) -> Result<UnitBody<'_>, TranslationError> {
