@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 23;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 24;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -511,6 +511,25 @@ pub(crate) fn translate_from_map_on_demand(
 /// It runs to the next address the map names in the same region, or to the end of
 /// the region: a call into it stops at the next function, and a return address is
 /// a body start because the map is split at call sites.
+/// The start of the body that holds `address`, when the map has one there.
+///
+/// `unit_body_at` answers with a body that begins at the address it is given, so
+/// it cannot answer this: a mid-body address needs the body it sits inside.
+fn containing_body_start(map: &CodeMap, address: u64) -> Option<u64> {
+    let (region, _) = map.region_of(address)?;
+    let mut best: Option<u64> = None;
+    for start in map.addresses() {
+        if start > address || map.region_of(start)?.0 != region {
+            continue;
+        }
+        let body = map.body_at(start)?;
+        if address < start + body.len() as u64 {
+            best = Some(best.map_or(start, |current| current.max(start)));
+        }
+    }
+    best
+}
+
 fn unit_body_at(map: &CodeMap, address: u64) -> Result<UnitBody<'_>, TranslationError> {
     let (region_start, offset) = map
         .region_of(address)
@@ -589,15 +608,21 @@ fn on_demand_unit_bodies(map: &CodeMap, entry: u64) -> Result<Vec<UnitBody<'_>>,
         };
         for (index, instruction) in instructions.iter().enumerate() {
             let here = start + (index as u64) * 4;
-            if let Some(displacement) = branch_displacement(*instruction)
-                && matches!(
-                    instruction,
-                    Arm64Instruction::Branch { .. } | Arm64Instruction::BranchLink { .. }
-                )
-            {
+            if let Some(displacement) = branch_displacement(*instruction) {
                 let target = here as i64 + displacement;
                 if target >= 0 {
-                    follow(target as u64, &mut starts, &mut queue);
+                    let target = target as u64;
+                    follow(target, &mut starts, &mut queue);
+                    // A branch - conditional as much as unconditional - may name
+                    // an address inside a body rather than its start. The body
+                    // that holds it is what has to be carried, so the branch has
+                    // a label to reach and does not leave through the dispatcher,
+                    // which refuses a mid-body entry.
+                    if map.body_at(target).is_none()
+                        && let Some(start) = containing_body_start(map, target)
+                    {
+                        follow(start, &mut starts, &mut queue);
+                    }
                 }
             }
             // A call returns to the instruction after it, and that instruction is
@@ -718,6 +743,23 @@ fn translate_unit_inner(
         }
     }
 
+    // Every address any branch in the unit names. A branch target is a place
+    // control flow genuinely starts, so it begins a block even when it lands in
+    // the middle of another carried body: without this the branch has no label
+    // to reach and has to leave through the dispatcher, which refuses a mid-body
+    // entry - correctly, since that rule is about addresses the guest computes.
+    let mut branch_targets: std::collections::BTreeSet<u64> = std::collections::BTreeSet::new();
+    for (base, instructions) in &decoded {
+        for (index, instruction) in instructions.iter().enumerate() {
+            if let Some(displacement) = branch_displacement(*instruction) {
+                let absolute = *base as i64 + (index as i64) * 4 + displacement;
+                if absolute >= 0 {
+                    branch_targets.insert(absolute as u64);
+                }
+            }
+        }
+    }
+
     let mut blocks_per_body = Vec::with_capacity(decoded.len());
     for (base, instructions) in &decoded {
         blocks_per_body.push(discover_unit_blocks(
@@ -725,6 +767,7 @@ fn translate_unit_inner(
             instructions,
             &has_address,
             &|address: u64| on_demand.is_some_and(|(_, map)| map.contains(address)),
+            &|address: u64| branch_targets.contains(&address),
         )?);
     }
 
@@ -887,6 +930,7 @@ fn discover_unit_blocks(
     instructions: &[Arm64Instruction],
     has_address: &impl Fn(u64) -> bool,
     dispatchable: &impl Fn(u64) -> bool,
+    leader_at: &impl Fn(u64) -> bool,
 ) -> Result<Vec<BasicBlock>, TranslationError> {
     let len = instructions.len();
     let local_target =
@@ -972,6 +1016,11 @@ fn discover_unit_blocks(
     for (index, instruction) in instructions.iter().enumerate() {
         if !reachable[index] {
             continue;
+        }
+        // A branch anywhere in the unit that names this address makes it a
+        // leader here, including when it is not the first instruction of a body.
+        if leader_at(base + (index as u64) * 4) {
+            leaders[index] = true;
         }
         let control = matches!(
             instruction,

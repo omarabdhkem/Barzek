@@ -956,6 +956,133 @@ mod tests {
     }
 
     #[test]
+    fn a_conditional_branch_to_the_middle_of_a_carried_body_runs() {
+        // The reporter's bytes: a `cbnz`/`cbnz` pair in the body at 0x210250
+        // jumping to 0x2102ac, which is 0x24 bytes into the body at 0x210288 and
+        // is not that body's first instruction. Both bodies are carried by the
+        // unit, so the target must be a block of its own rather than a trip
+        // through the dispatcher, which refuses a mid-body entry.
+        let mut map = CodeMap::new();
+        map.insert(
+            0x21_0250,
+            [
+                0xb500_02e0u32, // cbnz x0, +0x5c -> 0x2102ac
+                0x7940_0e63,    // ldrh w3, [x19, #6]
+                0x3500_02a3,    // cbnz x3, +0x54 -> 0x2102ac
+                0x5280_0123,    // mov w3, #9
+                0xd65f_03c0,    // ret
+            ]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect(),
+        )
+        .expect("the branching body");
+        let mut target_body = vec![0xd280_0000u32; 9];
+        target_body.push(0xd280_0060); // mov x0, #3   <- 0x2102ac
+        target_body.push(0xd65f_03c0); // ret
+        map.insert(
+            0x21_0288,
+            target_body
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("the target body");
+        let runtime = TranslationRuntime::new(map);
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        // 0xb50002e0 is `cbnz x0`, so a non-zero x0 takes it.
+        context.registers[0] = 1;
+        runtime.call(0x21_0250, &mut context);
+        assert_eq!(context.fault, 0, "the branch to a mid-body target ran");
+        assert_eq!(
+            context.registers[0], 3,
+            "and landed on the instruction at 0x2102ac, not the body's start"
+        );
+    }
+
+    #[test]
+    fn a_conditional_branch_into_the_middle_of_another_body_runs() {
+        // The second reported word: `b.ne` at 0x210214 naming 0x2102a4, which is
+        // 0x1c bytes into the body at 0x210288.
+        let mut map = CodeMap::new();
+        map.insert(
+            0x21_0210,
+            [
+                0xf100_041fu32, // cmp x0, #1
+                0x5400_0481,    // b.ne +0x90 -> 0x2102a4
+                0xd280_0021,    // mov x1, #1
+                0xd65f_03c0,    // ret
+            ]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect(),
+        )
+        .expect("the branching body");
+        let mut target_body = vec![0xd280_0000u32; 7];
+        target_body.push(0xd280_00e1); // mov x1, #7   <- 0x2102a4
+        target_body.push(0xd65f_03c0); // ret
+        map.insert(
+            0x21_0288,
+            target_body
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("the target body");
+        let runtime = TranslationRuntime::new(map);
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        // 0x54000481 is `b.ne`, and `cmp x0, #1` with x0 = 0 clears Z, so the
+        // branch is taken.
+        context.registers[0] = 0;
+        runtime.call(0x21_0210, &mut context);
+        assert_eq!(context.fault, 0, "the branch into the mid-body target ran");
+        assert_eq!(
+            context.registers[1], 7,
+            "and landed on the instruction at 0x2102a4"
+        );
+    }
+
+    #[test]
+    fn a_resume_may_enter_in_the_middle_of_a_body_and_a_guest_return_may_not() {
+        // One body, entered in the middle. The address comes from the host's own
+        // attribution of the supervisor call it answered, so it is not the case
+        // the entry rule protects against - that rule is about an address the
+        // guest computed.
+        let words = [0xd280_0020u32, 0xd280_0040, 0xd65f_03c0];
+        let runtime = TranslationRuntime::new(map_of(0x1000, &words));
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        runtime.resume(0x1004, &mut context);
+        assert_eq!(context.fault, 0, "the mid-body resume ran");
+        assert_eq!(
+            context.registers[0], 2,
+            "it started at the instruction after the call"
+        );
+        assert_eq!(
+            context.registers[1], 0,
+            "and not at the body's first instruction"
+        );
+
+        // The same address, this time named by the guest's own return: the entry
+        // rule still refuses it, because a return the guest computed can be
+        // anything and translating from the middle of a body would run a
+        // plausible wrong program.
+        let mut returned = make_context(&mut memory);
+        returned.registers[30] = 0x1004;
+        runtime.resume(0x1008, &mut returned);
+        assert_eq!(
+            returned.fault,
+            crate::GUEST_MEMORY_FAULT,
+            "a guest-computed mid-body return is still refused"
+        );
+    }
+
+    #[test]
     fn a_resume_keeps_the_return_address_that_a_chain_root_clears() {
         // The reporter's shape: `_start` calls `one`, which makes a supervisor
         // call and returns; the host answers and resumes at the `ret`. If the
