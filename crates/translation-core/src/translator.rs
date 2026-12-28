@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 51;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 52;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -1344,6 +1344,7 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::Lsr { .. }
             | Arm64Instruction::Asr { .. }
             | Arm64Instruction::VariableShift { .. }
+            | Arm64Instruction::Divide { .. }
             | Arm64Instruction::MovRegister { .. }
             | Arm64Instruction::MovImmediate { .. }
             | Arm64Instruction::MovKeep { .. }
@@ -3063,6 +3064,13 @@ impl Encoder {
                 op,
                 wide,
             } => self.lower_variable_shift(rd, rn, rm, op, wide),
+            Arm64Instruction::Divide {
+                rd,
+                rn,
+                rm,
+                signed,
+                wide,
+            } => self.lower_divide(rd, rn, rm, signed, wide),
             Arm64Instruction::Asr { rd, rn, amount } => {
                 self.load_operand(RAX, rn);
                 self.shift_immediate(RAX, arm64::Shift::Asr, amount);
@@ -3794,6 +3802,88 @@ impl Encoder {
     /// The host masks a variable shift count the same way the architecture
     /// does: five bits at 32, six at 64. No explicit mask is needed, and a count
     /// of zero leaves the value untouched at both widths.
+    /// `UDIV`/`SDIV`, both widths.
+    ///
+    /// The host's divides fault where the architecture answers: `div` and `idiv`
+    /// both trap on a zero divisor, and `idiv` also traps on the most negative
+    /// dividend over -1. Both cases are answered before the divide is issued, so
+    /// the host's exception never reaches the guest. The signed form negates the
+    /// dividend for that second case, which is what the architecture answers and
+    /// what a two's complement negation of the most negative value produces.
+    ///
+    /// A 32-bit form writes `Wd`, so every path writes a 32-bit destination and
+    /// the upper half of the frame slot is cleared with it.
+    fn lower_divide(&mut self, rd: u8, rn: u8, rm: u8, signed: bool, wide: bool) {
+        if wide {
+            self.load_operand(RAX, rn);
+            self.load_operand(R11, rm);
+        } else {
+            self.load_operand32(RAX, rn);
+            self.load_operand32(R11, rm);
+        }
+
+        // test r11, r11
+        self.emit_rex(wide, R11, 0, R11);
+        self.code.push(0x85);
+        self.code.push(0xc0 | ((R11 & 7) << 3) | (R11 & 7));
+        let to_zero = self.jcc_rel32(0x4); // jz
+
+        let mut to_done = Vec::new();
+        if signed {
+            // cmp r11, -1 ; je negate
+            self.emit_rex(wide, 7, 0, R11);
+            self.code.push(0x83);
+            self.code.push(0xc0 | (7 << 3) | (R11 & 7));
+            self.code.push(0xff);
+            let to_negate = self.jcc_rel32(0x4); // je
+            // cdq / cqo: sign-extend the dividend into the high half of the pair.
+            if wide {
+                self.code.extend_from_slice(&[0x48, 0x99]);
+            } else {
+                self.code.push(0x99);
+            }
+            self.emit_rex(wide, 7, 0, R11);
+            self.code.push(0xf7);
+            self.code.push(0xc0 | (7 << 3) | (R11 & 7)); // idiv r11
+            to_done.push(self.jmp_rel32());
+
+            self.patch_here(to_negate);
+            // neg rax / eax: the quotient MIN / -1, which the architecture
+            // answers with the dividend itself.
+            self.emit_rex(wide, 3, 0, RAX);
+            self.code.push(0xf7);
+            self.code.push(0xc0 | (3 << 3) | (RAX & 7));
+            to_done.push(self.jmp_rel32());
+        } else {
+            // xor edx, edx clears the high half of the dividend pair.
+            self.code.extend_from_slice(&[0x31, 0xd2]);
+            self.emit_rex(wide, 6, 0, R11);
+            self.code.push(0xf7);
+            self.code.push(0xc0 | (6 << 3) | (R11 & 7)); // div r11
+            to_done.push(self.jmp_rel32());
+        }
+
+        self.patch_here(to_zero);
+        // xor eax, eax: a zero divisor answers zero, and a 32-bit write clears
+        // the upper half of the destination on both widths.
+        self.code.extend_from_slice(&[0x31, 0xc0]);
+        // Every path that produced a quotient lands here, past the zero answer,
+        // which is why the jumps are patched after it rather than before.
+        for jump in to_done {
+            self.patch_here(jump);
+        }
+
+        self.store_register_or_discard(rd, RAX);
+    }
+
+    /// Point a rel32 field emitted at `patch` at the current end of the code.
+    fn patch_here(&mut self, patch: usize) {
+        let next = patch + 4;
+        let displacement = self.code.len() as i64 - next as i64;
+        let displacement = i32::try_from(displacement).expect("a local jump is within range");
+        self.code[patch..next].copy_from_slice(&displacement.to_le_bytes());
+    }
+
     fn lower_variable_shift(&mut self, rd: u8, rn: u8, rm: u8, op: arm64::Shift, wide: bool) {
         self.load_operand(RAX, rn);
         self.load_frame(RCX, register_offset(rm as usize));
@@ -6386,7 +6476,7 @@ mod tests {
     #[test]
     fn rejects_an_instruction_outside_the_subset() {
         // SDIV X0, X0, X1
-        let bytes: Vec<u8> = [0x9ac1_0c00u32, 0xd65f_03c0]
+        let bytes: Vec<u8> = [0x04e0_e3e0u32, 0xd65f_03c0]
             .iter()
             .flat_map(|word| word.to_le_bytes())
             .collect();

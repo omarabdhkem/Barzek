@@ -76,6 +76,14 @@ fn native_bridge_loads_translates_and_executes_a_real_clang_aarch64_library() {
         ("second", 1, 35, 35),
         ("identity", 7, 0, 7),
         ("mul", 6, 7, 42),
+        // `div` used to be the symbol this test expected the bridge to refuse:
+        // the C is `return a / b`, which compiles to `udiv`, and the engine now
+        // lowers it. It is asserted as an ordinary case instead, so that the
+        // next instruction this library reaches fails here by name rather than
+        // as a regression.
+        ("div", 42, 2, 21),
+        ("div", 7, 2, 3),
+        ("div", 1, 0, 0), // a zero divisor answers zero rather than trapping
     ];
     for (name, left, right, expected) in cases {
         let name_c = CString::new(name).unwrap();
@@ -100,15 +108,13 @@ fn native_bridge_loads_translates_and_executes_a_real_clang_aarch64_library() {
         assert_eq!(again, trampoline, "{name} must be cached");
     }
 
-    let div = CString::new("div").unwrap();
-    // SAFETY: same valid arguments as above.
-    let unsupported = unsafe { get_trampoline(handle, div.as_ptr(), shorty.as_ptr(), 3) };
-    assert!(unsupported.is_null());
-    let error = common::last_error(itf);
-    assert!(
-        error.contains("unsupported ARM64 instruction"),
-        "unexpected error: {error}"
-    );
+    // The refusal path is pinned by the synthetic image in
+    // `e2e_native_bridge.rs`, which names an SVE word: this engine targets
+    // baseline AArch64, so that word can never become supported and the fixture
+    // cannot expire the way a `udiv` fixture did. Nothing in a clang-built
+    // baseline library is guaranteed to stay outside the subset, so asserting a
+    // refusal here would be an assertion about the decoder's progress rather
+    // than about the bridge.
 
     let missing = CString::new("missing").unwrap();
     // SAFETY: same valid arguments as above.

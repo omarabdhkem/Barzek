@@ -1328,6 +1328,53 @@ impl ReferenceInterpreter {
                     write_register(&mut registers, rd, value);
                     next_pc
                 }
+                I::Divide {
+                    rd,
+                    rn,
+                    rm,
+                    signed,
+                    wide,
+                } => {
+                    let dividend = read_register(&registers, rn);
+                    let divisor = read_register(&registers, rm);
+                    // A zero divisor answers zero in both forms, and the signed
+                    // form answers the dividend for MIN / -1: the quotient is
+                    // out of range, and the architecture returns the dividend
+                    // rather than trapping.
+                    let value = if wide {
+                        if divisor == 0 {
+                            0
+                        } else if signed {
+                            let left = dividend as i64;
+                            let right = divisor as i64;
+                            if left == i64::MIN && right == -1 {
+                                left as u64
+                            } else {
+                                (left / right) as u64
+                            }
+                        } else {
+                            dividend / divisor
+                        }
+                    } else {
+                        let dividend = dividend & u64::from(u32::MAX);
+                        let divisor = divisor & u64::from(u32::MAX);
+                        if divisor == 0 {
+                            0
+                        } else if signed {
+                            let left = dividend as u32 as i32;
+                            let right = divisor as u32 as i32;
+                            if left == i32::MIN && right == -1 {
+                                u64::from(left as u32)
+                            } else {
+                                u64::from((left / right) as u32)
+                            }
+                        } else {
+                            u64::from((dividend as u32) / (divisor as u32))
+                        }
+                    };
+                    write_register(&mut registers, rd, value);
+                    next_pc
+                }
                 I::Lsr { rd, rn, amount } => {
                     let value = read_register(&registers, rn).wrapping_shr(u32::from(amount));
                     write_register(&mut registers, rd, value);

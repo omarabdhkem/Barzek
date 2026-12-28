@@ -692,6 +692,24 @@ pub enum Arm64Instruction {
         /// `true` for the 64-bit form (`sf`), `false` for the 32-bit one.
         wide: bool,
     },
+    /// `UDIV`/`SDIV`: integer division, both widths.
+    ///
+    /// Neither form traps on a zero divisor: both answer zero. The signed form
+    /// also answers the dividend itself for the most negative value divided by
+    /// -1, which is the one quotient that does not fit its width and the one
+    /// case a host `idiv` faults on.
+    Divide {
+        /// Destination register (`Xd`/`Wd`).
+        rd: u8,
+        /// Dividend (`Xn`/`Wn`).
+        rn: u8,
+        /// Divisor (`Xm`/`Wm`).
+        rm: u8,
+        /// `SDIV` when set, `UDIV` when clear.
+        signed: bool,
+        /// `true` for the 64-bit form (`sf`), `false` for the 32-bit one.
+        wide: bool,
+    },
     /// `LSR Xd, Xn, #amount` immediate logical shift right.
     Lsr {
         /// Destination register (`Xd`).
@@ -1730,6 +1748,20 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
                 rn,
                 rm,
                 op,
+                wide: sf == 1,
+            });
+        }
+        // Opcodes 2 and 3 with `S` clear are the divides. The same opcodes with
+        // `S` set belong to a different row of the table (the carry forms), and
+        // the mask above ignores `S`, so the bit is read here rather than
+        // assumed.
+        if (word >> 29) & 1 == 0 && (opcode == 0b000010 || opcode == 0b000011) {
+            check_registers(&[rd, rn, rm], offset)?;
+            return Ok(Arm64Instruction::Divide {
+                rd,
+                rn,
+                rm,
+                signed: opcode == 0b000011,
                 wide: sf == 1,
             });
         }
@@ -4290,11 +4322,14 @@ mod tests {
 
     #[test]
     fn rejects_instructions_outside_the_subset() {
-        // SDIV X0, X0, X1
+        // An SVE word (0x04e0e3e0, from libunwind's ZA code). The refusal
+        // fixture names an instruction the engine will never support: it targets
+        // baseline AArch64, so SVE and SME stay outside the subset permanently.
+        // The word here used to be `SDIV`, which the engine has since learned.
         assert_eq!(
-            decode(0x9ac1_0c00, 0),
+            decode(0x04e0_e3e0, 0),
             Err(TranslationError::UnsupportedInstruction {
-                word: 0x9ac1_0c00,
+                word: 0x04e0_e3e0,
                 offset: 0
             })
         );

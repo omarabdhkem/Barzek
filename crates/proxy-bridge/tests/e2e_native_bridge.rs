@@ -346,10 +346,17 @@ fn synthetic_aarch64_library() -> Vec<u8> {
     put_u64(&mut image, dynamic + 40, 96); // p_memsz
     put_u64(&mut image, dynamic + 48, 8); // p_align
 
-    // .text: add x0, x0, x1; ret; sdiv x0, x0, x1; ret; str x1, [x0]; ret
+    // .text: add x0, x0, x1; ret; <an SVE word>; ret; str x1, [x0]; ret
+    //
+    // The `div` symbol carries an SVE word (0x04e0e3e0, from libunwind's ZA
+    // code) because this test pins the refusal path, and a fixture that pins
+    // "unsupported" has to name an instruction the engine will never support:
+    // this engine targets baseline AArch64, and SVE and SME are out of scope
+    // permanently. The word used to be `sdiv`, which the engine learned, and the
+    // test then expired for exactly that reason rather than for a defect.
     put_u32(&mut image, ADD_OFF, 0x8b01_0000);
     put_u32(&mut image, ADD_OFF + 4, 0xd65f_03c0);
-    put_u32(&mut image, DIV_OFF, 0x9ac1_0c00);
+    put_u32(&mut image, DIV_OFF, 0x04e0_e3e0);
     put_u32(&mut image, DIV_OFF + 4, 0xd65f_03c0);
     put_u32(&mut image, STORE_OFF, 0xf900_0001);
     put_u32(&mut image, STORE_OFF + 4, 0xd65f_03c0);

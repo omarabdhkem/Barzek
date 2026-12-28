@@ -744,10 +744,10 @@ mod tests {
     #[test]
     fn reference_backend_reports_unsupported_instructions() {
         let backend = ReferenceBackend::new();
-        // sdiv x0, x0, x1; ret
+        // an SVE word the engine will never support; ret
         let error = backend
             .translate(&TranslationRequest {
-                code: &[0x00, 0x0c, 0xc1, 0x9a, 0xc0, 0x03, 0x5f, 0xd6],
+                code: &[0xe0, 0xe3, 0xe0, 0x04, 0xc0, 0x03, 0x5f, 0xd6],
                 guest_address: 0,
             })
             .unwrap_err();
@@ -924,7 +924,7 @@ mod tests {
         let backend = TranslatorInterpreterBackend::new();
         let error = backend
             .translate(&TranslationRequest {
-                code: &[0x00, 0x0c, 0xc1, 0x9a], // sdiv x0, x0, x1
+                code: &[0xe0, 0xe3, 0xe0, 0x04], // an SVE word the engine will never support
                 guest_address: 0,
             })
             .expect_err("an undecodable word must not produce a block");
@@ -932,7 +932,7 @@ mod tests {
             matches!(
                 error,
                 TranslationError::UnsupportedInstruction {
-                    word: 0x9ac1_0c00,
+                    word: 0x04e0_e3e0,
                     offset: 0
                 }
             ),
@@ -996,7 +996,7 @@ mod tests {
         let block = backend
             .translate(&TranslationRequest {
                 code: &[
-                    0x00, 0x0c, 0xc1, 0x9a, // sdiv x0, x0, x1
+                    0xe0, 0xe3, 0xe0, 0x04, // an SVE word the engine will never support
                     0xc0, 0x03, 0x5f, 0xd6, // ret
                 ],
                 guest_address: 0,
@@ -1015,7 +1015,7 @@ mod tests {
         let error = backend
             .translate(&TranslationRequest {
                 code: &[
-                    0x00, 0x0c, 0xc1, 0x9a, // sdiv x0, x0, x1
+                    0xe0, 0xe3, 0xe0, 0x04, // an SVE word the engine will never support
                     0xc0, 0x03, 0x5f, 0xd6, // ret
                 ],
                 guest_address: 0,
@@ -1024,7 +1024,7 @@ mod tests {
         assert!(matches!(
             error,
             TranslationError::UnsupportedInstruction {
-                word: 0x9ac1_0c00,
+                word: 0x04e0_e3e0,
                 offset: 0
             }
         ));
