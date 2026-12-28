@@ -800,6 +800,90 @@ mod tests {
     }
 
     #[test]
+    fn the_four_instructions_before_the_ppoll_each_land_where_the_guest_put_them() {
+        // The measured contradiction: the syscall log shows the fds pointer is
+        // exactly sp + 72, and the register dump at the same call shows x5 =
+        // 0. Two of these four instructions cannot both be right, so the four
+        // run as one body and both registers are read back.
+        let words = [
+            0x9101_23e5, // 0x9200: add x5, sp, #72
+            0xa904_ffff, // 0x9204: stp xzr, xzr, [sp, #72]
+            0xaa05_03e0, // 0x9208: mov x0, x5
+            0xd65f_03c0, // 0x920c: ret
+        ];
+        let runtime = TranslationRuntime::new(map_of(0x9200, &words));
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        // The guest's frame is in the middle of its stack, so the write at
+        // sp + 72 has somewhere to land: at the very top it would be off the
+        // end of the mapping.
+        context.sp -= 256;
+        let sp = context.sp;
+        let mut before = [0u64; 31];
+        for (index, value) in before.iter_mut().enumerate() {
+            *value = 0x4000_0000_0000_0000 + index as u64;
+            context.registers[index] = *value;
+        }
+        runtime.call(0x9200, &mut context);
+        assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
+        assert_eq!(context.registers[5], sp + 72, "add x5, sp, #72 wrote x5");
+        assert_eq!(context.registers[0], sp + 72, "mov x0, x5 copied it");
+        assert_eq!(context.sp, sp, "and SP did not move");
+        for index in 0..30 {
+            if index == 0 || index == 5 {
+                continue;
+            }
+            assert_eq!(
+                context.registers[index], before[index],
+                "x{index} was not a destination and must be untouched"
+            );
+        }
+
+        // `mov xzr, #73` - the immediate the image loads at 0x25e310 - is
+        // refused by name rather than lowered, so it cannot write the frame's
+        // stack pointer slot today. The frame helper discards a destination of
+        // 31 anyway, because the refusal is a decode decision and the slot is
+        // one mistake away.
+        assert!(
+            matches!(
+                crate::arm64::decode(0xd280_093f, 0),
+                Err(crate::TranslationError::UnsupportedRegister { register: 31, .. })
+            ),
+            "a write to the zero register is refused by name"
+        );
+
+        // The same four with the supervisor call after them, so the block that
+        // faults is this one and the register file crosses the exception.
+        let words = [
+            0x9101_23e5, // 0x9210: add x5, sp, #72
+            0xa904_ffff, // 0x9214: stp xzr, xzr, [sp, #72]
+            0xaa05_03e0, // 0x9218: mov x0, x5
+            0xd400_0001, // 0x921c: svc #0
+            0xd65f_03c0, // 0x9220: ret
+        ];
+        let runtime = TranslationRuntime::new(map_of(0x9210, &words));
+        let mut context = make_context(&mut memory);
+        context.sp -= 256;
+        let sp = context.sp;
+        for (index, value) in before.iter().enumerate() {
+            context.registers[index] = *value;
+        }
+        runtime.call(0x9210, &mut context);
+        assert_ne!(context.fault, 0, "the supervisor call ends the block");
+        assert_eq!(
+            context.registers[5],
+            sp + 72,
+            "x5 still holds sp + 72 at the exception"
+        );
+        assert_eq!(
+            context.registers[0],
+            sp + 72,
+            "and so does x0, which the guest copied from it"
+        );
+    }
+
+    #[test]
     fn an_add_of_the_stack_pointer_writes_its_own_destination_and_nothing_else() {
         // The dump says x5 is zero where the code did `add x5, sp, #72` and x19
         // holds a stack address where the code expects an index. That is what a
