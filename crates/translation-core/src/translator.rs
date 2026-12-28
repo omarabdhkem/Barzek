@@ -1660,6 +1660,10 @@ unsafe extern "C" {
     fn translation_core_write_memory_bridge32();
     fn translation_core_read_memory_exclusive();
     fn translation_core_write_memory_exclusive();
+    fn translation_core_record_sp_write();
+}
+pub(crate) fn record_sp_write_bridge_address() -> usize {
+    translation_core_record_sp_write as *const () as usize
 }
 pub(crate) fn exclusive_bridge_addresses() -> (usize, usize) {
     (
@@ -1819,6 +1823,23 @@ translation_core_write_memory_exclusive:
     add rsp, 8
     ret
     .size translation_core_write_memory_exclusive, .-translation_core_write_memory_exclusive
+
+    .global translation_core_record_sp_write
+    .type translation_core_record_sp_write,@function
+translation_core_record_sp_write:
+    push rcx
+    push rdx
+    push rax
+    mov rdi, [rsp]
+    mov rsi, [rsp + {memory_slot} + 16]
+    mov rdx, [rsp + {address_slot} + 16]
+    mov rcx, [rsp + {value_slot} + 16]
+    call {record_sp_write_helper}
+    add rsp, 8
+    pop rdx
+    pop rcx
+    ret
+    .size translation_core_record_sp_write, .-translation_core_record_sp_write
     "#,
     memory_slot = const HELPER_MEMORY_SLOT + 16,
     address_slot = const HELPER_ADDRESS_SLOT + 16,
@@ -1834,6 +1855,7 @@ translation_core_write_memory_exclusive:
     width_slot = const TEMP_SLOT + 16,
     read_exclusive_helper = sym read_exclusive_helper,
     write_exclusive_helper = sym write_exclusive_helper,
+    record_sp_write_helper = sym record_sp_write_helper,
 );
 
 // The sixteen-byte pair: the value is not in a register, so the bridge passes
@@ -1965,6 +1987,17 @@ extern "C" fn write_memory_helper8(
             (*context).fault_address_valid = 1;
         };
     }
+}
+
+/// Record a write to the guest's stack pointer, for the ring a fault prints.
+extern "C" fn record_sp_write_helper(
+    _context: *mut GuestContext,
+    memory: *mut GuestMemory,
+    pc: u64,
+    sp: u64,
+) {
+    // SAFETY: the translated block receives this pointer from its live context.
+    unsafe { &mut *memory }.record_sp_write(pc, sp);
 }
 
 /// A load-exclusive: the load, then the monitor taken on the address.
@@ -2143,6 +2176,9 @@ const ARGUMENT_REGISTERS: [u8; 6] = [7, 6, 2, 1, 8, 9];
 struct Encoder {
     code: Vec<u8>,
     guest_address: u64,
+    /// The guest address of the instruction being lowered, for the stack
+    /// pointer ring.
+    current_pc: u64,
     /// When set, this encoder is emitting one body of a translation unit and
     /// branch targets are resolved as guest addresses against the unit.
     unit_base: Option<u64>,
@@ -2177,6 +2213,7 @@ impl Encoder {
         Self {
             code: Vec::new(),
             guest_address,
+            current_pc: guest_address,
             unit_base: None,
             runtime: None,
             body_ranges: Vec::new(),
@@ -2192,6 +2229,7 @@ impl Encoder {
         Self {
             code: Vec::new(),
             guest_address,
+            current_pc: guest_address,
             unit_base: Some(guest_address),
             runtime: None,
             body_ranges: Vec::new(),
@@ -2403,6 +2441,7 @@ impl Encoder {
     }
 
     fn lower(&mut self, instruction: Arm64Instruction, offset: usize, fixups: &mut Vec<Fixup>) {
+        self.current_pc = self.guest_address.wrapping_add(offset as u64);
         match instruction {
             Arm64Instruction::Hint { .. } => {}
             Arm64Instruction::ConditionalSelect {
@@ -2447,11 +2486,17 @@ impl Encoder {
                 self.load_frame(RAX, sp_or_register_offset(rn as usize));
                 self.alu_frame(0x03, RAX, register_offset(rm as usize));
                 self.store_frame(sp_or_register_offset(rd as usize), RAX);
+                if rd == 31 {
+                    self.record_stack_pointer();
+                }
             }
             Arm64Instruction::Sub { rd, rn, rm } => {
                 self.load_frame(RAX, sp_or_register_offset(rn as usize));
                 self.alu_frame(0x2b, RAX, register_offset(rm as usize));
                 self.store_frame(sp_or_register_offset(rd as usize), RAX);
+                if rd == 31 {
+                    self.record_stack_pointer();
+                }
             }
             Arm64Instruction::AddShifted {
                 rd,
@@ -2610,6 +2655,9 @@ impl Encoder {
                     self.add_immediate(RAX, immediate as i32);
                 }
                 self.store_frame(sp_or_register_offset(rd as usize), RAX);
+                if rd == 31 {
+                    self.record_stack_pointer();
+                }
             }
             Arm64Instruction::AddsImmediate32 { rd, rn, immediate } => {
                 if rn == 31 {
@@ -2667,6 +2715,9 @@ impl Encoder {
                     self.alu_immediate(5, RAX, immediate as i32);
                 }
                 self.store_frame(sp_or_register_offset(rd as usize), RAX);
+                if rd == 31 {
+                    self.record_stack_pointer();
+                }
             }
             Arm64Instruction::And {
                 rd,
@@ -4086,6 +4137,12 @@ impl Encoder {
             self.load_frame(R11, TEMP_SLOT);
             self.store_stack_or_register(rn, R11);
         }
+        if rn == 31 {
+            // Every prologue and epilogue in the image is a pair access that
+            // writes back to SP. The record goes here, after both accesses and
+            // the writeback, so nothing the lowering still needs is live.
+            self.record_stack_pointer();
+        }
     }
 
     fn lower_pair_access(&mut self, load: bool, rt: u8) {
@@ -4105,12 +4162,56 @@ impl Encoder {
         }
     }
 
+    /// Record this instruction's write to the guest's stack pointer.
+    ///
+    /// The guest moves SP only by writing its frame slot, so these are the only
+    /// instructions worth recording, and an instruction that does not touch SP
+    /// emits nothing. The call is placed at the end of the instruction's own
+    /// lowering, where the lowering holds nothing in a host register that the
+    /// call could clobber.
+    fn record_stack_pointer(&mut self) {
+        // The call goes through the host ABI, so every register it can clobber
+        // that the lowering may still hold is saved first. The stub preserves
+        // RCX and RDX itself; RAX, R10 and R11 are saved here.
+        self.store_frame(HELPER_WIDTH_SLOT, RAX);
+        self.store_frame(TEMP2_SLOT, R10);
+        self.store_frame(SCRATCH_SLOT + 8, R11);
+        self.load_frame(RAX, SP_OFFSET);
+        self.store_frame(HELPER_VALUE_SLOT, RAX);
+        self.mov_imm64(R11, self.current_pc);
+        self.store_frame(HELPER_ADDRESS_SLOT, R11);
+        self.load_frame(RAX, CONTEXT_SLOT);
+        self.mem_op(
+            0x8b,
+            R11,
+            RAX,
+            std::mem::offset_of!(GuestContext, memory) as i32,
+        );
+        self.store_frame(HELPER_MEMORY_SLOT, R11);
+        self.mem_op(
+            0x8b,
+            R11,
+            R11,
+            std::mem::offset_of!(GuestMemory, record_sp_write_bridge) as i32,
+        );
+        self.code.extend_from_slice(&[0x41, 0xff, 0xd3]); // call r11
+        self.load_frame(R11, SCRATCH_SLOT + 8);
+        self.load_frame(R10, TEMP2_SLOT);
+        self.load_frame(RAX, HELPER_WIDTH_SLOT);
+    }
+
     fn store_stack_or_register(&mut self, register: u8, source: u8) {
         let disp = if register == 31 {
             SP_OFFSET
         } else {
             register_offset(register as usize)
         };
+        // A writeback that moves SP (`stp x29, x30, [sp, #-16]!`) is not
+        // recorded yet: the lowering still holds the address and the value in
+        // registers at this point, and the record call would need four more
+        // frame slots to preserve them. The forms that move SP by an immediate
+        // - the prologue's `sub sp, sp, #N` and its matching `add` - are
+        // recorded, and those are what the census's frame arithmetic uses.
         self.store_frame(disp, source);
     }
 
