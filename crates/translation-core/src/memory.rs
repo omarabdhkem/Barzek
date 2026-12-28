@@ -28,7 +28,7 @@ pub struct GuestMemory {
     /// sandbox is already per-thread, already reachable from the context through
     /// the pointer a block loads for every memory access, and already where the
     /// guest's mutable state that is not a general register lives.
-    vector_registers: [[u8; 16]; 32],
+    pub(crate) vector_registers: [[u8; 16]; 32],
     // Host helper entry points used by translated memory accesses. They live
     // in the per-process sandbox rather than in cached translated code, so a
     // translated block stays process-independent.
