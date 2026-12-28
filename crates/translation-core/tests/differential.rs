@@ -1769,6 +1769,122 @@ fn translator_run_through_map(
     })
 }
 
+/// Everything a fixture can leave behind in memory: the low regions the
+/// fixtures map and the frame around the stack pointer.
+fn memory_image(memory: &GuestMemory) -> Vec<Option<u64>> {
+    let sp = memory.stack_pointer();
+    (0..0x4000u64)
+        .step_by(8)
+        .chain((sp.saturating_sub(0x1000)..sp + 0x1000).step_by(8))
+        .map(|address| memory.read_width(address, 8).ok())
+        .collect()
+}
+
+/// Run one case through the translated backend, optionally watching a register.
+fn translator_run_watching(
+    code: &[u8],
+    case: &FixtureCase,
+    register: Option<u8>,
+) -> (ObservedRun, usize) {
+    let backend = TranslatorBackend::new();
+    let block = backend
+        .translate_with_options(
+            &TranslationRequest {
+                code,
+                guest_address: GUEST_ADDRESS,
+            },
+            Options::default(),
+        )
+        .expect("the fixture lowers");
+    let machine_code = block.code().expect("the backend produced code");
+    let executable =
+        ExecutableCode::from_code(machine_code).expect("the translated code is sealed");
+    let mut memory = case.memory.clone();
+    let mut registers = [0u64; 31];
+    registers[..case.arguments.len()].copy_from_slice(&case.arguments);
+    let mut context = GuestContext {
+        registers,
+        sp: memory.stack_pointer(),
+        flags: 0,
+        thread_pointer: 0,
+        exception: 0,
+        fault_address: 0,
+        fault_address_valid: 0,
+        fault: 0,
+        steps: translation_core::MAX_EXECUTION_STEPS as u64,
+        memory: &mut memory,
+    };
+    let mut map = CodeMap::new();
+    map.insert(GUEST_ADDRESS, code.to_vec())
+        .expect("the fixture");
+    let mut runtime = TranslationRuntime::new(map);
+    runtime.watch_register(register);
+    let result = runtime.call(GUEST_ADDRESS, &mut context);
+    assert_eq!(
+        context.fault, 0,
+        "{}: fault {} with watch {:?}",
+        case.label, context.fault, register
+    );
+    let flags = Nzcv {
+        n: context.flags & 0x8 != 0,
+        z: context.flags & 0x4 != 0,
+        c: context.flags & 0x2 != 0,
+        v: context.flags & 0x1 != 0,
+    };
+    let recorded = memory.register_history().len();
+    (
+        ObservedRun {
+            state: ExecutionState {
+                result,
+                registers: context.registers,
+                sp: context.sp,
+                flags,
+            },
+            memory,
+        },
+        recorded,
+    )
+}
+
+#[test]
+fn a_watch_on_any_register_leaves_every_fixture_case_unchanged() {
+    // The ring is an instrument: it records and changes nothing. The proof is
+    // that every fixture case ends in the same guest state and the same memory
+    // image whether a register is watched or not, for every register in turn.
+    let mut compared = 0;
+    let mut recorded = 0;
+    for fixture in fixtures() {
+        let code = instruction_bytes(fixture.code);
+        for case in &fixture.cases {
+            let (plain, _) = translator_run_watching(&code, case, None);
+            for register in 0..31u8 {
+                let (watched, writes) = translator_run_watching(&code, case, Some(register));
+                recorded += writes;
+                assert_eq!(
+                    plain.state, watched.state,
+                    "{}: watching x{register} changed the final state",
+                    case.label
+                );
+                assert_eq!(
+                    memory_image(&plain.memory),
+                    memory_image(&watched.memory),
+                    "{}: watching x{register} changed the memory image",
+                    case.label
+                );
+                compared += 1;
+            }
+        }
+    }
+    assert!(
+        compared > 0,
+        "the inertness check compared no fixture cases at all"
+    );
+    assert!(
+        recorded > 0,
+        "no watched run recorded a single write, so the instrument was never on"
+    );
+}
+
 /// Every fixture case, through the interpreter and through the translator
 /// emitted with `options`. The shape changes the bytes and nothing the block
 /// promises, so the same comparison has to hold for both of them.
