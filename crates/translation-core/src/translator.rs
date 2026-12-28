@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 50;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 51;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -1308,8 +1308,7 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::MovRegister32 { .. }
             | Arm64Instruction::CompareRegister32 { .. }
             | Arm64Instruction::AddShifted { .. }
-            | Arm64Instruction::AddExtended { .. }
-            | Arm64Instruction::SubExtended { .. }
+            | Arm64Instruction::ExtendedArithmetic { .. }
             | Arm64Instruction::SubShifted { .. }
             | Arm64Instruction::Adds { .. }
             | Arm64Instruction::Subs { .. }
@@ -2705,42 +2704,17 @@ impl Encoder {
                 self.alu_register(0x2b, RAX, R11);
                 self.store_register_or_discard(rd, RAX);
             }
-            Arm64Instruction::AddExtended {
+            Arm64Instruction::ExtendedArithmetic {
                 rd,
                 rn,
                 rm,
                 option,
                 amount,
-            }
-            | Arm64Instruction::SubExtended {
-                rd,
-                rn,
-                rm,
-                option,
-                amount,
-            } => {
-                // The second operand is widened and shifted before the
-                // arithmetic; the first and the destination may be the stack
-                // pointer, which is read and written through the context.
-                if rn == 31 {
-                    self.load_frame(RAX, SP_OFFSET);
-                } else {
-                    self.load_operand(RAX, rn);
-                }
-                self.load_operand(R11, rm);
-                self.extend_operand(option, amount);
-                let opcode = if matches!(instruction, Arm64Instruction::AddExtended { .. }) {
-                    0x03
-                } else {
-                    0x2b
-                };
-                self.alu_register(opcode, RAX, R11);
-                if rd == 31 {
-                    self.store_frame(SP_OFFSET, RAX);
-                } else {
-                    self.store_register_or_discard(rd, RAX);
-                }
-            }
+                subtract,
+                set_flags,
+                wide,
+            } => self
+                .lower_extended_arithmetic(rd, rn, rm, option, amount, subtract, set_flags, wide),
             // `add`/`sub` leave host SF, ZF, CF and OF in exactly the guest
             // N, C, Z and V positions, so the result doubles as the flag
             // source: store the result, then pack the flags from it.
@@ -5314,6 +5288,64 @@ impl Encoder {
     /// Widen the operand in `R11` the way an extended-register form asks, then
     /// shift it left. Sign extension is done with a shift pair so no new
     /// instruction encoding is needed.
+    /// `ADD`/`SUB` with an extended register operand.
+    ///
+    /// The extended operand is built in `r11` from the low bits of `rm`, widened
+    /// and shifted; the arithmetic then runs at the guest's width, so a 32-bit
+    /// form zero-extends its result into the destination. With `S` set the flags
+    /// come from the operation, and with `S` clear the 64-bit form reads and
+    /// writes the stack pointer through `Rn` and `Rd`.
+    #[allow(clippy::too_many_arguments)] // one parameter per decoded field
+    fn lower_extended_arithmetic(
+        &mut self,
+        rd: u8,
+        rn: u8,
+        rm: u8,
+        option: arm64::Extend,
+        amount: u8,
+        subtract: bool,
+        set_flags: bool,
+        wide: bool,
+    ) {
+        let from_sp = !set_flags && wide;
+        if from_sp && rn == 31 {
+            self.load_frame(RAX, SP_OFFSET);
+        } else if wide {
+            self.load_operand(RAX, rn);
+        } else {
+            self.load_operand32(RAX, rn);
+        }
+        if wide {
+            self.load_operand(R11, rm);
+        } else {
+            self.load_operand32(R11, rm);
+        }
+        self.extend_operand(option, amount);
+        if !wide {
+            // The extension sign-extends to 64 bits; the guest's 32-bit value is
+            // the low word of that.
+            self.code.extend_from_slice(&[0x45, 0x89, 0xdb]); // mov r11d, r11d
+        }
+        let opcode = if subtract { 0x2b } else { 0x03 };
+        if wide {
+            self.alu_register(opcode, RAX, R11);
+        } else {
+            self.alu_register32(opcode, RAX, R11);
+        }
+        if from_sp && rd == 31 {
+            self.store_frame(SP_OFFSET, RAX);
+        } else {
+            self.store_register_or_discard(rd, RAX);
+        }
+        if set_flags {
+            if subtract {
+                self.materialize_nzcv();
+            } else {
+                self.materialize_nzcv_add();
+            }
+        }
+    }
+
     fn extend_operand(&mut self, option: arm64::Extend, amount: u8) {
         match option {
             arm64::Extend::Uxtb => {

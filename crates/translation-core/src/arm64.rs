@@ -1145,31 +1145,31 @@ pub enum Arm64Instruction {
         /// Which conditional select this is.
         op: SelectOp,
     },
-    /// `ADD Xd, Xn, Xm, extend #amount` (64-bit, extended register).
-    AddExtended {
-        /// Destination register (`Xd`); 31 is the stack pointer.
+    /// `ADD`/`SUB` with an extended register operand, both widths.
+    ///
+    /// The second operand is widened from a narrower width and then shifted,
+    /// which is how `add x2, x2, w1, sxtw #3` and `subs xzr, x2, w0, sxtw`
+    /// reach the engine. With `S` set every field of 31 is the zero register and
+    /// the destination is discarded; with `S` clear and the 64-bit form, `Rn`
+    /// and `Rd` are the stack pointer.
+    ExtendedArithmetic {
+        /// Destination register.
         rd: u8,
-        /// First source register (`Xn`); 31 is the stack pointer.
+        /// First source register.
         rn: u8,
-        /// Register whose low bits are extended (`Xm`).
+        /// Register whose low bits are extended.
         rm: u8,
         /// How the operand is widened.
         option: Extend,
         /// Left shift applied after the extension, 0 to 4.
         amount: u8,
-    },
-    /// `SUB Xd, Xn, Xm, extend #amount` (64-bit, extended register).
-    SubExtended {
-        /// Destination register (`Xd`); 31 is the stack pointer.
-        rd: u8,
-        /// First source register (`Xn`); 31 is the stack pointer.
-        rn: u8,
-        /// Register whose low bits are extended (`Xm`).
-        rm: u8,
-        /// How the operand is widened.
-        option: Extend,
-        /// Left shift applied after the extension, 0 to 4.
-        amount: u8,
+        /// `SUB` when set, `ADD` when clear.
+        subtract: bool,
+        /// Whether the form sets the flags, which is also what makes 31 the
+        /// zero register in every position.
+        set_flags: bool,
+        /// Whether the 64-bit form was decoded.
+        wide: bool,
     },
     /// `SVC #imm`, `BRK #imm` or `HLT #imm`: an exception the guest raises.
     Exception {
@@ -1563,15 +1563,12 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
     }
 
     // ADD/SUB (extended register): the same arithmetic group with bit 21 set.
-    // The second operand is widened from a narrower width and then shifted,
-    // which is how `add x2, x2, w1, sxtw #3` reaches the engine. The 32-bit
-    // forms stay outside the subset for now, so `sf` is required.
-    if sf == 1
-        && set_flags == 0
-        && arithmetic_group == 0b0_1011
-        && (word >> 22) & 0b11 == 0
-        && bit_21 == 1
-    {
+    // The second operand is widened from a narrower width and then shifted, and
+    // the form exists at both widths with and without flags. With `S` set a
+    // field of 31 is the zero register in all three positions, which is what
+    // makes `subs xzr, x2, w0, sxtw` a compare; with `S` clear the 64-bit form
+    // reads and writes the stack pointer through `Rn` and `Rd`.
+    if arithmetic_group == 0b0_1011 && (word >> 22) & 0b11 == 0 && bit_21 == 1 {
         let option = ((word >> 13) & 0b111) as u8;
         let amount = ((word >> 10) & 0b111) as u8;
         if amount > 4 {
@@ -1587,25 +1584,30 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
             6 => Extend::Sxtw,
             _ => Extend::Sxtx,
         };
-        check_gpr_or_sp(rd, offset)?;
-        check_gpr_or_sp(rn, offset)?;
-        check_gpr(rm, offset)?;
-        return Ok(if op == 0 {
-            Arm64Instruction::AddExtended {
-                rd,
-                rn,
-                rm,
-                option: extend,
-                amount,
-            }
+        let wide = sf == 1;
+        if set_flags == 1 {
+            check_gpr_or_zero(rd, offset)?;
+            check_gpr_or_zero(rn, offset)?;
+            check_gpr_or_zero(rm, offset)?;
+        } else if wide {
+            check_gpr_or_sp(rd, offset)?;
+            check_gpr_or_sp(rn, offset)?;
+            check_gpr(rm, offset)?;
         } else {
-            Arm64Instruction::SubExtended {
-                rd,
-                rn,
-                rm,
-                option: extend,
-                amount,
-            }
+            // The 32-bit form reads `WSP` from `Rn` and writes `WZR` to `Rd`.
+            check_gpr_or_zero(rd, offset)?;
+            check_gpr_or_sp(rn, offset)?;
+            check_gpr_or_zero(rm, offset)?;
+        }
+        return Ok(Arm64Instruction::ExtendedArithmetic {
+            rd,
+            rn,
+            rm,
+            option: extend,
+            amount,
+            subtract: op == 1,
+            set_flags: set_flags == 1,
+            wide,
         });
     }
 
@@ -3610,49 +3612,96 @@ mod tests {
         // The word a real static image carries at 0x25e440: bit 21 set makes it
         // the extended-register form, `add x2, x2, w1, sxtw #3`.
         match crate::arm64::decode(0x8b21_cc42, 0) {
-            Ok(Arm64Instruction::AddExtended {
+            Ok(Arm64Instruction::ExtendedArithmetic {
                 rd,
                 rn,
                 rm,
                 option,
                 amount,
+                subtract,
+                set_flags,
+                wide,
             }) => {
                 assert_eq!((rd, rn, rm), (2, 2, 1), "the registers the encoding names");
                 assert_eq!(option, Extend::Sxtw, "the option field is sxtw");
                 assert_eq!(amount, 3, "the imm3 shift");
+                assert!(!subtract, "op clear is the add");
+                assert!(!set_flags, "S clear");
+                assert!(wide, "sf set is the 64-bit form");
             }
-            other => panic!("expected AddExtended, got {other:?}"),
+            other => panic!("expected ExtendedArithmetic, got {other:?}"),
         }
         // The same word with op set is the subtract.
         match crate::arm64::decode(0xcb21_cc42, 0) {
-            Ok(Arm64Instruction::SubExtended { option, amount, .. }) => {
+            Ok(Arm64Instruction::ExtendedArithmetic {
+                option,
+                amount,
+                subtract,
+                ..
+            }) => {
                 assert_eq!(option, Extend::Sxtw);
                 assert_eq!(amount, 3);
+                assert!(subtract, "op set is the subtract");
             }
-            other => panic!("expected SubExtended, got {other:?}"),
+            other => panic!("expected ExtendedArithmetic, got {other:?}"),
         }
     }
 
     #[test]
-    fn the_extended_register_forms_that_must_still_refuse() {
+    fn the_extended_register_family_decodes_both_widths_and_both_operations() {
         // imm3 above 4 is not an encoding the architecture defines.
         let imm3_five = (0x8b21_cc42u32 & !(0b111 << 10)) | (5 << 10);
         assert!(
             crate::arm64::decode(imm3_five, 0).is_err(),
             "imm3 of 5 is undefined"
         );
-        // The 32-bit form is outside the subset: bit 31 clear.
-        let thirty_two_bit = 0x0b21_cc42u32;
-        assert!(
-            crate::arm64::decode(thirty_two_bit, 0).is_err(),
-            "the 32-bit extended form is not in the subset"
-        );
-        // Flag-setting forms are only accepted for CMP, so ADDS extended refuses.
-        let adds = 0xab21_cc42u32;
-        assert!(
-            crate::arm64::decode(adds, 0).is_err(),
-            "ADDS extended refuses"
-        );
+        // This test used to assert that the 32-bit form and the flag-setting
+        // form were refused, on the premise that only the 64-bit unflagged form
+        // was in the subset. Both are in it now: the image needs
+        // `subs xzr, x2, w0, sxtw`, and a family with three of its four shapes
+        // refused is a family that stops a run every time it is met.
+        match crate::arm64::decode(0x0b21_cc42, 0) {
+            Ok(Arm64Instruction::ExtendedArithmetic {
+                wide, set_flags, ..
+            }) => {
+                assert!(!wide, "sf clear is the 32-bit form");
+                assert!(!set_flags, "S clear");
+            }
+            other => panic!("expected ExtendedArithmetic, got {other:?}"),
+        }
+        match crate::arm64::decode(0xab21_cc42, 0) {
+            Ok(Arm64Instruction::ExtendedArithmetic {
+                set_flags,
+                subtract,
+                wide,
+                ..
+            }) => {
+                assert!(set_flags, "S set is the flag-setting form");
+                assert!(!subtract, "op clear is the add");
+                assert!(wide, "sf set");
+            }
+            other => panic!("expected ExtendedArithmetic, got {other:?}"),
+        }
+        // The image's word: `subs xzr, x2, w0, sxtw`, a compare against a
+        // sign-extended word.
+        match crate::arm64::decode(0xeb20_c05f, 0) {
+            Ok(Arm64Instruction::ExtendedArithmetic {
+                rd,
+                rn,
+                rm,
+                option,
+                amount,
+                subtract,
+                set_flags,
+                wide,
+            }) => {
+                assert_eq!((rd, rn, rm), (31, 2, 0), "Rd, Rn, Rm");
+                assert_eq!(option, Extend::Sxtw, "option 110 is sxtw");
+                assert_eq!(amount, 0, "imm3");
+                assert!(subtract && set_flags && wide, "subs x, 64-bit");
+            }
+            other => panic!("expected ExtendedArithmetic, got {other:?}"),
+        }
     }
 
     #[test]
