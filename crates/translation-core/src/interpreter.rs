@@ -398,6 +398,29 @@ impl ReferenceInterpreter {
                 // exists here so the decoder's class can be checked against the
                 // whole image, and the translator refuses it until it is
                 // lowered.
+                I::MultiplyLong {
+                    rd,
+                    rn,
+                    rm,
+                    ra,
+                    subtract,
+                    signed,
+                } => {
+                    let (a, b) = (read_register(&registers, rn), read_register(&registers, rm));
+                    let product = if signed {
+                        ((a as u32 as i32 as i64).wrapping_mul(b as u32 as i32 as i64)) as u64
+                    } else {
+                        u64::from(a as u32).wrapping_mul(u64::from(b as u32))
+                    };
+                    let accumulator = read_register(&registers, ra);
+                    let value = if subtract {
+                        accumulator.wrapping_sub(product)
+                    } else {
+                        accumulator.wrapping_add(product)
+                    };
+                    write_register(&mut registers, rd, value);
+                    next_pc
+                }
                 I::LoadExclusive { rt, rn, width } => {
                     let address = effective_address(&registers, sp, rn, 0)?;
                     let value = memory.read_exclusive(address, u64::from(width))?;

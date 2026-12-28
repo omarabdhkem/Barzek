@@ -749,6 +749,57 @@ mod tests {
     }
 
     #[test]
+    fn the_widening_multiplies_extend_their_operands_before_accumulating() {
+        // 0x9b257cc5 is the image's word: `smull x5, w6, w5`. It is not
+        // `madd` - bit 21 is set, which makes it the signed widening form - and
+        // the difference is that both operands are the low 32 bits, sign- or
+        // zero-extended to 64, before the product is accumulated.
+        assert!(matches!(
+            crate::arm64::decode(0x9b25_7cc5, 0),
+            Ok(crate::arm64::Arm64Instruction::MultiplyLong {
+                rd: 5,
+                rn: 6,
+                rm: 5,
+                ra: 31,
+                subtract: false,
+                signed: true,
+            })
+        ));
+
+        let cases: [(u32, u64); 5] = [
+            (0x9b25_7cc5, 0xffff_ffff_ffff_fffa), // smull x5, w6, w5: -2 * 3
+            (0x9b27_20c5, 0x0fff_ffff_ffff_fff2), // smaddl x5, w6, w7, x8: acc + (-2 * 7)
+            (0x9ba7_20c5, 0x1000_0006_ffff_fff2), // umaddl: acc + (0xfffffffe * 7)
+            (0x9b27_a0c5, 0x1000_0000_0000_000e), // smsubl: acc - (-2 * 7)
+            (0x9ba7_a0c5, 0x0fff_fff9_0000_000e), // umsubl: acc - (0xfffffffe * 7)
+        ];
+        for (word, expected) in cases {
+            // The expectations above are worked out by hand rather than taken
+            // from the interpreter, because both would share one reading of the
+            // widening rule: x6 is -2 as a word and 0xfffffffe as an unsigned
+            // one, and that is the whole difference between the signed and the
+            // unsigned pairs.
+            let words = [word, 0xd65f_03c0];
+            let mut memory = GuestMemory::new().expect("memory");
+            let runtime = TranslationRuntime::new(map_of(0x7040, &words));
+            let make_context = context;
+            let mut context = make_context(&mut memory);
+            context.registers[5] = 3;
+            context.registers[6] = 0xffff_ffff_ffff_fffe;
+            context.registers[7] = 0xffff_ffff_0000_0007;
+            context.registers[8] = 0x1000_0000_0000_0000;
+            runtime.call(0x7040, &mut context);
+            assert_eq!(
+                context.fault,
+                0,
+                "{word:#010x} ran: {:?}",
+                runtime.refusal()
+            );
+            assert_eq!(context.registers[5], expected, "{word:#010x} lowered");
+        }
+    }
+
+    #[test]
     fn the_exclusive_loop_the_image_runs_is_a_load_a_store_and_a_monitor() {
         // The image's own two words: `ldxr x0, [x2]` at 0x26d0d0 and
         // `stxr w17, x1, [x2]` at 0x26d0dc. One thread cannot contend, so what

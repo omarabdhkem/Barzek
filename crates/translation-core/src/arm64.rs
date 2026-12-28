@@ -803,6 +803,26 @@ pub enum Arm64Instruction {
         /// load to the destination register's width.
         signed: bool,
     },
+    /// The widening multiply-add: `SMADDL`/`SMSUBL` and `UMADDL`/`UMSUBL`.
+    ///
+    /// The low 32 bits of both operands are multiplied at 32 bits and the
+    /// product is extended to 64 before it is accumulated, which is the whole
+    /// difference from `MADD`. `SMULL` is `SMADDL` with `Ra` = 31, and that is
+    /// the word the image runs.
+    MultiplyLong {
+        /// Destination register (`Xd`).
+        rd: u8,
+        /// First multiplicand (`Wn`).
+        rn: u8,
+        /// Second multiplicand (`Wm`).
+        rm: u8,
+        /// Accumulator (`Xa`), 31 for the zero register.
+        ra: u8,
+        /// `true` for the subtracting forms.
+        subtract: bool,
+        /// `true` for the signed pair, `false` for the unsigned one.
+        signed: bool,
+    },
     /// `LDXR` and `LDAXR`: the load that takes the guest's exclusive monitor.
     LoadExclusive {
         /// Destination register (`Rt`).
@@ -2051,6 +2071,31 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
             mode,
             width: 1 << size,
             signed: opc >= 0b10,
+        });
+    }
+
+    // The multiply-add family: `sf op54 11011 op31 Rm o0 Ra Rn Rd`. `op31` is
+    // 000 for `MADD`/`MSUB`, 001 for the signed long pair and 101 for the
+    // unsigned one; 010 and 110 are the high multiplies, which are refused.
+    let multiply = word & 0x7fe0_0000;
+    if matches!(multiply, 0x1b20_0000 | 0x1ba0_0000) {
+        let rm = ((word >> 16) & 0x1f) as u8;
+        let ra = ((word >> 10) & 0x1f) as u8;
+        let rn = ((word >> 5) & 0x1f) as u8;
+        let rd = (word & 0x1f) as u8;
+        check_gpr_or_zero(rd, offset)?;
+        check_gpr_or_zero(rn, offset)?;
+        check_gpr_or_zero(rm, offset)?;
+        check_gpr_or_zero(ra, offset)?;
+        let subtract = (word >> 15) & 1 == 1;
+        let signed = multiply == 0x1b20_0000;
+        return Ok(Arm64Instruction::MultiplyLong {
+            rd,
+            rn,
+            rm,
+            ra,
+            subtract,
+            signed,
         });
     }
 

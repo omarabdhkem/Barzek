@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 43;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 44;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -1235,6 +1235,7 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::ReadSystemRegister { .. }
             | Arm64Instruction::WriteSystemRegister { .. }
             | Arm64Instruction::CompareAndSwap { .. }
+            | Arm64Instruction::MultiplyLong { .. }
             | Arm64Instruction::LoadExclusive { .. }
             | Arm64Instruction::StoreExclusive { .. }
             // The extend forms only: the insert form needs the destination's
@@ -3132,6 +3133,14 @@ impl Encoder {
             Arm64Instruction::CompareAndSwap { rs, rt, rn, wide } => {
                 self.lower_compare_and_swap(rs, rt, rn, wide)
             }
+            Arm64Instruction::MultiplyLong {
+                rd,
+                rn,
+                rm,
+                ra,
+                subtract,
+                signed,
+            } => self.lower_multiply_long(rd, rn, rm, ra, subtract, signed),
             Arm64Instruction::LoadExclusive { rt, rn, width } => {
                 self.lower_load_exclusive(rt, rn, width)
             }
@@ -3469,6 +3478,47 @@ impl Encoder {
         }
         let end = self.code.len();
         self.patch_rel32(done, end);
+    }
+
+    /// The widening multiply-add: extend both operands' low 32 bits, multiply
+    /// at 64, then accumulate or subtract.
+    fn lower_multiply_long(
+        &mut self,
+        rd: u8,
+        rn: u8,
+        rm: u8,
+        ra: u8,
+        subtract: bool,
+        signed: bool,
+    ) {
+        self.load_frame(RAX, register_offset(rn as usize));
+        self.load_frame(R11, register_offset(rm as usize));
+        if signed {
+            self.code.extend_from_slice(&[0x48, 0x63, 0xc0]); // movsxd rax, eax
+            self.code.extend_from_slice(&[0x4d, 0x63, 0xdb]); // movsxd r11, r11d
+        } else {
+            self.code.extend_from_slice(&[0x89, 0xc0]); // mov eax, eax
+            self.code.extend_from_slice(&[0x45, 0x89, 0xdb]); // mov r11d, r11d
+        }
+        self.code.extend_from_slice(&[0x49, 0x0f, 0xaf, 0xc3]); // imul rax, r11
+        if ra == 31 {
+            if subtract {
+                self.code.extend_from_slice(&[0x48, 0xf7, 0xd8]); // neg rax
+            }
+        } else {
+            self.load_frame(R11, register_offset(ra as usize));
+            if subtract {
+                // The accumulator is the minuend, so the product cannot be in
+                // RAX when the subtraction happens: RAX = Ra - product.
+                self.code.extend_from_slice(&[0x49, 0x29, 0xc3]); // sub r11, rax
+                self.code.extend_from_slice(&[0x4c, 0x89, 0xd8]); // mov rax, r11
+            } else {
+                self.code.extend_from_slice(&[0x4c, 0x01, 0xd8]); // add rax, r11
+            }
+        }
+        if rd != 31 {
+            self.store_frame(register_offset(rd as usize), RAX);
+        }
     }
 
     /// `LDXR`/`LDAXR`: the load, then the monitor on the address.
@@ -4501,7 +4551,12 @@ impl Encoder {
         } else {
             self.alu_register32(opcode, RAX, R11);
         }
-        self.store_frame(register_offset(rd as usize), RAX);
+        // `Rd` = 31 is the zero register, and `register_offset(31)` is the
+        // stack pointer's slot: a multiply that discards its result must not
+        // write it through the frame.
+        if rd != 31 {
+            self.store_frame(register_offset(rd as usize), RAX);
+        }
     }
 
     fn alu_register(&mut self, opcode: u8, reg: u8, rm: u8) {
