@@ -19,6 +19,16 @@ struct Region {
 pub struct GuestMemory {
     regions: Vec<Region>,
     stack_pointer: u64,
+    /// The guest's thirty-two 128-bit vector registers.
+    ///
+    /// They live here rather than in `GuestContext` because the context is a
+    /// struct every host constructs literally and every block mirrors in its
+    /// frame: adding half a kilobyte to it would break every construction site
+    /// and grow every block's frame for state most blocks never touch. The
+    /// sandbox is already per-thread, already reachable from the context through
+    /// the pointer a block loads for every memory access, and already where the
+    /// guest's mutable state that is not a general register lives.
+    vector_registers: [[u8; 16]; 32],
     // Host helper entry points used by translated memory accesses. They live
     // in the per-process sandbox rather than in cached translated code, so a
     // translated block stays process-independent.
@@ -64,6 +74,7 @@ impl GuestMemory {
         let mut memory = Self {
             regions: Vec::new(),
             stack_pointer: STACK_TOP,
+            vector_registers: [[0u8; 16]; 32],
             read_memory_bridge,
             write_memory_bridge,
             read_memory_bridge8,
@@ -148,6 +159,16 @@ impl GuestMemory {
             .map(|region| (region.base, region.bytes.as_slice()))
     }
 
+    /// One guest vector register, as its sixteen bytes.
+    pub fn vector_register(&self, index: usize) -> [u8; 16] {
+        self.vector_registers[index]
+    }
+
+    /// Write one guest vector register.
+    pub fn set_vector_register(&mut self, index: usize, value: [u8; 16]) {
+        self.vector_registers[index] = value;
+    }
+
     /// Read one little-endian 64-bit guest value.
     pub fn read_u64(&self, address: u64) -> Result<u64, TranslationError> {
         let (region, offset) = self.resolve(address, 8)?;
@@ -214,6 +235,25 @@ impl GuestMemory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_vector_registers_start_zeroed_and_are_per_sandbox() {
+        let mut memory = GuestMemory::new().expect("guest memory");
+        assert_eq!(memory.vector_register(0), [0u8; 16], "they start zeroed");
+        memory.set_vector_register(0, [0xab; 16]);
+        assert_eq!(memory.vector_register(0), [0xab; 16]);
+        assert_eq!(
+            memory.vector_register(1),
+            [0u8; 16],
+            "writing one leaves the others alone"
+        );
+        let other = GuestMemory::new().expect("guest memory");
+        assert_eq!(
+            other.vector_register(0),
+            [0u8; 16],
+            "and a second sandbox has its own"
+        );
+    }
 
     #[test]
     fn a_caller_can_set_the_entry_stack_pointer_and_the_default_is_unchanged() {
