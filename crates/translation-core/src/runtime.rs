@@ -455,8 +455,8 @@ mod tests {
         runtime.call(0x1000, &mut context);
         assert_ne!(context.fault, 0, "running off the end faults");
         assert_eq!(
-            context.fault_address, 0x1008,
-            "and the fault names the address the body ran off towards"
+            context.fault_address, 0x1000,
+            "and the fault names the body it happened in"
         );
         assert_eq!(
             context.fault_address_valid, 1,
@@ -1839,8 +1839,8 @@ mod tests {
             "the guard faulted"
         );
         assert_eq!(
-            context.fault_address, 0x1004,
-            "and it carries the address the body ran off towards"
+            context.fault_address, 0x1000,
+            "and it carries the body it happened in"
         );
         assert_eq!(
             context.fault_address_valid, 1,

@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 35;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 36;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -285,7 +285,9 @@ pub(crate) fn translate_with_options(
     }
 
     // A fall off the end of the function is a runtime branch-target fault,
-    // matching the interpreter rather than silently returning.
+    // matching the interpreter rather than silently returning. The fault names
+    // the body it happened in.
+    encoder.store_fault_site(0);
     let guard = encoder.jmp_rel32();
     fixups.push(Fixup {
         rel32_offset: guard,
@@ -863,23 +865,10 @@ fn translate_unit_inner(
             }
         }
         // Falling off the end of any body is a branch-target fault, exactly as
-        // it is for a single body.
-        // The address recorded is the site: the address the body was trying to
-        // continue at, a translation-time constant. It is not a guest-supplied
-        // address - nothing named it - and the two are different things to read.
-        encoder.load_frame(R11, CONTEXT_SLOT);
-        encoder.mov_imm64(RAX, base.saturating_add(instructions.len() as u64 * 4));
-        encoder.store_base(
-            R11,
-            std::mem::offset_of!(GuestContext, fault_address) as i32,
-            RAX,
-        );
-        encoder.mov_imm64(RAX, 1);
-        encoder.store_base(
-            R11,
-            std::mem::offset_of!(GuestContext, fault_address_valid) as i32,
-            RAX,
-        );
+        // it is for a single body. The fault names the body it happened in: a
+        // body identity the encoder knows at emission time, not a guest-supplied
+        // address, and the `valid` flag is what lets a reader tell the two apart.
+        encoder.store_fault_site(*base);
         let guard = encoder.jmp_rel32();
         fixups.push(Fixup {
             rel32_offset: guard,
@@ -4088,13 +4077,38 @@ impl Encoder {
         );
     }
 
-    /// The branch-target fault, with no address of its own.
+    /// Record the site a fault happened at, before jumping to a fault stub.
     ///
-    /// The return path stores the address the guest returned to before reaching
-    /// here, because it has one. The guard that catches falling off the end of a
-    /// body does not: the guest named no address, and storing whatever is in a
-    /// register would report a fault at an address nothing asked for - which is
-    /// what the `valid` flag exists to distinguish.
+    /// `site` is the body the block was in, which the encoder knows at emission
+    /// time. It is a body identity rather than a guest-supplied address: nothing
+    /// the guest did named it, and the `valid` flag is what lets a reader tell
+    /// which kind of address they are looking at. The return path stores the
+    /// address the guest returned to before reaching the same stub, so there the
+    /// guest's address is what is recorded.
+    fn store_fault_site(&mut self, site: u64) {
+        self.load_frame(R11, CONTEXT_SLOT);
+        self.mov_imm64(RAX, site);
+        self.store_base(
+            R11,
+            std::mem::offset_of!(GuestContext, fault_address) as i32,
+            RAX,
+        );
+        self.mov_imm64(RAX, 1);
+        self.store_base(
+            R11,
+            std::mem::offset_of!(GuestContext, fault_address_valid) as i32,
+            RAX,
+        );
+    }
+
+    /// The branch-target fault, carrying the body it was emitted for.
+    ///
+    /// The address stored is the body the block was in, which the encoder knows
+    /// at emission time. It is a body identity, not a guest-supplied address:
+    /// nothing the guest did named it, and the `valid` flag is what lets a
+    /// reader tell which kind of address they are looking at. The return path
+    /// stores the address the guest returned to before reaching here, so on that
+    /// path the guest's address wins; on the fall-off path this is the site.
     fn emit_invalid_branch_fault(&mut self) {
         self.load_frame(R11, CONTEXT_SLOT);
         self.mov_imm64(RAX, GUEST_MEMORY_FAULT);
