@@ -1015,6 +1015,59 @@ mod tests {
     }
 
     #[test]
+    fn ands_against_a_bitmask_sets_the_flags_and_its_alias_is_tst() {
+        // The image's own word at 0x2618f0: `tst x0, #4`, the only occurrence in
+        // the binary, inside `__libc_sigaction`. The mask expansion is shared with
+        // AND, ORR and EOR immediates; this form differs in what it writes and in
+        // what 31 means.
+        let words = [
+            0xd280_0020u32, // mov x0, #1
+            0xf27e_001f,    // tst x0, #4, which the mask does not share
+            0xd65f_03c0,    // ret
+        ];
+        let runtime = TranslationRuntime::new(map_of(0x7a00, &words));
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        runtime.call(0x7a00, &mut context);
+        assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
+        assert_eq!(
+            context.flags & 0x4,
+            0x4,
+            "the zero flag is set: the AND of 1 and 4 is zero"
+        );
+        assert_eq!(context.flags & 0x8, 0, "and the sign flag is clear");
+
+        // The same word with a mask that does share the bit, and a mask with a
+        // hole and a rotation: 0xf27e001f is #4, and #0xffff_ffff_0000_0001 is
+        // the wrapping run, which is where a bitmask expansion usually goes
+        // wrong.
+        for (mask, value, zero) in [
+            (0xf240_001fu32, 1u64, false), // tst x0, #1 with x0 = 1: shared
+            (0xf27e_001f, 4, false),       // tst x0, #4 with x0 = 4: shared
+            (0xf27e_001f, 1, true),        // tst x0, #4 with x0 = 1: no shared bit
+        ] {
+            let runtime = TranslationRuntime::new(map_of(
+                0x7a20,
+                &[
+                    0xd280_0020u32 | ((value as u32) << 5), // mov x0, #value
+                    mask,
+                    0xd65f_03c0,
+                ],
+            ));
+            let mut memory = GuestMemory::new().expect("memory");
+            let mut context = make_context(&mut memory);
+            runtime.call(0x7a20, &mut context);
+            assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
+            assert_eq!(
+                context.flags & 0x4 == 0x4,
+                zero,
+                "the zero flag for mask {mask:#x} against {value}"
+            );
+        }
+    }
+
+    #[test]
     fn a_test_bit_branch_to_a_body_the_unit_did_not_carry_dispatches_when_taken() {
         // Seventeen `tbnz` sites, each naming its own body, with the closure
         // bound at sixteen: the last two targets are not carried, and the

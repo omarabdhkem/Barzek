@@ -1313,6 +1313,7 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::AndImmediate { .. }
             | Arm64Instruction::OrrImmediate { .. }
             | Arm64Instruction::EorImmediate { .. }
+            | Arm64Instruction::AndsImmediate { .. }
             | Arm64Instruction::AndImmediate32 { .. }
             | Arm64Instruction::OrrImmediate32 { .. }
             | Arm64Instruction::EorImmediate32 { .. }
@@ -3000,6 +3001,12 @@ impl Encoder {
             Arm64Instruction::AndImmediate32 { rd, rn, immediate } => {
                 self.lower_logical_immediate(0x23, rd, rn, u64::from(immediate), false);
             }
+            Arm64Instruction::AndsImmediate {
+                rd,
+                rn,
+                immediate,
+                wide,
+            } => self.lower_ands_immediate(rd, rn, immediate, wide),
             Arm64Instruction::OrrImmediate32 { rd, rn, immediate } => {
                 self.lower_logical_immediate(0x0b, rd, rn, u64::from(immediate), false);
             }
@@ -4507,6 +4514,39 @@ impl Encoder {
     /// The mask is materialised in `r11` because x86 has no wide immediate
     /// form for `and`/`or`/`xor`, and a 32-bit operation zero-extends the
     /// result before it is stored back into the guest register file.
+    /// `ANDS` against a bitmask immediate, and its alias `TST`.
+    ///
+    /// Unlike the AND/ORR/EOR immediates this never names SP: in both widths a
+    /// field of 31 is the zero register, so the operands are read with zero
+    /// semantics and the destination is discarded. The flags are the point of
+    /// the form - N and Z from the result, C and V cleared.
+    fn lower_ands_immediate(&mut self, rd: u8, rn: u8, immediate: u64, wide: bool) {
+        if wide {
+            self.load_operand(RAX, rn);
+            self.mov_imm64(R11, immediate);
+            self.alu_register(0x23, RAX, R11); // and
+            self.store_register_or_discard(rd, RAX);
+        } else {
+            self.load_operand32(RAX, rn);
+            self.mov_imm32(R11, immediate as u32);
+            self.alu_register32(0x23, RAX, R11);
+            self.store_register_or_discard(rd, RAX);
+        }
+        self.materialize_nzcv_logic();
+    }
+
+    /// Pack N and Z from the host flags a logical operation left behind, with
+    /// C and V clear: `ANDS` is the only logical form that writes flags and it
+    /// clears both of those.
+    fn materialize_nzcv_logic(&mut self) {
+        self.code.extend_from_slice(&[0x0f, 0x98, 0xc0]); // sets al (N)
+        self.code.extend_from_slice(&[0x0f, 0x94, 0xc1]); // setz cl (Z)
+        self.code.extend_from_slice(&[0xc0, 0xe0, 0x03]); // shl al, 3
+        self.code.extend_from_slice(&[0xc0, 0xe1, 0x02]); // shl cl, 2
+        self.code.extend_from_slice(&[0x08, 0xc8]); // or al, cl
+        self.store_byte_frame(NZCV_OFFSET, RAX);
+    }
+
     fn lower_logical_immediate(&mut self, opcode: u8, rd: u8, rn: u8, immediate: u64, wide: bool) {
         if wide {
             // In the 64-bit forms register 31 is the stack pointer, not the zero

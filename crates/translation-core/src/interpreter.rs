@@ -698,6 +698,32 @@ impl ReferenceInterpreter {
                     write_register(&mut registers, rd, left & immediate);
                     next_pc
                 }
+                I::AndsImmediate {
+                    rd,
+                    rn,
+                    immediate,
+                    wide,
+                } => {
+                    let left = if wide {
+                        read_register(&registers, rn)
+                    } else {
+                        u64::from(read_register(&registers, rn) as u32)
+                    };
+                    let result = if wide {
+                        left & immediate
+                    } else {
+                        u64::from((left as u32) & (immediate as u32))
+                    };
+                    write_register(&mut registers, rd, result);
+                    let sign = if wide { 1u64 << 63 } else { 1u64 << 31 };
+                    nzcv = Nzcv {
+                        n: result & sign != 0,
+                        z: result == 0,
+                        c: false,
+                        v: false,
+                    };
+                    next_pc
+                }
                 I::OrrImmediate { rd, rn, immediate } => {
                     let left = read_register(&registers, rn);
                     write_register(&mut registers, rd, left | immediate);

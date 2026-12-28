@@ -232,6 +232,17 @@ pub enum Arm64Instruction {
         /// Expanded bitmask.
         immediate: u64,
     },
+    /// `ANDS` against a bitmask immediate, and its alias `TST`. Both widths.
+    AndsImmediate {
+        /// Destination, discarded when 31.
+        rd: u8,
+        /// Left operand, the zero register when 31.
+        rn: u8,
+        /// The expanded bitmask.
+        immediate: u64,
+        /// Whether the 64-bit form was decoded.
+        wide: bool,
+    },
     /// `ORR Xd, Xn, #immediate` (64-bit logical immediate, no flags).
     OrrImmediate {
         /// Destination register (`Xd`).
@@ -1611,7 +1622,10 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
             // and its register form: `and sp, x1, #0xf` is how a real `_start`
             // aligns the stack at entry, while `and w0, w1, #0xf` with 31 means
             // the zero register. ANDS (opc 3) never reaches here.
-            if sf == 1 {
+            if opc == 3 {
+                check_gpr_or_zero(rd, offset)?;
+                check_gpr_or_zero(rn, offset)?;
+            } else if sf == 1 {
                 check_gpr_or_sp(rd, offset)?;
                 check_gpr_or_sp(rn, offset)?;
             } else {
@@ -1636,6 +1650,21 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
                     rd,
                     rn,
                     immediate: immediate as u32,
+                },
+                // ANDS against a bitmask: `tst` shares the encoding, and in
+                // both widths a field of 31 is the zero register - ANDS never
+                // writes SP, unlike the 64-bit AND/ORR/EOR immediates above.
+                (1, 3) => Arm64Instruction::AndsImmediate {
+                    rd,
+                    rn,
+                    immediate,
+                    wide: true,
+                },
+                (0, 3) => Arm64Instruction::AndsImmediate {
+                    rd,
+                    rn,
+                    immediate: u64::from(immediate as u32),
+                    wide: false,
                 },
                 _ => return Err(TranslationError::UnsupportedInstruction { word, offset }),
             });
@@ -3359,12 +3388,28 @@ mod tests {
     }
 
     #[test]
-    fn ands_and_the_32_bit_forms_still_refuse_register_31_as_a_gpr() {
-        // ANDS is opc 3 and stays outside the subset whatever its registers are.
-        assert!(
-            crate::arm64::decode(0x7200_0c3f, 0).is_err(),
-            "ANDS is refused"
-        );
+    fn ands_decodes_with_the_zero_register_and_the_32_bit_forms_do_too() {
+        // ANDS was outside the subset until the image needed `tst`; it decodes
+        // now, in both widths, and in both a field of 31 is the zero register
+        // rather than SP - which is what makes it different from the 64-bit
+        // AND/ORR/EOR immediates that share the encoding.
+        match crate::arm64::decode(0x7200_0c3f, 0) {
+            Ok(Arm64Instruction::AndsImmediate { rd, rn, wide, .. }) => {
+                assert_eq!((rd, rn, wide), (31, 1, false));
+            }
+            other => panic!("expected AndsImmediate, got {other:?}"),
+        }
+        match crate::arm64::decode(0xf27e_001f, 0) {
+            Ok(Arm64Instruction::AndsImmediate {
+                rd,
+                rn,
+                wide,
+                immediate,
+            }) => {
+                assert_eq!((rd, rn, wide, immediate), (31, 0, true, 4));
+            }
+            other => panic!("expected AndsImmediate, got {other:?}"),
+        }
         // The 32-bit form reads 31 as the zero register, which it already did.
         match crate::arm64::decode(0x1200_0c3f, 0) {
             Ok(Arm64Instruction::AndImmediate32 { rd, .. }) => assert_eq!(rd, 31),
