@@ -774,6 +774,14 @@ pub enum Arm64Instruction {
     },
     /// `RET X30`.
     Return,
+    /// `ADR Xd, label`: load the byte address of a PC-relative label.
+    Adr {
+        /// Destination register (`Xd`). The stack pointer is not a legal
+        /// destination for this instruction.
+        rd: u8,
+        /// Signed byte offset from this instruction to the label.
+        immediate: i64,
+    },
     /// `ADRP Xd, label`: load the 4 KiB page address of a PC-relative label.
     Adrp {
         /// Destination register (`Xd`).
@@ -817,6 +825,32 @@ pub enum Arm64Instruction {
         /// Which conditional select this is.
         op: SelectOp,
     },
+    /// `ADD Xd, Xn, Xm, extend #amount` (64-bit, extended register).
+    AddExtended {
+        /// Destination register (`Xd`); 31 is the stack pointer.
+        rd: u8,
+        /// First source register (`Xn`); 31 is the stack pointer.
+        rn: u8,
+        /// Register whose low bits are extended (`Xm`).
+        rm: u8,
+        /// How the operand is widened.
+        option: Extend,
+        /// Left shift applied after the extension, 0 to 4.
+        amount: u8,
+    },
+    /// `SUB Xd, Xn, Xm, extend #amount` (64-bit, extended register).
+    SubExtended {
+        /// Destination register (`Xd`); 31 is the stack pointer.
+        rd: u8,
+        /// First source register (`Xn`); 31 is the stack pointer.
+        rn: u8,
+        /// Register whose low bits are extended (`Xm`).
+        rm: u8,
+        /// How the operand is widened.
+        option: Extend,
+        /// Left shift applied after the extension, 0 to 4.
+        amount: u8,
+    },
     /// `SVC #imm`, `BRK #imm` or `HLT #imm`: an exception the guest raises.
     Exception {
         /// Which of the three this is.
@@ -825,6 +859,27 @@ pub enum Arm64Instruction {
         immediate: u16,
     },
 }
+/// How the extended-register forms widen their second operand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Extend {
+    /// Zero-extend the low byte.
+    Uxtb,
+    /// Zero-extend the low halfword.
+    Uxth,
+    /// Zero-extend the low word.
+    Uxtw,
+    /// No extension.
+    Uxtx,
+    /// Sign-extend the low byte.
+    Sxtb,
+    /// Sign-extend the low halfword.
+    Sxth,
+    /// Sign-extend the low word.
+    Sxtw,
+    /// No extension.
+    Sxtx,
+}
+
 /// An exception the guest raises with an instruction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExceptionKind {
@@ -1122,6 +1177,53 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         return Ok(Arm64Instruction::CompareRegister { rn, rm });
     }
 
+    // ADD/SUB (extended register): the same arithmetic group with bit 21 set.
+    // The second operand is widened from a narrower width and then shifted,
+    // which is how `add x2, x2, w1, sxtw #3` reaches the engine. The 32-bit
+    // forms stay outside the subset for now, so `sf` is required.
+    if sf == 1
+        && set_flags == 0
+        && arithmetic_group == 0b0_1011
+        && (word >> 22) & 0b11 == 0
+        && bit_21 == 1
+    {
+        let option = ((word >> 13) & 0b111) as u8;
+        let amount = ((word >> 10) & 0b111) as u8;
+        if amount > 4 {
+            return Err(TranslationError::UnsupportedInstruction { word, offset });
+        }
+        let extend = match option {
+            0 => Extend::Uxtb,
+            1 => Extend::Uxth,
+            2 => Extend::Uxtw,
+            3 => Extend::Uxtx,
+            4 => Extend::Sxtb,
+            5 => Extend::Sxth,
+            6 => Extend::Sxtw,
+            _ => Extend::Sxtx,
+        };
+        check_gpr_or_sp(rd, offset)?;
+        check_gpr_or_sp(rn, offset)?;
+        check_gpr(rm, offset)?;
+        return Ok(if op == 0 {
+            Arm64Instruction::AddExtended {
+                rd,
+                rn,
+                rm,
+                option: extend,
+                amount,
+            }
+        } else {
+            Arm64Instruction::SubExtended {
+                rd,
+                rn,
+                rm,
+                option: extend,
+                amount,
+            }
+        });
+    }
+
     // ADD/SUB (shifted register), including the documented LSL/LSR/ASR
     // operand shifts. Flag-setting variants are only accepted for CMP.
     if sf == 1 && set_flags == 0 && arithmetic_group == 0b0_1011 && shift_bits <= 2 && bit_21 == 0 {
@@ -1234,8 +1336,18 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         let immr = (word >> 16) & 0x3f;
         let imms = (word >> 10) & 0x3f;
         if let Some(immediate) = decode_logical_immediate(n, immr, imms, datasize) {
-            check_gpr(rd, offset)?;
-            check_gpr_or_zero(rn, offset)?;
+            // Register 31 is SP in the 64-bit AND/ORR/EOR immediate forms and
+            // XZR in the 32-bit ones, which is the difference between this form
+            // and its register form: `and sp, x1, #0xf` is how a real `_start`
+            // aligns the stack at entry, while `and w0, w1, #0xf` with 31 means
+            // the zero register. ANDS (opc 3) never reaches here.
+            if sf == 1 {
+                check_gpr_or_sp(rd, offset)?;
+                check_gpr_or_sp(rn, offset)?;
+            } else {
+                check_gpr_or_zero(rd, offset)?;
+                check_gpr_or_zero(rn, offset)?;
+            }
             return Ok(match (sf, opc) {
                 (1, 0) => Arm64Instruction::AndImmediate { rd, rn, immediate },
                 (1, 1) => Arm64Instruction::OrrImmediate { rd, rn, immediate },
@@ -1751,6 +1863,16 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         });
     }
 
+    // ADR: byte address of a PC-relative label. Same immediate field as ADRP,
+    // but the result is the address itself rather than its page.
+    if word >> 31 == 0 && word & 0x1f00_0000 == 0x1000_0000 {
+        check_gpr(rd, offset)?;
+        let immlo = u64::from((word >> 29) & 0x3);
+        let immhi = u64::from((word >> 5) & 0x7ffff);
+        let immediate = sign_extend((immhi << 2) | immlo, 21);
+        return Ok(Arm64Instruction::Adr { rd, immediate });
+    }
+
     // ADRP: page address of a PC-relative label.
     if word >> 31 == 1 && word & 0x1f00_0000 == 0x1000_0000 {
         check_gpr(rd, offset)?;
@@ -1856,6 +1978,149 @@ fn supported_gpr(register: u8) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// Register 31 in the 64-bit logical-immediate forms is the stack pointer.
+    #[test]
+    fn the_logical_immediate_form_accepts_the_stack_pointer() {
+        // `and sp, x1, #0xf`: Rd is 31, the stack pointer.
+        match crate::arm64::decode(0x9240_0c3f, 0) {
+            Ok(Arm64Instruction::AndImmediate { rd, rn, .. }) => {
+                assert_eq!(rd, 31, "Rd 31 is the stack pointer in this form");
+                assert_eq!(rn, 1);
+            }
+            other => panic!("expected AndImmediate with Rd 31, got {other:?}"),
+        }
+        // `and x0, sp, #0xf`: Rn is 31.
+        let word = (0x9240_0c20u32 & !(0x1f << 5)) | (31 << 5);
+        match crate::arm64::decode(word, 0) {
+            Ok(Arm64Instruction::AndImmediate { rd, rn, .. }) => {
+                assert_eq!(rd, 0);
+                assert_eq!(rn, 31, "Rn 31 is the stack pointer in this form");
+            }
+            other => panic!("expected AndImmediate with Rn 31, got {other:?}"),
+        }
+        // The real instruction that stopped the static image: `and sp, x0, #...`
+        // at the sixth instruction of `_start`.
+        assert!(
+            crate::arm64::decode(0x927c_ec1f, 0).is_ok(),
+            "the stack-alignment instruction a real _start uses must decode"
+        );
+    }
+
+    #[test]
+    fn the_byte_address_forms_decode_with_their_signed_immediate() {
+        // `adr x3, #-120`, the word the real image holds at 0x25e464.
+        assert_eq!(
+            decode(0x10ff_fc43, 0).expect("adr decodes"),
+            Arm64Instruction::Adr {
+                rd: 3,
+                immediate: -120
+            }
+        );
+        // `adr x0, #8` and `adr x0, #-8`: the two directions of the field.
+        assert_eq!(
+            decode(0x1000_0040, 0).expect("adr decodes"),
+            Arm64Instruction::Adr {
+                rd: 0,
+                immediate: 8
+            }
+        );
+        assert_eq!(
+            decode(0x10ff_ffc0, 0).expect("adr decodes"),
+            Arm64Instruction::Adr {
+                rd: 0,
+                immediate: -8
+            }
+        );
+        // The page form keeps its own meaning: `adrp x0, #-4096`.
+        assert_eq!(
+            decode(0xf0ff_ffe0, 0).expect("adrp decodes"),
+            Arm64Instruction::Adrp {
+                rd: 0,
+                immediate: -4096
+            }
+        );
+    }
+
+    #[test]
+    fn the_byte_address_forms_refuse_the_stack_pointer_as_a_destination() {
+        // Rd = 31 is SP, which is not a legal destination for ADR or ADRP.
+        for word in [0x10ff_fc5f, 0xf0ff_ffdf] {
+            let refused = decode(word, 0);
+            assert!(
+                matches!(
+                    refused,
+                    Err(TranslationError::UnsupportedInstruction { .. })
+                        | Err(TranslationError::UnsupportedRegister { register: 31, .. })
+                ),
+                "0x{word:08x} must be refused, got {refused:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_extended_register_add_decodes_with_its_fields() {
+        // The word a real static image carries at 0x25e440: bit 21 set makes it
+        // the extended-register form, `add x2, x2, w1, sxtw #3`.
+        match crate::arm64::decode(0x8b21_cc42, 0) {
+            Ok(Arm64Instruction::AddExtended {
+                rd,
+                rn,
+                rm,
+                option,
+                amount,
+            }) => {
+                assert_eq!((rd, rn, rm), (2, 2, 1), "the registers the encoding names");
+                assert_eq!(option, Extend::Sxtw, "the option field is sxtw");
+                assert_eq!(amount, 3, "the imm3 shift");
+            }
+            other => panic!("expected AddExtended, got {other:?}"),
+        }
+        // The same word with op set is the subtract.
+        match crate::arm64::decode(0xcb21_cc42, 0) {
+            Ok(Arm64Instruction::SubExtended { option, amount, .. }) => {
+                assert_eq!(option, Extend::Sxtw);
+                assert_eq!(amount, 3);
+            }
+            other => panic!("expected SubExtended, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_extended_register_forms_that_must_still_refuse() {
+        // imm3 above 4 is not an encoding the architecture defines.
+        let imm3_five = (0x8b21_cc42u32 & !(0b111 << 10)) | (5 << 10);
+        assert!(
+            crate::arm64::decode(imm3_five, 0).is_err(),
+            "imm3 of 5 is undefined"
+        );
+        // The 32-bit form is outside the subset: bit 31 clear.
+        let thirty_two_bit = 0x0b21_cc42u32;
+        assert!(
+            crate::arm64::decode(thirty_two_bit, 0).is_err(),
+            "the 32-bit extended form is not in the subset"
+        );
+        // Flag-setting forms are only accepted for CMP, so ADDS extended refuses.
+        let adds = 0xab21_cc42u32;
+        assert!(
+            crate::arm64::decode(adds, 0).is_err(),
+            "ADDS extended refuses"
+        );
+    }
+
+    #[test]
+    fn ands_and_the_32_bit_forms_still_refuse_register_31_as_a_gpr() {
+        // ANDS is opc 3 and stays outside the subset whatever its registers are.
+        assert!(
+            crate::arm64::decode(0x7200_0c3f, 0).is_err(),
+            "ANDS is refused"
+        );
+        // The 32-bit form reads 31 as the zero register, which it already did.
+        match crate::arm64::decode(0x1200_0c3f, 0) {
+            Ok(Arm64Instruction::AndImmediate32 { rd, .. }) => assert_eq!(rd, 31),
+            other => panic!("expected AndImmediate32, got {other:?}"),
+        }
+    }
+
     use super::*;
 
     #[test]

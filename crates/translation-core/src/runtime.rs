@@ -259,9 +259,16 @@ impl TranslationRuntime {
                     );
                     *self.refusal.lock().expect("refusal lock") = Some(error);
                     context.fault = CALL_TARGET_FAULT;
+                    context.fault_address = outcome.next;
+                    context.fault_address_valid = 1;
                     return 0;
                 }
+                // A branch to an address inside a region that no body starts at:
+                // the address is what the caller needs, and it is the address the
+                // guest branched to rather than the one it came from.
                 context.fault = crate::GUEST_MEMORY_FAULT;
+                context.fault_address = outcome.next;
+                context.fault_address_valid = 1;
                 return 0;
             }
             target = outcome.next;
@@ -291,6 +298,8 @@ mod tests {
             flags: 0,
             thread_pointer: 0,
             exception: 0,
+            fault_address: 0,
+            fault_address_valid: 0,
             fault: 0,
             steps: crate::MAX_EXECUTION_STEPS as u64,
             memory,
@@ -424,6 +433,297 @@ mod tests {
             "the callee reads the same thread pointer the caller's context carries"
         );
         assert_eq!(context.fault, 0, "the chain finished without a fault");
+    }
+
+    #[test]
+    fn the_stack_pointer_is_where_the_logical_immediate_form_writes_it() {
+        // `and sp, x0, #imm; ret`, the stack-alignment instruction a real
+        // `_start` runs at entry: the result lands in the guest's sp, not in a
+        // register slot, and x0 is untouched.
+        let word = 0x927c_ec1fu32;
+        let immediate = match crate::arm64::decode(word, 0).expect("decodes") {
+            crate::arm64::Arm64Instruction::AndImmediate { immediate, .. } => immediate,
+            other => panic!("expected AndImmediate, got {other:?}"),
+        };
+        let runtime = TranslationRuntime::new(map_of(0x1000, &[word, 0xd65f_03c0]));
+        let mut memory = GuestMemory::new().expect("guest memory");
+        let mut context = context(&mut memory);
+        context.registers[0] = 0x1234_5678_9abc_def5;
+        let entry_sp = context.sp;
+
+        runtime.call(0x1000, &mut context);
+        assert_eq!(
+            context.sp,
+            0x1234_5678_9abc_def5u64 & immediate,
+            "the masked value is the guest's stack pointer"
+        );
+        assert_ne!(context.sp, entry_sp, "the stack pointer actually moved");
+        assert_eq!(
+            context.registers[0], 0x1234_5678_9abc_def5,
+            "x0 is the source, not the destination"
+        );
+    }
+
+    #[test]
+    fn a_caller_set_entry_stack_pointer_is_what_both_backends_start_from() {
+        // `mov x0, sp; ret`. The caller places its own frame and says where the
+        // stack starts; the guest has to see that value, not the default.
+        let body: Vec<u8> = [0x9100_03e0u32, 0xd65f_03c0]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect();
+        let mut interpreter_memory = GuestMemory::new().expect("memory");
+        let entry = interpreter_memory.stack_pointer() - 0x200;
+        interpreter_memory
+            .set_stack_pointer(entry)
+            .expect("aligned and inside the stack");
+        let function = crate::interpreter::ReferenceInterpreter::compile(&body).expect("body");
+        let interpreted = function
+            .execute_with_state([0; 6], &mut interpreter_memory, 100)
+            .expect("the interpreter runs");
+        assert_eq!(
+            interpreted.result, entry,
+            "the interpreter starts from the caller's SP"
+        );
+        assert_eq!(
+            interpreted.sp, entry,
+            "and leaves it there, since the body does not move it"
+        );
+
+        let mut map = crate::CodeMap::new();
+        map.insert(0, body).expect("body");
+        let runtime = TranslationRuntime::new(map);
+        let mut memory = GuestMemory::new().expect("memory");
+        let default_entry = memory.stack_pointer();
+        memory
+            .set_stack_pointer(entry)
+            .expect("aligned and inside the stack");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        runtime.call(0, &mut context);
+        assert_eq!(context.fault, 0, "the block did not fault");
+        assert_eq!(
+            context.registers[0], entry,
+            "the translated block reads the caller's SP"
+        );
+        assert_ne!(
+            context.registers[0], default_entry,
+            "and not the default it replaced"
+        );
+
+        // A caller that sets nothing still gets the default.
+        let mut untouched = GuestMemory::new().expect("memory");
+        let default = untouched.stack_pointer();
+        let mut untouched_context = make_context(&mut untouched);
+        let runtime = TranslationRuntime::new(map_of(0x1000, &[0x9100_03e0, 0xd65f_03c0]));
+        runtime.call(0x1000, &mut untouched_context);
+        assert_eq!(
+            untouched_context.registers[0], default,
+            "no setter call leaves the default SP in place"
+        );
+    }
+
+    #[test]
+    fn adr_points_at_the_bytes_at_its_destination_and_not_at_a_constant() {
+        // 0x1000: adr x0, #8      -> 0x1008
+        // 0x1004: ret
+        // 0x1008: movz x1, #0xbeef; ret
+        // The computed address is checked by running the block it names: if the
+        // arithmetic were wrong by a word the marker would not execute.
+        let words = [0x1000_0040u32, 0xd65f_03c0, 0xd297_dde1, 0xd65f_03c0];
+        let runtime = TranslationRuntime::new(map_of(0x1000, &words));
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        runtime.call(0x1000, &mut context);
+        assert_eq!(context.fault, 0);
+        assert_eq!(context.registers[0], 0x1008, "adr x0, #8 from 0x1000");
+
+        let mut landed = make_context(&mut memory);
+        runtime.call(0x1008, &mut landed);
+        assert_eq!(
+            landed.registers[1], 0xbeef,
+            "the marker sits at the computed address"
+        );
+
+        // The interpreter agrees on the same body.
+        let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let function =
+            crate::interpreter::ReferenceInterpreter::compile_at(&bytes, 0x1000).expect("body");
+        let mut interpreter_memory = GuestMemory::new().expect("memory");
+        let state = function
+            .execute_with_state([0; 6], &mut interpreter_memory, 100)
+            .expect("interpreter runs");
+        assert_eq!(
+            state.result, 0x1008,
+            "the interpreter computes the same address as the block"
+        );
+    }
+
+    #[test]
+    fn adrp_points_at_the_page_that_holds_the_marker() {
+        // 0x5000: adrp x0, #-4096 -> 0x4000
+        // 0x5004: ret
+        // 0x4000: the marker word, as data.
+        let marker = vec![0x44, 0x33, 0x22, 0x11, 0x88, 0x77, 0x66, 0x55];
+        let mut memory = GuestMemory::new().expect("memory");
+        memory.map_region(0x4000, marker.clone()).expect("marker");
+        let runtime = TranslationRuntime::new(map_of(0x5000, &[0xf0ff_ffe0, 0xd65f_03c0]));
+        let mut context = context(&mut memory);
+        runtime.call(0x5000, &mut context);
+        assert_eq!(context.fault, 0);
+        assert_eq!(context.registers[0], 0x4000, "adrp x0, #-4096 from 0x5000");
+        assert_eq!(
+            memory
+                .read_u64(context.registers[0])
+                .expect("the page is mapped"),
+            0x5566_7788_1122_3344,
+            "the address the guest computed holds the bytes that were mapped there"
+        );
+
+        let bytes: Vec<u8> = [0xf0ff_ffe0u32, 0xd65f_03c0]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect();
+        let function =
+            crate::interpreter::ReferenceInterpreter::compile_at(&bytes, 0x5000).expect("body");
+        let mut interpreter_memory = GuestMemory::new().expect("memory");
+        interpreter_memory
+            .map_region(0x4000, marker)
+            .expect("marker");
+        let state = function
+            .execute_with_state([0; 6], &mut interpreter_memory, 100)
+            .expect("interpreter runs");
+        assert_eq!(
+            state.result, 0x4000,
+            "the interpreter computes the same page as the block"
+        );
+    }
+
+    #[test]
+    fn the_translator_and_the_interpreter_agree_on_the_extended_register_add() {
+        // One body per option, run through both backends with the same inputs:
+        // the engine's translation has to agree with the reference model on the
+        // widening, the shift and the arithmetic, or the model cannot validate it.
+        for option in 0..=7u32 {
+            // The same instruction with the option field replaced, so every
+            // widening is exercised on one encoding rather than on eight
+            // hand-written words.
+            let word = (0x8b21_cc42u32 & !(0b111 << 13)) | (option << 13);
+            let body: Vec<u8> = [word, 0xd65f_03c0]
+                .iter()
+                .flat_map(|w| w.to_le_bytes())
+                .collect();
+            let mut interpreter_memory = GuestMemory::new().expect("memory");
+            let function = crate::interpreter::ReferenceInterpreter::compile(&body)
+                .unwrap_or_else(|error| panic!("{option}: the interpreter refuses: {error}"));
+            let interpreted = function
+                .execute_with_state([5, 0xffff_fff9, 0, 0, 0, 0], &mut interpreter_memory, 100)
+                .unwrap_or_else(|error| panic!("{option}: the interpreter failed: {error}"))
+                .registers[2];
+
+            let mut map = crate::CodeMap::new();
+            map.insert(0, body).expect("body");
+            let runtime = TranslationRuntime::new(map);
+            let mut memory = GuestMemory::new().expect("memory");
+            let mut context = context(&mut memory);
+            context.registers[0] = 5;
+            context.registers[1] = 0xffff_fff9;
+            let translated = runtime.call(0, &mut context);
+            assert_eq!(context.fault, 0, "{option}: the block did not fault");
+            assert_eq!(
+                context.registers[2], interpreted,
+                "{option}: the translated x2 must be what the interpreter's x2 is"
+            );
+            let _ = translated;
+        }
+    }
+
+    #[test]
+    fn a_faulting_load_reports_the_address_it_faulted_at() {
+        // `ldr x0, [x1]; ret` with x1 in no mapped region: the address the guest
+        // touched is in the context, so a caller does not have to replay the run
+        // through the interpreter to find out where it went.
+        let runtime = TranslationRuntime::new(map_of(0x1000, &[0xf940_0020, 0xd65f_03c0]));
+        let mut memory = GuestMemory::new().expect("guest memory");
+        let mut context = context(&mut memory);
+        context.registers[1] = 0xdead_0000;
+
+        runtime.call(0x1000, &mut context);
+        assert_eq!(context.fault, crate::GUEST_MEMORY_FAULT, "the load faulted");
+        assert_eq!(
+            context.fault_address, 0xdead_0000,
+            "the address is the one the guest loaded from"
+        );
+        assert_eq!(
+            context.fault_address_valid, 1,
+            "and it is marked as present"
+        );
+    }
+
+    // A branch or call the block itself refuses does not carry an address yet:
+    // the fault surfaces at the block's own invalid-target stub, where the target
+    // is not in a frame slot, so it needs plumbing of its own. The memory fault
+    // above is the case this change covers.
+
+    #[test]
+    fn an_indirect_branch_that_never_lowers_is_refused_before_it_can_report_an_address() {
+        // The rule, pinned rather than assumed: a body holding `br` or `blr` to
+        // a register no analysis resolved is refused at translation, so the
+        // block never runs and there is no value to report. The refusal names
+        // the register and the offset; the fault is the entry guard's, with no
+        // address, because nothing has executed yet.
+        let runtime = TranslationRuntime::new(map_of(0x1000, &[0xd61f_0020, 0xd65f_03c0]));
+        let mut memory = GuestMemory::new().expect("guest memory");
+        let mut context = context(&mut memory);
+        context.registers[1] = 0xdead_0000;
+        runtime.call(0x1000, &mut context);
+        assert_eq!(
+            context.fault, CALL_TARGET_FAULT,
+            "the entry guard refused the body"
+        );
+        assert_eq!(
+            context.fault_address_valid, 0,
+            "and no address was reported, since the guest never ran"
+        );
+        let refusal = runtime.refusal().expect("the refusal is recorded");
+        assert!(
+            matches!(refusal, TranslationError::IndirectCall { register: 1, .. }),
+            "the refusal names the register, got {refusal:?}"
+        );
+    }
+
+    #[test]
+    fn the_guard_that_runs_before_any_body_stays_address_less() {
+        // Falling off the end of a body is a guard, not a branch the guest
+        // took: nothing has named an address, so the fault reports none rather
+        // than an address it made up.
+        let runtime = TranslationRuntime::new(map_of(0x1000, &[0xd280_0000]));
+        let mut memory = GuestMemory::new().expect("guest memory");
+        let mut context = context(&mut memory);
+        runtime.call(0x1000, &mut context);
+        assert_eq!(
+            context.fault,
+            crate::GUEST_MEMORY_FAULT,
+            "the guard faulted"
+        );
+        assert_eq!(
+            context.fault_address_valid, 0,
+            "and it carries no address, which is not the same as address zero"
+        );
+    }
+
+    #[test]
+    fn a_block_that_does_not_fault_leaves_no_address() {
+        let runtime = TranslationRuntime::new(map_of(0x1000, &[0xd65f_03c0]));
+        let mut memory = GuestMemory::new().expect("guest memory");
+        let mut context = context(&mut memory);
+        runtime.call(0x1000, &mut context);
+        assert_eq!(context.fault, 0);
+        assert_eq!(
+            context.fault_address_valid, 0,
+            "no fault means no address, which is not the same as address zero"
+        );
     }
 
     /// `stp; bl +0xfc (-> 0x1100); ldp; ret`

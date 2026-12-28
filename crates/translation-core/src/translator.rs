@@ -181,6 +181,36 @@ pub struct GuestContext {
     /// [`EXCEPTION_FAULT`], [`BREAKPOINT_FAULT`] or [`HALT_FAULT`] is set.
     /// Zero otherwise.
     pub exception: u64,
+    /// The guest address a fault happened at, when
+    /// [`fault_address_valid`](Self::fault_address_valid) is 1.
+    ///
+    /// Zero when the fault carried no address, and zero is not the same as
+    /// "faulted at address zero": the valid flag is what distinguishes them, so
+    /// a caller that reads the address without checking it can be wrong in a way
+    /// nobody sees.
+    pub fault_address: u64,
+    /// 1 when the fault that ended the block recorded an address.
+    ///
+    /// Which faults record one, and why the rest cannot:
+    ///
+    /// - a guest memory access reports the address it touched, and the memory
+    ///   helpers record it before they report the fault, so it is the address
+    ///   the guest used rather than one reconstructed afterwards;
+    /// - the dispatcher reports the address a block handed back when that
+    ///   address is outside every mapped region or inside one but at no body
+    ///   start: a call, a tail call, a resolved indirect branch and a return all
+    ///   arrive here, and the address is the one the guest branched to;
+    /// - the entry guard does not, and neither does the fault stub a body falls
+    ///   into when it runs off its end. Nothing has executed that names an
+    ///   address in the first case, and in the second the guest ran off the end
+    ///   of its own body rather than branching anywhere. An address here would
+    ///   be one the engine made up, which is worse than none.
+    ///
+    /// A `br` or `blr` to a register nothing resolved never reaches the run
+    /// time at all: the body is refused at translation and the refusal names the
+    /// register and the offset. That is why the address-less cases are guards
+    /// and not the branches a reader is most likely to be chasing.
+    pub fault_address_valid: u64,
 }
 
 /// Translate one function into an x86_64 block.
@@ -1059,6 +1089,8 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::MovRegister32 { .. }
             | Arm64Instruction::CompareRegister32 { .. }
             | Arm64Instruction::AddShifted { .. }
+            | Arm64Instruction::AddExtended { .. }
+            | Arm64Instruction::SubExtended { .. }
             | Arm64Instruction::SubShifted { .. }
             | Arm64Instruction::Adds { .. }
             | Arm64Instruction::Subs { .. }
@@ -1111,6 +1143,7 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::BranchLink { .. }
             | Arm64Instruction::LoadStorePair { .. }
             | Arm64Instruction::ReadSystemRegister { .. }
+            | Arm64Instruction::Adr { .. }
             | Arm64Instruction::Adrp { .. }
             | Arm64Instruction::BranchRegister { .. }
             | Arm64Instruction::BranchLinkRegister { .. }
@@ -1601,7 +1634,11 @@ extern "C" fn read_memory_helper8(
         Ok(value) => value,
         Err(_) => {
             // SAFETY: the same context pointer was supplied to the translated block.
-            unsafe { (*context).fault = 1 };
+            unsafe {
+                (*context).fault = 1;
+                (*context).fault_address = address;
+                (*context).fault_address_valid = 1;
+            };
             0
         }
     }
@@ -1619,7 +1656,11 @@ extern "C" fn write_memory_helper8(
         .is_err()
     {
         // SAFETY: the same context pointer was supplied to the translated block.
-        unsafe { (*context).fault = 1 };
+        unsafe {
+            (*context).fault = 1;
+            (*context).fault_address = address;
+            (*context).fault_address_valid = 1;
+        };
     }
 }
 
@@ -1633,7 +1674,11 @@ extern "C" fn read_memory_helper16(
         Ok(value) => value,
         Err(_) => {
             // SAFETY: the same context pointer was supplied to the translated block.
-            unsafe { (*context).fault = 1 };
+            unsafe {
+                (*context).fault = 1;
+                (*context).fault_address = address;
+                (*context).fault_address_valid = 1;
+            };
             0
         }
     }
@@ -1651,7 +1696,11 @@ extern "C" fn write_memory_helper16(
         .is_err()
     {
         // SAFETY: the same context pointer was supplied to the translated block.
-        unsafe { (*context).fault = 1 };
+        unsafe {
+            (*context).fault = 1;
+            (*context).fault_address = address;
+            (*context).fault_address_valid = 1;
+        };
     }
 }
 
@@ -1665,7 +1714,11 @@ extern "C" fn read_memory_helper32(
         Ok(value) => value,
         Err(_) => {
             // SAFETY: the same context pointer was supplied to the translated block.
-            unsafe { (*context).fault = 1 };
+            unsafe {
+                (*context).fault = 1;
+                (*context).fault_address = address;
+                (*context).fault_address_valid = 1;
+            };
             0
         }
     }
@@ -1683,7 +1736,11 @@ extern "C" fn write_memory_helper32(
         .is_err()
     {
         // SAFETY: the same context pointer was supplied to the translated block.
-        unsafe { (*context).fault = 1 };
+        unsafe {
+            (*context).fault = 1;
+            (*context).fault_address = address;
+            (*context).fault_address_valid = 1;
+        };
     }
 }
 
@@ -1697,7 +1754,11 @@ extern "C" fn read_memory_helper(
         Ok(value) => value,
         Err(_) => {
             // SAFETY: the same context pointer was supplied to the translated block.
-            unsafe { (*context).fault = 1 };
+            unsafe {
+                (*context).fault = 1;
+                (*context).fault_address = address;
+                (*context).fault_address_valid = 1;
+            };
             0
         }
     }
@@ -1712,7 +1773,11 @@ extern "C" fn write_memory_helper(
     // SAFETY: the translated block receives these pointers from its live context.
     if unsafe { &mut *memory }.write_u64(address, value).is_err() {
         // SAFETY: the same context pointer was supplied to the translated block.
-        unsafe { (*context).fault = 1 };
+        unsafe {
+            (*context).fault = 1;
+            (*context).fault_address = address;
+            (*context).fault_address_valid = 1;
+        };
     }
 }
 
@@ -1999,6 +2064,18 @@ impl Encoder {
                 op,
             } => self.lower_conditional_select(rd, rn, rm, condition, op, false),
 
+            Arm64Instruction::Adr { rd, immediate } => {
+                // The label's own address, not its page: the PC of this
+                // instruction plus the signed byte offset.
+                let address = self
+                    .guest_address
+                    .wrapping_add(offset as u64)
+                    .wrapping_add(immediate as u64);
+                self.mov_imm64(RAX, address);
+                if rd != 31 {
+                    self.store_frame(register_offset(rd as usize), RAX);
+                }
+            }
             Arm64Instruction::Adrp { rd, immediate } => {
                 let address = self.guest_address.wrapping_add(offset as u64);
                 let page = address & !0xfff;
@@ -2042,6 +2119,42 @@ impl Encoder {
                 self.shift_immediate(R11, shift, amount);
                 self.alu_register(0x2b, RAX, R11);
                 self.store_frame(register_offset(rd as usize), RAX);
+            }
+            Arm64Instruction::AddExtended {
+                rd,
+                rn,
+                rm,
+                option,
+                amount,
+            }
+            | Arm64Instruction::SubExtended {
+                rd,
+                rn,
+                rm,
+                option,
+                amount,
+            } => {
+                // The second operand is widened and shifted before the
+                // arithmetic; the first and the destination may be the stack
+                // pointer, which is read and written through the context.
+                if rn == 31 {
+                    self.load_frame(RAX, SP_OFFSET);
+                } else {
+                    self.load_frame(RAX, register_offset(rn as usize));
+                }
+                self.load_frame(R11, register_offset(rm as usize));
+                self.extend_operand(option, amount);
+                let opcode = if matches!(instruction, Arm64Instruction::AddExtended { .. }) {
+                    0x03
+                } else {
+                    0x2b
+                };
+                self.alu_register(opcode, RAX, R11);
+                if rd == 31 {
+                    self.store_frame(SP_OFFSET, RAX);
+                } else {
+                    self.store_frame(register_offset(rd as usize), RAX);
+                }
             }
             // `add`/`sub` leave host SF, ZF, CF and OF in exactly the guest
             // N, C, Z and V positions, so the result doubles as the flag
@@ -2963,7 +3076,14 @@ impl Encoder {
     /// result before it is stored back into the guest register file.
     fn lower_logical_immediate(&mut self, opcode: u8, rd: u8, rn: u8, immediate: u64, wide: bool) {
         if wide {
-            self.load_guest_value(rn);
+            // In the 64-bit forms register 31 is the stack pointer, not the zero
+            // register, so it is read and written through the context's `sp`
+            // field rather than a register slot.
+            if rn == 31 {
+                self.load_frame(RAX, SP_OFFSET);
+            } else {
+                self.load_guest_value(rn);
+            }
             self.mov_imm64(R11, immediate);
             self.alu_register(opcode, RAX, R11);
         } else {
@@ -2975,7 +3095,11 @@ impl Encoder {
             self.mov_imm32(R11, immediate as u32);
             self.alu_register32(opcode, RAX, R11);
         }
-        self.store_frame(register_offset(rd as usize), RAX);
+        if wide && rd == 31 {
+            self.store_frame(SP_OFFSET, RAX);
+        } else {
+            self.store_frame(register_offset(rd as usize), RAX);
+        }
     }
 
     /// `CSEL` and friends: evaluate the condition into `rax`, build the true
@@ -3359,6 +3483,40 @@ impl Encoder {
         self.code.push(bit);
     }
 
+    /// Widen the operand in `R11` the way an extended-register form asks, then
+    /// shift it left. Sign extension is done with a shift pair so no new
+    /// instruction encoding is needed.
+    fn extend_operand(&mut self, option: arm64::Extend, amount: u8) {
+        match option {
+            arm64::Extend::Uxtb => {
+                self.mov_imm64(RCX, 0xff);
+                self.alu_register(0x23, R11, RCX);
+            }
+            arm64::Extend::Uxth => {
+                self.mov_imm64(RCX, 0xffff);
+                self.alu_register(0x23, R11, RCX);
+            }
+            arm64::Extend::Uxtw => {
+                self.mov_imm64(RCX, 0xffff_ffff);
+                self.alu_register(0x23, R11, RCX);
+            }
+            arm64::Extend::Uxtx | arm64::Extend::Sxtx => {}
+            arm64::Extend::Sxtb => {
+                self.shift_immediate(R11, arm64::Shift::Lsl, 56);
+                self.shift_immediate(R11, arm64::Shift::Asr, 56);
+            }
+            arm64::Extend::Sxth => {
+                self.shift_immediate(R11, arm64::Shift::Lsl, 48);
+                self.shift_immediate(R11, arm64::Shift::Asr, 48);
+            }
+            arm64::Extend::Sxtw => {
+                self.shift_immediate(R11, arm64::Shift::Lsl, 32);
+                self.shift_immediate(R11, arm64::Shift::Asr, 32);
+            }
+        }
+        self.shift_immediate(R11, arm64::Shift::Lsl, amount);
+    }
+
     fn shift_immediate(&mut self, reg: u8, shift: arm64::Shift, amount: u8) {
         if amount == 0 {
             return;
@@ -3569,6 +3727,8 @@ mod tests {
             flags: 0,
             thread_pointer: 0,
             exception: 0,
+            fault_address: 0,
+            fault_address_valid: 0,
             fault: 0,
             steps: crate::MAX_EXECUTION_STEPS as u64,
             memory: &mut memory,
@@ -3744,6 +3904,8 @@ mod tests {
             flags: 0,
             thread_pointer: 0,
             exception: 0,
+            fault_address: 0,
+            fault_address_valid: 0,
             fault: 0,
             steps: crate::MAX_EXECUTION_STEPS as u64,
             memory: &mut memory,
@@ -3836,6 +3998,8 @@ mod tests {
             flags: 0,
             thread_pointer: 0,
             exception: 0,
+            fault_address: 0,
+            fault_address_valid: 0,
             fault: 0,
             steps: crate::MAX_EXECUTION_STEPS as u64,
             memory: &mut memory,
@@ -4054,6 +4218,8 @@ mod tests {
             flags: 0,
             thread_pointer: 0,
             exception: 0,
+            fault_address: 0,
+            fault_address_valid: 0,
             fault: 0,
             steps: crate::MAX_EXECUTION_STEPS as u64,
             memory: &mut memory,
@@ -4089,6 +4255,8 @@ mod tests {
             flags: 0,
             thread_pointer: 0,
             exception: 0,
+            fault_address: 0,
+            fault_address_valid: 0,
             fault: 0,
             steps: crate::MAX_EXECUTION_STEPS as u64,
             memory: &mut memory,
