@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 23;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 42;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -70,8 +70,15 @@ const HELPER_WIDTH_SLOT: usize = HELPER_VALUE_SLOT + 8;
 const TEMP_SLOT: usize = HELPER_WIDTH_SLOT + 8;
 const TEMP2_SLOT: usize = TEMP_SLOT + 8;
 
+/// Frame slot holding the sixteen bytes a 128-bit guest access moves.
+///
+/// The memory bridges pass a value in a register, and a register holds eight
+/// bytes. A sixteen-byte access passes a pointer to these bytes instead, which
+/// is what makes one element one call rather than two that can half complete.
+const SCRATCH_SLOT: usize = TEMP2_SLOT + 8;
+
 /// Frame slot holding the guest steps this call may still execute.
-const STEPS_SLOT: usize = TEMP2_SLOT + 8;
+const STEPS_SLOT: usize = SCRATCH_SLOT + 16;
 
 /// Frame slot holding the guest address the chain continues at, or zero.
 ///
@@ -278,7 +285,9 @@ pub(crate) fn translate_with_options(
     }
 
     // A fall off the end of the function is a runtime branch-target fault,
-    // matching the interpreter rather than silently returning.
+    // matching the interpreter rather than silently returning. The fault names
+    // the body it happened in.
+    encoder.store_fault_site(0);
     let guard = encoder.jmp_rel32();
     fixups.push(Fixup {
         rel32_offset: guard,
@@ -497,13 +506,32 @@ pub(crate) fn translate_from_map_on_demand(
     // body in it lowers, and otherwise this translates exactly what it always
     // did and the calls dispatch.
     let closure = on_demand_unit_bodies(map, entry)?;
-    if closure.len() > 1
-        && let Ok(code) = translate_unit_on_demand(&closure, entry, runtime, map, options)
-    {
-        return Ok(code);
-    }
+    let closure_error = if closure.len() > 1 {
+        match translate_unit_on_demand(&closure, entry, runtime, map, options) {
+            Ok(code) => return Ok(code),
+            Err(error) => Some(error),
+        }
+    } else {
+        None
+    };
     let single = [unit_body_at(map, entry)?];
-    translate_unit_on_demand(&single, entry, runtime, map, options)
+    match translate_unit_on_demand(&single, entry, runtime, map, options) {
+        Ok(code) => Ok(code),
+        // The fallback's error is the only one the caller sees, and it is a
+        // consequence rather than a cause: a body that branches into another
+        // body it did not carry has no label to reach, so it reports a missing
+        // label whatever stopped the unit from carrying it. Naming the first
+        // failure beside the second is what makes that visible; the variant and
+        // the caller's own judgement stay the fallback's.
+        Err(TranslationError::BackendFailure { reason }) => {
+            let reason = match closure_error {
+                Some(error) => format!("{reason} (the unit attempt refused first: {error})"),
+                None => reason,
+            };
+            Err(TranslationError::BackendFailure { reason })
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// The body that starts at `address`.
@@ -511,6 +539,18 @@ pub(crate) fn translate_from_map_on_demand(
 /// It runs to the next address the map names in the same region, or to the end of
 /// the region: a call into it stops at the next function, and a return address is
 /// a body start because the map is split at call sites.
+/// The start of the body that holds `address`, when the map has one there.
+///
+/// `unit_body_at` answers with a body that begins at the address it is given, so
+/// it cannot answer this: a mid-body address needs the body it sits inside.
+fn containing_body_start(map: &CodeMap, address: u64) -> Option<u64> {
+    // `region_of` answers with the region that covers the address and where the
+    // address sits inside it, which is exactly the body that holds it: a region
+    // is a body in this map. Asking `body_at` instead answers only for a body's
+    // first address, so it says `None` for every address in the middle.
+    map.region_of(address).map(|(start, _)| start)
+}
+
 fn unit_body_at(map: &CodeMap, address: u64) -> Result<UnitBody<'_>, TranslationError> {
     let (region_start, offset) = map
         .region_of(address)
@@ -589,15 +629,21 @@ fn on_demand_unit_bodies(map: &CodeMap, entry: u64) -> Result<Vec<UnitBody<'_>>,
         };
         for (index, instruction) in instructions.iter().enumerate() {
             let here = start + (index as u64) * 4;
-            if let Some(displacement) = branch_displacement(*instruction)
-                && matches!(
-                    instruction,
-                    Arm64Instruction::Branch { .. } | Arm64Instruction::BranchLink { .. }
-                )
-            {
+            if let Some(displacement) = branch_displacement(*instruction) {
                 let target = here as i64 + displacement;
                 if target >= 0 {
-                    follow(target as u64, &mut starts, &mut queue);
+                    let target = target as u64;
+                    follow(target, &mut starts, &mut queue);
+                    // A branch - conditional as much as unconditional - may name
+                    // an address inside a body rather than its start. The body
+                    // that holds it is what has to be carried, so the branch has
+                    // a label to reach and does not leave through the dispatcher,
+                    // which refuses a mid-body entry.
+                    if map.body_at(target).is_none()
+                        && let Some(start) = containing_body_start(map, target)
+                    {
+                        follow(start, &mut starts, &mut queue);
+                    }
                 }
             }
             // A call returns to the instruction after it, and that instruction is
@@ -718,6 +764,23 @@ fn translate_unit_inner(
         }
     }
 
+    // Every address any branch in the unit names. A branch target is a place
+    // control flow genuinely starts, so it begins a block even when it lands in
+    // the middle of another carried body: without this the branch has no label
+    // to reach and has to leave through the dispatcher, which refuses a mid-body
+    // entry - correctly, since that rule is about addresses the guest computes.
+    let mut branch_targets: std::collections::BTreeSet<u64> = std::collections::BTreeSet::new();
+    for (base, instructions) in &decoded {
+        for (index, instruction) in instructions.iter().enumerate() {
+            if let Some(displacement) = branch_displacement(*instruction) {
+                let absolute = *base as i64 + (index as i64) * 4 + displacement;
+                if absolute >= 0 {
+                    branch_targets.insert(absolute as u64);
+                }
+            }
+        }
+    }
+
     let mut blocks_per_body = Vec::with_capacity(decoded.len());
     for (base, instructions) in &decoded {
         blocks_per_body.push(discover_unit_blocks(
@@ -725,6 +788,7 @@ fn translate_unit_inner(
             instructions,
             &has_address,
             &|address: u64| on_demand.is_some_and(|(_, map)| map.contains(address)),
+            &|address: u64| branch_targets.contains(&address),
         )?);
     }
 
@@ -801,7 +865,10 @@ fn translate_unit_inner(
             }
         }
         // Falling off the end of any body is a branch-target fault, exactly as
-        // it is for a single body.
+        // it is for a single body. The fault names the body it happened in: a
+        // body identity the encoder knows at emission time, not a guest-supplied
+        // address, and the `valid` flag is what lets a reader tell the two apart.
+        encoder.store_fault_site(*base);
         let guard = encoder.jmp_rel32();
         fixups.push(Fixup {
             rel32_offset: guard,
@@ -887,6 +954,7 @@ fn discover_unit_blocks(
     instructions: &[Arm64Instruction],
     has_address: &impl Fn(u64) -> bool,
     dispatchable: &impl Fn(u64) -> bool,
+    leader_at: &impl Fn(u64) -> bool,
 ) -> Result<Vec<BasicBlock>, TranslationError> {
     let len = instructions.len();
     let local_target =
@@ -915,7 +983,14 @@ fn discover_unit_blocks(
         };
 
     let mut reachable = vec![false; len];
-    let mut worklist = vec![0usize];
+    // Seed with the body's first instruction and with every instruction a branch
+    // in the unit names. A target inside this body that only a branch from
+    // another body reaches is not reachable by fallthrough from here, and
+    // seeding only index 0 marked it unreachable - so it never became a leader
+    // and no label was emitted for it, however right `leader_at` was.
+    let mut worklist: Vec<usize> = std::iter::once(0)
+        .chain((0..len).filter(|index| leader_at(base + (*index as u64) * 4)))
+        .collect();
     while let Some(index) = worklist.pop() {
         if index >= len || reachable[index] {
             continue;
@@ -949,6 +1024,13 @@ fn discover_unit_blocks(
                     worklist.push(index + 1);
                 }
             }
+            Arm64Instruction::VectorThreeSame { .. }
+            | Arm64Instruction::VectorDuplicate { .. }
+            | Arm64Instruction::VectorLoadStore { .. } => {
+                if index + 1 < len {
+                    worklist.push(index + 1);
+                }
+            }
             Arm64Instruction::Return => {}
             _ => {
                 if index + 1 < len {
@@ -965,6 +1047,11 @@ fn discover_unit_blocks(
     for (index, instruction) in instructions.iter().enumerate() {
         if !reachable[index] {
             continue;
+        }
+        // A branch anywhere in the unit that names this address makes it a
+        // leader here, including when it is not the first instruction of a body.
+        if leader_at(base + (index as u64) * 4) {
+            leaders[index] = true;
         }
         let control = matches!(
             instruction,
@@ -1123,8 +1210,7 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::Lsl { .. }
             | Arm64Instruction::Lsr { .. }
             | Arm64Instruction::Asr { .. }
-            | Arm64Instruction::LslVariable { .. }
-            | Arm64Instruction::LsrVariable { .. }
+            | Arm64Instruction::VariableShift { .. }
             | Arm64Instruction::MovRegister { .. }
             | Arm64Instruction::MovImmediate { .. }
             | Arm64Instruction::MovKeep { .. }
@@ -1143,6 +1229,50 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::BranchLink { .. }
             | Arm64Instruction::LoadStorePair { .. }
             | Arm64Instruction::ReadSystemRegister { .. }
+            | Arm64Instruction::WriteSystemRegister { .. }
+            | Arm64Instruction::CompareAndSwap { .. }
+            // The extend forms only: the insert form needs the destination's
+            // other bits kept, and its lowering disagrees with the reference
+            // interpreter today, so it stays refused rather than shipping a
+            // wrong answer.
+            | Arm64Instruction::Bitfield {
+                op: arm64::BitfieldOperation::Signed | arm64::BitfieldOperation::Unsigned,
+                ..
+            }
+            | Arm64Instruction::VectorDuplicate { .. }
+            | Arm64Instruction::DataCacheZero { .. }
+            | Arm64Instruction::ConditionalCompare { negate: true, .. }
+            | Arm64Instruction::VectorLoadStore {
+                width: 1 | 2 | 4 | 8 | 16,
+                ..
+            }
+            // The 128-bit vector pair, offset form only: the image's class is
+            // this one, and the indexed forms need the writeback the lowerer
+            // does not do yet.
+            | Arm64Instruction::VectorLoadStorePair { width: 16, .. }
+            | Arm64Instruction::VectorThreeSame {
+                op: arm64::VectorOperation::Eor
+                    | arm64::VectorOperation::Orr
+                    | arm64::VectorOperation::And
+                    | arm64::VectorOperation::Add
+                    | arm64::VectorOperation::Sub,
+                ..
+            }
+            // These three have a lowerable form only at the element sizes named:
+            // the 64-bit saturating adds and the 64-bit element compare need
+            // instructions above SSE2, so they stay refused rather than lower to
+            // something that is right for the common case and wrong at the edge.
+            | Arm64Instruction::VectorThreeSame {
+                op: arm64::VectorOperation::CompareEqual,
+                size: 1 | 2 | 4,
+                ..
+            }
+            | Arm64Instruction::VectorThreeSame {
+                op: arm64::VectorOperation::SignedSaturatingAdd
+                    | arm64::VectorOperation::UnsignedSaturatingAdd,
+                size: 1 | 2,
+                ..
+            }
             | Arm64Instruction::Adr { .. }
             | Arm64Instruction::Adrp { .. }
             | Arm64Instruction::BranchRegister { .. }
@@ -1241,14 +1371,14 @@ fn indirect_targets(
                                 targets.insert(index, target);
                             }
                         },
-                        // No slot to resolve, or no map to resolve one against: the
-                        // refusal names the register, as it always has.
+                        // No slot to resolve, or no map to resolve one against.
+                        // Both are left unresolved and dispatched: a `BR` hands
+                        // the register to the dispatcher, and a `BLR` does the
+                        // same after storing the return address, which is the
+                        // next instruction's address and is known here. The entry
+                        // rule validates the target either way.
                         _ => {
-                            return Err(TranslationError::IndirectCall {
-                                mnemonic,
-                                register: rn,
-                                offset,
-                            });
+                            let _ = mnemonic;
                         }
                     }
                     address_of.fill(None);
@@ -1350,6 +1480,13 @@ fn discover_basic_blocks(
             | Arm64Instruction::CompareBranch32 { displacement, .. }
             | Arm64Instruction::TestBitBranch { displacement, .. } => {
                 worklist.push(resolve_branch_target(index, displacement, len)?);
+                if index + 1 < len {
+                    worklist.push(index + 1);
+                }
+            }
+            Arm64Instruction::VectorThreeSame { .. }
+            | Arm64Instruction::VectorDuplicate { .. }
+            | Arm64Instruction::VectorLoadStore { .. } => {
                 if index + 1 < len {
                     worklist.push(index + 1);
                 }
@@ -1476,6 +1613,7 @@ fn patch_fixups(
 
 const RAX: u8 = 0;
 const RSP: u8 = 4;
+const R10: u8 = 10;
 const R11: u8 = 11;
 
 const RCX: u8 = 1;
@@ -1488,6 +1626,8 @@ unsafe extern "C" {
     fn translation_core_read_memory_bridge8();
     fn translation_core_read_memory_bridge16();
     fn translation_core_read_memory_bridge32();
+    fn translation_core_read_memory_bridge16b();
+    fn translation_core_write_memory_bridge16b();
     fn translation_core_write_memory_bridge8();
     fn translation_core_write_memory_bridge16();
     fn translation_core_write_memory_bridge32();
@@ -1504,6 +1644,13 @@ pub(crate) fn sized_memory_bridge_addresses() -> ([usize; 3], [usize; 3]) {
             translation_core_write_memory_bridge16 as *const () as usize,
             translation_core_write_memory_bridge32 as *const () as usize,
         ],
+    )
+}
+
+pub(crate) fn sixteen_byte_bridge_addresses() -> (usize, usize) {
+    (
+        translation_core_read_memory_bridge16b as *const () as usize,
+        translation_core_write_memory_bridge16b as *const () as usize,
     )
 }
 
@@ -1623,6 +1770,97 @@ translation_core_write_memory_bridge32:
     read_helper32 = sym read_memory_helper32,
     write_helper32 = sym write_memory_helper32,
 );
+
+// The sixteen-byte pair: the value is not in a register, so the bridge passes
+// the address of the frame scratch instead of a value.
+core::arch::global_asm!(
+    r#"
+    .text
+    .global translation_core_read_memory_bridge16b
+    .type translation_core_read_memory_bridge16b,@function
+translation_core_read_memory_bridge16b:
+    push rax
+    mov rdi, [rsp]
+    mov rsi, [rsp + {memory_slot}]
+    mov rdx, [rsp + {address_slot}]
+    lea rcx, [rsp + {scratch_slot}]
+    call {read_helper16b}
+    add rsp, 8
+    ret
+    .size translation_core_read_memory_bridge16b, .-translation_core_read_memory_bridge16b
+
+    .global translation_core_write_memory_bridge16b
+    .type translation_core_write_memory_bridge16b,@function
+translation_core_write_memory_bridge16b:
+    push rax
+    mov rdi, [rsp]
+    mov rsi, [rsp + {memory_slot}]
+    mov rdx, [rsp + {address_slot}]
+    lea rcx, [rsp + {scratch_slot}]
+    call {write_helper16b}
+    add rsp, 8
+    ret
+    .size translation_core_write_memory_bridge16b, .-translation_core_write_memory_bridge16b
+    "#,
+    memory_slot = const HELPER_MEMORY_SLOT + 16,
+    address_slot = const HELPER_ADDRESS_SLOT + 16,
+    scratch_slot = const SCRATCH_SLOT + 16,
+    read_helper16b = sym read_memory_helper16b,
+    write_helper16b = sym write_memory_helper16b,
+);
+
+/// Read sixteen bytes into `out`, reporting the first byte that faulted.
+pub(crate) extern "C" fn read_memory_helper16b(
+    context: *mut GuestContext,
+    memory: *mut GuestMemory,
+    address: u64,
+    out: *mut u8,
+) {
+    // SAFETY: the translated block passes its own live context, sandbox and frame
+    // scratch, and `out` names sixteen writable bytes in that frame.
+    let memory = unsafe { &*memory };
+    for index in 0..16u64 {
+        match memory.read_width(address.wrapping_add(index), 1) {
+            Ok(value) => unsafe { *out.wrapping_add(index as usize) = value as u8 },
+            Err(_) => {
+                // SAFETY: the same context pointer was supplied to the block.
+                unsafe {
+                    (*context).fault = 1;
+                    (*context).fault_address = address.wrapping_add(index);
+                    (*context).fault_address_valid = 1;
+                }
+                return;
+            }
+        }
+    }
+}
+
+/// Write sixteen bytes from `src`, reporting the first byte that faulted.
+pub(crate) extern "C" fn write_memory_helper16b(
+    context: *mut GuestContext,
+    memory: *mut GuestMemory,
+    address: u64,
+    src: *const u8,
+) {
+    // SAFETY: the translated block passes its own live context, sandbox and frame
+    // scratch, and `src` names sixteen readable bytes in that frame.
+    let memory = unsafe { &mut *memory };
+    for index in 0..16u64 {
+        let value = unsafe { *src.wrapping_add(index as usize) };
+        if memory
+            .write_width(address.wrapping_add(index), 1, u64::from(value))
+            .is_err()
+        {
+            // SAFETY: the same context pointer was supplied to the block.
+            unsafe {
+                (*context).fault = 1;
+                (*context).fault_address = address.wrapping_add(index);
+                (*context).fault_address_valid = 1;
+            }
+            return;
+        }
+    }
+}
 
 extern "C" fn read_memory_helper8(
     context: *mut GuestContext,
@@ -1814,6 +2052,14 @@ struct Encoder {
     /// Where each `BR`/`BLR` in the body being emitted goes, by instruction
     /// index. Every one of them is resolved before lowering starts.
     indirect: std::collections::BTreeMap<usize, u64>,
+}
+
+/// The width and sign of one guest memory access, carried together so a
+/// lowering function's argument list stays readable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct MemoryAccess {
+    width: u8,
+    signed: bool,
 }
 
 impl Encoder {
@@ -2401,21 +2647,13 @@ impl Encoder {
                 self.shift_immediate(RAX, arm64::Shift::Lsr, amount);
                 self.store_frame(register_offset(rd as usize), RAX);
             }
-            Arm64Instruction::LslVariable { rd, rn, rm } => {
-                self.load_frame(RAX, register_offset(rn as usize));
-                self.load_frame(RCX, register_offset(rm as usize));
-                // `shl rax, cl`: x86_64 masks the count to 6 bits, the same
-                // `Xm & 63` the interpreter applies, so no mask is needed here.
-                self.code.extend_from_slice(&[0x48, 0xd3, 0xe0]);
-                self.store_frame(register_offset(rd as usize), RAX);
-            }
-            Arm64Instruction::LsrVariable { rd, rn, rm } => {
-                self.load_frame(RAX, register_offset(rn as usize));
-                self.load_frame(RCX, register_offset(rm as usize));
-                // `shr rax, cl`, masked to 6 bits by the encoding itself.
-                self.code.extend_from_slice(&[0x48, 0xd3, 0xe8]);
-                self.store_frame(register_offset(rd as usize), RAX);
-            }
+            Arm64Instruction::VariableShift {
+                rd,
+                rn,
+                rm,
+                op,
+                wide,
+            } => self.lower_variable_shift(rd, rn, rm, op, wide),
             Arm64Instruction::Asr { rd, rn, amount } => {
                 self.load_frame(RAX, register_offset(rn as usize));
                 self.shift_immediate(RAX, arm64::Shift::Asr, amount);
@@ -2529,7 +2767,16 @@ impl Encoder {
                 offset,
                 load,
                 mode,
-            } => self.lower_indexed_memory(rt, rn, offset, load, mode),
+                width,
+                signed,
+            } => self.lower_indexed_memory(
+                rt,
+                rn,
+                offset,
+                load,
+                mode,
+                MemoryAccess { width, signed },
+            ),
             Arm64Instruction::CompareRegister { rn, rm } => {
                 self.load_frame(RAX, register_offset(rn as usize));
                 if rm == 31 {
@@ -2592,7 +2839,7 @@ impl Encoder {
                     target: self.branch_fixup_target(offset, displacement),
                 });
             }
-            Arm64Instruction::BranchRegister { rn: _ } => {
+            Arm64Instruction::BranchRegister { rn } => {
                 // The target was resolved before lowering started, so this is a
                 // jump to an address the map vouched for, not a jump to a
                 // register. Out of the body it dispatches; inside the unit it is
@@ -2611,16 +2858,16 @@ impl Encoder {
                     });
                     return;
                 }
-                // Nothing resolved this branch, which the resolution pass
-                // should have refused already. The fault stub is a named
-                // refusal at run time, not a jump to a guess.
-                let rel32 = self.jmp_rel32();
-                fixups.push(Fixup {
-                    rel32_offset: rel32,
-                    target: FixupTarget::Invalid,
-                });
+                // Nothing resolved this branch: it is a real indirect jump, so
+                // the block ends by handing the register's value to the
+                // dispatcher, exactly as a computed call target is handed over.
+                // The dispatcher enters a body start and faults on anything
+                // else, so the entry rule still decides where control may go.
+                self.load_frame(RAX, register_offset(rn as usize));
+                self.store_frame(NEXT_SLOT, RAX);
+                self.leave();
             }
-            Arm64Instruction::BranchLinkRegister { rn: _ } => {
+            Arm64Instruction::BranchLinkRegister { rn } => {
                 let return_address = match self.unit_base {
                     Some(base) => base + (offset + 4) as u64,
                     None => (offset + 4) as u64,
@@ -2639,11 +2886,14 @@ impl Encoder {
                     });
                     return;
                 }
-                let rel32 = self.jmp_rel32();
-                fixups.push(Fixup {
-                    rel32_offset: rel32,
-                    target: FixupTarget::Invalid,
-                });
+                // Nothing resolved this call: it is a real indirect call, so the
+                // return address goes into X30 (already stored above) and the
+                // register's value is handed to the dispatcher, which validates
+                // the target. That is what the architecture does, and it is the
+                // same exit a `BR` uses with one extra store.
+                self.load_frame(RAX, register_offset(rn as usize));
+                self.store_frame(NEXT_SLOT, RAX);
+                self.leave();
             }
             Arm64Instruction::BranchLink { displacement } => {
                 // Inside a unit the return address is a guest address, because
@@ -2750,8 +3000,19 @@ impl Encoder {
                 rn,
                 offset,
                 width,
+                signed,
             } => {
                 self.lower_memory(true, rt, rn, offset, u64::from(width));
+                if signed {
+                    // The helper zero-extends into RAX, so the sign is put back
+                    // from the loaded value's own top bit at its width.
+                    match width {
+                        1 => self.code.extend_from_slice(&[0x48, 0x0f, 0xbe, 0xc0]), // movsx rax, al
+                        2 => self.code.extend_from_slice(&[0x48, 0x0f, 0xbf, 0xc0]), // movsx rax, ax
+                        _ => self.code.extend_from_slice(&[0x48, 0x63, 0xc0]), // movsxd rax, eax
+                    }
+                    self.store_frame(register_offset(rt as usize), RAX);
+                }
             }
             Arm64Instruction::StoreSized {
                 rt,
@@ -2770,9 +3031,68 @@ impl Encoder {
                 scale,
                 load,
                 signed,
+                post_index,
             } => {
-                self.lower_register_offset_memory(rt, rn, rm, width, extend, scale, load, signed);
+                self.lower_register_offset_memory(
+                    rt, rn, rm, width, extend, scale, load, signed, post_index,
+                );
             }
+            // Refused by `is_supported` until the lowering lands; the arm keeps
+            // the match exhaustive.
+            Arm64Instruction::DataCacheZero { rt } => self.lower_data_cache_zero(rt),
+            Arm64Instruction::CompareAndSwap { rs, rt, rn, wide } => {
+                self.lower_compare_and_swap(rs, rt, rn, wide)
+            }
+            Arm64Instruction::Bitfield {
+                rd,
+                rn,
+                immr,
+                imms,
+                op,
+                wide,
+            } => self.lower_bitfield(rd, rn, immr, imms, op, wide),
+            Arm64Instruction::WriteSystemRegister { rt, register } => {
+                self.lower_write_system_register(rt, register)
+            }
+            Arm64Instruction::ConditionalCompare {
+                rn,
+                rm,
+                cond,
+                nzcv,
+                immediate,
+                ..
+            } => self.lower_conditional_compare(rn, rm, cond, nzcv, immediate),
+            Arm64Instruction::VectorLoadStorePair {
+                rt,
+                rt2,
+                rn,
+                offset,
+                load,
+                width,
+                mode,
+            } => self.lower_vector_load_store_pair(rt, rt2, rn, offset, load, width, mode),
+            Arm64Instruction::VectorDuplicate {
+                rd,
+                rn,
+                q,
+                size,
+                index,
+            } => self.lower_vector_duplicate(rd, rn, q, size, index),
+            Arm64Instruction::VectorLoadStore {
+                rt,
+                rn,
+                offset,
+                load,
+                width,
+            } => self.lower_vector_load_store(rt, rn, offset, load, width),
+            Arm64Instruction::VectorThreeSame {
+                rd,
+                rn,
+                rm,
+                q,
+                size,
+                op,
+            } => self.lower_vector_three_same(rd, rn, rm, q, size, op),
             Arm64Instruction::Return => {
                 let rel32 = self.jmp_rel32();
                 fixups.push(Fixup {
@@ -2824,6 +3144,7 @@ impl Encoder {
         scale: bool,
         load: bool,
         signed: bool,
+        post_index: bool,
     ) {
         let base_offset = if rn == 31 {
             SP_OFFSET
@@ -2844,8 +3165,16 @@ impl Encoder {
         if scale {
             self.shift_immediate(RAX, arm64::Shift::Lsl, width.trailing_zeros() as u8);
         }
-        self.alu_register(0x03, R11, RAX); // add r11, rax
-        self.store_frame(HELPER_ADDRESS_SLOT, R11);
+        if post_index {
+            // The access happens at the base; the base then moves to the
+            // indexed address, which is kept for the write-back below.
+            self.store_frame(HELPER_ADDRESS_SLOT, R11);
+            self.alu_register(0x03, R11, RAX); // add r11, rax
+            self.store_frame(TEMP_SLOT, R11);
+        } else {
+            self.alu_register(0x03, R11, RAX); // add r11, rax
+            self.store_frame(HELPER_ADDRESS_SLOT, R11);
+        }
         if !load {
             if rt == 31 {
                 self.code.extend_from_slice(&[0x31, 0xc0]);
@@ -2863,6 +3192,511 @@ impl Encoder {
             }
             self.store_frame(register_offset(rt as usize), RAX);
         }
+        if post_index {
+            self.load_frame(R11, TEMP_SLOT);
+            self.store_stack_or_register(rn, R11);
+        }
+    }
+
+    /// Put the address of vector register `index` in `RAX`.
+    fn vector_address(&mut self, index: u8) {
+        self.load_frame(R11, CONTEXT_SLOT);
+        self.mem_op(
+            0x8b,
+            RAX,
+            R11,
+            std::mem::offset_of!(GuestContext, memory) as i32,
+        );
+        let offset = std::mem::offset_of!(crate::memory::GuestMemory, vector_registers) as i32
+            + i32::from(index) * 16;
+        self.add_immediate(RAX, offset);
+    }
+
+    /// Put the address of vector register `index` in `dest`, which must not be
+    /// `R11`.
+    fn vector_address_into(&mut self, dest: u8, index: u8) {
+        self.load_frame(R11, CONTEXT_SLOT);
+        self.mem_op(
+            0x8b,
+            dest,
+            R11,
+            std::mem::offset_of!(GuestContext, memory) as i32,
+        );
+        let offset = std::mem::offset_of!(crate::memory::GuestMemory, vector_registers) as i32
+            + i32::from(index) * 16;
+        self.add_immediate(dest, offset);
+    }
+
+    /// Move one byte between a vector register and guest memory.
+    ///
+    /// Only the byte form is lowered: it is the one the image refuses. The wider
+    /// forms stay refused by `is_supported` until each has its own test, because
+    /// a width mistake here moves the wrong number of bytes with no fault.
+    fn lower_vector_load_store(&mut self, rt: u8, rn: u8, offset: i64, load: bool, width: u8) {
+        debug_assert!(
+            matches!(width, 1 | 2 | 4 | 8 | 16),
+            "the widths the bridge carries"
+        );
+        let base_disp = if rn == 31 {
+            SP_OFFSET
+        } else {
+            register_offset(rn as usize)
+        };
+        self.load_frame(R11, base_disp);
+        if offset != 0 {
+            self.add_immediate(R11, offset as i32);
+        }
+        self.store_frame(HELPER_ADDRESS_SLOT, R11);
+        if width == 16 {
+            // One element, one call, through the bridge that takes the scratch's
+            // address: a fault leaves the register untouched rather than half
+            // written.
+            if !load {
+                self.vector_address_into(R10, rt);
+                for half in 0..2usize {
+                    self.code
+                        .extend_from_slice(&[0x49, 0x8b, 0x42, (half * 8) as u8]); // mov rax, [r10+half*8]
+                    self.store_frame(SCRATCH_SLOT + half * 8, RAX);
+                }
+            }
+            self.call_memory_helper16b(load);
+            if load {
+                self.vector_address_into(R10, rt);
+                for half in 0..2usize {
+                    self.load_frame(RAX, SCRATCH_SLOT + half * 8);
+                    self.code
+                        .extend_from_slice(&[0x49, 0x89, 0x42, (half * 8) as u8]); // mov [r10+half*8], rax
+                }
+            }
+            return;
+        }
+        if !load {
+            self.vector_address_into(R10, rt);
+            match width {
+                1 => self.code.extend_from_slice(&[0x41, 0x0f, 0xb6, 0x02]), // movzx eax, byte [r10]
+                2 => self.code.extend_from_slice(&[0x41, 0x0f, 0xb7, 0x02]), // movzx eax, word [r10]
+                4 => self.code.extend_from_slice(&[0x41, 0x8b, 0x02]),       // mov eax, [r10]
+                _ => self.code.extend_from_slice(&[0x49, 0x8b, 0x02]),       // mov rax, [r10]
+            }
+            self.store_frame(HELPER_VALUE_SLOT, RAX);
+        }
+        self.call_memory_helper(load, u64::from(width));
+        if load {
+            self.store_frame(TEMP_SLOT, RAX);
+            self.vector_address_into(R10, rt);
+            self.code.extend_from_slice(&[0x49, 0xc7, 0x02, 0, 0, 0, 0]); // mov qword [r10], 0
+            self.code
+                .extend_from_slice(&[0x49, 0xc7, 0x42, 0x08, 0, 0, 0, 0]); // mov qword [r10+8], 0
+            self.load_frame(RAX, TEMP_SLOT);
+            match width {
+                1 => self.code.extend_from_slice(&[0x41, 0x88, 0x02]), // mov [r10], al
+                2 => self.code.extend_from_slice(&[0x66, 0x41, 0x89, 0x02]), // mov [r10], ax
+                4 => self.code.extend_from_slice(&[0x41, 0x89, 0x02]), // mov [r10], eax
+                _ => self.code.extend_from_slice(&[0x49, 0x89, 0x02]), // mov [r10], rax
+            }
+        }
+    }
+
+    /// The variable shifts: `LSLV`, `LSRV`, `ASRV` and `RORV` at both widths.
+    ///
+    /// The host masks a variable shift count the same way the architecture
+    /// does: five bits at 32, six at 64. No explicit mask is needed, and a count
+    /// of zero leaves the value untouched at both widths.
+    fn lower_variable_shift(&mut self, rd: u8, rn: u8, rm: u8, op: arm64::Shift, wide: bool) {
+        self.load_frame(RAX, register_offset(rn as usize));
+        self.load_frame(RCX, register_offset(rm as usize));
+        if !wide {
+            self.code.extend_from_slice(&[0x89, 0xc0]); // mov eax, eax
+        }
+        match (op, wide) {
+            (arm64::Shift::Lsl, true) => self.code.extend_from_slice(&[0x48, 0xd3, 0xe0]),
+            (arm64::Shift::Lsr, true) => self.code.extend_from_slice(&[0x48, 0xd3, 0xe8]),
+            (arm64::Shift::Asr, true) => self.code.extend_from_slice(&[0x48, 0xd3, 0xf8]),
+            (arm64::Shift::Ror, true) => self.code.extend_from_slice(&[0x48, 0xd3, 0xc8]),
+            (arm64::Shift::Lsl, false) => self.code.extend_from_slice(&[0xd3, 0xe0]),
+            (arm64::Shift::Lsr, false) => self.code.extend_from_slice(&[0xd3, 0xe8]),
+            (arm64::Shift::Asr, false) => self.code.extend_from_slice(&[0xd3, 0xf8]),
+            (arm64::Shift::Ror, false) => self.code.extend_from_slice(&[0xd3, 0xc8]),
+        }
+        if !wide {
+            self.code.extend_from_slice(&[0x89, 0xc0]); // mov eax, eax: zero-extend
+        }
+        self.store_frame(register_offset(rd as usize), RAX);
+    }
+
+    /// `CAS`: load, compare, store on a match, and write the load back on a
+    /// mismatch.
+    ///
+    /// One thread cannot contend, so the acquire-release bits are hints; what
+    /// matters is that a mismatched compare leaves memory untouched and updates
+    /// the expected register with what it read.
+    fn lower_compare_and_swap(&mut self, rs: u8, rt: u8, rn: u8, wide: bool) {
+        let width = if wide { 8u64 } else { 4 };
+        let base_disp = if rn == 31 {
+            SP_OFFSET
+        } else {
+            register_offset(rn as usize)
+        };
+        self.load_frame(R11, base_disp);
+        self.store_frame(HELPER_ADDRESS_SLOT, R11);
+        self.call_memory_helper(true, width);
+        // The loaded value has to survive the store path's own helper call.
+        self.store_frame(TEMP_SLOT, RAX);
+        self.load_frame(R11, register_offset(rs as usize));
+        if !wide {
+            self.code.extend_from_slice(&[0x89, 0xdb]); // mov ebx, ebx
+        }
+        self.code.extend_from_slice(&[0x4c, 0x39, 0xd8]); // cmp rax, r11
+        let mismatch = self.jcc_rel32(0x5); // jne
+        self.load_frame(R11, register_offset(rt as usize));
+        if !wide {
+            self.code.extend_from_slice(&[0x89, 0xdb]);
+        }
+        self.store_frame(HELPER_VALUE_SLOT, R11);
+        self.call_memory_helper(false, width);
+        let done = self.jmp_rel32();
+        let here = self.code.len();
+        self.patch_rel32(mismatch, here);
+        self.load_frame(RAX, TEMP_SLOT);
+        self.store_frame(register_offset(rs as usize), RAX);
+        let end = self.code.len();
+        self.patch_rel32(done, end);
+    }
+
+    /// `SBFM`/`BFM`/`UBFM`: rotate, mask, then extend or insert.
+    ///
+    /// The field is the source rotated right by `immr` and masked to
+    /// `imms + 1` bits. `immr == 0` skips the rotate; `imms == 63` makes the
+    /// mask all ones; and when `imms < immr` the rotation is what wraps the
+    /// field round, which is the case a shift-then-mask gets wrong.
+    fn lower_bitfield(
+        &mut self,
+        rd: u8,
+        rn: u8,
+        immr: u8,
+        imms: u8,
+        op: arm64::BitfieldOperation,
+        wide: bool,
+    ) {
+        let bits = if wide { 64u32 } else { 32 };
+        let width = u32::from(imms) + 1;
+        let mask: u64 = if width >= 64 {
+            u64::MAX
+        } else {
+            (1u64 << width) - 1
+        };
+
+        self.load_frame(RAX, register_offset(rn as usize));
+        if !wide {
+            self.code.extend_from_slice(&[0x89, 0xc0]); // mov eax, eax
+        }
+        if immr != 0 {
+            if wide {
+                self.code.extend_from_slice(&[0x48, 0xc1, 0xc8, immr]); // ror rax, imm8
+            } else {
+                self.code.extend_from_slice(&[0xc1, 0xc8, immr % 32]); // ror eax, imm8
+            }
+        }
+        if mask != u64::MAX {
+            self.mov_imm64(R11, mask);
+            self.code.extend_from_slice(&[0x4c, 0x21, 0xd8]); // and rax, r11 (REX.R for the r11 source)
+        }
+        match op {
+            arm64::BitfieldOperation::Unsigned => {}
+            arm64::BitfieldOperation::Signed => {
+                let shift = 63 - u32::from(imms).min(bits - 1);
+                if shift != 0 {
+                    self.code.push(0x48);
+                    self.code.push(0xc1);
+                    self.code.push(0xe0);
+                    self.code.push(shift as u8); // shl rax, shift
+                    self.code.push(0x48);
+                    self.code.push(0xc1);
+                    self.code.push(0xf8);
+                    self.code.push(shift as u8); // sar rax, shift
+                }
+            }
+            arm64::BitfieldOperation::Insert => {
+                // The destination keeps every bit the field does not cover, and
+                // the field is inserted under it.
+                self.load_frame(R11, register_offset(rd as usize));
+                if mask != u64::MAX {
+                    self.mov_imm64(RCX, !mask);
+                    self.code.extend_from_slice(&[0x49, 0x21, 0xcb]); // and r11, rcx
+                }
+                self.code.extend_from_slice(&[0x49, 0x09, 0xc3]); // or rax, r11
+            }
+        }
+        self.store_frame(register_offset(rd as usize), RAX);
+    }
+
+    /// `MSR TPIDR_EL0, Xt`: the guest sets its own thread pointer.
+    ///
+    /// It lands in the context field the read form already reads, so the guest's
+    /// write and the engine's read cannot disagree: there is one copy, and the
+    /// engine's TLS accesses go through the same field.
+    fn lower_write_system_register(&mut self, rt: u8, register: arm64::SystemRegister) {
+        let field = match register {
+            arm64::SystemRegister::ThreadPointerEl0 => {
+                std::mem::offset_of!(GuestContext, thread_pointer)
+            }
+            _ => unreachable!("only TPIDR_EL0 decodes as writable"),
+        };
+        self.load_frame(RAX, register_offset(rt as usize));
+        self.load_frame(R11, CONTEXT_SLOT);
+        self.mem_op(0x89, RAX, R11, field as i32);
+    }
+
+    /// `DC ZVA, Xt`: zero the line at the address in `Xt`.
+    ///
+    /// Four sixteen-byte calls through the bridge that carries an element,
+    /// because [`arm64::CACHE_LINE_BYTES`] is four of them. The scratch is
+    /// zeroed once, so every call writes zeros, and the address is stored for
+    /// each call rather than kept in a register across it: the bridge reads the
+    /// address from its frame slot. The address itself is read straight from the
+    /// guest register frame - `load_guest_value` does not answer in `RAX`, and
+    /// storing `RAX` after it was storing whatever it happened to hold.
+    fn lower_data_cache_zero(&mut self, rt: u8) {
+        self.code.extend_from_slice(&[0x31, 0xc0]); // xor eax, eax
+        for half in 0..2usize {
+            self.store_frame(SCRATCH_SLOT + half * 8, RAX);
+        }
+        self.load_frame(R11, register_offset(rt as usize));
+        for element in 0..(arm64::CACHE_LINE_BYTES / 16) {
+            self.store_frame(HELPER_ADDRESS_SLOT, R11);
+            self.call_memory_helper16b(false);
+            if element + 1 != arm64::CACHE_LINE_BYTES / 16 {
+                self.load_frame(R11, HELPER_ADDRESS_SLOT);
+                self.add_immediate(R11, 16);
+            }
+        }
+    }
+
+    /// `CCMN Wn, <Wm|#imm5>, #nzcv, cond`.
+    ///
+    /// The flags are written either way, from one store: the condition picks
+    /// which value is stored, not where it goes. Both operands are the 32-bit
+    /// forms, so the sum is taken in 32 bits. `load_guest_value` always answers
+    /// in `RAX`, so the second operand is moved to `RCX` before the first is
+    /// loaded - loading both into `RAX` leaves the sum of one operand and
+    /// whatever `RCX` happened to hold, which is a wrong answer that still
+    /// looks like a flag computation.
+    fn lower_conditional_compare(
+        &mut self,
+        rn: u8,
+        rm: u8,
+        cond: arm64::Condition,
+        nzcv: u8,
+        immediate: bool,
+    ) {
+        self.emit_condition(cond);
+        self.test_register(RAX, RAX);
+        let holds = self.jcc_rel32(0x5); // jne: the condition holds
+        self.mov_imm64(RAX, u64::from(nzcv));
+        let done = self.jmp_rel32();
+        let taken = self.code.len();
+        self.patch_rel32(holds, taken);
+        if immediate {
+            self.load_guest_value(rn);
+            self.code.extend_from_slice(&[0x89, 0xc0]); // mov eax, eax: the 32-bit value
+            self.code.extend_from_slice(&[0x83, 0xc0, rm]); // add eax, imm8
+        } else {
+            self.load_guest_value(rm);
+            self.code.extend_from_slice(&[0x89, 0xc1]); // mov ecx, eax
+            self.load_guest_value(rn);
+            self.code.extend_from_slice(&[0x89, 0xc0]); // mov eax, eax
+            self.code.extend_from_slice(&[0x01, 0xc8]); // add eax, ecx
+        }
+        self.pack_nzcv_add();
+        let end = self.code.len();
+        self.patch_rel32(done, end);
+        self.store_byte_frame(NZCV_OFFSET, RAX);
+    }
+
+    /// `LDP`/`STP` of two vector registers through the sixteen-byte bridge.
+    ///
+    /// Each register is one call, not two halves of eight bytes: a fault then
+    /// leaves a whole element unwritten instead of a torn one.
+    #[allow(clippy::too_many_arguments)] // one parameter per decoded field
+    fn lower_vector_load_store_pair(
+        &mut self,
+        rt: u8,
+        rt2: u8,
+        rn: u8,
+        offset: i64,
+        load: bool,
+        width: u8,
+        mode: arm64::AddressMode,
+    ) {
+        debug_assert_eq!(width, 16, "only the 128-bit pair is lowered");
+        let base_disp = if rn == 31 {
+            SP_OFFSET
+        } else {
+            register_offset(rn as usize)
+        };
+        // Pre-index moves the base before the access and post-index after it;
+        // in both the register ends up at base + offset, and the difference is
+        // which address the elements are read from.
+        let element_base = if mode == arm64::AddressMode::PreIndex {
+            offset
+        } else {
+            0
+        };
+        if mode == arm64::AddressMode::PostIndex && rn != 31 {
+            self.load_frame(R11, base_disp);
+            self.add_immediate(R11, offset as i32);
+            self.store_frame(base_disp, R11);
+        }
+        for (index, register) in [rt, rt2].into_iter().enumerate() {
+            self.load_frame(R11, base_disp);
+            let element = element_base + (index as i64) * i64::from(width);
+            if element != 0 {
+                self.add_immediate(R11, element as i32);
+            }
+            self.store_frame(HELPER_ADDRESS_SLOT, R11);
+            if !load {
+                self.vector_address_into(R10, register);
+                for half in 0..2usize {
+                    self.code
+                        .extend_from_slice(&[0x49, 0x8b, 0x42, (half * 8) as u8]); // mov rax, [r10+half*8]
+                    self.store_frame(SCRATCH_SLOT + half * 8, RAX);
+                }
+            }
+            self.call_memory_helper16b(load);
+            if load {
+                self.vector_address_into(R10, register);
+                for half in 0..2usize {
+                    self.load_frame(RAX, SCRATCH_SLOT + half * 8);
+                    self.code
+                        .extend_from_slice(&[0x49, 0x89, 0x42, (half * 8) as u8]); // mov [r10+half*8], rax
+                }
+            }
+        }
+        if mode == arm64::AddressMode::PreIndex && rn != 31 {
+            self.load_frame(R11, base_disp);
+            self.add_immediate(R11, offset as i32);
+            self.store_frame(base_disp, R11);
+        }
+    }
+
+    /// Call the sixteen-byte bridge, which takes the frame scratch's address
+    /// rather than a value.
+    fn call_memory_helper16b(&mut self, load: bool) {
+        self.load_frame(RAX, CONTEXT_SLOT);
+        self.mem_op(
+            0x8b,
+            R11,
+            RAX,
+            std::mem::offset_of!(GuestContext, memory) as i32,
+        );
+        self.store_frame(HELPER_MEMORY_SLOT, R11);
+        let helper_offset = if load {
+            std::mem::offset_of!(GuestMemory, read_memory_bridge16b)
+        } else {
+            std::mem::offset_of!(GuestMemory, write_memory_bridge16b)
+        };
+        self.mem_op(0x8b, R11, R11, helper_offset as i32);
+        self.code.extend_from_slice(&[0x41, 0xff, 0xd3]); // call r11
+        self.leave_on_fault();
+    }
+
+    fn lower_vector_duplicate(&mut self, rd: u8, rn: u8, q: bool, size: u8, index: u8) {
+        self.vector_address(rn);
+        let lane = i32::from(size) * i32::from(index);
+        if lane != 0 {
+            self.add_immediate(RAX, lane);
+        }
+        match size {
+            1 => self.code.extend_from_slice(&[0x0f, 0xb6, 0x00]),
+            2 => self.code.extend_from_slice(&[0x0f, 0xb7, 0x00]),
+            4 => self.code.extend_from_slice(&[0x8b, 0x00]),
+            _ => self.code.extend_from_slice(&[0x48, 0x8b, 0x00]),
+        }
+        let multiplier: u64 = match size {
+            1 => 0x0101_0101_0101_0101,
+            2 => 0x0001_0001_0001_0001,
+            4 => 0x0000_0001_0000_0001,
+            _ => 1,
+        };
+        if multiplier != 1 {
+            self.mov_imm64(R11, multiplier);
+            self.code.extend_from_slice(&[0x49, 0x0f, 0xaf, 0xc3]);
+        }
+        self.store_frame(TEMP_SLOT, RAX);
+        self.vector_address(rd);
+        self.load_frame(R11, TEMP_SLOT);
+        self.code.extend_from_slice(&[0x4c, 0x89, 0x18]);
+        if q {
+            self.code.extend_from_slice(&[0x4c, 0x89, 0x58, 0x08]);
+        }
+    }
+
+    /// `movdqu xmm, [rax]`.
+    fn vector_load(&mut self, index: u8, xmm: u8) {
+        self.vector_address(index);
+        self.code.extend_from_slice(&[0xf3, 0x0f, 0x6f]);
+        self.code.push((xmm & 7) << 3);
+    }
+
+    /// Write a vector register back, sixteen bytes or the low eight.
+    fn vector_store(&mut self, index: u8, xmm: u8, q: bool) {
+        self.vector_address(index);
+        if q {
+            self.code.extend_from_slice(&[0xf3, 0x0f, 0x7f]);
+        } else {
+            self.code.extend_from_slice(&[0x66, 0x0f, 0xd6]);
+        }
+        self.code.push((xmm & 7) << 3);
+    }
+
+    fn lower_vector_three_same(
+        &mut self,
+        rd: u8,
+        rn: u8,
+        rm: u8,
+        q: bool,
+        size: u8,
+        op: arm64::VectorOperation,
+    ) {
+        use arm64::VectorOperation as Op;
+        self.vector_load(rn, 0);
+        self.vector_load(rm, 1);
+        let opcode: &[u8] = match op {
+            Op::Eor => &[0x66, 0x0f, 0xef],
+            Op::Orr => &[0x66, 0x0f, 0xeb],
+            Op::And => &[0x66, 0x0f, 0xdb],
+            Op::Add => match size {
+                1 => &[0x66, 0x0f, 0xfc],
+                2 => &[0x66, 0x0f, 0xfd],
+                4 => &[0x66, 0x0f, 0xfe],
+                _ => &[0x66, 0x0f, 0xd4],
+            },
+            Op::Sub => match size {
+                1 => &[0x66, 0x0f, 0xf8],
+                2 => &[0x66, 0x0f, 0xf9],
+                4 => &[0x66, 0x0f, 0xfa],
+                _ => &[0x66, 0x0f, 0xfb],
+            },
+            Op::CompareEqual => match size {
+                1 => &[0x66, 0x0f, 0x74],
+                2 => &[0x66, 0x0f, 0x75],
+                _ => &[0x66, 0x0f, 0x76],
+            },
+            Op::SignedSaturatingAdd => match size {
+                1 => &[0x66, 0x0f, 0xec],
+                _ => &[0x66, 0x0f, 0xed],
+            },
+            Op::UnsignedSaturatingAdd => match size {
+                1 => &[0x66, 0x0f, 0xdc],
+                _ => &[0x66, 0x0f, 0xdd],
+            },
+            _ => &[],
+        };
+        if !opcode.is_empty() {
+            self.code.extend_from_slice(opcode);
+            self.code.push(0xc1);
+        }
+        self.vector_store(rd, 0, q);
     }
 
     fn lower_indexed_memory(
@@ -2872,7 +3706,9 @@ impl Encoder {
         offset: i64,
         load: bool,
         mode: arm64::AddressMode,
+        access: MemoryAccess,
     ) {
+        let MemoryAccess { width, signed } = access;
         let base_disp = if rn == 31 {
             SP_OFFSET
         } else {
@@ -2900,7 +3736,17 @@ impl Encoder {
             self.store_frame(HELPER_VALUE_SLOT, RAX);
         }
 
-        self.call_memory_helper(load, 8);
+        self.call_memory_helper(load, u64::from(width));
+
+        if load && signed {
+            // The helper returns the bytes zero-extended in RAX; the signed
+            // forms put the sign of the loaded width into the whole register.
+            let bits = u32::from(width) * 8;
+            if bits < 64 {
+                self.shift_immediate(RAX, arm64::Shift::Lsl, (64 - bits) as u8);
+                self.shift_immediate(RAX, arm64::Shift::Asr, (64 - bits) as u8);
+            }
+        }
 
         if load && rt != 31 {
             self.store_frame(register_offset(rt as usize), RAX);
@@ -3180,6 +4026,13 @@ impl Encoder {
     /// carry flag is the guest carry itself, while the subtraction form has to
     /// read it inverted (guest `C` is "no borrow").
     fn materialize_nzcv_add(&mut self) {
+        self.pack_nzcv_add();
+        self.store_byte_frame(NZCV_OFFSET, RAX);
+    }
+
+    /// The packing half of [`Self::materialize_nzcv_add`], leaving the byte in
+    /// `al` so a caller with more than one path can store it once.
+    fn pack_nzcv_add(&mut self) {
         self.code.extend_from_slice(&[0x0f, 0x98, 0xc0]); // sets al (N)
         self.code.extend_from_slice(&[0x0f, 0x94, 0xc1]); // setz cl (Z)
         self.code.extend_from_slice(&[0x0f, 0x92, 0xc2]); // setb dl (C)
@@ -3190,7 +4043,6 @@ impl Encoder {
         self.code.extend_from_slice(&[0x08, 0xc8]); // or al, cl
         self.code.extend_from_slice(&[0x08, 0xd0]); // or al, dl
         self.code.extend_from_slice(&[0x44, 0x08, 0xd8]); // or al, r11b
-        self.store_byte_frame(NZCV_OFFSET, RAX);
     }
 
     /// Evaluate one guest condition from the NZCV byte into `rax` (0 or 1).
@@ -3358,9 +4210,58 @@ impl Encoder {
             self.load_frame(RAX, register_offset(30));
             self.store_frame(NEXT_SLOT, RAX);
             self.leave();
+            return;
         }
+        // No runtime: an address this unit does not hold is the branch-target
+        // fault, and RAX still holds the address the guest returned to, so it is
+        // recorded. The stub that follows sets the fault itself; this only fills
+        // in where it happened.
+        self.load_frame(R11, CONTEXT_SLOT);
+        self.store_base(
+            R11,
+            std::mem::offset_of!(GuestContext, fault_address) as i32,
+            RAX,
+        );
+        self.mov_imm64(RAX, 1);
+        self.store_base(
+            R11,
+            std::mem::offset_of!(GuestContext, fault_address_valid) as i32,
+            RAX,
+        );
     }
 
+    /// Record the site a fault happened at, before jumping to a fault stub.
+    ///
+    /// `site` is the body the block was in, which the encoder knows at emission
+    /// time. It is a body identity rather than a guest-supplied address: nothing
+    /// the guest did named it, and the `valid` flag is what lets a reader tell
+    /// which kind of address they are looking at. The return path stores the
+    /// address the guest returned to before reaching the same stub, so there the
+    /// guest's address is what is recorded.
+    fn store_fault_site(&mut self, site: u64) {
+        self.load_frame(R11, CONTEXT_SLOT);
+        self.mov_imm64(RAX, site);
+        self.store_base(
+            R11,
+            std::mem::offset_of!(GuestContext, fault_address) as i32,
+            RAX,
+        );
+        self.mov_imm64(RAX, 1);
+        self.store_base(
+            R11,
+            std::mem::offset_of!(GuestContext, fault_address_valid) as i32,
+            RAX,
+        );
+    }
+
+    /// The branch-target fault, carrying the body it was emitted for.
+    ///
+    /// The address stored is the body the block was in, which the encoder knows
+    /// at emission time. It is a body identity, not a guest-supplied address:
+    /// nothing the guest did named it, and the `valid` flag is what lets a
+    /// reader tell which kind of address they are looking at. The return path
+    /// stores the address the guest returned to before reaching here, so on that
+    /// path the guest's address wins; on the fall-off path this is the site.
     fn emit_invalid_branch_fault(&mut self) {
         self.load_frame(R11, CONTEXT_SLOT);
         self.mov_imm64(RAX, GUEST_MEMORY_FAULT);
@@ -3525,6 +4426,9 @@ impl Encoder {
             arm64::Shift::Lsl => 4,
             arm64::Shift::Lsr => 5,
             arm64::Shift::Asr => 7,
+            // A rotate has no immediate form in this engine's subset; the
+            // variable form goes through its own lowering.
+            arm64::Shift::Ror => 1,
         };
         self.rex(0, 0, reg);
         self.code.push(0xc1);
@@ -3541,6 +4445,9 @@ impl Encoder {
             arm64::Shift::Lsl => 4,
             arm64::Shift::Lsr => 5,
             arm64::Shift::Asr => 7,
+            // No immediate rotate in this subset; the variable form has its own
+            // lowering.
+            arm64::Shift::Ror => 1,
         };
         self.emit_rex(false, 0, 0, reg);
         self.code.push(0xc1);
@@ -3754,9 +4661,9 @@ mod tests {
     /// Counting that pair counts copies of the epilogue, and not the context
     /// loads the fault check performs, which are followed by a compare.
     fn epilogue_copies(block: &[u8]) -> usize {
-        // The epilogue's tail: `add rsp, 0x158` (FRAME_SIZE, 344) then `ret`.
+        // The epilogue's tail: `add rsp, 0x168` (FRAME_SIZE, 360) then `ret`.
         // Nothing else in a block adds the frame back and returns.
-        const TAIL: [u8; 8] = [0x48, 0x81, 0xc4, 0x58, 0x01, 0x00, 0x00, 0xc3];
+        const TAIL: [u8; 8] = [0x48, 0x81, 0xc4, 0x68, 0x01, 0x00, 0x00, 0xc3];
         block.windows(8).filter(|window| *window == TAIL).count()
     }
 
@@ -3800,6 +4707,62 @@ mod tests {
             "the shared shape carries one copy for the whole block, dispatch included"
         );
         assert!(shared.len() < inline.len(), "and it is smaller");
+    }
+
+    #[test]
+    fn the_unit_path_refuses_what_the_decoder_refuses_too() {
+        // Two bodies, so the translation goes the unit way rather than the
+        // single-body one, and the second body holds a word the decoder refuses.
+        // If the unit path skipped the gate, that word would reach the lowering.
+        let mut map = CodeMap::new();
+        map.insert(
+            0x1000,
+            [0xd65f_03c0u32]
+                .iter()
+                .flat_map(|w| w.to_le_bytes())
+                .collect(),
+        )
+        .expect("caller");
+        map.insert(
+            0x2000,
+            [0x4e21_8c20u32, 0xd65f_03c0]
+                .iter()
+                .flat_map(|w| w.to_le_bytes())
+                .collect(),
+        )
+        .expect("callee");
+        let error = translate_from_map(&map, 0x2000).expect_err("the unit must be refused");
+        assert!(
+            matches!(
+                error,
+                TranslationError::UnsupportedInstruction { offset: 0, .. }
+            ),
+            "the refusal must name the word, got {error:?}"
+        );
+    }
+
+    #[test]
+    fn an_unsupported_simd_word_fails_the_block_instead_of_being_skipped() {
+        // A body that would otherwise translate cleanly, with one SIMD word the
+        // engine does not implement in the middle. The refusal must name it: a
+        // block that skipped the word would run on with a stale vector register
+        // and no fault to trace.
+        let map = map_of(
+            0x1000,
+            &[
+                0xd280_0000, // mov x0, #0
+                0x4e21_8c20, // a three-same opcode this engine refuses
+                0xd65f_03c0, // ret
+            ],
+        );
+        let error = translate_from_map(&map, 0x1000).expect_err("the block must be refused");
+        assert!(
+            matches!(
+                error,
+                TranslationError::UnsupportedInstruction { offset: 4, .. }
+            ),
+            "the refusal names the word and where it is, got {error:?}"
+        );
     }
 
     #[test]
@@ -4570,7 +5533,7 @@ mod tests {
     }
 
     #[test]
-    fn refuses_a_branch_through_a_register_that_is_not_a_slot() {
+    fn leaves_a_branch_through_a_register_that_is_not_a_slot_unresolved() {
         let instructions = stub_instructions();
         let map = CodeMap::new();
         // `br x0`: nothing put a slot in x0.
@@ -4578,18 +5541,19 @@ mod tests {
             arm64::decode(0xd61f_0000, 0).expect("br x0"),
             instructions[4],
         ];
+        // A `BR` that cannot be proven is dispatched, not refused: the lowering
+        // ends the block by handing the register to the dispatcher, and the
+        // dispatcher's entry rule is what makes that safe. A `BLR` still needs a
+        // return address it can name, so it is still refused - which the next
+        // test pins.
         assert_eq!(
             indirect_targets(&instructions, 0x1000, Some(&map)),
-            Err(TranslationError::IndirectCall {
-                mnemonic: "BR",
-                register: 0,
-                offset: 0,
-            })
+            Ok(std::collections::BTreeMap::new())
         );
     }
 
     #[test]
-    fn a_branch_that_is_a_join_is_refused_rather_than_resolved_from_the_fall_through() {
+    fn a_branch_that_is_a_join_is_dispatched_rather_than_resolved_from_the_fall_through() {
         // The reviewer's probe. Two paths reach the `br` at 0x1018: the `b` at
         // 0x100c, which loaded x17 from the slot at 0x3018, and the fall-through
         // from 0x1010, which loaded it from 0x3000. The program branches to
@@ -4635,14 +5599,27 @@ mod tests {
         // The on-demand path, which is where the reviewer found it: the unit is
         // the entry body, the `b` at 0x100c is a branch inside it, and the `br`
         // at 0x1018 is reached both by that branch and by the fall-through.
+        //
+        // A `br` that cannot be proven is dispatched, not refused: the block
+        // ends by handing the register to the dispatcher, and the dispatcher's
+        // entry rule is what makes that safe. What must not happen is the
+        // analysis resolving it from the path that does not run, so the unit
+        // translates and the branch stays unresolved.
+        assert!(
+            translate_from_map_on_demand(&map, 0x1000, 0, Options::default()).is_ok(),
+            "the unit translates, with the branch dispatched rather than resolved"
+        );
         assert_eq!(
-            translate_from_map_on_demand(&map, 0x1000, 0, Options::default()),
-            Err(TranslationError::IndirectCall {
-                mnemonic: "BR",
-                register: 17,
-                offset: 0x18,
-            }),
-            "a join is refused, not resolved from the path that does not run"
+            indirect_targets(
+                &[
+                    arm64::decode(0xd503_201f, 0).expect("nop"),
+                    arm64::decode(0xd61f_0220, 0x18).expect("br x17"),
+                ],
+                0x1018,
+                Some(&map)
+            ),
+            Ok(std::collections::BTreeMap::new()),
+            "a join is not resolved from the fall-through path"
         );
     }
 

@@ -779,7 +779,16 @@ fn fixtures() -> Vec<Fixture> {
                 label: "the cache registers read as constants".to_owned(),
                 arguments: [0, 0, 0, 0, 0, 0],
                 memory: GuestMemory::new().unwrap(),
-                expected: 0x8444_c014,
+                // `CTR_EL0 + DCZID_EL0`. The expected sum moved from
+                // 0x8444_c014 to 0x8444_c008 because the engine now executes
+                // `DC ZVA`: `DCZID_EL0` used to read 0x10, `DZ` set, which told
+                // the guest the instruction was prohibited, and now reads 0x04 -
+                // `DZ` clear so the instruction is allowed, and `BS` 4, meaning a
+                // block of 4 << 4 words, which is the 64 bytes in
+                // `CACHE_LINE_BYTES` that `CTR_EL0` reports as `DminLine`. The
+                // value stays a literal on purpose: a fixture that read it from
+                // the implementation would not catch the implementation drifting.
+                expected: 0x8444_c008,
                 result_register: 0,
             }],
         },

@@ -352,6 +352,233 @@ impl ReferenceInterpreter {
                 I::Exception { kind, immediate } => {
                     return Err(TranslationError::GuestException { kind, immediate });
                 }
+                I::VectorLoadStore {
+                    rt,
+                    rn,
+                    offset,
+                    load,
+                    width,
+                } => {
+                    let base = read_sp_register(&registers, sp, rn);
+                    let address = add_signed(base, offset)?;
+                    if load {
+                        // A scalar load zeroes the rest of the register; only
+                        // the 128-bit form fills all sixteen bytes.
+                        let mut value = [0u8; 16];
+                        if width == 16 {
+                            let low = memory.read_width(address, 8)?;
+                            let high = memory.read_width(address + 8, 8)?;
+                            value[..8].copy_from_slice(&low.to_le_bytes());
+                            value[8..].copy_from_slice(&high.to_le_bytes());
+                        } else {
+                            let loaded = memory.read_width(address, u64::from(width))?;
+                            value[..width as usize]
+                                .copy_from_slice(&loaded.to_le_bytes()[..width as usize]);
+                        }
+                        memory.set_vector_register(rt as usize, value);
+                    } else {
+                        let value = memory.vector_register(rt as usize);
+                        if width == 16 {
+                            let low =
+                                u64::from_le_bytes(value[..8].try_into().expect("eight bytes"));
+                            let high =
+                                u64::from_le_bytes(value[8..].try_into().expect("eight bytes"));
+                            memory.write_width(address, 8, low)?;
+                            memory.write_width(address + 8, 8, high)?;
+                        } else {
+                            let mut bytes = [0u8; 8];
+                            bytes.copy_from_slice(&value[..8]);
+                            let low = u64::from_le_bytes(bytes);
+                            memory.write_width(address, u64::from(width), low)?;
+                        }
+                    }
+                    next_pc
+                }
+                // The reference interpreter does not run the vector pair: it
+                // exists here so the decoder's class can be checked against the
+                // whole image, and the translator refuses it until it is
+                // lowered.
+                I::CompareAndSwap { rs, rt, rn, wide } => {
+                    // The reference interpreter computes what the translator
+                    // must: compare, store on a match, write the load back on a
+                    // mismatch. One thread, so the ordering bits change nothing.
+                    let width = if wide { 8u64 } else { 4 };
+                    let base = read_sp_register(&registers, sp, rn);
+                    let loaded = memory.read_width(base, width)?;
+                    let expected = read_register(&registers, rs);
+                    let expected = if wide {
+                        expected
+                    } else {
+                        expected & u64::from(u32::MAX)
+                    };
+                    if loaded == expected {
+                        let value = read_register(&registers, rt);
+                        let value = if wide {
+                            value
+                        } else {
+                            value & u64::from(u32::MAX)
+                        };
+                        memory.write_width(base, width, value)?;
+                    } else {
+                        write_register(&mut registers, rs, loaded);
+                    }
+                    next_pc
+                }
+                I::Bitfield {
+                    rd,
+                    rn,
+                    immr,
+                    imms,
+                    op,
+                    wide,
+                } => {
+                    // The reference interpreter is where the translator's answer
+                    // is checked, so it computes the same three operations the
+                    // same way: rotate, mask, then extend or insert.
+                    let bits = if wide { 64u32 } else { 32 };
+                    let source = read_register(&registers, rn);
+                    let source = if wide {
+                        source
+                    } else {
+                        source & u64::from(u32::MAX)
+                    };
+                    let rotated = if immr == 0 {
+                        source
+                    } else {
+                        source.rotate_right(u32::from(immr) % bits)
+                    };
+                    let width = u32::from(imms) + 1;
+                    let mask = if width >= 64 {
+                        u64::MAX
+                    } else {
+                        (1u64 << width) - 1
+                    };
+                    let field = rotated & mask;
+                    let value = match op {
+                        crate::arm64::BitfieldOperation::Unsigned => field,
+                        crate::arm64::BitfieldOperation::Signed => {
+                            let shift = 64 - width;
+                            (((field << shift) as i64) >> shift) as u64
+                        }
+                        crate::arm64::BitfieldOperation::Insert => {
+                            let destination = read_register(&registers, rd);
+                            (destination & !mask) | field
+                        }
+                    };
+                    write_register(&mut registers, rd, value);
+                    next_pc
+                }
+                I::WriteSystemRegister { .. } => {
+                    return Err(TranslationError::UnsupportedInstruction {
+                        word: 0,
+                        offset: pc * 4,
+                    });
+                }
+                I::DataCacheZero { .. } => {
+                    return Err(TranslationError::UnsupportedInstruction {
+                        word: 0,
+                        offset: pc * 4,
+                    });
+                }
+                I::ConditionalCompare { .. } => {
+                    return Err(TranslationError::UnsupportedInstruction {
+                        word: 0,
+                        offset: pc * 4,
+                    });
+                }
+                I::VectorLoadStorePair { .. } => {
+                    return Err(TranslationError::UnsupportedInstruction {
+                        word: 0,
+                        offset: pc * 4,
+                    });
+                }
+                I::VectorDuplicate {
+                    rd,
+                    rn,
+                    q,
+                    size,
+                    index,
+                } => {
+                    let source = memory.vector_register(rn as usize);
+                    let start = index as usize * size as usize;
+                    let lane = &source[start..start + size as usize];
+                    let mut out = [0u8; 16];
+                    let lanes = if q { 16 / size } else { 8 / size };
+                    for lane_index in 0..lanes {
+                        let at = lane_index as usize * size as usize;
+                        out[at..at + size as usize].copy_from_slice(lane);
+                    }
+                    if !q {
+                        let previous = memory.vector_register(rd as usize);
+                        out[8..].copy_from_slice(&previous[8..]);
+                    }
+                    memory.set_vector_register(rd as usize, out);
+                    next_pc
+                }
+                I::VectorThreeSame {
+                    rd,
+                    rn,
+                    rm,
+                    q,
+                    size,
+                    op,
+                } => {
+                    let lanes = if q { 16 / size } else { 8 / size };
+                    let left = memory.vector_register(rn as usize);
+                    let right = memory.vector_register(rm as usize);
+                    let mut out = [0u8; 16];
+                    for lane in 0..lanes {
+                        let start = (lane * size) as usize;
+                        let end = start + size as usize;
+                        let a = read_lane(&left[start..end]);
+                        let b = read_lane(&right[start..end]);
+                        let value = match op {
+                            crate::arm64::VectorOperation::Eor => a ^ b,
+                            crate::arm64::VectorOperation::Orr => a | b,
+                            crate::arm64::VectorOperation::And => a & b,
+                            crate::arm64::VectorOperation::Bic => a & !b,
+                            crate::arm64::VectorOperation::Add => a.wrapping_add(b),
+                            crate::arm64::VectorOperation::Sub => a.wrapping_sub(b),
+                            crate::arm64::VectorOperation::CompareEqual => {
+                                if a == b {
+                                    u64::MAX
+                                } else {
+                                    0
+                                }
+                            }
+                            crate::arm64::VectorOperation::CompareGreaterEqualUnsigned => {
+                                if a >= b { u64::MAX } else { 0 }
+                            }
+                            crate::arm64::VectorOperation::CompareGreaterUnsigned => {
+                                if a > b {
+                                    u64::MAX
+                                } else {
+                                    0
+                                }
+                            }
+                            crate::arm64::VectorOperation::UnsignedMax => a.max(b),
+                            crate::arm64::VectorOperation::UnsignedMin => a.min(b),
+                            crate::arm64::VectorOperation::SignedSaturatingAdd => {
+                                saturating_add(a, b, size, true)
+                            }
+                            crate::arm64::VectorOperation::UnsignedSaturatingAdd => {
+                                saturating_add(a, b, size, false)
+                            }
+                            crate::arm64::VectorOperation::SignedShiftLeft => {
+                                shift_lane(a, b, size)
+                            }
+                        };
+                        write_lane(&mut out[start..end], value);
+                    }
+                    if !q {
+                        // The 64-bit form leaves the upper half of the register
+                        // as it was.
+                        let previous = memory.vector_register(rd as usize);
+                        out[8..].copy_from_slice(&previous[8..]);
+                    }
+                    memory.set_vector_register(rd as usize, out);
+                    next_pc
+                }
                 I::Adr { rd, immediate } => {
                     let address = self.guest_address.wrapping_add((pc as u64) * 4);
                     write_register(&mut registers, rd, address.wrapping_add(immediate as u64));
@@ -753,20 +980,65 @@ impl ReferenceInterpreter {
                     write_register(&mut registers, rd, value);
                     next_pc
                 }
-                I::LslVariable { rd, rn, rm } => {
-                    let amount = (read_register(&registers, rm) & 63) as u32;
-                    let value = read_register(&registers, rn).wrapping_shl(amount);
+                I::VariableShift {
+                    rd,
+                    rn,
+                    rm,
+                    op,
+                    wide,
+                } => {
+                    // The count is the register's low bits, mod the width: five
+                    // bits at 32, six at 64. A count of zero leaves the value
+                    // untouched at every width.
+                    let bits = if wide { 64u32 } else { 32 };
+                    let raw = read_register(&registers, rm);
+                    let amount = if wide {
+                        (raw & 63) as u32
+                    } else {
+                        (raw & 31) as u32
+                    };
+                    let source = read_register(&registers, rn);
+                    let source = if wide {
+                        source
+                    } else {
+                        source & u64::from(u32::MAX)
+                    };
+                    let value = match op {
+                        crate::arm64::Shift::Lsl => {
+                            if wide {
+                                source.wrapping_shl(amount)
+                            } else {
+                                u64::from((source as u32).wrapping_shl(amount))
+                            }
+                        }
+                        crate::arm64::Shift::Lsr => {
+                            if wide {
+                                source.wrapping_shr(amount)
+                            } else {
+                                u64::from((source as u32).wrapping_shr(amount))
+                            }
+                        }
+                        crate::arm64::Shift::Asr => {
+                            if wide {
+                                ((source as i64) >> amount) as u64
+                            } else {
+                                u64::from(((source as u32 as i32) >> amount) as u32)
+                            }
+                        }
+                        crate::arm64::Shift::Ror => {
+                            if wide {
+                                source.rotate_right(amount)
+                            } else {
+                                u64::from((source as u32).rotate_right(amount))
+                            }
+                        }
+                    };
+                    let _ = bits;
                     write_register(&mut registers, rd, value);
                     next_pc
                 }
                 I::Lsr { rd, rn, amount } => {
                     let value = read_register(&registers, rn).wrapping_shr(u32::from(amount));
-                    write_register(&mut registers, rd, value);
-                    next_pc
-                }
-                I::LsrVariable { rd, rn, rm } => {
-                    let amount = (read_register(&registers, rm) & 63) as u32;
-                    let value = read_register(&registers, rn).wrapping_shr(amount);
                     write_register(&mut registers, rd, value);
                     next_pc
                 }
@@ -889,9 +1161,19 @@ impl ReferenceInterpreter {
                     rn,
                     offset,
                     width,
+                    signed,
                 } => {
                     let address = effective_address(&registers, sp, rn, offset)?;
-                    let value = memory.read_width(address, u64::from(width))?;
+                    let loaded = memory.read_width(address, u64::from(width))?;
+                    // A sign-extending load fills the destination from the
+                    // loaded value's own top bit; a plain one leaves it
+                    // zero-extended, which is what `read_width` returns.
+                    let value = if signed {
+                        let shift = 64 - u32::from(width) * 8;
+                        (((loaded << shift) as i64) >> shift) as u64
+                    } else {
+                        loaded
+                    };
                     write_register(&mut registers, rt, value);
                     next_pc
                 }
@@ -915,6 +1197,7 @@ impl ReferenceInterpreter {
                     scale,
                     load,
                     signed,
+                    post_index,
                 } => {
                     let base = if rn == 31 { sp } else { registers[rn as usize] };
                     let index = if rm == 31 { 0 } else { registers[rm as usize] };
@@ -924,7 +1207,10 @@ impl ReferenceInterpreter {
                         crate::arm64::IndexExtend::Sxtw => (index as u32 as i32 as i64) as u64,
                     };
                     let shift = if scale { width.trailing_zeros() } else { 0 };
-                    let address = base.wrapping_add(index.wrapping_shl(shift));
+                    let indexed = base.wrapping_add(index.wrapping_shl(shift));
+                    // A post-index access happens at the base; the base then
+                    // moves to the indexed address.
+                    let address = if post_index { base } else { indexed };
                     if load {
                         let mut value = memory.read_width(address, u64::from(width))?;
                         if signed {
@@ -936,6 +1222,9 @@ impl ReferenceInterpreter {
                         let value = read_zero_register(&registers, rt);
                         memory.write_width(address, u64::from(width), value)?;
                     }
+                    if post_index {
+                        write_sp_register(&mut registers, &mut sp, rn, indexed);
+                    }
                     next_pc
                 }
                 I::LoadStoreIndexed {
@@ -944,6 +1233,8 @@ impl ReferenceInterpreter {
                     offset,
                     load,
                     mode,
+                    width,
+                    signed,
                 } => {
                     let base = read_sp_register(&registers, sp, rn);
                     let indexed = add_signed(base, offset)?;
@@ -956,10 +1247,18 @@ impl ReferenceInterpreter {
                         AddressMode::PostIndex => base,
                     };
                     if load {
-                        let value = memory.read_u64(address)?;
+                        let mut value = memory.read_width(address, u64::from(width))?;
+                        if signed {
+                            let bits = u32::from(width) * 8;
+                            value = ((value << (64 - bits)) as i64 >> (64 - bits)) as u64;
+                        }
                         write_register(&mut registers, rt, value);
                     } else {
-                        memory.write_u64(address, read_zero_register(&registers, rt))?;
+                        memory.write_width(
+                            address,
+                            u64::from(width),
+                            read_zero_register(&registers, rt),
+                        )?;
                     }
                     if mode == AddressMode::PostIndex {
                         write_sp_register(&mut registers, &mut sp, rn, indexed);
@@ -1094,6 +1393,65 @@ fn read_zero_register(registers: &[u64; 31], register: u8) -> u64 {
     }
 }
 
+/// One lane of a vector register as an unsigned value.
+fn read_lane(bytes: &[u8]) -> u64 {
+    let mut value = 0u64;
+    for (index, byte) in bytes.iter().enumerate() {
+        value |= u64::from(*byte) << (8 * index);
+    }
+    value
+}
+
+/// Write one lane back, low byte first.
+fn write_lane(bytes: &mut [u8], value: u64) {
+    for (index, byte) in bytes.iter_mut().enumerate() {
+        *byte = (value >> (8 * index)) as u8;
+    }
+}
+
+/// Element-wise saturating addition at `size` bytes, signed or unsigned.
+fn saturating_add(a: u64, b: u64, size: u8, signed: bool) -> u64 {
+    let bits = u32::from(size) * 8;
+    if signed {
+        let shift = 64 - bits;
+        let a = ((a << shift) as i64) >> shift;
+        let b = ((b << shift) as i64) >> shift;
+        let max = (1i64 << (bits - 1)) - 1;
+        let min = -(1i64 << (bits - 1));
+        a.saturating_add(b).clamp(min, max) as u64
+    } else {
+        let max = if bits == 64 {
+            u64::MAX
+        } else {
+            (1u64 << bits) - 1
+        };
+        a.saturating_add(b).min(max)
+    }
+}
+
+/// `SSHL`: shift each element left by the low byte of the other, right when
+/// that byte is negative.
+fn shift_lane(a: u64, b: u64, size: u8) -> u64 {
+    let bits = u32::from(size) * 8;
+    let shift = (b as i8) as i32;
+    let mask = if bits == 64 {
+        u64::MAX
+    } else {
+        (1u64 << bits) - 1
+    };
+    if shift >= 0 {
+        let shift = shift as u32;
+        if shift >= bits {
+            0
+        } else {
+            (a << shift) & mask
+        }
+    } else {
+        let shift = (-shift) as u32;
+        if shift >= bits { 0 } else { a >> shift }
+    }
+}
+
 fn read_sp_register(registers: &[u64; 31], sp: u64, register: u8) -> u64 {
     if register == 31 {
         sp
@@ -1121,6 +1479,9 @@ fn shift_value(value: u64, shift: Shift, amount: u8) -> u64 {
         Shift::Lsl => value.wrapping_shl(u32::from(amount)),
         Shift::Lsr => value.wrapping_shr(u32::from(amount)),
         Shift::Asr => ((value as i64) >> amount) as u64,
+        // A rotate is not an operand shift; the variable form is the only place
+        // it appears and it is handled where it is decoded.
+        Shift::Ror => value.rotate_right(u32::from(amount)),
     }
 }
 
@@ -1131,6 +1492,7 @@ fn shift_value32(value: u64, shift: Shift, amount: u8) -> u64 {
         Shift::Lsl => value.wrapping_shl(u32::from(amount)),
         Shift::Lsr => value.wrapping_shr(u32::from(amount)),
         Shift::Asr => u64::from(((value as u32) as i32 >> amount) as u32),
+        Shift::Ror => u64::from((value as u32).rotate_right(u32::from(amount))),
     };
     shifted & 0xffff_ffff
 }
@@ -1292,6 +1654,56 @@ fn extend_operand(value: u64, option: crate::arm64::Extend, amount: u8) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_interpreter_moves_a_whole_vector_register_through_memory() {
+        // `str q0, [x1]` then `ldr q1, [x1]`: sixteen bytes out and back. The Q
+        // form is size 10 with opc 00/01, which is the 0xbd top byte.
+        let words: [u32; 3] = [0xbd00_0020, 0xbd40_0021, 0xd65f_03c0];
+        let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let function = ReferenceInterpreter::compile_at(&bytes, 0x1000).expect("body");
+        let mut memory = GuestMemory::new().expect("memory");
+        memory.map_region(0x8000, vec![0; 32]).expect("scratch");
+        let mut value = [0u8; 16];
+        for (index, byte) in value.iter_mut().enumerate() {
+            *byte = 0xa0u8.wrapping_add(index as u8);
+        }
+        memory.set_vector_register(0, value);
+        function
+            .execute_with_state([0, 0x8000, 0, 0, 0, 0], &mut memory, 100)
+            .expect("the interpreter runs");
+        assert_eq!(
+            memory.vector_register(1),
+            value,
+            "the sixteen bytes came back unchanged"
+        );
+    }
+
+    #[test]
+    fn the_interpreter_broadcasts_and_combines_vector_registers() {
+        // `dup v0.16b, w1` then `eor v2.16b, v0.16b, v1.16b`, the pair a memset
+        // uses to fill a vector with one byte and to test it.
+        let words: [u32; 3] = [0x4e01_0c20, 0x4e21_1c22, 0xd65f_03c0];
+        let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let function = ReferenceInterpreter::compile_at(&bytes, 0x1000).expect("body");
+        let mut memory = GuestMemory::new().expect("memory");
+        let mut source = [0u8; 16];
+        source[0] = 0xab;
+        memory.set_vector_register(1, source);
+        function
+            .execute_with_state([0; 6], &mut memory, 100)
+            .expect("the interpreter runs");
+        assert_eq!(
+            memory.vector_register(0),
+            [0xab; 16],
+            "dup filled every lane with the byte in lane 0"
+        );
+        assert_eq!(
+            memory.vector_register(2),
+            [0u8; 16],
+            "eor of a register with itself is zero, lane by lane"
+        );
+    }
 
     #[test]
     fn a_unit_branch_names_its_target_as_a_guest_address() {
