@@ -507,6 +507,60 @@ mod tests {
     }
 
     #[test]
+    fn the_lowered_variable_shifts_agree_with_the_interpreter() {
+        // LSLV, LSRV, ASRV and RORV at both widths, with a count of zero, a
+        // count that wraps the width, and a negative source for the arithmetic
+        // form, which is where a logical shift right would differ. The registers
+        // are 1, 2 and 3 so the harness can set them: rd 1, rn 2, rm 3.
+        let word = |wide: bool, opcode: u32| -> u32 {
+            let mut word = 0x1ac0_0000u32 | (3 << 16) | (opcode << 10) | (2 << 5) | 1;
+            if wide {
+                word |= 0x8000_0000;
+            }
+            word
+        };
+        let cases: [(u32, u64, u64); 8] = [
+            (word(false, 8), 0x1234_5678, 0), // lslv w1, w2, w3, count 0
+            (word(false, 8), 0x1234_5678, 4),
+            (word(false, 8), 0x1234_5678, 36), // wraps to 4 at 32 bits
+            (word(false, 9), 0x8000_0001, 1),  // lsrv
+            (word(true, 9), 0xffff_ffff_ffff_0001, 1), // the 64-bit lsr form
+            (word(false, 10), 0xffff_0001, 1), // asrv, negative source
+            (word(false, 11), 0x1234_5678, 8), // rorv
+            (word(true, 8), 0x1234_5678, 4),   // the 64-bit lsl form
+        ];
+        for (instruction, source, count) in cases {
+            let words = [instruction, 0xd65f_03c0];
+            let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+            let mut expected_memory = GuestMemory::new().expect("memory");
+            let function = crate::interpreter::ReferenceInterpreter::compile_at(&bytes, 0x1000)
+                .expect("the reference interpreter takes it");
+            let state = function
+                .execute_with_state([0, 0, source, count, 0, 0], &mut expected_memory, 10)
+                .expect("the interpreter runs");
+            let expected = state.registers[1];
+
+            let runtime = TranslationRuntime::new(map_of(0x1000, &words));
+            let mut memory = GuestMemory::new().expect("memory");
+            let make_context = context;
+            let mut context = make_context(&mut memory);
+            context.registers[2] = source;
+            context.registers[3] = count;
+            runtime.call(0x1000, &mut context);
+            assert_eq!(
+                context.fault,
+                0,
+                "{instruction:#010x} ran: {:?}",
+                runtime.refusal()
+            );
+            assert_eq!(
+                context.registers[1], expected,
+                "{instruction:#010x} source {source:#x} count {count}"
+            );
+        }
+    }
+
+    #[test]
     fn the_lowered_compare_and_swap_agrees_with_the_interpreter() {
         // The image's own word, 0xc8a07c41: `cas x0, x1, [x2]`. A match stores
         // and leaves the expected register alone; a mismatch leaves memory

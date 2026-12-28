@@ -46,6 +46,8 @@ pub enum Shift {
     Lsr,
     /// Arithmetic shift right.
     Asr,
+    /// Rotate right, which only the variable-shift form has.
+    Ror,
 }
 
 /// The Advanced SIMD three-same integer operations this engine implements.
@@ -607,13 +609,17 @@ pub enum Arm64Instruction {
         amount: u8,
     },
     /// `LSL Xd, Xn, Xm` variable logical shift left.
-    LslVariable {
-        /// Destination register (`Xd`).
+    VariableShift {
+        /// Destination register (`Xd`/`Wd`).
         rd: u8,
-        /// Source register (`Xn`).
+        /// Source register (`Xn`/`Wn`).
         rn: u8,
-        /// Shift amount register (`Xm`).
+        /// Shift amount register (`Xm`/`Wm`).
         rm: u8,
+        /// Which of the four shifts this is.
+        op: Shift,
+        /// `true` for the 64-bit form (`sf`), `false` for the 32-bit one.
+        wide: bool,
     },
     /// `LSR Xd, Xn, #amount` immediate logical shift right.
     Lsr {
@@ -623,15 +629,6 @@ pub enum Arm64Instruction {
         rn: u8,
         /// Shift amount in bits.
         amount: u8,
-    },
-    /// `LSR Xd, Xn, Xm` variable logical shift right.
-    LsrVariable {
-        /// Destination register (`Xd`).
-        rd: u8,
-        /// Source register (`Xn`).
-        rn: u8,
-        /// Shift amount register (`Xm`).
-        rm: u8,
     },
     /// `ASR Xd, Xn, #amount` immediate arithmetic shift right.
     Asr {
@@ -1531,14 +1528,28 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
     }
 
     let logical_group = (word >> 24) & 0x1f;
-    let variable_shift = word & 0xffe0_fc00;
-    if variable_shift == 0x9ac0_2000 || variable_shift == 0x9ac0_2400 {
-        check_registers(&[rd, rn, rm], offset)?;
-        return Ok(if variable_shift == 0x9ac0_2000 {
-            Arm64Instruction::LslVariable { rd, rn, rm }
-        } else {
-            Arm64Instruction::LsrVariable { rd, rn, rm }
-        });
+    // Data-processing (2 source), the variable shifts: `sf 0 0 11010110 Rm
+    // opcode Rn Rd`, with opcode 8..11 naming LSL, LSR, ASR and ROR. Both
+    // widths decode; the shift count is the register's low bits, mod 32 or 64.
+    if word & 0x1fe0_0000 == 0x1ac0_0000 {
+        let opcode = (word >> 10) & 0x3f;
+        let op = match opcode {
+            0b001000 => Some(Shift::Lsl),
+            0b001001 => Some(Shift::Lsr),
+            0b001010 => Some(Shift::Asr),
+            0b001011 => Some(Shift::Ror),
+            _ => None,
+        };
+        if let Some(op) = op {
+            check_registers(&[rd, rn, rm], offset)?;
+            return Ok(Arm64Instruction::VariableShift {
+                rd,
+                rn,
+                rm,
+                op,
+                wide: sf == 1,
+            });
+        }
     }
 
     // Logical (immediate), both widths: AND/ORR/EOR against one expanded

@@ -980,20 +980,65 @@ impl ReferenceInterpreter {
                     write_register(&mut registers, rd, value);
                     next_pc
                 }
-                I::LslVariable { rd, rn, rm } => {
-                    let amount = (read_register(&registers, rm) & 63) as u32;
-                    let value = read_register(&registers, rn).wrapping_shl(amount);
+                I::VariableShift {
+                    rd,
+                    rn,
+                    rm,
+                    op,
+                    wide,
+                } => {
+                    // The count is the register's low bits, mod the width: five
+                    // bits at 32, six at 64. A count of zero leaves the value
+                    // untouched at every width.
+                    let bits = if wide { 64u32 } else { 32 };
+                    let raw = read_register(&registers, rm);
+                    let amount = if wide {
+                        (raw & 63) as u32
+                    } else {
+                        (raw & 31) as u32
+                    };
+                    let source = read_register(&registers, rn);
+                    let source = if wide {
+                        source
+                    } else {
+                        source & u64::from(u32::MAX)
+                    };
+                    let value = match op {
+                        crate::arm64::Shift::Lsl => {
+                            if wide {
+                                source.wrapping_shl(amount)
+                            } else {
+                                u64::from((source as u32).wrapping_shl(amount))
+                            }
+                        }
+                        crate::arm64::Shift::Lsr => {
+                            if wide {
+                                source.wrapping_shr(amount)
+                            } else {
+                                u64::from((source as u32).wrapping_shr(amount))
+                            }
+                        }
+                        crate::arm64::Shift::Asr => {
+                            if wide {
+                                ((source as i64) >> amount) as u64
+                            } else {
+                                u64::from(((source as u32 as i32) >> amount) as u32)
+                            }
+                        }
+                        crate::arm64::Shift::Ror => {
+                            if wide {
+                                source.rotate_right(amount)
+                            } else {
+                                u64::from((source as u32).rotate_right(amount))
+                            }
+                        }
+                    };
+                    let _ = bits;
                     write_register(&mut registers, rd, value);
                     next_pc
                 }
                 I::Lsr { rd, rn, amount } => {
                     let value = read_register(&registers, rn).wrapping_shr(u32::from(amount));
-                    write_register(&mut registers, rd, value);
-                    next_pc
-                }
-                I::LsrVariable { rd, rn, rm } => {
-                    let amount = (read_register(&registers, rm) & 63) as u32;
-                    let value = read_register(&registers, rn).wrapping_shr(amount);
                     write_register(&mut registers, rd, value);
                     next_pc
                 }
@@ -1424,6 +1469,9 @@ fn shift_value(value: u64, shift: Shift, amount: u8) -> u64 {
         Shift::Lsl => value.wrapping_shl(u32::from(amount)),
         Shift::Lsr => value.wrapping_shr(u32::from(amount)),
         Shift::Asr => ((value as i64) >> amount) as u64,
+        // A rotate is not an operand shift; the variable form is the only place
+        // it appears and it is handled where it is decoded.
+        Shift::Ror => value.rotate_right(u32::from(amount)),
     }
 }
 
@@ -1434,6 +1482,7 @@ fn shift_value32(value: u64, shift: Shift, amount: u8) -> u64 {
         Shift::Lsl => value.wrapping_shl(u32::from(amount)),
         Shift::Lsr => value.wrapping_shr(u32::from(amount)),
         Shift::Asr => u64::from(((value as u32) as i32 >> amount) as u32),
+        Shift::Ror => u64::from((value as u32).rotate_right(u32::from(amount))),
     };
     shifted & 0xffff_ffff
 }

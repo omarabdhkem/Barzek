@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 39;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 40;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -1210,8 +1210,7 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::Lsl { .. }
             | Arm64Instruction::Lsr { .. }
             | Arm64Instruction::Asr { .. }
-            | Arm64Instruction::LslVariable { .. }
-            | Arm64Instruction::LsrVariable { .. }
+            | Arm64Instruction::VariableShift { .. }
             | Arm64Instruction::MovRegister { .. }
             | Arm64Instruction::MovImmediate { .. }
             | Arm64Instruction::MovKeep { .. }
@@ -2648,21 +2647,13 @@ impl Encoder {
                 self.shift_immediate(RAX, arm64::Shift::Lsr, amount);
                 self.store_frame(register_offset(rd as usize), RAX);
             }
-            Arm64Instruction::LslVariable { rd, rn, rm } => {
-                self.load_frame(RAX, register_offset(rn as usize));
-                self.load_frame(RCX, register_offset(rm as usize));
-                // `shl rax, cl`: x86_64 masks the count to 6 bits, the same
-                // `Xm & 63` the interpreter applies, so no mask is needed here.
-                self.code.extend_from_slice(&[0x48, 0xd3, 0xe0]);
-                self.store_frame(register_offset(rd as usize), RAX);
-            }
-            Arm64Instruction::LsrVariable { rd, rn, rm } => {
-                self.load_frame(RAX, register_offset(rn as usize));
-                self.load_frame(RCX, register_offset(rm as usize));
-                // `shr rax, cl`, masked to 6 bits by the encoding itself.
-                self.code.extend_from_slice(&[0x48, 0xd3, 0xe8]);
-                self.store_frame(register_offset(rd as usize), RAX);
-            }
+            Arm64Instruction::VariableShift {
+                rd,
+                rn,
+                rm,
+                op,
+                wide,
+            } => self.lower_variable_shift(rd, rn, rm, op, wide),
             Arm64Instruction::Asr { rd, rn, amount } => {
                 self.load_frame(RAX, register_offset(rn as usize));
                 self.shift_immediate(RAX, arm64::Shift::Asr, amount);
@@ -3293,6 +3284,33 @@ impl Encoder {
                 _ => self.code.extend_from_slice(&[0x49, 0x89, 0x02]), // mov [r10], rax
             }
         }
+    }
+
+    /// The variable shifts: `LSLV`, `LSRV`, `ASRV` and `RORV` at both widths.
+    ///
+    /// The host masks a variable shift count the same way the architecture
+    /// does: five bits at 32, six at 64. No explicit mask is needed, and a count
+    /// of zero leaves the value untouched at both widths.
+    fn lower_variable_shift(&mut self, rd: u8, rn: u8, rm: u8, op: arm64::Shift, wide: bool) {
+        self.load_frame(RAX, register_offset(rn as usize));
+        self.load_frame(RCX, register_offset(rm as usize));
+        if !wide {
+            self.code.extend_from_slice(&[0x89, 0xc0]); // mov eax, eax
+        }
+        match (op, wide) {
+            (arm64::Shift::Lsl, true) => self.code.extend_from_slice(&[0x48, 0xd3, 0xe0]),
+            (arm64::Shift::Lsr, true) => self.code.extend_from_slice(&[0x48, 0xd3, 0xe8]),
+            (arm64::Shift::Asr, true) => self.code.extend_from_slice(&[0x48, 0xd3, 0xf8]),
+            (arm64::Shift::Ror, true) => self.code.extend_from_slice(&[0x48, 0xd3, 0xc8]),
+            (arm64::Shift::Lsl, false) => self.code.extend_from_slice(&[0xd3, 0xe0]),
+            (arm64::Shift::Lsr, false) => self.code.extend_from_slice(&[0xd3, 0xe8]),
+            (arm64::Shift::Asr, false) => self.code.extend_from_slice(&[0xd3, 0xf8]),
+            (arm64::Shift::Ror, false) => self.code.extend_from_slice(&[0xd3, 0xc8]),
+        }
+        if !wide {
+            self.code.extend_from_slice(&[0x89, 0xc0]); // mov eax, eax: zero-extend
+        }
+        self.store_frame(register_offset(rd as usize), RAX);
     }
 
     /// `CAS`: load, compare, store on a match, and write the load back on a
@@ -4397,6 +4415,9 @@ impl Encoder {
             arm64::Shift::Lsl => 4,
             arm64::Shift::Lsr => 5,
             arm64::Shift::Asr => 7,
+            // A rotate has no immediate form in this engine's subset; the
+            // variable form goes through its own lowering.
+            arm64::Shift::Ror => 1,
         };
         self.rex(0, 0, reg);
         self.code.push(0xc1);
@@ -4413,6 +4434,9 @@ impl Encoder {
             arm64::Shift::Lsl => 4,
             arm64::Shift::Lsr => 5,
             arm64::Shift::Asr => 7,
+            // No immediate rotate in this subset; the variable form has its own
+            // lowering.
+            arm64::Shift::Ror => 1,
         };
         self.emit_rex(false, 0, 0, reg);
         self.code.push(0xc1);
