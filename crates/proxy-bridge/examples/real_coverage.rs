@@ -110,6 +110,7 @@ fn main() {
         shared_epilogue: arguments
             .iter()
             .any(|argument| argument == "--shared-epilogue"),
+        ..translation_core::Options::default()
     };
     let mut reduced_inputs: Vec<&str> = Vec::new();
     for (index, argument) in arguments.iter().enumerate() {

@@ -122,6 +122,34 @@ impl TranslationRuntime {
         }
     }
 
+    /// Watch one guest register.
+    ///
+    /// With a register set, every instruction that writes it ends with a call
+    /// that records the instruction's guest address and the value it left in
+    /// the register, and [`GuestMemory::register_history`] answers with those
+    /// in order. Which register is watched is a choice made while blocks are
+    /// translated, so setting it clears the block cache: blocks translated
+    /// before the watch was set carry no record. `31` watches the stack
+    /// pointer, which the stack-pointer ring records as well.
+    pub fn watch_register(&mut self, register: Option<u8>) {
+        if let Some(index) = register {
+            assert!(
+                index < 32,
+                "a watch names one of the thirty-one guest registers, or 31 for the stack pointer"
+            );
+        }
+        if self.options.watched_register == register {
+            return;
+        }
+        self.options.watched_register = register;
+        self.cache.lock().expect("cache").clear();
+    }
+
+    /// The register this runtime is watching, if any.
+    pub fn watched_register(&self) -> Option<u8> {
+        self.options.watched_register
+    }
+
     /// Create a runtime whose blocks are emitted with an explicit shape.
     pub fn with_options(map: CodeMap, options: crate::translator::Options) -> Self {
         Self {
@@ -984,6 +1012,60 @@ mod tests {
     }
 
     #[test]
+    fn the_register_ring_records_each_write_to_the_watched_register_in_order() {
+        // Two writes to x19, then a return. The ring answers the question a
+        // frame dump cannot: which instruction left this value in the register.
+        let words = [
+            0xd280_0033u32, // 0x7300: mov x19, #1
+            0xd280_0053,    // 0x7304: mov x19, #2
+            0xd65f_03c0,    // 0x7308: ret
+        ];
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        let mut runtime = TranslationRuntime::new(map_of(0x7300, &words));
+        runtime.watch_register(Some(19));
+        runtime.call(0x7300, &mut context);
+        assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
+        assert_eq!(context.registers[19], 2, "the last write stands");
+        assert_eq!(
+            memory.register_history(),
+            vec![(0x7300, 1), (0x7304, 2)],
+            "both writes, oldest first, with the instruction that made each"
+        );
+
+        // A watch on one register says nothing about any other.
+        let mut memory = GuestMemory::new().expect("memory");
+        let mut context = make_context(&mut memory);
+        let mut runtime = TranslationRuntime::new(map_of(
+            0x7310,
+            &[0xd280_0054u32, 0xd65f_03c0], // mov x20, #2 ; ret
+        ));
+        runtime.watch_register(Some(19));
+        runtime.call(0x7310, &mut context);
+        assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
+        assert_eq!(context.registers[20], 2, "x20 took the value");
+        assert!(
+            memory.register_history().is_empty(),
+            "and the watch on x19 stayed empty: {:x?}",
+            memory.register_history()
+        );
+
+        // No watch, no record: the default emits nothing at all.
+        let mut memory = GuestMemory::new().expect("memory");
+        let mut context = make_context(&mut memory);
+        let runtime = TranslationRuntime::new(map_of(0x7320, &words));
+        runtime.call(0x7320, &mut context);
+        assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
+        assert_eq!(context.registers[19], 2, "the write happened");
+        assert!(
+            memory.register_history().is_empty(),
+            "and nothing was recorded: {:x?}",
+            memory.register_history()
+        );
+    }
+
+    #[test]
     fn two_pair_stores_in_a_callee_land_at_their_own_addresses() {
         let mut map = CodeMap::new();
         map.insert(
@@ -1027,6 +1109,7 @@ mod tests {
         let mut context = make_context(&mut memory);
         context.sp -= 512;
         let frame = context.sp - 64;
+        let entry = context.sp;
         context.registers[19] = 0x1111_1111_1111_1111;
         context.registers[20] = 0x2222_2222_2222_2222;
         runtime.call(0x9700, &mut context);
@@ -1066,6 +1149,30 @@ mod tests {
         assert_eq!(context.registers[1], 0x2222_2222_2222_2222, "x20 restored");
         assert_eq!(context.registers[2], 0x1111_1111_1111_1111, "x21 from #32");
         assert_eq!(context.registers[3], 0x2222_2222_2222_2222, "x22 from #32");
+
+        // A carried body that ran with the unit's entry SP instead of the
+        // caller's would put every frame-relative access it makes at the wrong
+        // address, so the ring is asked directly which SP it used. Every access
+        // in the callee is frame-relative and none of them moves SP.
+        let history = memory.stack_pointer_history();
+        let callee: Vec<(u64, u64)> = history
+            .iter()
+            .copied()
+            .filter(|(pc, _)| (0x9740..0x9770).contains(pc))
+            .collect();
+        assert!(
+            !callee.is_empty(),
+            "the callee's own accesses are in the ring: {:x?}",
+            history
+        );
+        for (pc, sp) in &callee {
+            assert_eq!(
+                *sp, frame,
+                "the access at {pc:#x} used the caller's frame, not the unit entry: {:x?}",
+                history
+            );
+        }
+        assert_eq!(context.sp, entry, "and the caller gets its own SP back");
     }
 
     #[test]

@@ -1935,6 +1935,7 @@ fn backends_agree_on_every_fixture_case() {
 fn backends_agree_on_every_fixture_case_with_a_shared_epilogue() {
     compare_every_fixture_case(Options {
         shared_epilogue: true,
+        ..Options::default()
     });
 }
 

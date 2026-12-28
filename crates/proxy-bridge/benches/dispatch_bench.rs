@@ -54,6 +54,7 @@ fn main() {
             "returning-call-shared-epilogue",
             Options {
                 shared_epilogue: true,
+                ..Options::default()
             },
         ),
     ] {

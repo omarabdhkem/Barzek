@@ -18,6 +18,9 @@ struct Region {
 /// How many stack-pointer writes the ring keeps.
 pub(crate) const SP_WRITE_RING: usize = 32;
 
+/// How many writes to the watched guest register the ring keeps.
+pub(crate) const REGISTER_WRITE_RING: usize = 32;
+
 /// The guest's memory, its vector register file, and the state a block reads
 /// through the context: the exclusive monitor and the stack-pointer ring.
 #[derive(Debug, Clone)]
@@ -69,6 +72,17 @@ pub struct GuestMemory {
     sp_write_len: usize,
     /// Whether the ring records at all. Off, the record is one branch.
     sp_writes_enabled: bool,
+    /// The entry point that records a write to the watched guest register.
+    pub(crate) record_register_write_bridge: usize,
+    /// The last writes to the watched guest register, newest last.
+    ///
+    /// Which register is watched is a choice made when the blocks are
+    /// translated, so a run that watches nothing carries no record and this
+    /// ring stays empty. A host asks a register a question a frame dump cannot
+    /// answer: which instruction left this value in it.
+    register_writes: [(u64, u64); REGISTER_WRITE_RING],
+    register_write_next: usize,
+    register_write_len: usize,
     /// The address a load-exclusive most recently took the guest's monitor on.
     ///
     /// One guest thread has one monitor, so one slot is the whole of it. A store
@@ -128,6 +142,8 @@ impl GuestMemory {
         let (read_exclusive_bridge, write_exclusive_bridge) =
             crate::translator::exclusive_bridge_addresses();
         let record_sp_write_bridge = crate::translator::record_sp_write_bridge_address();
+        let record_register_write_bridge =
+            crate::translator::record_register_write_bridge_address();
         let mut memory = Self {
             regions: Vec::new(),
             stack_pointer: STACK_TOP,
@@ -149,6 +165,10 @@ impl GuestMemory {
             sp_write_next: 0,
             sp_write_len: 0,
             sp_writes_enabled: true,
+            record_register_write_bridge,
+            register_writes: [(0, 0); REGISTER_WRITE_RING],
+            register_write_next: 0,
+            register_write_len: 0,
             monitor: None,
         };
         memory.map_region(stack_base, vec![0; stack_size])?;
@@ -302,6 +322,28 @@ impl GuestMemory {
         (0..self.sp_write_len)
             .map(|index| self.sp_writes[(start + index) % SP_WRITE_RING])
             .collect()
+    }
+
+    /// Record that the instruction at `pc` left `value` in the watched register.
+    pub(crate) fn record_register_write(&mut self, pc: u64, value: u64) {
+        self.register_writes[self.register_write_next] = (pc, value);
+        self.register_write_next = (self.register_write_next + 1) % REGISTER_WRITE_RING;
+        self.register_write_len = (self.register_write_len + 1).min(REGISTER_WRITE_RING);
+    }
+
+    /// The writes to the watched register recorded so far, oldest first.
+    pub fn register_history(&self) -> Vec<(u64, u64)> {
+        let start = (self.register_write_next + REGISTER_WRITE_RING - self.register_write_len)
+            % REGISTER_WRITE_RING;
+        (0..self.register_write_len)
+            .map(|index| self.register_writes[(start + index) % REGISTER_WRITE_RING])
+            .collect()
+    }
+
+    /// Forget the writes recorded so far, so a second run starts clean.
+    pub fn clear_register_history(&mut self) {
+        self.register_write_next = 0;
+        self.register_write_len = 0;
     }
 
     /// Load `width` bytes and take the guest's exclusive monitor on the address.
