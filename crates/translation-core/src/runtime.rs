@@ -800,6 +800,60 @@ mod tests {
     }
 
     #[test]
+    fn the_stack_pointer_ring_names_the_instruction_that_moved_it() {
+        // A body that takes a frame, gives it back, and then faults on an
+        // unmapped address. The ring keeps the last writes to SP with the
+        // instruction that made each one, which a sample at a unit boundary
+        // cannot show.
+        let words = [
+            0xd100_43ffu32, // 0x7000: sub sp, sp, #16
+            0x9100_43ff,    // 0x7004: add sp, sp, #16
+            0xf940_0001,    // 0x7008: ldr x1, [x0], on an unmapped address
+            0xd65f_03c0,    // 0x700c: ret
+        ];
+        let runtime = TranslationRuntime::new(map_of(0x7000, &words));
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        let entry = context.sp;
+        context.registers[0] = 0x9000_0000; // nothing is mapped there
+        runtime.call(0x7000, &mut context);
+        assert_ne!(context.fault, 0, "the load faults");
+        assert_eq!(
+            memory.stack_pointer_history(),
+            vec![(0x7000, entry - 16), (0x7004, entry)],
+            "both writes, oldest first, with the instruction that made each"
+        );
+
+        // Reading SP into a register is not a write to it, and records nothing.
+        let mut memory = GuestMemory::new().expect("memory");
+        let runtime = TranslationRuntime::new(map_of(0x7010, &[0x9100_03e2, 0xd65f_03c0]));
+        let mut context = make_context(&mut memory);
+        runtime.call(0x7010, &mut context);
+        assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
+        assert!(
+            memory.stack_pointer_history().is_empty(),
+            "moving SP into a register leaves the ring alone"
+        );
+
+        // The ring keeps the last thirty-two writes, not the first.
+        let mut words = vec![0xd100_43ffu32; 40]; // sub sp, sp, #16, forty times
+        words.push(0xd65f_03c0);
+        let runtime = TranslationRuntime::new(map_of(0x7100, &words));
+        let mut context = make_context(&mut memory);
+        let entry = context.sp;
+        runtime.call(0x7100, &mut context);
+        assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
+        let history = memory.stack_pointer_history();
+        assert_eq!(history.len(), 32, "the ring is bounded");
+        assert_eq!(
+            history.last().copied(),
+            Some((0x7100 + 39 * 4, entry - 40 * 16)),
+            "and its newest entry is the last write"
+        );
+    }
+
+    #[test]
     fn the_exclusive_loop_the_image_runs_is_a_load_a_store_and_a_monitor() {
         // The image's own two words: `ldxr x0, [x2]` at 0x26d0d0 and
         // `stxr w17, x1, [x2]` at 0x26d0dc. One thread cannot contend, so what

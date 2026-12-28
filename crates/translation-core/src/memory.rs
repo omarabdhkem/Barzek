@@ -15,6 +15,11 @@ struct Region {
 
 /// A set of guest-addressed byte regions. Guest addresses are integer offsets;
 /// no guest value is converted into or dereferenced as a host pointer.
+/// How many stack-pointer writes the ring keeps.
+pub(crate) const SP_WRITE_RING: usize = 32;
+
+/// The guest's memory, its vector register file, and the state a block reads
+/// through the context: the exclusive monitor and the stack-pointer ring.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GuestMemory {
     regions: Vec<Region>,
@@ -52,6 +57,18 @@ pub struct GuestMemory {
     // instructions.
     pub(crate) read_exclusive_bridge: usize,
     pub(crate) write_exclusive_bridge: usize,
+    /// The entry point that records a write to the guest's stack pointer.
+    pub(crate) record_sp_write_bridge: usize,
+    /// The last stack-pointer writes, newest last.
+    ///
+    /// A fixed ring, no allocation: a frame that moves by the wrong amount
+    /// shows up here as the instruction that moved it and the value it moved
+    /// to, which a sample at a unit boundary cannot see.
+    sp_writes: [(u64, u64); SP_WRITE_RING],
+    sp_write_next: usize,
+    sp_write_len: usize,
+    /// Whether the ring records at all. Off, the record is one branch.
+    sp_writes_enabled: bool,
     /// The address a load-exclusive most recently took the guest's monitor on.
     ///
     /// One guest thread has one monitor, so one slot is the whole of it. A store
@@ -92,6 +109,7 @@ impl GuestMemory {
             crate::translator::sixteen_byte_bridge_addresses();
         let (read_exclusive_bridge, write_exclusive_bridge) =
             crate::translator::exclusive_bridge_addresses();
+        let record_sp_write_bridge = crate::translator::record_sp_write_bridge_address();
         let mut memory = Self {
             regions: Vec::new(),
             stack_pointer: STACK_TOP,
@@ -108,6 +126,11 @@ impl GuestMemory {
             write_memory_bridge16b,
             read_exclusive_bridge,
             write_exclusive_bridge,
+            record_sp_write_bridge,
+            sp_writes: [(0, 0); SP_WRITE_RING],
+            sp_write_next: 0,
+            sp_write_len: 0,
+            sp_writes_enabled: true,
             monitor: None,
         };
         memory.map_region(stack_base, vec![0; stack_size])?;
@@ -229,6 +252,38 @@ impl GuestMemory {
         let end = offset + width as usize;
         bytes[..width as usize].copy_from_slice(&self.regions[region].bytes[offset..end]);
         Ok(u64::from_le_bytes(bytes))
+    }
+
+    /// Record that the instruction at `pc` moved the guest's stack pointer to
+    /// `sp`.
+    pub(crate) fn record_sp_write(&mut self, pc: u64, sp: u64) {
+        if !self.sp_writes_enabled {
+            return;
+        }
+        self.sp_writes[self.sp_write_next] = (pc, sp);
+        self.sp_write_next = (self.sp_write_next + 1) % SP_WRITE_RING;
+        self.sp_write_len = (self.sp_write_len + 1).min(SP_WRITE_RING);
+    }
+
+    /// Turn the stack-pointer ring on or off. It is on by default: a host
+    /// chasing a frame bug should not have to remember to enable it.
+    pub fn set_stack_pointer_recording(&mut self, enabled: bool) {
+        self.sp_writes_enabled = enabled;
+        if !enabled {
+            self.sp_write_next = 0;
+            self.sp_write_len = 0;
+        }
+    }
+
+    /// The stack-pointer writes recorded so far, oldest first.
+    ///
+    /// A host prints this on a fault or a refusal: the newest entry is the
+    /// instruction that left the pointer where the faulting access found it.
+    pub fn stack_pointer_history(&self) -> Vec<(u64, u64)> {
+        let start = (self.sp_write_next + SP_WRITE_RING - self.sp_write_len) % SP_WRITE_RING;
+        (0..self.sp_write_len)
+            .map(|index| self.sp_writes[(start + index) % SP_WRITE_RING])
+            .collect()
     }
 
     /// Load `width` bytes and take the guest's exclusive monitor on the address.
