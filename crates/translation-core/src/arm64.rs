@@ -989,10 +989,15 @@ pub enum Arm64Instruction {
         cond: Condition,
         /// The flags taken when the condition does not hold.
         nzcv: u8,
-        /// `true` for the compare-negative form (`CCMN`), `false` for `CCMP`.
-        negate: bool,
+        /// `true` for `CCMP`, which subtracts, and `false` for `CCMN`, which
+        /// adds. This is bit 30 of the encoding, and the name says what the
+        /// instruction does rather than what it is called: the previous field
+        /// name, `negate`, described the opposite of the bit it read.
+        subtract: bool,
         /// `true` when the second operand is the five-bit immediate in `rm`.
         immediate: bool,
+        /// Whether the 64-bit form was decoded.
+        wide: bool,
     },
     /// `LDP`/`STP` of a pair of vector registers.
     ///
@@ -2342,33 +2347,42 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         return Ok(Arm64Instruction::DataCacheZero { rt });
     }
 
-    // Conditional compare, register form: `sf op S 11010010 Rm cond 00 Rn o3 nzcv`.
+    // Conditional compare, both forms: `sf op S 11010010 operand cond 10 Rn o3
+    // nzcv` for the immediate form and `... cond 00 Rn o3 nzcv` for the register
+    // one. Bit 30 is the operation: set is `CCMP`, which subtracts, and clear is
+    // `CCMN`, which adds.
     //
-    // The census's class, bits 31..21 = 01111010010, is the 32-bit CCMN form:
-    // every word in it has sf 0, op 1, S 1 and o3 0. The other three
-    // combinations are decoded here too, because refusing them would report the
-    // same class as a hole it is not.
-    // Bits 11..10 are `10` for the register form and `00` for the immediate
-    // one; both are in the census's class, so both are decoded.
-    if word & 0x7fe0_0c00 & !0xc00 == 0x7a40_0000
-        && matches!((word >> 10) & 0x3, 0b10 | 0b00)
-        && (word >> 4) & 1 == 0
-    {
+    // The class is bits 28..21 = `11010010` with S (bit 29) set and o3 (bit 4)
+    // clear. Testing those bits rather than a fixed slice of the word is what
+    // makes both operations and both widths decode: an earlier form of this
+    // check carried bit 30 in its constant, so `CCMN` - the form this image
+    // actually uses - never decoded at all.
+    if (word >> 21) & 0xff == 0xd2 && (word >> 29) & 1 == 1 && (word >> 4) & 1 == 0 {
+        let immediate = (word >> 10) & 0x3 == 0b10;
+        if !immediate && (word >> 10) & 0x3 != 0b00 {
+            return Err(TranslationError::UnsupportedInstruction { word, offset });
+        }
         let rn = ((word >> 5) & 0x1f) as u8;
-        let rm = ((word >> 16) & 0x1f) as u8;
+        // In the immediate form this field is the five-bit unsigned immediate,
+        // not a register: 31 means compare against 31, never against the zero
+        // register, so it is not checked as a register at all.
+        let operand = ((word >> 16) & 0x1f) as u8;
         // Condition codes 1110 and 1111 are AL/NV here; both compare
         // unconditionally, which is what `condition_code` maps them to.
         let cond = condition_code((word >> 12) & 0xf)
             .ok_or(TranslationError::UnsupportedInstruction { word, offset })?;
         check_gpr_or_zero(rn, offset)?;
-        check_gpr_or_zero(rm, offset)?;
+        if !immediate {
+            check_gpr_or_zero(operand, offset)?;
+        }
         return Ok(Arm64Instruction::ConditionalCompare {
             rn,
-            rm,
+            rm: operand,
             cond,
             nzcv: (word & 0xf) as u8,
-            negate: (word >> 30) & 1 == 1,
-            immediate: (word >> 11) & 0x3 == 0b00,
+            subtract: (word >> 30) & 1 == 1,
+            immediate,
+            wide: (word >> 31) & 1 == 1,
         });
     }
 
@@ -3139,7 +3153,7 @@ mod tests {
         // image - the class the run stops on at 0x264bc0. All 73 are the 32-bit
         // CCMN register form, and each field is compared against the bits that
         // encode it.
-        const CLASS: [u32; 73] = [
+        const CLASS: [u32; 78] = [
             0x7a40d8c4u32,
             0x7a400a80u32,
             0x7a40d844u32,
@@ -3213,6 +3227,14 @@ mod tests {
             0x7a580102u32,
             0x7a592920u32,
             0x7a5a2a20u32,
+            // The five words the image's census found in `__mmap` and the
+            // allocator. Every one is the immediate form, and the four with bit
+            // 30 clear are `CCMN` - the operation this class used to refuse.
+            0xba410804u32,
+            0xba449902u32,
+            0xba449b02u32,
+            0xba410800u32,
+            0xba411a84u32,
         ];
         for word in CLASS {
             let decoded =
@@ -3222,8 +3244,9 @@ mod tests {
                 rm,
                 cond,
                 nzcv,
-                negate,
+                subtract,
                 immediate,
+                wide,
             } = decoded
             else {
                 panic!("{word:#010x} decoded as {decoded:?}, not a conditional compare")
@@ -3236,10 +3259,15 @@ mod tests {
                 "{word:#010x} cond"
             );
             assert_eq!(u32::from(nzcv), word & 0xf, "{word:#010x} nzcv");
-            assert_eq!(negate, (word >> 30) & 1 == 1, "{word:#010x} op");
+            assert_eq!(subtract, (word >> 30) & 1 == 1, "{word:#010x} op");
+            assert_eq!(wide, (word >> 31) & 1 == 1, "{word:#010x} sf");
+            // The immediate form is bits 11..10 = `10` and the register form
+            // `00`. The opposite reading - testing bits 11..10 against `00` -
+            // made every immediate word decode as a register one with the imm5
+            // field read as `Rm`, which is the bug the image's own words found.
             assert_eq!(
                 immediate,
-                (word >> 11) & 0x3 == 0b00,
+                (word >> 10) & 0x3 == 0b10,
                 "{word:#010x} register or immediate form"
             );
         }
