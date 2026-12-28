@@ -58,7 +58,11 @@ const SP_OFFSET: usize = GUEST_REGISTERS * 8;
 /// means the zero register - and the assertion is what makes a new lowering
 /// that forgets fail in the tests rather than in the guest.
 const fn register_offset(index: usize) -> usize {
-    debug_assert!(
+    // A real assertion, not a debug one: the build that ships is the release
+    // build, and a guard that is compiled out of it is not a guard. This runs
+    // while a body is lowered, not while the guest runs, so the cost is one
+    // compare per translated instruction.
+    assert!(
         index < GUEST_REGISTERS,
         "register 31 is the zero register or the stack pointer, not a frame slot"
     );
