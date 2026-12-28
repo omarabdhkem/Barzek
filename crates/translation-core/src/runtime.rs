@@ -800,6 +800,450 @@ mod tests {
     }
 
     #[test]
+    fn a_move_immediate_lands_in_its_own_destination_and_not_one_slot_low() {
+        // The poll wrapper's four words, with the register dump beside them:
+        // `mov x5, #8` left 8 in x4. One slot low is eight bytes, so the test
+        // puts a distinct value in every register, runs the four moves, and
+        // checks each destination and its neighbour.
+        let words = [
+            0xd280_0006, // 0x9300: mov x6, #0
+            0xd280_0105, // 0x9304: mov x5, #8
+            0xd280_0004, // 0x9308: mov x4, #0
+            0xd280_0920, // 0x930c: mov x0, #73
+            0xd65f_03c0, // 0x9310: ret
+        ];
+        let runtime = TranslationRuntime::new(map_of(0x9300, &words));
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        let mut before = [0u64; 31];
+        for (index, value) in before.iter_mut().enumerate() {
+            *value = 0x5000_0000_0000_0000 + index as u64;
+            context.registers[index] = *value;
+        }
+        runtime.call(0x9300, &mut context);
+        assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
+        assert_eq!(context.registers[6], 0, "mov x6, #0 wrote x6");
+        assert_eq!(context.registers[5], 8, "mov x5, #8 wrote x5");
+        assert_eq!(context.registers[4], 0, "mov x4, #0 wrote x4");
+        assert_eq!(context.registers[0], 73, "mov x0, #73 wrote x0");
+        for index in 0..30 {
+            if matches!(index, 0 | 4 | 5 | 6) {
+                continue;
+            }
+            assert_eq!(
+                context.registers[index], before[index],
+                "x{index} was not a destination and must be untouched"
+            );
+        }
+
+        // And inside a callee a unit carries, which is where the image runs it.
+        let mut map = CodeMap::new();
+        map.insert(
+            0x9340,
+            [0x9400_0004u32, 0xd65f_03c0] // bl 0x9350; ret
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("the caller");
+        map.insert(
+            0x9350,
+            [
+                0xd280_0006u32,
+                0xd280_0105,
+                0xd280_0004,
+                0xd280_0920,
+                0xd280_001e,
+                0xd65f_03c0,
+            ]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect(),
+        )
+        .expect("the callee with the poll wrapper's moves");
+        let runtime = TranslationRuntime::new(map);
+        let mut context = make_context(&mut memory);
+        for (index, value) in before.iter().enumerate() {
+            context.registers[index] = *value;
+        }
+        runtime.call(0x9340, &mut context);
+        assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
+        assert_eq!(context.registers[6], 0, "through the unit: x6");
+        assert_eq!(context.registers[5], 8, "through the unit: x5");
+        assert_eq!(context.registers[4], 0, "through the unit: x4");
+        assert_eq!(context.registers[0], 73, "through the unit: x0");
+
+        // The same shape at several destinations, so an offset that depended on
+        // the register number would show as a pattern rather than as one case.
+        for destination in [1u8, 7, 13, 20, 25, 29] {
+            let word = 0xd280_0000 | (8u32 << 5) | u32::from(destination);
+            let runtime = TranslationRuntime::new(map_of(0x9320, &[word, 0xd65f_03c0]));
+            let mut context = make_context(&mut memory);
+            for (index, value) in before.iter().enumerate() {
+                context.registers[index] = *value;
+            }
+            runtime.call(0x9320, &mut context);
+            assert_eq!(
+                context.fault,
+                0,
+                "x{destination} ran: {:?}",
+                runtime.refusal()
+            );
+            assert_eq!(
+                context.registers[destination as usize], 8,
+                "mov x{destination}, #8 wrote x{destination}"
+            );
+            for index in 0..30 {
+                if index == destination as usize {
+                    continue;
+                }
+                assert_eq!(
+                    context.registers[index], before[index],
+                    "and wrote no other register: x{index}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_four_instructions_before_the_ppoll_each_land_where_the_guest_put_them() {
+        // The measured contradiction: the syscall log shows the fds pointer is
+        // exactly sp + 72, and the register dump at the same call shows x5 =
+        // 0. Two of these four instructions cannot both be right, so the four
+        // run as one body and both registers are read back.
+        let words = [
+            0x9101_23e5, // 0x9200: add x5, sp, #72
+            0xa904_ffff, // 0x9204: stp xzr, xzr, [sp, #72]
+            0xaa05_03e0, // 0x9208: mov x0, x5
+            0xd65f_03c0, // 0x920c: ret
+        ];
+        let runtime = TranslationRuntime::new(map_of(0x9200, &words));
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        // The guest's frame is in the middle of its stack, so the write at
+        // sp + 72 has somewhere to land: at the very top it would be off the
+        // end of the mapping.
+        context.sp -= 256;
+        let sp = context.sp;
+        let mut before = [0u64; 31];
+        for (index, value) in before.iter_mut().enumerate() {
+            *value = 0x4000_0000_0000_0000 + index as u64;
+            context.registers[index] = *value;
+        }
+        runtime.call(0x9200, &mut context);
+        assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
+        assert_eq!(context.registers[5], sp + 72, "add x5, sp, #72 wrote x5");
+        assert_eq!(context.registers[0], sp + 72, "mov x0, x5 copied it");
+        assert_eq!(context.sp, sp, "and SP did not move");
+        for index in 0..30 {
+            if index == 0 || index == 5 {
+                continue;
+            }
+            assert_eq!(
+                context.registers[index], before[index],
+                "x{index} was not a destination and must be untouched"
+            );
+        }
+
+        // `mov xzr, #73` - the immediate the image loads at 0x25e310 - is
+        // refused by name rather than lowered, so it cannot write the frame's
+        // stack pointer slot today. The frame helper discards a destination of
+        // 31 anyway, because the refusal is a decode decision and the slot is
+        // one mistake away.
+        assert!(
+            matches!(
+                crate::arm64::decode(0xd280_093f, 0),
+                Err(crate::TranslationError::UnsupportedRegister { register: 31, .. })
+            ),
+            "a write to the zero register is refused by name"
+        );
+
+        // The same four with the supervisor call after them, so the block that
+        // faults is this one and the register file crosses the exception.
+        let words = [
+            0x9101_23e5, // 0x9210: add x5, sp, #72
+            0xa904_ffff, // 0x9214: stp xzr, xzr, [sp, #72]
+            0xaa05_03e0, // 0x9218: mov x0, x5
+            0xd400_0001, // 0x921c: svc #0
+            0xd65f_03c0, // 0x9220: ret
+        ];
+        let runtime = TranslationRuntime::new(map_of(0x9210, &words));
+        let mut context = make_context(&mut memory);
+        context.sp -= 256;
+        let sp = context.sp;
+        for (index, value) in before.iter().enumerate() {
+            context.registers[index] = *value;
+        }
+        runtime.call(0x9210, &mut context);
+        assert_ne!(context.fault, 0, "the supervisor call ends the block");
+        assert_eq!(
+            context.registers[5],
+            sp + 72,
+            "x5 still holds sp + 72 at the exception"
+        );
+        assert_eq!(
+            context.registers[0],
+            sp + 72,
+            "and so does x0, which the guest copied from it"
+        );
+    }
+
+    #[test]
+    fn an_add_of_the_stack_pointer_writes_its_own_destination_and_nothing_else() {
+        // The dump says x5 is zero where the code did `add x5, sp, #72` and x19
+        // holds a stack address where the code expects an index. That is what a
+        // destination taken from the wrong field looks like: the register the
+        // guest set stays zero, and one it did not set takes the address. So:
+        // every general register carries a distinct value, two adds of SP write
+        // two different destinations, and the whole file is checked afterwards.
+        let words = [
+            0x9101_23e5, // 0x9100: add x5, sp, #72
+            0x9100_23f3, // 0x9104: add x19, sp, #8
+            0xd65f_03c0, // 0x9108: ret
+        ];
+        let runtime = TranslationRuntime::new(map_of(0x9100, &words));
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        let sp = context.sp;
+        let mut before = [0u64; 31];
+        for (index, value) in before.iter_mut().enumerate() {
+            *value = 0x3000_0000_0000_0000 + index as u64;
+            context.registers[index] = *value;
+        }
+
+        runtime.call(0x9100, &mut context);
+        assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
+        assert_eq!(context.registers[5], sp + 72, "add x5, sp, #72 wrote x5");
+        assert_eq!(context.registers[19], sp + 8, "add x19, sp, #8 wrote x19");
+        assert_eq!(context.sp, sp, "and neither moved SP");
+        for index in 0..30 {
+            if index == 5 || index == 19 {
+                continue;
+            }
+            assert_eq!(
+                context.registers[index], before[index],
+                "x{index} was not the destination and must be untouched"
+            );
+        }
+
+        // And the same two instructions inside a callee the unit carries, which
+        // is the shape the image runs: the add that did not land was in a body
+        // reached by a call, not in the body the chain entered at.
+        let mut map = CodeMap::new();
+        map.insert(
+            0xa100,
+            [0x9400_0004u32, 0xd65f_03c0] // bl 0xa110; ret
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("the caller");
+        map.insert(
+            0xa110,
+            [0x9101_23e5u32, 0x9100_23f3, 0xd280_001e, 0xd65f_03c0] // add x5, sp, #72; add x19, sp, #8; mov x30, #0; ret
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("the callee");
+        let runtime = TranslationRuntime::new(map);
+        let mut context = make_context(&mut memory);
+        let sp = context.sp;
+        for (index, value) in before.iter().enumerate() {
+            context.registers[index] = *value;
+        }
+        runtime.call(0xa100, &mut context);
+        assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
+        assert_eq!(
+            context.registers[5],
+            sp + 72,
+            "the callee's add x5, sp, #72 wrote x5 through the unit"
+        );
+        assert_eq!(context.registers[19], sp + 8, "and its add x19, sp, #8");
+
+        // The same for `sub`, and for the form where the destination and the
+        // base are the same register.
+        let words = [
+            0xd101_23e5, // 0x9110: sub x5, sp, #72
+            0xd100_43ff, // 0x9114: sub sp, sp, #16
+            0x9100_43ff, // 0x9118: add sp, sp, #16
+            0xd65f_03c0, // 0x911c: ret
+        ];
+        let runtime = TranslationRuntime::new(map_of(0x9110, &words));
+        let mut context = make_context(&mut memory);
+        let sp = context.sp;
+        for (index, value) in before.iter().enumerate() {
+            context.registers[index] = *value;
+        }
+        runtime.call(0x9110, &mut context);
+        assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
+        assert_eq!(context.registers[5], sp - 72, "sub x5, sp, #72 wrote x5");
+        assert_eq!(
+            context.sp, sp,
+            "and the same-register form took the frame and gave it back"
+        );
+        for index in 0..30 {
+            if index == 5 {
+                continue;
+            }
+            assert_eq!(
+                context.registers[index], before[index],
+                "x{index} was not the destination and must be untouched"
+            );
+        }
+    }
+
+    #[test]
+    fn every_register_survives_a_supervisor_call_and_the_resume_after_it() {
+        // A distinct constant in each of X0..X30, so a slot offset that
+        // disagrees by one shows up as a shift in the whole set rather than as
+        // one wrong value among three checked ones. The block does nothing but
+        // raise the exception, so anything that changes is the boundary.
+        let words = [
+            0xd400_0001, // 0x9000: svc #0
+            0xd280_001e, // 0x9004: mov x30, #0
+            0xd65f_03c0, // 0x9008: ret
+        ];
+        let runtime = TranslationRuntime::new(map_of(0x9000, &words));
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        let expected: Vec<u64> = (0..31u64)
+            .map(|index| 0x1000_0000_0000_0000 + index)
+            .collect();
+        for (index, value) in expected.iter().enumerate() {
+            context.registers[index] = *value;
+        }
+
+        runtime.call(0x9000, &mut context);
+        assert_ne!(context.fault, 0, "the supervisor call ends the block");
+        // X30 is the one register a call root owns: it clears it because a root
+        // has no return address, which is `call`'s documented behaviour and not
+        // part of this question. Everything the guest set is X0..X29 here.
+        assert_eq!(
+            &context.registers[..30],
+            &expected[..30],
+            "the block that raised the exception hands every register back"
+        );
+
+        // Dirty every host register the block uses before the resume, so a
+        // block that trusted a carried-over mapping would be caught rather than
+        // lucky.
+        let mut other = make_context(&mut memory);
+        for (index, value) in (0..31u64).enumerate() {
+            other.registers[index] = 0x2000_0000_0000_0000 + value;
+        }
+        runtime.call(0x9000, &mut other);
+
+        runtime.resume(0x9004, &mut context);
+        assert_eq!(context.fault, 0, "the resume ran: {:?}", runtime.refusal());
+        assert_eq!(
+            &context.registers[..30],
+            &expected[..30],
+            "and the resumed block reloads every one of them from the frame"
+        );
+
+        // The same question for a unit: a caller whose callee raises the
+        // exception, so the block that faults is carried inside another body's
+        // translation and its epilogue is the unit's, not a single body's.
+        let mut map = CodeMap::new();
+        map.insert(
+            0xa000,
+            [0x9400_0004u32, 0xd280_001e, 0xd65f_03c0] // bl 0xa010; mov x30, #0; ret
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("the caller");
+        map.insert(
+            0xa010,
+            [0xd400_0001u32, 0xd280_001e, 0xd65f_03c0] // svc #0; mov x30, #0; ret
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("the callee that raises the exception");
+        let runtime = TranslationRuntime::new(map);
+        let mut context = make_context(&mut memory);
+        for (index, value) in expected.iter().enumerate() {
+            context.registers[index] = *value;
+        }
+        runtime.call(0xa000, &mut context);
+        assert_ne!(
+            context.fault, 0,
+            "the callee's supervisor call ends the chain"
+        );
+        assert_eq!(
+            &context.registers[..30],
+            &expected[..30],
+            "and a callee inside a unit hands every register back too"
+        );
+    }
+
+    #[test]
+    fn a_resume_after_a_supervisor_call_sees_every_register_the_call_left() {
+        // The harness hands back the context it took at the call, so the values
+        // are right at the boundary. What this asks is whether the resumed block
+        // reloads them from the frame: a block that assumed a register mapping
+        // carried over from the block that made the call would run with host
+        // registers whose contents have nothing to do with the guest.
+        let words = [
+            0xd282_4693, // 0x8000: mov x19, #0x1234
+            0xd28a_cf05, // 0x8004: mov x5, #0x5678
+            0xd400_0001, // 0x8008: svc #0
+            0xaa13_03e0, // 0x800c: mov x0, x19
+            0xaa05_03e1, // 0x8010: mov x1, x5
+            0xd280_001e, // 0x8014: mov x30, #0
+            0xd65f_03c0, // 0x8018: ret
+        ];
+        let mut map = map_of(0x8000, &words);
+        // A second body that touches the same registers, so the host registers
+        // hold something else entirely when the resume runs.
+        map.insert(
+            0x8100,
+            [0xd282_4693u32, 0xd28a_cf05, 0xd65f_03c0] // mov x19, #0x1234; mov x5, #0x5678; ret
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("the body that dirties the host registers");
+        let runtime = TranslationRuntime::new(map);
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        runtime.call(0x8000, &mut context);
+        assert_ne!(context.fault, 0, "the supervisor call ends the block");
+        assert_eq!(
+            context.exception, 0,
+            "and names itself as a supervisor call"
+        );
+        assert_eq!(
+            context.registers[19], 0x1234,
+            "the call left x19 in the context it handed back"
+        );
+        assert_eq!(context.registers[5], 0x5678, "and x5");
+
+        // Dirty every host register a block uses before the resume, so a block
+        // that trusted a carried-over mapping would be caught rather than
+        // lucky.
+        let mut other = make_context(&mut memory);
+        other.registers[5] = 0x9999_9999_9999_9999;
+        other.registers[19] = 0x8888_8888_8888_8888;
+        runtime.call(0x8100, &mut other);
+
+        runtime.resume(0x800c, &mut context);
+        assert_eq!(context.fault, 0, "the resume ran: {:?}", runtime.refusal());
+        assert_eq!(
+            context.registers[0], 0x1234,
+            "the resumed block read x19 back from the frame"
+        );
+        assert_eq!(context.registers[1], 0x5678, "and x5");
+    }
+
+    #[test]
     fn the_stack_pointer_ring_names_the_instruction_that_moved_it() {
         // A body that takes a frame, gives it back, and then faults on an
         // unmapped address. The ring keeps the last writes to SP with the
