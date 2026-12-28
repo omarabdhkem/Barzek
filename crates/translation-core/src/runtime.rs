@@ -800,6 +800,112 @@ mod tests {
     }
 
     #[test]
+    fn an_add_of_the_stack_pointer_writes_its_own_destination_and_nothing_else() {
+        // The dump says x5 is zero where the code did `add x5, sp, #72` and x19
+        // holds a stack address where the code expects an index. That is what a
+        // destination taken from the wrong field looks like: the register the
+        // guest set stays zero, and one it did not set takes the address. So:
+        // every general register carries a distinct value, two adds of SP write
+        // two different destinations, and the whole file is checked afterwards.
+        let words = [
+            0x9101_23e5, // 0x9100: add x5, sp, #72
+            0x9100_23f3, // 0x9104: add x19, sp, #8
+            0xd65f_03c0, // 0x9108: ret
+        ];
+        let runtime = TranslationRuntime::new(map_of(0x9100, &words));
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        let sp = context.sp;
+        let mut before = [0u64; 31];
+        for (index, value) in before.iter_mut().enumerate() {
+            *value = 0x3000_0000_0000_0000 + index as u64;
+            context.registers[index] = *value;
+        }
+
+        runtime.call(0x9100, &mut context);
+        assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
+        assert_eq!(context.registers[5], sp + 72, "add x5, sp, #72 wrote x5");
+        assert_eq!(context.registers[19], sp + 8, "add x19, sp, #8 wrote x19");
+        assert_eq!(context.sp, sp, "and neither moved SP");
+        for index in 0..30 {
+            if index == 5 || index == 19 {
+                continue;
+            }
+            assert_eq!(
+                context.registers[index], before[index],
+                "x{index} was not the destination and must be untouched"
+            );
+        }
+
+        // And the same two instructions inside a callee the unit carries, which
+        // is the shape the image runs: the add that did not land was in a body
+        // reached by a call, not in the body the chain entered at.
+        let mut map = CodeMap::new();
+        map.insert(
+            0xa100,
+            [0x9400_0004u32, 0xd65f_03c0] // bl 0xa110; ret
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("the caller");
+        map.insert(
+            0xa110,
+            [0x9101_23e5u32, 0x9100_23f3, 0xd280_001e, 0xd65f_03c0] // add x5, sp, #72; add x19, sp, #8; mov x30, #0; ret
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("the callee");
+        let runtime = TranslationRuntime::new(map);
+        let mut context = make_context(&mut memory);
+        let sp = context.sp;
+        for (index, value) in before.iter().enumerate() {
+            context.registers[index] = *value;
+        }
+        runtime.call(0xa100, &mut context);
+        assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
+        assert_eq!(
+            context.registers[5],
+            sp + 72,
+            "the callee's add x5, sp, #72 wrote x5 through the unit"
+        );
+        assert_eq!(context.registers[19], sp + 8, "and its add x19, sp, #8");
+
+        // The same for `sub`, and for the form where the destination and the
+        // base are the same register.
+        let words = [
+            0xd101_23e5, // 0x9110: sub x5, sp, #72
+            0xd100_43ff, // 0x9114: sub sp, sp, #16
+            0x9100_43ff, // 0x9118: add sp, sp, #16
+            0xd65f_03c0, // 0x911c: ret
+        ];
+        let runtime = TranslationRuntime::new(map_of(0x9110, &words));
+        let mut context = make_context(&mut memory);
+        let sp = context.sp;
+        for (index, value) in before.iter().enumerate() {
+            context.registers[index] = *value;
+        }
+        runtime.call(0x9110, &mut context);
+        assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
+        assert_eq!(context.registers[5], sp - 72, "sub x5, sp, #72 wrote x5");
+        assert_eq!(
+            context.sp, sp,
+            "and the same-register form took the frame and gave it back"
+        );
+        for index in 0..30 {
+            if index == 5 {
+                continue;
+            }
+            assert_eq!(
+                context.registers[index], before[index],
+                "x{index} was not the destination and must be untouched"
+            );
+        }
+    }
+
+    #[test]
     fn every_register_survives_a_supervisor_call_and_the_resume_after_it() {
         // A distinct constant in each of X0..X30, so a slot offset that
         // disagrees by one shows up as a shift in the whole set rather than as
