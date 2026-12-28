@@ -34,6 +34,8 @@ pub(crate) const DYNAMIC_ENTRY_LEN: usize = 16;
 pub(crate) const SYMBOL_ENTRY_LEN: usize = 24;
 
 pub(crate) const PT_LOAD: u32 = 1;
+/// The program header that describes an object's thread-local block.
+pub(crate) const PT_TLS: u32 = 7;
 pub(crate) const PT_DYNAMIC: u32 = 2;
 pub(crate) const SHT_STRTAB: u32 = 3;
 pub(crate) const SHT_DYNSYM: u32 = 11;
@@ -238,6 +240,27 @@ pub struct LoadedLibrary {
     /// The GOT slots this object's relocations bound, as the loader wrote them:
     /// the guest address of the slot and the value it holds.
     got_slots: Vec<(u64, u64)>,
+    /// This object's thread-local block: its size and alignment, from `PT_TLS`.
+    ///
+    /// `None` when the object has no thread-local storage. The size is what the
+    /// static block has to reserve, and it is the only thing the loader needs
+    /// from the segment: the block's contents are copied by whoever maps it.
+    tls: Option<TlsBlock>,
+    /// Where this object's thread-local block starts, relative to the guest's
+    /// thread pointer. Assigned by the loader before any fixup is planned, so
+    /// `R_AARCH64_TLS_TPREL64` can be applied as `offset + addend`.
+    tls_offset: u64,
+}
+
+/// One object's thread-local block, from its `PT_TLS` segment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TlsBlock {
+    /// Bytes the block occupies in memory (`p_memsz`).
+    pub memory_size: u64,
+    /// Bytes the file initializes (`p_filesz`); the rest is zero.
+    pub file_size: u64,
+    /// Alignment the block requires (`p_align`).
+    pub alignment: u64,
 }
 
 impl std::fmt::Debug for LoadedLibrary {
@@ -348,6 +371,11 @@ struct RawObject {
     /// The GOT slots this object's relocations bound, as the loader wrote them:
     /// the guest address of the slot and the value it holds.
     got_slots: Vec<(u64, u64)>,
+    /// This object's thread-local block, from `PT_TLS`.
+    tls: Option<TlsBlock>,
+    /// Where this object's thread-local block starts, relative to the guest's
+    /// thread pointer. Assigned before any fixup is planned.
+    tls_offset: u64,
 }
 
 impl RawObject {
@@ -442,6 +470,8 @@ impl RawObject {
             version_sources: self.version_sources,
             version_symbols: self.version_symbols,
             got_slots: self.got_slots,
+            tls: self.tls,
+            tls_offset: self.tls_offset,
         }
     }
 }
@@ -454,6 +484,7 @@ fn parse_object(bytes: &[u8]) -> Result<RawObject, ElfError> {
 
     let mut loads = Vec::new();
     let mut dynamic = None;
+    let mut tls = None;
     for index in 0..header.program_header_count {
         let entry_offset = index
             .checked_mul(header.program_header_entry_size)
@@ -479,6 +510,15 @@ fn parse_object(bytes: &[u8]) -> Result<RawObject, ElfError> {
                     file_size,
                     memory_size,
                     alignment,
+                });
+            }
+            PT_TLS => {
+                tls = Some(LoadSegment {
+                    file_offset: usize_at(entry, 8)?,
+                    virtual_address: u64_at(entry, 16)?,
+                    file_size: usize_at(entry, 32)?,
+                    memory_size: usize_at(entry, 40)?,
+                    alignment: u64_at(entry, 48)?,
                 });
             }
             PT_DYNAMIC => {
@@ -638,6 +678,12 @@ fn parse_object(bytes: &[u8]) -> Result<RawObject, ElfError> {
         version_sources,
         version_symbols,
         got_slots: Vec::new(),
+        tls: tls.map(|segment| TlsBlock {
+            memory_size: segment.memory_size as u64,
+            file_size: segment.file_size as u64,
+            alignment: segment.alignment,
+        }),
+        tls_offset: 0,
     })
 }
 
@@ -653,6 +699,22 @@ impl LoadedLibrary {
     /// the value the loader wrote there. A PLT stub loads one of these words and
     /// branches through it, so this is what the code map records and what makes
     /// an indirect call resolvable instead of refusable.
+    /// This object's thread-local block, when it has one.
+    ///
+    /// The engine maps a block of `memory_size` bytes for the thread and starts
+    /// it at [`tls_offset`](Self::tls_offset) from the thread pointer.
+    pub fn tls_block(&self) -> Option<TlsBlock> {
+        self.tls
+    }
+
+    /// Where this object's thread-local block starts, relative to the thread
+    /// pointer, as the loader placed it.
+    pub fn tls_offset(&self) -> u64 {
+        self.tls_offset
+    }
+
+    /// The GOT slots this object's relocations bound, as the loader wrote them:
+    /// the guest address of the slot and the value it holds.
     pub fn got_slots(&self) -> &[(u64, u64)] {
         &self.got_slots
     }
@@ -1041,11 +1103,27 @@ impl RelocationTables<'_> {
 /// safe: a zero `.got` slot is an address that jumps nowhere, so an unknown
 /// type is an error that names the type, the offset and the symbol. Planning
 /// before writing keeps the scope readable while nothing is mutated.
+/// What one object's planning needs besides the object and the table entry.
+struct Planning<'a> {
+    /// The symbol-table facts of the object being planned.
+    tables: RelocationTables<'a>,
+    /// Every loaded object, in load order, for binding imports.
+    scope: &'a [&'a RawObject],
+    /// Every fixup refused so far, across the whole set.
+    refusals: &'a mut Vec<RefusedFixup>,
+    /// Where this object's thread-local block starts, relative to the thread
+    /// pointer.
+    tls_offset: u64,
+}
+
 fn plan_relocations(
     object: &RawObject,
     scope: &[&RawObject],
     refusals: &mut Vec<RefusedFixup>,
 ) -> Result<Vec<(usize, u64, bool)>, ElfError> {
+    // Where this object's thread-local block starts, relative to the thread
+    // pointer. `TLS_TPREL64` is applied as this offset plus the entry's addend.
+    let tls_offset = object.tls_offset;
     let tables = object.tables();
     let mut plan = Vec::new();
     if let (Some(table), Some(size)) = (object.dynamic.rela_table, object.dynamic.rela_size) {
@@ -1054,9 +1132,12 @@ fn plan_relocations(
             object.base,
             table,
             size,
-            tables,
-            scope,
-            refusals,
+            &mut Planning {
+                tables,
+                scope,
+                refusals,
+                tls_offset,
+            },
         )?);
     }
     if let (Some(table), Some(size)) = (object.dynamic.jump_table, object.dynamic.jump_size) {
@@ -1066,9 +1147,12 @@ fn plan_relocations(
                 object.base,
                 table,
                 size,
-                tables,
-                scope,
-                refusals,
+                &mut Planning {
+                    tables,
+                    scope,
+                    refusals,
+                    tls_offset,
+                },
             )?),
             Some(other) => {
                 return Err(ElfError::unsupported(format!(
@@ -1145,10 +1229,16 @@ fn plan_rela_table(
     base: u64,
     table: u64,
     size: usize,
-    tables: RelocationTables,
-    scope: &[&RawObject],
-    refusals: &mut Vec<RefusedFixup>,
+    planning: &mut Planning<'_>,
 ) -> Result<Vec<(usize, u64, bool)>, ElfError> {
+    let Planning {
+        tables,
+        scope,
+        refusals,
+        tls_offset,
+    } = planning;
+    let tables = *tables;
+    let tls_offset = *tls_offset;
     if !size.is_multiple_of(RELA_ENTRY_LEN) {
         return Err(ElfError::Malformed(format!(
             "relocation table size {size} is not a multiple of {RELA_ENTRY_LEN}"
@@ -1185,6 +1275,7 @@ fn plan_rela_table(
             },
             tables,
             scope,
+            tls_offset,
         ) {
             Ok(value) => value,
             // A refused fixup is collected rather than returned, so the error
@@ -1236,6 +1327,7 @@ fn relocation_value(
     entry: RelocationEntry,
     tables: RelocationTables,
     scope: &[&RawObject],
+    tls_offset: u64,
 ) -> Result<u64, ElfError> {
     let RelocationEntry {
         kind,
@@ -1257,12 +1349,12 @@ fn relocation_value(
         R_AARCH64_GLOB_DAT | R_AARCH64_JUMP_SLOT => {
             relocation_symbol_address(image, base, tables, symbol_index, offset, scope)
         }
-        R_AARCH64_TLS_TPREL64 => {
-            let symbol = relocation_symbol_name(image, tables, symbol_index, offset)?;
-            Err(ElfError::unsupported(format!(
-                "unsupported relocation R_AARCH64_TLS_TPREL64 ({kind}) for symbol `{symbol}` at offset 0x{offset:x}"
-            )))
-        }
+        // The thread pointer's offset to this symbol: the object's block offset
+        // plus the addend the entry carries. 13 of libc's 14 entries name no
+        // symbol at all, so the offset is what this is keyed on.
+        R_AARCH64_TLS_TPREL64 => tls_offset.checked_add(addend).ok_or_else(|| {
+            ElfError::Malformed("thread-local offset overflows the address space".into())
+        }),
         R_AARCH64_IRELATIVE => {
             let symbol = relocation_symbol_name(image, tables, symbol_index, offset)?;
             Err(ElfError::unsupported(format!(
@@ -1593,6 +1685,19 @@ impl LibrarySet {
             // Every object is planned before the refusals are judged, so the
             // error names every refused fixup in the set rather than the first
             // one the root happened to meet.
+            // Every thread-local block is placed before any fixup is planned:
+            // `TLS_TPREL64` is the block's offset plus the addend, so the offsets
+            // have to exist first. Blocks are packed in load order, each aligned
+            // to its own `p_align`, and the first one starts at offset zero.
+            let mut next_offset = 0u64;
+            for object in objects.iter_mut() {
+                if let Some(tls) = object.tls {
+                    let alignment = tls.alignment.max(1);
+                    next_offset = next_offset.div_ceil(alignment) * alignment;
+                    object.tls_offset = next_offset;
+                    next_offset = next_offset.saturating_add(tls.memory_size);
+                }
+            }
             let mut refusals = Vec::new();
             let plans = {
                 let scope: Vec<&RawObject> = objects.iter().collect();
@@ -2139,24 +2244,24 @@ mod tests {
     fn reports_every_refused_fixup_in_one_error() {
         let bytes = build_elf(
             &[
-                (0x400, R_AARCH64_TLS_TPREL64, 1, 0),
-                (0x408, R_AARCH64_IRELATIVE, 1, 0),
-                (0x410, 0x1234, 1, 0),
+                (0x400, R_AARCH64_IRELATIVE, 1, 0),
+                (0x408, 0x1234, 1, 0),
+                (0x410, 0x5678, 1, 0),
             ],
             &[],
         );
         let message = LoadedLibrary::from_bytes(&bytes).unwrap_err().to_string();
-        let tls = message
-            .find("R_AARCH64_TLS_TPREL64")
-            .unwrap_or_else(|| panic!("the TLS refusal must be named, got `{message}`"));
-        let ifunc = message
+        let first = message
             .find("R_AARCH64_IRELATIVE")
             .unwrap_or_else(|| panic!("the IRELATIVE refusal must be named, got `{message}`"));
-        let unknown = message
+        let second = message
             .find("unsupported relocation type 4660")
             .unwrap_or_else(|| panic!("the unknown type must be named, got `{message}`"));
+        let third = message
+            .find("unsupported relocation type 22136")
+            .unwrap_or_else(|| panic!("the second unknown type must be named, got `{message}`"));
         assert!(
-            tls < ifunc && ifunc < unknown,
+            first < second && second < third,
             "the refusals keep the order the table lists them in, got `{message}`"
         );
         assert!(
@@ -2178,27 +2283,27 @@ mod tests {
 
     #[test]
     fn a_single_refusal_reads_as_it_did() {
-        let bytes = build_elf(&[(0x400, R_AARCH64_TLS_TPREL64, 1, 0)], &[]);
+        let bytes = build_elf(&[(0x400, R_AARCH64_IRELATIVE, 1, 0)], &[]);
         let message = LoadedLibrary::from_bytes(&bytes).unwrap_err().to_string();
         assert_eq!(
             message,
-            "unsupported ELF image: unsupported relocation R_AARCH64_TLS_TPREL64 (1030) for \
+            "unsupported ELF image: unsupported relocation R_AARCH64_IRELATIVE (1032) for \
              symbol `add` at offset 0x400",
             "one refusal prints the message it always printed, with no count line"
         );
     }
 
     #[test]
-    fn refuses_tls_relocations_by_name() {
-        let bytes = build_elf(&[(0x400, R_AARCH64_TLS_TPREL64, 1, 0)], &[]);
-        let message = LoadedLibrary::from_bytes(&bytes).unwrap_err().to_string();
-        assert!(
-            message.contains("R_AARCH64_TLS_TPREL64 (1030)") && message.contains("0x400"),
-            "the error must name the type and the offset, got `{message}`"
-        );
-        assert!(
-            message.contains("`add`"),
-            "the error must name the symbol the relocation applies to, got `{message}`"
+    fn applies_a_tls_tprel64_fixup_as_its_offset_plus_addend() {
+        // The object is alone, so its block starts at offset zero and the fixup
+        // writes the addend. The offset half is exercised by libc's own 14
+        // entries, which apply at this head where they were refused before.
+        let bytes = build_elf(&[(0x400, R_AARCH64_TLS_TPREL64, 1, 0x10)], &[]);
+        let library = LoadedLibrary::from_bytes(&bytes).expect("the object must load");
+        assert_eq!(
+            word_at_offset(&library, 0x400),
+            0x10,
+            "the fixup writes the block offset plus its addend"
         );
     }
 
@@ -2528,7 +2633,7 @@ mod binding_tests {
                 soname: Some("libdep.so.1"),
                 needed: &[],
                 symbols: &[("", 0, 0, 0, 0), ("dep_data", 0x11, 1, 0x200, 8)],
-                rela: &[(0x400, R_AARCH64_TLS_TPREL64, 1, 0)],
+                rela: &[(0x400, R_AARCH64_IRELATIVE, 1, 0)],
                 version: None,
                 hidden: &[],
             }),
@@ -2554,7 +2659,7 @@ mod binding_tests {
             .find("R_AARCH64_IRELATIVE")
             .unwrap_or_else(|| panic!("the root's refusal must be named, got `{message}`"));
         let dependency = message
-            .find("R_AARCH64_TLS_TPREL64")
+            .find("0x400")
             .unwrap_or_else(|| panic!("the dependency's refusal must be named, got `{message}`"));
         assert!(
             root < dependency,
@@ -2693,8 +2798,8 @@ mod binding_tests {
         // establishing them took one run per refusal.
         assert_eq!(
             message.matches("R_AARCH64_TLS_TPREL64").count(),
-            14,
-            "libc carries 14 TLS_TPREL64 fixups, got `{message}`"
+            0,
+            "the 14 TLS_TPREL64 fixups apply now, so none is refused: `{message}`"
         );
         assert_eq!(
             message.matches("R_AARCH64_IRELATIVE").count(),
@@ -2702,12 +2807,8 @@ mod binding_tests {
             "libc carries 2 IRELATIVE fixups, got `{message}`"
         );
         assert!(
-            message.contains("for symbol `__libc_dlerror_result`"),
-            "at least one refusal names its symbol, got `{message}`"
-        );
-        assert!(
-            message.contains("the loader refuses 16 fixups in this set"),
-            "the error says how many it refuses, got `{message}`"
+            message.contains("the loader refuses 2 fixups in this set"),
+            "only the two IRELATIVE fixups are refused, got `{message}`"
         );
     }
 
