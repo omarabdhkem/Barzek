@@ -1123,6 +1123,7 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::BranchLink { .. }
             | Arm64Instruction::LoadStorePair { .. }
             | Arm64Instruction::ReadSystemRegister { .. }
+            | Arm64Instruction::Adr { .. }
             | Arm64Instruction::Adrp { .. }
             | Arm64Instruction::BranchRegister { .. }
             | Arm64Instruction::BranchLinkRegister { .. }
@@ -2043,6 +2044,18 @@ impl Encoder {
                 op,
             } => self.lower_conditional_select(rd, rn, rm, condition, op, false),
 
+            Arm64Instruction::Adr { rd, immediate } => {
+                // The label's own address, not its page: the PC of this
+                // instruction plus the signed byte offset.
+                let address = self
+                    .guest_address
+                    .wrapping_add(offset as u64)
+                    .wrapping_add(immediate as u64);
+                self.mov_imm64(RAX, address);
+                if rd != 31 {
+                    self.store_frame(register_offset(rd as usize), RAX);
+                }
+            }
             Arm64Instruction::Adrp { rd, immediate } => {
                 let address = self.guest_address.wrapping_add(offset as u64);
                 let page = address & !0xfff;

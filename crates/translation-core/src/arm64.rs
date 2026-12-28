@@ -774,6 +774,14 @@ pub enum Arm64Instruction {
     },
     /// `RET X30`.
     Return,
+    /// `ADR Xd, label`: load the byte address of a PC-relative label.
+    Adr {
+        /// Destination register (`Xd`). The stack pointer is not a legal
+        /// destination for this instruction.
+        rd: u8,
+        /// Signed byte offset from this instruction to the label.
+        immediate: i64,
+    },
     /// `ADRP Xd, label`: load the 4 KiB page address of a PC-relative label.
     Adrp {
         /// Destination register (`Xd`).
@@ -1855,6 +1863,16 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         });
     }
 
+    // ADR: byte address of a PC-relative label. Same immediate field as ADRP,
+    // but the result is the address itself rather than its page.
+    if word >> 31 == 0 && word & 0x1f00_0000 == 0x1000_0000 {
+        check_gpr(rd, offset)?;
+        let immlo = u64::from((word >> 29) & 0x3);
+        let immhi = u64::from((word >> 5) & 0x7ffff);
+        let immediate = sign_extend((immhi << 2) | immlo, 21);
+        return Ok(Arm64Instruction::Adr { rd, immediate });
+    }
+
     // ADRP: page address of a PC-relative label.
     if word >> 31 == 1 && word & 0x1f00_0000 == 0x1000_0000 {
         check_gpr(rd, offset)?;
@@ -1986,6 +2004,57 @@ mod tests {
             crate::arm64::decode(0x927c_ec1f, 0).is_ok(),
             "the stack-alignment instruction a real _start uses must decode"
         );
+    }
+
+    #[test]
+    fn the_byte_address_forms_decode_with_their_signed_immediate() {
+        // `adr x3, #-120`, the word the real image holds at 0x25e464.
+        assert_eq!(
+            decode(0x10ff_fc43, 0).expect("adr decodes"),
+            Arm64Instruction::Adr {
+                rd: 3,
+                immediate: -120
+            }
+        );
+        // `adr x0, #8` and `adr x0, #-8`: the two directions of the field.
+        assert_eq!(
+            decode(0x1000_0040, 0).expect("adr decodes"),
+            Arm64Instruction::Adr {
+                rd: 0,
+                immediate: 8
+            }
+        );
+        assert_eq!(
+            decode(0x10ff_ffc0, 0).expect("adr decodes"),
+            Arm64Instruction::Adr {
+                rd: 0,
+                immediate: -8
+            }
+        );
+        // The page form keeps its own meaning: `adrp x0, #-4096`.
+        assert_eq!(
+            decode(0xf0ff_ffe0, 0).expect("adrp decodes"),
+            Arm64Instruction::Adrp {
+                rd: 0,
+                immediate: -4096
+            }
+        );
+    }
+
+    #[test]
+    fn the_byte_address_forms_refuse_the_stack_pointer_as_a_destination() {
+        // Rd = 31 is SP, which is not a legal destination for ADR or ADRP.
+        for word in [0x10ff_fc5f, 0xf0ff_ffdf] {
+            let refused = decode(word, 0);
+            assert!(
+                matches!(
+                    refused,
+                    Err(TranslationError::UnsupportedInstruction { .. })
+                        | Err(TranslationError::UnsupportedRegister { register: 31, .. })
+                ),
+                "0x{word:08x} must be refused, got {refused:?}"
+            );
+        }
     }
 
     #[test]
