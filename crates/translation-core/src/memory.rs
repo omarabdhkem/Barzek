@@ -46,6 +46,18 @@ pub struct GuestMemory {
     // sixteen.
     pub(crate) read_memory_bridge16b: usize,
     pub(crate) write_memory_bridge16b: usize,
+    // The exclusive pair. Two entry points rather than one per width: the width
+    // travels in a frame slot, because the monitor is about the address and
+    // eight width-specific stubs would be eight copies of the same three
+    // instructions.
+    pub(crate) read_exclusive_bridge: usize,
+    pub(crate) write_exclusive_bridge: usize,
+    /// The address a load-exclusive most recently took the guest's monitor on.
+    ///
+    /// One guest thread has one monitor, so one slot is the whole of it. A store
+    /// to that address clears it, and a store-exclusive succeeds only while it
+    /// is still held there.
+    monitor: Option<u64>,
 }
 
 impl GuestMemory {
@@ -78,6 +90,8 @@ impl GuestMemory {
         ) = crate::translator::sized_memory_bridge_addresses();
         let (read_memory_bridge16b, write_memory_bridge16b) =
             crate::translator::sixteen_byte_bridge_addresses();
+        let (read_exclusive_bridge, write_exclusive_bridge) =
+            crate::translator::exclusive_bridge_addresses();
         let mut memory = Self {
             regions: Vec::new(),
             stack_pointer: STACK_TOP,
@@ -92,6 +106,9 @@ impl GuestMemory {
             write_memory_bridge32,
             read_memory_bridge16b,
             write_memory_bridge16b,
+            read_exclusive_bridge,
+            write_exclusive_bridge,
+            monitor: None,
         };
         memory.map_region(stack_base, vec![0; stack_size])?;
         Ok(memory)
@@ -189,6 +206,11 @@ impl GuestMemory {
 
     /// Write one little-endian 64-bit guest value.
     pub fn write_u64(&mut self, address: u64, value: u64) -> Result<(), TranslationError> {
+        // Every store funnels through here or `write_width`, and either one to
+        // the monitored address ends the exclusive window.
+        if self.monitor == Some(address) {
+            self.monitor = None;
+        }
         let (region, offset) = self.resolve(address, 8)?;
         self.regions[region].bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
         Ok(())
@@ -209,6 +231,37 @@ impl GuestMemory {
         Ok(u64::from_le_bytes(bytes))
     }
 
+    /// Load `width` bytes and take the guest's exclusive monitor on the address.
+    pub(crate) fn read_exclusive(
+        &mut self,
+        address: u64,
+        width: u64,
+    ) -> Result<u64, TranslationError> {
+        let value = self.read_width(address, width)?;
+        self.monitor = Some(address);
+        Ok(value)
+    }
+
+    /// Store `width` bytes if the monitor is still on `address`.
+    ///
+    /// Zero means the store landed, one means it did not. The monitor is cleared
+    /// either way, which is what the architecture says a store-exclusive does
+    /// with it.
+    pub(crate) fn write_exclusive(
+        &mut self,
+        address: u64,
+        width: u64,
+        value: u64,
+    ) -> Result<u64, TranslationError> {
+        let held = self.monitor == Some(address);
+        self.monitor = None;
+        if !held {
+            return Ok(1);
+        }
+        self.write_width(address, width, value)?;
+        Ok(0)
+    }
+
     /// Write the low `width` bytes of `value` as a little-endian guest value.
     pub fn write_width(
         &mut self,
@@ -216,6 +269,12 @@ impl GuestMemory {
         width: u64,
         value: u64,
     ) -> Result<(), TranslationError> {
+        // Any store to the monitored address ends the exclusive window, which
+        // is what makes a store between a load-exclusive and a store-exclusive
+        // fail the second.
+        if self.monitor == Some(address) {
+            self.monitor = None;
+        }
         if !matches!(width, 1 | 2 | 4 | 8) {
             return Err(TranslationError::MemoryOutOfBounds {
                 address,

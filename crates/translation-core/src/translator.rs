@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 42;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 45;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -46,13 +46,37 @@ pub struct Options {
     pub shared_epilogue: bool,
 }
 
+/// Offset of the guest stack pointer inside the frame.
+const SP_OFFSET: usize = GUEST_REGISTERS * 8;
+
 /// Offset of guest `Xn` inside the frame.
+///
+/// A decoded register field is 31 for the zero register or for SP, and `31 * 8`
+/// is exactly [`SP_OFFSET`]: passing 31 here writes the guest's stack pointer
+/// through a register index. Every lowering decides what 31 means before it
+/// gets here - [`sp_or_register_offset`] when it means SP, and a guard when it
+/// means the zero register - and the assertion is what makes a new lowering
+/// that forgets fail in the tests rather than in the guest.
 const fn register_offset(index: usize) -> usize {
+    // A real assertion, not a debug one: the build that ships is the release
+    // build, and a guard that is compiled out of it is not a guard. This runs
+    // while a body is lowered, not while the guest runs, so the cost is one
+    // compare per translated instruction.
+    assert!(
+        index < GUEST_REGISTERS,
+        "register 31 is the zero register or the stack pointer, not a frame slot"
+    );
     index * 8
 }
 
-/// Offset of the guest stack pointer inside the frame.
-const SP_OFFSET: usize = GUEST_REGISTERS * 8;
+/// The frame offset of a decoded base register, where 31 means SP.
+const fn sp_or_register_offset(index: usize) -> usize {
+    if index == GUEST_REGISTERS {
+        SP_OFFSET
+    } else {
+        register_offset(index)
+    }
+}
 
 /// Dedicated frame byte holding guest `NZCV`.
 const NZCV_OFFSET: usize = SP_OFFSET + 8;
@@ -1231,6 +1255,9 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::ReadSystemRegister { .. }
             | Arm64Instruction::WriteSystemRegister { .. }
             | Arm64Instruction::CompareAndSwap { .. }
+            | Arm64Instruction::MultiplyLong { .. }
+            | Arm64Instruction::LoadExclusive { .. }
+            | Arm64Instruction::StoreExclusive { .. }
             // The extend forms only: the insert form needs the destination's
             // other bits kept, and its lowering disagrees with the reference
             // interpreter today, so it stays refused rather than shipping a
@@ -1631,6 +1658,14 @@ unsafe extern "C" {
     fn translation_core_write_memory_bridge8();
     fn translation_core_write_memory_bridge16();
     fn translation_core_write_memory_bridge32();
+    fn translation_core_read_memory_exclusive();
+    fn translation_core_write_memory_exclusive();
+}
+pub(crate) fn exclusive_bridge_addresses() -> (usize, usize) {
+    (
+        translation_core_read_memory_exclusive as *const () as usize,
+        translation_core_write_memory_exclusive as *const () as usize,
+    )
 }
 pub(crate) fn sized_memory_bridge_addresses() -> ([usize; 3], [usize; 3]) {
     (
@@ -1757,6 +1792,33 @@ translation_core_write_memory_bridge32:
     add rsp, 8
     ret
     .size translation_core_write_memory_bridge32, .-translation_core_write_memory_bridge32
+
+    .global translation_core_read_memory_exclusive
+    .type translation_core_read_memory_exclusive,@function
+translation_core_read_memory_exclusive:
+    push rax
+    mov rdi, [rsp]
+    mov rsi, [rsp + {memory_slot}]
+    mov rdx, [rsp + {address_slot}]
+    mov rcx, [rsp + {width_slot}]
+    call {read_exclusive_helper}
+    add rsp, 8
+    ret
+    .size translation_core_read_memory_exclusive, .-translation_core_read_memory_exclusive
+
+    .global translation_core_write_memory_exclusive
+    .type translation_core_write_memory_exclusive,@function
+translation_core_write_memory_exclusive:
+    push rax
+    mov rdi, [rsp]
+    mov rsi, [rsp + {memory_slot}]
+    mov rdx, [rsp + {address_slot}]
+    mov rcx, [rsp + {value_slot}]
+    mov r8, [rsp + {width_slot}]
+    call {write_exclusive_helper}
+    add rsp, 8
+    ret
+    .size translation_core_write_memory_exclusive, .-translation_core_write_memory_exclusive
     "#,
     memory_slot = const HELPER_MEMORY_SLOT + 16,
     address_slot = const HELPER_ADDRESS_SLOT + 16,
@@ -1769,6 +1831,9 @@ translation_core_write_memory_bridge32:
     write_helper16 = sym write_memory_helper16,
     read_helper32 = sym read_memory_helper32,
     write_helper32 = sym write_memory_helper32,
+    width_slot = const TEMP_SLOT + 16,
+    read_exclusive_helper = sym read_exclusive_helper,
+    write_exclusive_helper = sym write_exclusive_helper,
 );
 
 // The sixteen-byte pair: the value is not in a register, so the bridge passes
@@ -1899,6 +1964,51 @@ extern "C" fn write_memory_helper8(
             (*context).fault_address = address;
             (*context).fault_address_valid = 1;
         };
+    }
+}
+
+/// A load-exclusive: the load, then the monitor taken on the address.
+extern "C" fn read_exclusive_helper(
+    context: *mut GuestContext,
+    memory: *mut GuestMemory,
+    address: u64,
+    width: u64,
+) -> u64 {
+    // SAFETY: the translated block receives these pointers from its live context.
+    match unsafe { &mut *memory }.read_exclusive(address, width) {
+        Ok(value) => value,
+        Err(_) => {
+            // SAFETY: the same context pointer was supplied to the translated block.
+            unsafe {
+                (*context).fault = 1;
+                (*context).fault_address = address;
+                (*context).fault_address_valid = 1;
+            };
+            0
+        }
+    }
+}
+
+/// A store-exclusive: zero when the monitor was still held, one when it was not.
+extern "C" fn write_exclusive_helper(
+    context: *mut GuestContext,
+    memory: *mut GuestMemory,
+    address: u64,
+    value: u64,
+    width: u64,
+) -> u64 {
+    // SAFETY: the translated block receives these pointers from its live context.
+    match unsafe { &mut *memory }.write_exclusive(address, width, value) {
+        Ok(status) => status,
+        Err(_) => {
+            // SAFETY: the same context pointer was supplied to the translated block.
+            unsafe {
+                (*context).fault = 1;
+                (*context).fault_address = address;
+                (*context).fault_address_valid = 1;
+            };
+            1
+        }
     }
 }
 
@@ -2330,15 +2440,18 @@ impl Encoder {
                     self.store_frame(register_offset(rd as usize), RAX);
                 }
             }
+            // `add`/`sub` register: the first operand and the destination may
+            // be the stack pointer (`sub x1, sp, x1` is the image's own word at
+            // 0x25e6b0), so both go through the accessor that knows 31 means SP.
             Arm64Instruction::Add { rd, rn, rm } => {
-                self.load_frame(RAX, register_offset(rn as usize));
+                self.load_frame(RAX, sp_or_register_offset(rn as usize));
                 self.alu_frame(0x03, RAX, register_offset(rm as usize));
-                self.store_frame(register_offset(rd as usize), RAX);
+                self.store_frame(sp_or_register_offset(rd as usize), RAX);
             }
             Arm64Instruction::Sub { rd, rn, rm } => {
-                self.load_frame(RAX, register_offset(rn as usize));
+                self.load_frame(RAX, sp_or_register_offset(rn as usize));
                 self.alu_frame(0x2b, RAX, register_offset(rm as usize));
-                self.store_frame(register_offset(rd as usize), RAX);
+                self.store_frame(sp_or_register_offset(rd as usize), RAX);
             }
             Arm64Instruction::AddShifted {
                 rd,
@@ -2488,11 +2601,15 @@ impl Encoder {
                 self.store_frame(register_offset(rd as usize), RAX);
             }
             Arm64Instruction::AddImmediate { rd, rn, immediate } => {
-                self.load_frame(RAX, register_offset(rn as usize));
+                // The 64-bit add/sub immediate forms are where the guest moves
+                // its stack pointer: `add sp, sp, #16` and `mov x2, sp` are
+                // both this instruction with a field of 31, and 31 there means
+                // SP rather than a register slot.
+                self.load_frame(RAX, sp_or_register_offset(rn as usize));
                 if immediate != 0 {
                     self.add_immediate(RAX, immediate as i32);
                 }
-                self.store_frame(register_offset(rd as usize), RAX);
+                self.store_frame(sp_or_register_offset(rd as usize), RAX);
             }
             Arm64Instruction::AddsImmediate32 { rd, rn, immediate } => {
                 if rn == 31 {
@@ -2545,11 +2662,11 @@ impl Encoder {
                 }
             }
             Arm64Instruction::SubImmediate { rd, rn, immediate } => {
-                self.load_frame(RAX, register_offset(rn as usize));
+                self.load_frame(RAX, sp_or_register_offset(rn as usize));
                 if immediate != 0 {
                     self.alu_immediate(5, RAX, immediate as i32);
                 }
-                self.store_frame(register_offset(rd as usize), RAX);
+                self.store_frame(sp_or_register_offset(rd as usize), RAX);
             }
             Arm64Instruction::And {
                 rd,
@@ -3043,6 +3160,20 @@ impl Encoder {
             Arm64Instruction::CompareAndSwap { rs, rt, rn, wide } => {
                 self.lower_compare_and_swap(rs, rt, rn, wide)
             }
+            Arm64Instruction::MultiplyLong {
+                rd,
+                rn,
+                rm,
+                ra,
+                subtract,
+                signed,
+            } => self.lower_multiply_long(rd, rn, rm, ra, subtract, signed),
+            Arm64Instruction::LoadExclusive { rt, rn, width } => {
+                self.lower_load_exclusive(rt, rn, width)
+            }
+            Arm64Instruction::StoreExclusive { rs, rt, rn, width } => {
+                self.lower_store_exclusive(rs, rt, rn, width)
+            }
             Arm64Instruction::Bitfield {
                 rd,
                 rn,
@@ -3342,15 +3473,26 @@ impl Encoder {
         self.call_memory_helper(true, width);
         // The loaded value has to survive the store path's own helper call.
         self.store_frame(TEMP_SLOT, RAX);
-        self.load_frame(R11, register_offset(rs as usize));
+        // `Rs` is a register field, so 31 is the zero register and not a slot:
+        // the compare value is zero, and a mismatch leaves the loaded value
+        // nowhere.
+        if rs == 31 {
+            self.code.extend_from_slice(&[0x45, 0x31, 0xdb]); // xor r11d, r11d
+        } else {
+            self.load_frame(R11, register_offset(rs as usize));
+        }
         if !wide {
-            self.code.extend_from_slice(&[0x89, 0xdb]); // mov ebx, ebx
+            self.code.extend_from_slice(&[0x45, 0x89, 0xdb]); // mov r11d, r11d
         }
         self.code.extend_from_slice(&[0x4c, 0x39, 0xd8]); // cmp rax, r11
         let mismatch = self.jcc_rel32(0x5); // jne
-        self.load_frame(R11, register_offset(rt as usize));
+        if rt == 31 {
+            self.code.extend_from_slice(&[0x45, 0x31, 0xdb]); // xor r11d, r11d
+        } else {
+            self.load_frame(R11, register_offset(rt as usize));
+        }
         if !wide {
-            self.code.extend_from_slice(&[0x89, 0xdb]);
+            self.code.extend_from_slice(&[0x45, 0x89, 0xdb]); // mov r11d, r11d
         }
         self.store_frame(HELPER_VALUE_SLOT, R11);
         self.call_memory_helper(false, width);
@@ -3358,9 +3500,113 @@ impl Encoder {
         let here = self.code.len();
         self.patch_rel32(mismatch, here);
         self.load_frame(RAX, TEMP_SLOT);
-        self.store_frame(register_offset(rs as usize), RAX);
+        if rt != 31 {
+            self.store_frame(register_offset(rt as usize), RAX);
+        }
         let end = self.code.len();
         self.patch_rel32(done, end);
+    }
+
+    /// The widening multiply-add: extend both operands' low 32 bits, multiply
+    /// at 64, then accumulate or subtract.
+    fn lower_multiply_long(
+        &mut self,
+        rd: u8,
+        rn: u8,
+        rm: u8,
+        ra: u8,
+        subtract: bool,
+        signed: bool,
+    ) {
+        self.load_frame(RAX, register_offset(rn as usize));
+        self.load_frame(R11, register_offset(rm as usize));
+        if signed {
+            self.code.extend_from_slice(&[0x48, 0x63, 0xc0]); // movsxd rax, eax
+            self.code.extend_from_slice(&[0x4d, 0x63, 0xdb]); // movsxd r11, r11d
+        } else {
+            self.code.extend_from_slice(&[0x89, 0xc0]); // mov eax, eax
+            self.code.extend_from_slice(&[0x45, 0x89, 0xdb]); // mov r11d, r11d
+        }
+        self.code.extend_from_slice(&[0x49, 0x0f, 0xaf, 0xc3]); // imul rax, r11
+        if ra == 31 {
+            if subtract {
+                self.code.extend_from_slice(&[0x48, 0xf7, 0xd8]); // neg rax
+            }
+        } else {
+            self.load_frame(R11, register_offset(ra as usize));
+            if subtract {
+                // The accumulator is the minuend, so the product cannot be in
+                // RAX when the subtraction happens: RAX = Ra - product.
+                self.code.extend_from_slice(&[0x49, 0x29, 0xc3]); // sub r11, rax
+                self.code.extend_from_slice(&[0x4c, 0x89, 0xd8]); // mov rax, r11
+            } else {
+                self.code.extend_from_slice(&[0x4c, 0x01, 0xd8]); // add rax, r11
+            }
+        }
+        if rd != 31 {
+            self.store_frame(register_offset(rd as usize), RAX);
+        }
+    }
+
+    /// `LDXR`/`LDAXR`: the load, then the monitor on the address.
+    fn lower_load_exclusive(&mut self, rt: u8, rn: u8, width: u8) {
+        let base_disp = if rn == 31 {
+            SP_OFFSET
+        } else {
+            register_offset(rn as usize)
+        };
+        self.load_frame(R11, base_disp);
+        self.store_frame(HELPER_ADDRESS_SLOT, R11);
+        self.mov_imm64(R11, u64::from(width));
+        self.store_frame(TEMP_SLOT, R11);
+        self.call_exclusive_helper(true);
+        if rt != 31 {
+            self.store_frame(register_offset(rt as usize), RAX);
+        }
+    }
+
+    /// `STXR`/`STLXR`: store if the monitor is held, and report in `Rs`.
+    fn lower_store_exclusive(&mut self, rs: u8, rt: u8, rn: u8, width: u8) {
+        let base_disp = if rn == 31 {
+            SP_OFFSET
+        } else {
+            register_offset(rn as usize)
+        };
+        self.load_frame(R11, base_disp);
+        self.store_frame(HELPER_ADDRESS_SLOT, R11);
+        if rt == 31 {
+            self.code.extend_from_slice(&[0x31, 0xc0]); // xor eax, eax
+        } else {
+            self.load_frame(RAX, register_offset(rt as usize));
+        }
+        self.store_frame(HELPER_VALUE_SLOT, RAX);
+        self.mov_imm64(R11, u64::from(width));
+        self.store_frame(TEMP_SLOT, R11);
+        self.call_exclusive_helper(false);
+        if rs != 31 {
+            self.store_frame(register_offset(rs as usize), RAX);
+        }
+    }
+
+    /// The exclusive helper call: the width travels in the frame, because the
+    /// monitor is about the address rather than the width.
+    fn call_exclusive_helper(&mut self, load: bool) {
+        self.load_frame(RAX, CONTEXT_SLOT);
+        self.mem_op(
+            0x8b,
+            R11,
+            RAX,
+            std::mem::offset_of!(GuestContext, memory) as i32,
+        );
+        self.store_frame(HELPER_MEMORY_SLOT, R11);
+        let helper_offset = if load {
+            std::mem::offset_of!(GuestMemory, read_exclusive_bridge)
+        } else {
+            std::mem::offset_of!(GuestMemory, write_exclusive_bridge)
+        };
+        self.mem_op(0x8b, R11, R11, helper_offset as i32);
+        self.code.extend_from_slice(&[0x41, 0xff, 0xd3]); // call r11
+        self.leave_on_fault();
     }
 
     /// `SBFM`/`BFM`/`UBFM`: rotate, mask, then extend or insert.
@@ -4332,7 +4578,12 @@ impl Encoder {
         } else {
             self.alu_register32(opcode, RAX, R11);
         }
-        self.store_frame(register_offset(rd as usize), RAX);
+        // `Rd` = 31 is the zero register, and `register_offset(31)` is the
+        // stack pointer's slot: a multiply that discards its result must not
+        // write it through the frame.
+        if rd != 31 {
+            self.store_frame(register_offset(rd as usize), RAX);
+        }
     }
 
     fn alu_register(&mut self, opcode: u8, reg: u8, rm: u8) {
@@ -4611,6 +4862,32 @@ fn branch_target(offset: usize, displacement: i64) -> usize {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_stack_pointer_accessor_is_the_only_way_to_register_31() {
+        // 31 is the zero register in most forms and the stack pointer in the
+        // ones that move it, so the frame offset has to be asked for by name.
+        assert_eq!(
+            sp_or_register_offset(31),
+            SP_OFFSET,
+            "31 through the accessor is the stack pointer"
+        );
+        assert_eq!(
+            sp_or_register_offset(30),
+            30 * 8,
+            "and every other register is still its own slot"
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "register 31 is the zero register or the stack pointer")]
+    fn a_register_index_of_31_cannot_reach_a_frame_slot() {
+        // This is what a lowering that never decided what 31 means would do:
+        // `31 * 8` is `SP_OFFSET`, so the frame would hand out the guest's
+        // stack pointer as if it were X31. The assertion is the whole point of
+        // the split, and this test is the proof that it fires.
+        let _ = register_offset(31);
+    }
     use super::*;
     use crate::exec_mem::ExecutableCode;
 
