@@ -497,13 +497,32 @@ pub(crate) fn translate_from_map_on_demand(
     // body in it lowers, and otherwise this translates exactly what it always
     // did and the calls dispatch.
     let closure = on_demand_unit_bodies(map, entry)?;
-    if closure.len() > 1
-        && let Ok(code) = translate_unit_on_demand(&closure, entry, runtime, map, options)
-    {
-        return Ok(code);
-    }
+    let closure_error = if closure.len() > 1 {
+        match translate_unit_on_demand(&closure, entry, runtime, map, options) {
+            Ok(code) => return Ok(code),
+            Err(error) => Some(error),
+        }
+    } else {
+        None
+    };
     let single = [unit_body_at(map, entry)?];
-    translate_unit_on_demand(&single, entry, runtime, map, options)
+    match translate_unit_on_demand(&single, entry, runtime, map, options) {
+        Ok(code) => Ok(code),
+        // The fallback's error is the only one the caller sees, and it is a
+        // consequence rather than a cause: a body that branches into another
+        // body it did not carry has no label to reach, so it reports a missing
+        // label whatever stopped the unit from carrying it. Naming the first
+        // failure beside the second is what makes that visible; the variant and
+        // the caller's own judgement stay the fallback's.
+        Err(TranslationError::BackendFailure { reason }) => {
+            let reason = match closure_error {
+                Some(error) => format!("{reason} (the unit attempt refused first: {error})"),
+                None => reason,
+            };
+            Err(TranslationError::BackendFailure { reason })
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// The body that starts at `address`.
