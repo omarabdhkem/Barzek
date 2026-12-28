@@ -540,6 +540,112 @@ mod tests {
     }
 
     #[test]
+    fn a_continuation_entered_after_a_helper_carrying_body_keeps_its_frame() {
+        // Body A takes a frame and enters B through a register; B carries the
+        // image's CAS word and returns; the dispatcher then enters A's
+        // continuation, which reads SP. Nothing the guest executes moves SP
+        // across that boundary, so the continuation has to see the frame A
+        // pushed. This is the shape the census caught: entry 15 on a real
+        // frame, entry 16 on a zero SP.
+        let mut map = CodeMap::new();
+        map.insert(
+            0x4000,
+            [0xd100_43ffu32, 0xd63f_0120] // sub sp, sp, #16; blr x9
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("body A");
+        map.insert(
+            0x4008,
+            [0x9100_03e2u32, 0xd280_001e, 0xd65f_03c0] // mov x2, sp; mov x30, #0; ret
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("A's continuation");
+        map.insert(
+            0x4020,
+            [0xc8a0_7c41u32, 0xd65f_03c0] // cas x0, x1, [x2]; ret
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("body B");
+
+        let runtime = TranslationRuntime::new(map);
+        let mut memory = GuestMemory::new().expect("memory");
+        memory.map_region(0x8000, vec![0; 16]).expect("scratch");
+        memory
+            .write_width(0x8000, 8, 0x1122_3344_5566_7788)
+            .expect("the compared value");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        let entry = context.sp;
+        context.registers[0] = 0x1122_3344_5566_7788;
+        context.registers[1] = 0xdead_beef_dead_beef;
+        context.registers[2] = 0x8000;
+        context.registers[9] = 0x4020;
+
+        runtime.enable_trace(8);
+        runtime.call(0x4000, &mut context);
+        assert_eq!(
+            context.fault,
+            0,
+            "the chain ran: {:?} at {:#x}",
+            runtime.refusal(),
+            context.fault_address
+        );
+        assert_eq!(
+            runtime.trace(),
+            vec![0x4000, 0x4020, 0x4008],
+            "A, then B, then A's continuation"
+        );
+        let entries = runtime.trace_entries();
+        assert_eq!(
+            entries[1].sp,
+            entry - 16,
+            "B entered on A's frame: {}",
+            entries[1]
+        );
+        assert_eq!(
+            entries[2].sp,
+            entry - 16,
+            "and the continuation is still on it: {}",
+            entries[2]
+        );
+        assert_eq!(
+            context.registers[2],
+            entry - 16,
+            "which is what the continuation reads out of SP"
+        );
+
+        // The same shape with the CAS faulting instead of completing, resumed
+        // at the continuation the way a host resumes after a guest fault. If
+        // the loss were on the fault exit rather than on the return, this is
+        // where it would show.
+        let mut context = make_context(&mut memory);
+        let entry = context.sp;
+        context.registers[0] = 0x1122_3344_5566_7788;
+        context.registers[1] = 0xdead_beef_dead_beef;
+        context.registers[2] = 0x9000_0000; // unmapped
+        context.registers[9] = 0x4020;
+        runtime.call(0x4000, &mut context);
+        assert_ne!(context.fault, 0, "the CAS faulted on the unmapped address");
+        assert_eq!(
+            context.sp,
+            entry - 16,
+            "the faulting body leaves the guest's frame in the context"
+        );
+        runtime.resume(0x4008, &mut context);
+        assert_eq!(
+            context.registers[2],
+            entry - 16,
+            "and a resume enters the continuation on the same frame"
+        );
+    }
+
+    #[test]
     fn the_acquire_and_release_words_are_the_plain_loads_and_stores() {
         // A guest here runs on one thread, so the ordering an acquire or a
         // release asks for has no second observer to order against. Each word
