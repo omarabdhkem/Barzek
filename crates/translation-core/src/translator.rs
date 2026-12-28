@@ -999,14 +999,31 @@ fn translate_unit_inner(
     encoder.emit_epilogue();
     encoder.patch_epilogue_jumps(leave_offset);
 
+    // The map's bodies, for the one failure message that has to say whether a
+    // missing label was a body the unit did not carry or an address that is not
+    // code at all.
+    let map_bodies: Vec<(u64, u64)> = on_demand
+        .as_ref()
+        .map(|(_, map)| {
+            map.addresses()
+                .filter_map(|start| map.body_at(start).map(|code| (start, code.len() as u64)))
+                .collect()
+        })
+        .unwrap_or_default();
     patch_unit_fixups(
         &mut encoder.code,
         &fixups,
         &labels,
-        ret_dispatch_offset,
-        invalid_offset,
-        step_budget_offset,
-        leave_offset,
+        UnitBodies {
+            map: &map_bodies,
+            carried: &encoder.body_ranges,
+        },
+        UnitStubs {
+            ret_dispatch: ret_dispatch_offset,
+            invalid: invalid_offset,
+            step_budget: step_budget_offset,
+            leave: leave_offset,
+        },
     )?;
     Ok(encoder.code)
 }
@@ -1162,14 +1179,29 @@ fn discover_unit_blocks(
 }
 
 /// Patch a unit's fixups, resolving branch targets by guest address.
-fn patch_unit_fixups(
-    code: &mut [u8],
-    fixups: &[Fixup],
-    labels: &[(u64, usize)],
+/// What the unit's own stubs are, for the fixups that name them.
+#[derive(Clone, Copy)]
+struct UnitStubs {
     ret_dispatch: usize,
     invalid: usize,
     step_budget: usize,
     leave: usize,
+}
+
+/// The bodies a unit could have carried and the ones it did, for the failure
+/// message that has to say which of the two an address belongs to.
+#[derive(Clone, Copy)]
+struct UnitBodies<'a> {
+    map: &'a [(u64, u64)],
+    carried: &'a [(u64, u64)],
+}
+
+fn patch_unit_fixups(
+    code: &mut [u8],
+    fixups: &[Fixup],
+    labels: &[(u64, usize)],
+    bodies: UnitBodies<'_>,
+    stubs: UnitStubs,
 ) -> Result<(), TranslationError> {
     for fixup in fixups {
         let target = match fixup.target {
@@ -1177,18 +1209,37 @@ fn patch_unit_fixups(
                 .binary_search_by_key(&address, |(address, _)| *address)
                 .ok()
                 .map(|index| labels[index].1)
-                .ok_or_else(|| TranslationError::BackendFailure {
-                    reason: format!("branch target address {address:#x} was not emitted"),
+                .ok_or_else(|| {
+                    // Three different bugs produce this failure and the message
+                    // has to say which: an address that is not a body at all, a
+                    // body the unit did not carry, or a carried body whose range
+                    // covers the address without labelling it. A reader with the
+                    // address alone cannot tell them apart.
+                    let body = bodies.map
+                        .iter()
+                        .find(|(start, _)| *start == address)
+                        .map(|(_, length)| format!("{length} bytes"))
+                        .unwrap_or_else(|| "none".to_owned());
+                    let covering = bodies.carried
+                        .iter()
+                        .find(|(start, end)| address >= *start && address < *end)
+                        .map(|(start, end)| format!("{start:#x}..{end:#x}"))
+                        .unwrap_or_else(|| "none".to_owned());
+                    TranslationError::BackendFailure {
+                        reason: format!(
+                            "branch target address {address:#x} was not emitted (map body: {body}, carried range covering it: {covering})"
+                        ),
+                    }
                 })?,
             FixupTarget::Instruction(_) => {
                 return Err(TranslationError::BackendFailure {
                     reason: "a unit fixup named a body-relative offset".to_owned(),
                 });
             }
-            FixupTarget::RetDispatch => ret_dispatch,
-            FixupTarget::Invalid => invalid,
-            FixupTarget::StepBudget => step_budget,
-            FixupTarget::Leave => leave,
+            FixupTarget::RetDispatch => stubs.ret_dispatch,
+            FixupTarget::Invalid => stubs.invalid,
+            FixupTarget::StepBudget => stubs.step_budget,
+            FixupTarget::Leave => stubs.leave,
         };
         let displacement = i64::try_from(target)
             .ok()
@@ -5508,6 +5559,78 @@ mod tests {
         let (result, context) = run(&[0xd280_0540, 0xd65f_03c0], [0; 6]);
         assert_eq!(result, 42);
         assert_eq!(context.registers[0], 42);
+    }
+
+    #[test]
+    fn a_missing_label_says_whether_the_address_is_a_body_and_what_covers_it() {
+        // Three different bugs produce this failure - an address that is not a
+        // body, a body the unit did not carry, a carried range that covers the
+        // address without labelling it - and the message has to say which,
+        // because the next person reads it in a log and cannot ask the map.
+        let mut code = vec![0u8; 16];
+        let fixups = vec![Fixup {
+            rel32_offset: 0,
+            target: FixupTarget::Guest(0x0025_ead4),
+        }];
+        let error = patch_unit_fixups(
+            &mut code,
+            &fixups,
+            &[],
+            UnitBodies {
+                map: &[(0x0025_ead4, 28)],
+                carried: &[(0x0025_eaa4, 0x0025_eb00)],
+            },
+            UnitStubs {
+                ret_dispatch: 0,
+                invalid: 0,
+                step_budget: 0,
+                leave: 0,
+            },
+        )
+        .expect_err("no label, so the fixup cannot be patched");
+        let TranslationError::BackendFailure { reason } = error else {
+            panic!("the failure is a backend failure: {error:?}");
+        };
+        assert!(
+            reason.contains("0x25ead4"),
+            "the reason names the address: {reason}"
+        );
+        assert!(
+            reason.contains("map body: 28 bytes"),
+            "and says the map holds a body there, with its length: {reason}"
+        );
+        assert!(
+            reason.contains("0x25eaa4..0x25eb00"),
+            "and which carried range covers it: {reason}"
+        );
+
+        // The shape the image hit: a range that ends exactly at the address. The
+        // boundary is not inside it, and the message has to say so rather than
+        // naming a range that does not cover the address.
+        let mut code = vec![0u8; 16];
+        let error = patch_unit_fixups(
+            &mut code,
+            &fixups,
+            &[],
+            UnitBodies {
+                map: &[(0x0025_ead4, 28)],
+                carried: &[(0x0025_eaa4, 0x0025_ead4)],
+            },
+            UnitStubs {
+                ret_dispatch: 0,
+                invalid: 0,
+                step_budget: 0,
+                leave: 0,
+            },
+        )
+        .expect_err("no label, so the fixup cannot be patched");
+        let TranslationError::BackendFailure { reason } = error else {
+            panic!("the failure is a backend failure: {error:?}");
+        };
+        assert!(
+            reason.contains("covering it: none"),
+            "a range that ends at the address does not cover it: {reason}"
+        );
     }
 
     #[test]
