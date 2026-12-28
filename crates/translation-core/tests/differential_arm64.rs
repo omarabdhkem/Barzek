@@ -84,6 +84,7 @@ const ORACLE: &[TestVector] = &[
             rm: 1,
             shift: Shift::Lsl,
             amount: 0,
+            invert: false,
         }),
     },
     // ORR X0, X1, X2
@@ -96,6 +97,7 @@ const ORACLE: &[TestVector] = &[
             rm: 2,
             shift: Shift::Lsl,
             amount: 0,
+            invert: false,
         }),
     },
     // EOR X0, X0, X1
@@ -108,6 +110,7 @@ const ORACLE: &[TestVector] = &[
             rm: 1,
             shift: Shift::Lsl,
             amount: 0,
+            invert: false,
         }),
     },
     // RET X1 (indirect branch) - unsupported

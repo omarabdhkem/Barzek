@@ -1180,6 +1180,14 @@ fn discover_unit_blocks(
 }
 
 /// Patch a unit's fixups, resolving branch targets by guest address.
+/// How a logical instruction's second source is read: shifted, then inverted.
+#[derive(Clone, Copy)]
+struct SecondSource {
+    shift: arm64::Shift,
+    amount: u8,
+    invert: bool,
+}
+
 /// What the unit's own stubs are, for the fixups that name them.
 #[derive(Clone, Copy)]
 struct UnitStubs {
@@ -2886,56 +2894,142 @@ impl Encoder {
                 rm,
                 shift,
                 amount,
-            } => self.lower_logical(0x23, rd, rn, rm, shift, amount),
+                invert,
+            } => self.lower_logical(
+                0x23,
+                rd,
+                rn,
+                rm,
+                SecondSource {
+                    shift,
+                    amount,
+                    invert,
+                },
+            ),
             Arm64Instruction::Orr {
                 rd,
                 rn,
                 rm,
                 shift,
                 amount,
-            } => self.lower_logical(0x0b, rd, rn, rm, shift, amount),
+                invert,
+            } => self.lower_logical(
+                0x0b,
+                rd,
+                rn,
+                rm,
+                SecondSource {
+                    shift,
+                    amount,
+                    invert,
+                },
+            ),
             Arm64Instruction::Eor {
                 rd,
                 rn,
                 rm,
                 shift,
                 amount,
-            } => self.lower_logical(0x33, rd, rn, rm, shift, amount),
+                invert,
+            } => self.lower_logical(
+                0x33,
+                rd,
+                rn,
+                rm,
+                SecondSource {
+                    shift,
+                    amount,
+                    invert,
+                },
+            ),
             Arm64Instruction::And32 {
                 rd,
                 rn,
                 rm,
                 shift,
                 amount,
-            } => self.lower_register32(0x23, rd, rn, rm, shift, amount),
+                invert,
+            } => self.lower_register32(
+                0x23,
+                rd,
+                rn,
+                rm,
+                SecondSource {
+                    shift,
+                    amount,
+                    invert,
+                },
+            ),
             Arm64Instruction::Orr32 {
                 rd,
                 rn,
                 rm,
                 shift,
                 amount,
-            } => self.lower_register32(0x0b, rd, rn, rm, shift, amount),
+                invert,
+            } => self.lower_register32(
+                0x0b,
+                rd,
+                rn,
+                rm,
+                SecondSource {
+                    shift,
+                    amount,
+                    invert,
+                },
+            ),
             Arm64Instruction::Eor32 {
                 rd,
                 rn,
                 rm,
                 shift,
                 amount,
-            } => self.lower_register32(0x33, rd, rn, rm, shift, amount),
+                invert,
+            } => self.lower_register32(
+                0x33,
+                rd,
+                rn,
+                rm,
+                SecondSource {
+                    shift,
+                    amount,
+                    invert,
+                },
+            ),
             Arm64Instruction::AddShifted32 {
                 rd,
                 rn,
                 rm,
                 shift,
                 amount,
-            } => self.lower_register32(0x03, rd, rn, rm, shift, amount),
+            } => self.lower_register32(
+                0x03,
+                rd,
+                rn,
+                rm,
+                SecondSource {
+                    shift,
+                    amount,
+                    invert: false,
+                },
+            ),
             Arm64Instruction::SubShifted32 {
                 rd,
                 rn,
                 rm,
                 shift,
                 amount,
-            } => self.lower_register32(0x2b, rd, rn, rm, shift, amount),
+            } => self.lower_register32(
+                0x2b,
+                rd,
+                rn,
+                rm,
+                SecondSource {
+                    shift,
+                    amount,
+                    invert: false,
+                },
+            ),
             Arm64Instruction::MovRegister32 { rd, rm } => {
                 if rm == 31 {
                     self.mov_imm32(RAX, 0);
@@ -4488,37 +4582,26 @@ impl Encoder {
         self.store_frame(disp, source);
     }
 
-    fn lower_logical(
-        &mut self,
-        opcode: u8,
-        rd: u8,
-        rn: u8,
-        rm: u8,
-        shift: arm64::Shift,
-        amount: u8,
-    ) {
+    fn lower_logical(&mut self, opcode: u8, rd: u8, rn: u8, rm: u8, source: SecondSource) {
         if rn == 31 {
             self.code.extend_from_slice(&[0x31, 0xc0]); // xor eax, eax
         } else {
             self.load_operand(RAX, rn);
         }
         self.load_operand(R11, rm);
-        self.shift_immediate(R11, shift, amount);
+        self.shift_immediate(R11, source.shift, source.amount);
+        if source.invert {
+            // `BIC`, `ORN` and `EON` invert the second source after its shift,
+            // which is the whole difference between the two halves of the group.
+            self.code.extend_from_slice(&[0x49, 0xf7, 0xd3]); // not r11
+        }
         self.alu_register(opcode, RAX, R11);
         self.store_register_or_discard(rd, RAX);
     }
 
     /// 32-bit register operand form: both sources read as `W` registers,
     /// register 31 reads as zero, and the result lands zero-extended.
-    fn lower_register32(
-        &mut self,
-        opcode: u8,
-        rd: u8,
-        rn: u8,
-        rm: u8,
-        shift: arm64::Shift,
-        amount: u8,
-    ) {
+    fn lower_register32(&mut self, opcode: u8, rd: u8, rn: u8, rm: u8, source: SecondSource) {
         if rn == 31 {
             self.mov_imm32(RAX, 0);
         } else {
@@ -4529,7 +4612,10 @@ impl Encoder {
         } else {
             self.load_operand32(R11, rm);
         }
-        self.shift_immediate32(R11, shift, amount);
+        self.shift_immediate32(R11, source.shift, source.amount);
+        if source.invert {
+            self.code.extend_from_slice(&[0x41, 0xf7, 0xd3]); // not r11d
+        }
         self.alu_register32(opcode, RAX, R11);
         if rd != 31 {
             self.store_register_or_discard(rd, RAX);

@@ -1015,6 +1015,35 @@ mod tests {
     }
 
     #[test]
+    fn orn_inverts_its_second_source_after_the_shift() {
+        // The image's word at 0x224a84 is `mvn x11, x9` - ORN with the zero
+        // register - and the shifted form is the one that catches an inversion
+        // applied before the shift rather than after it.
+        let runtime = TranslationRuntime::new(map_of(
+            0x7d00,
+            &[
+                0xd280_01e9u32, // mov x9, #0xf
+                0xaa29_03eb,    // mvn x11, x9
+                0xaa29_13ec,    // mvn x12, x9, lsl #4
+                0xd65f_03c0,    // ret
+            ],
+        ));
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        runtime.call(0x7d00, &mut context);
+        assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
+        assert_eq!(
+            context.registers[11], !0x0fu64,
+            "the second source inverted: mvn x11, x9"
+        );
+        assert_eq!(
+            context.registers[12], !0xf0u64,
+            "shifted first, then inverted: mvn x12, x9, lsl #4"
+        );
+    }
+
+    #[test]
     fn movi_builds_the_pattern_the_encoding_names() {
         // The image's word at the vector wall: `movi v0.2d, #0`, the zeroing
         // move every Rust binary opens a vector with. The other two are the two

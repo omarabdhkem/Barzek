@@ -500,6 +500,11 @@ pub enum Arm64Instruction {
         shift: Shift,
         /// Shift amount in bits.
         amount: u8,
+        /// Invert the second source before the operation (`BIC`, `ORN`, `EON`).
+        ///
+        /// One bit in the encoding, `N`, and the whole difference between the
+        /// two halves of the group: `orn x11, xzr, x9` is a register NOT.
+        invert: bool,
     },
     /// `ORR Xd, Xn, Xm, shift #amount` (64-bit, shifted register).
     Orr {
@@ -513,6 +518,11 @@ pub enum Arm64Instruction {
         shift: Shift,
         /// Shift amount in bits.
         amount: u8,
+        /// Invert the second source before the operation (`BIC`, `ORN`, `EON`).
+        ///
+        /// One bit in the encoding, `N`, and the whole difference between the
+        /// two halves of the group: `orn x11, xzr, x9` is a register NOT.
+        invert: bool,
     },
     /// `EOR Xd, Xn, Xm, shift #amount` (64-bit, shifted register).
     Eor {
@@ -526,6 +536,11 @@ pub enum Arm64Instruction {
         shift: Shift,
         /// Shift amount in bits.
         amount: u8,
+        /// Invert the second source before the operation (`BIC`, `ORN`, `EON`).
+        ///
+        /// One bit in the encoding, `N`, and the whole difference between the
+        /// two halves of the group: `orn x11, xzr, x9` is a register NOT.
+        invert: bool,
     },
     /// `AND Wd, Wn, Wm, shift #amount` (32-bit, shifted register).
     And32 {
@@ -539,6 +554,11 @@ pub enum Arm64Instruction {
         shift: Shift,
         /// Shift amount in bits.
         amount: u8,
+        /// Invert the second source before the operation (`BIC`, `ORN`, `EON`).
+        ///
+        /// One bit in the encoding, `N`, and the whole difference between the
+        /// two halves of the group: `orn x11, xzr, x9` is a register NOT.
+        invert: bool,
     },
     /// `ORR Wd, Wn, Wm, shift #amount` (32-bit, shifted register).
     Orr32 {
@@ -552,6 +572,11 @@ pub enum Arm64Instruction {
         shift: Shift,
         /// Shift amount in bits.
         amount: u8,
+        /// Invert the second source before the operation (`BIC`, `ORN`, `EON`).
+        ///
+        /// One bit in the encoding, `N`, and the whole difference between the
+        /// two halves of the group: `orn x11, xzr, x9` is a register NOT.
+        invert: bool,
     },
     /// `EOR Wd, Wn, Wm, shift #amount` (32-bit, shifted register).
     Eor32 {
@@ -565,6 +590,11 @@ pub enum Arm64Instruction {
         shift: Shift,
         /// Shift amount in bits.
         amount: u8,
+        /// Invert the second source before the operation (`BIC`, `ORN`, `EON`).
+        ///
+        /// One bit in the encoding, `N`, and the whole difference between the
+        /// two halves of the group: `orn x11, xzr, x9` is a register NOT.
+        invert: bool,
     },
     /// `MOV Wd, Wm` (encoded as `ORR Wd, WZR, Wm`).
     MovRegister32 {
@@ -1687,13 +1717,13 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
     }
 
     // Logical (shifted-register), 64-bit, with LSL/LSR/ASR.
-    if sf == 1 && logical_group == 0b0_1010 && shift_bits <= 2 && bit_21 == 0 {
+    if sf == 1 && logical_group == 0b0_1010 && shift_bits <= 2 {
         let shift = decode_shift(shift_bits);
         // ORR with the zero register as its first source is the `mov` alias,
         // and with both sources it clears the destination. Register 31 in this
         // form is the zero register and never the stack pointer, so neither
         // alias has to answer the stack-pointer question.
-        if opc == 1 && rn == 31 && shift == Shift::Lsl && imm6 == 0 {
+        if bit_21 == 0 && opc == 1 && rn == 31 && shift == Shift::Lsl && imm6 == 0 {
             if rm == 31 {
                 check_gpr(rd, offset)?;
                 return Ok(Arm64Instruction::MovZero { rd });
@@ -1710,6 +1740,7 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
                 rm,
                 shift,
                 amount: imm6 as u8,
+                invert: bit_21 == 1,
             }),
             Some(LogicalOp::Orr) => Ok(Arm64Instruction::Orr {
                 rd,
@@ -1717,6 +1748,7 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
                 rm,
                 shift,
                 amount: imm6 as u8,
+                invert: bit_21 == 1,
             }),
             Some(LogicalOp::Eor) => Ok(Arm64Instruction::Eor {
                 rd,
@@ -1724,6 +1756,7 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
                 rm,
                 shift,
                 amount: imm6 as u8,
+                invert: bit_21 == 1,
             }),
             _ => Err(TranslationError::UnsupportedInstruction { word, offset }),
         };
@@ -1781,11 +1814,11 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
     }
 
     // Logical (shifted-register), 32-bit, with LSL/LSR/ASR.
-    if sf == 0 && logical_group == 0b0_1010 && shift_bits <= 2 && bit_21 == 0 && imm6 < 32 {
+    if sf == 0 && logical_group == 0b0_1010 && shift_bits <= 2 && imm6 < 32 {
         check_gpr_or_zero(rd, offset)?;
         check_gpr_or_zero(rm, offset)?;
         let shift = decode_shift(shift_bits);
-        if opc == 1 && rn == 31 && shift == Shift::Lsl && imm6 == 0 {
+        if bit_21 == 0 && opc == 1 && rn == 31 && shift == Shift::Lsl && imm6 == 0 {
             return Ok(Arm64Instruction::MovRegister32 { rd, rm });
         }
         check_gpr_or_zero(rn, offset)?;
@@ -1796,6 +1829,7 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
                 rm,
                 shift,
                 amount: imm6 as u8,
+                invert: bit_21 == 1,
             }),
             Some(LogicalOp::Orr) => Ok(Arm64Instruction::Orr32 {
                 rd,
@@ -1803,6 +1837,7 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
                 rm,
                 shift,
                 amount: imm6 as u8,
+                invert: bit_21 == 1,
             }),
             Some(LogicalOp::Eor) => Ok(Arm64Instruction::Eor32 {
                 rd,
@@ -1810,6 +1845,7 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
                 rm,
                 shift,
                 amount: imm6 as u8,
+                invert: bit_21 == 1,
             }),
             _ => Err(TranslationError::UnsupportedInstruction { word, offset }),
         };

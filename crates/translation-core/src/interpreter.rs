@@ -917,8 +917,10 @@ impl ReferenceInterpreter {
                     rm,
                     shift,
                     amount,
+                    invert,
                 } => {
-                    let right = shift_value(read_register(&registers, rm), shift, amount);
+                    let shifted = shift_value(read_register(&registers, rm), shift, amount);
+                    let right = if invert { !shifted } else { shifted };
                     let left = read_zero_register(&registers, rn);
                     write_register(&mut registers, rd, left & right);
                     next_pc
@@ -929,8 +931,10 @@ impl ReferenceInterpreter {
                     rm,
                     shift,
                     amount,
+                    invert,
                 } => {
-                    let right = shift_value(read_register(&registers, rm), shift, amount);
+                    let shifted = shift_value(read_register(&registers, rm), shift, amount);
+                    let right = if invert { !shifted } else { shifted };
                     let left = read_zero_register(&registers, rn);
                     write_register(&mut registers, rd, left | right);
                     next_pc
@@ -941,8 +945,10 @@ impl ReferenceInterpreter {
                     rm,
                     shift,
                     amount,
+                    invert,
                 } => {
-                    let right = shift_value(read_register(&registers, rm), shift, amount);
+                    let shifted = shift_value(read_register(&registers, rm), shift, amount);
+                    let right = if invert { !shifted } else { shifted };
                     let left = read_zero_register(&registers, rn);
                     write_register(&mut registers, rd, left ^ right);
                     next_pc
@@ -977,9 +983,15 @@ impl ReferenceInterpreter {
                     rm,
                     shift,
                     amount,
+                    invert,
                 } => {
                     let left = read_zero_register(&registers, rn) & 0xffff_ffff;
-                    let right = shift_value32(read_zero_register(&registers, rm), shift, amount);
+                    let shifted = shift_value32(read_zero_register(&registers, rm), shift, amount);
+                    let right = if invert {
+                        !shifted & 0xffff_ffff
+                    } else {
+                        shifted
+                    };
                     write_register(&mut registers, rd, left & right);
                     next_pc
                 }
@@ -989,9 +1001,15 @@ impl ReferenceInterpreter {
                     rm,
                     shift,
                     amount,
+                    invert,
                 } => {
                     let left = read_zero_register(&registers, rn) & 0xffff_ffff;
-                    let right = shift_value32(read_zero_register(&registers, rm), shift, amount);
+                    let shifted = shift_value32(read_zero_register(&registers, rm), shift, amount);
+                    let right = if invert {
+                        !shifted & 0xffff_ffff
+                    } else {
+                        shifted
+                    };
                     write_register(&mut registers, rd, left | right);
                     next_pc
                 }
@@ -1001,9 +1019,15 @@ impl ReferenceInterpreter {
                     rm,
                     shift,
                     amount,
+                    invert,
                 } => {
                     let left = read_zero_register(&registers, rn) & 0xffff_ffff;
-                    let right = shift_value32(read_zero_register(&registers, rm), shift, amount);
+                    let shifted = shift_value32(read_zero_register(&registers, rm), shift, amount);
+                    let right = if invert {
+                        !shifted & 0xffff_ffff
+                    } else {
+                        shifted
+                    };
                     write_register(&mut registers, rd, left ^ right);
                     next_pc
                 }
