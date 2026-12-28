@@ -547,7 +547,17 @@ impl ReferenceInterpreter {
                     } else {
                         source.rotate_right(u32::from(immr) % bits)
                     };
-                    let width = u32::from(imms) + 1;
+                    // The field's width is not always `imms + 1`. When the field
+                    // does not wrap (`imms >= immr`) it starts at `immr`, so it
+                    // is `imms - immr + 1` bits wide: `lsr w0, w0, #27` is
+                    // `ubfm w0, w0, #27, #31`, a five-bit field, not a 32-bit
+                    // one. Masking 32 bits there keeps the rotated-in bits and
+                    // turns the shift into a rotate.
+                    let width = if imms >= immr {
+                        u32::from(imms - immr) + 1
+                    } else {
+                        u32::from(imms) + 1
+                    };
                     let mask = if width >= 64 {
                         u64::MAX
                     } else {
@@ -557,6 +567,8 @@ impl ReferenceInterpreter {
                     let value = match op {
                         crate::arm64::BitfieldOperation::Unsigned => field,
                         crate::arm64::BitfieldOperation::Signed => {
+                            // Sign-extend from the field's own top bit, which is
+                            // `width - 1` after the mask, not `imms`.
                             let shift = 64 - width;
                             (((field << shift) as i64) >> shift) as u64
                         }
