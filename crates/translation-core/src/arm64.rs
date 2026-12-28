@@ -153,6 +153,18 @@ pub enum Arm64Instruction {
         /// The 7-bit hint immediate (`CRm:op2`).
         immediate: u8,
     },
+    /// `DMB`, `DSB` or `ISB`: an ordering constraint on one guest thread.
+    ///
+    /// The guest is single-threaded here and the translator rebuilds its state
+    /// per body, so these retire without emitting anything - which is what they
+    /// ask for, rather than a lowering that cannot be observed. `DMB`/`DSB`
+    /// order memory accesses between observers, and there is one observer;
+    /// `ISB` discards fetched instructions, and no instruction is fetched
+    /// speculatively across a body boundary here.
+    Barrier {
+        /// Which barrier.
+        kind: BarrierKind,
+    },
     /// `ADD Xd, Xn, Xm` (64-bit, shifted register, no flags).
     Add {
         /// Destination register (`Xd`).
@@ -1199,6 +1211,17 @@ pub enum ExceptionKind {
     Halt,
 }
 
+/// Which barrier a `DMB`/`DSB`/`ISB` word names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BarrierKind {
+    /// `DMB`: order memory accesses before it against those after it.
+    Dmb,
+    /// `DSB`: the same, and wait for completion.
+    Dsb,
+    /// `ISB`: discard fetched instructions.
+    Isb,
+}
+
 /// Which bitfield operation an `SBFM`/`BFM`/`UBFM` word encodes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BitfieldOperation {
@@ -1430,8 +1453,31 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         });
     }
 
+    // Barriers: `DMB`, `DSB` and `ISB`, which differ in the low byte and share
+    // the option field above it.
+    if word & 0xffff_f0ff == 0xd503_30bf {
+        return Ok(Arm64Instruction::Barrier {
+            kind: BarrierKind::Dmb,
+        });
+    }
+    if word & 0xffff_f0ff == 0xd503_309f {
+        return Ok(Arm64Instruction::Barrier {
+            kind: BarrierKind::Dsb,
+        });
+    }
+    if word & 0xffff_f0ff == 0xd503_30df {
+        return Ok(Arm64Instruction::Barrier {
+            kind: BarrierKind::Isb,
+        });
+    }
+
     // HINT space: NOP, YIELD, WFE/WFI/SEV, BTI and the pointer-authentication
     // hints, encoded as `1101 0101 0000 0011 0010 CRm op2 11111`.
+    //
+    // All of them retire. The architecture says so for the ones whose feature
+    // may be absent - `bti`, `paciasp`, `autiasp` and `xpaclri` execute as NOPs
+    // when the feature is not implemented, which is the state this engine
+    // models - and the fixture `hints` pins that reading on both backends.
     if word & 0xffff_f01f == 0xd503_201f {
         return Ok(Arm64Instruction::Hint {
             immediate: ((word >> 5) & 0x7f) as u8,
@@ -4120,6 +4166,9 @@ mod tests {
             decode(0xd503_201f, 0),
             Ok(Arm64Instruction::Hint { immediate: 0 })
         );
+        // `bti c` and `paciasp`: NOPs when the feature is absent, which is the
+        // state this engine models, so they decode as hints rather than being
+        // refused.
         assert_eq!(
             decode(0xd503_245f, 0),
             Ok(Arm64Instruction::Hint { immediate: 34 })
@@ -4128,6 +4177,35 @@ mod tests {
             decode(0xd503_233f, 0),
             Ok(Arm64Instruction::Hint { immediate: 25 })
         );
+    }
+
+    #[test]
+    fn decodes_the_barriers_and_refuses_the_rest_of_the_group() {
+        assert_eq!(
+            decode(0xd503_3bbf, 0),
+            Ok(Arm64Instruction::Barrier {
+                kind: BarrierKind::Dmb
+            })
+        );
+        assert_eq!(
+            decode(0xd503_3f9f, 0),
+            Ok(Arm64Instruction::Barrier {
+                kind: BarrierKind::Dsb
+            })
+        );
+        assert_eq!(
+            decode(0xd503_3fdf, 0),
+            Ok(Arm64Instruction::Barrier {
+                kind: BarrierKind::Isb
+            })
+        );
+        // `clrex` shares the group and is not a barrier: it clears the
+        // exclusive monitor, which this engine models, so treating it as an
+        // ordering hint would leave a monitor held that the guest released.
+        assert!(matches!(
+            decode(0xd503_305f, 0),
+            Err(TranslationError::UnsupportedInstruction { .. })
+        ));
     }
 
     #[test]

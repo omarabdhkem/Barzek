@@ -383,6 +383,9 @@ impl ReferenceInterpreter {
             pc = match instruction {
                 // Hints and BTI landing pads retire without changing state.
                 I::Hint { .. } => next_pc,
+                // A barrier orders accesses between observers, and the
+                // reference interpreter has one observer: nothing to emit.
+                I::Barrier { .. } => next_pc,
                 I::AddExtended {
                     rd,
                     rn,
