@@ -194,6 +194,15 @@ impl TranslationRuntime {
     /// put back before this returns, so the host's register file is untouched.
     pub fn call(&self, target: u64, context: &mut GuestContext) -> u64 {
         context.steps = crate::MAX_EXECUTION_STEPS as u64;
+        // A call is a fresh run, so the fault outputs belong to it and not to the
+        // run before. Without this a host that resumes with the context it was
+        // handed - which is what answering a supervisor call and continuing
+        // looks like - enters a block whose memory helpers see the old fault and
+        // leave at the first access, silently dropping the rest of the body.
+        context.fault = 0;
+        context.exception = 0;
+        context.fault_address = 0;
+        context.fault_address_valid = 0;
         let saved_return = context.registers[30];
         context.registers[30] = 0;
         let result = self.run_chain(target, context);
@@ -738,6 +747,75 @@ mod tests {
             0xab,
             "a post-index store writes at the base and then moves it"
         );
+    }
+
+    #[test]
+    fn a_resumed_body_runs_past_the_access_that_follows_its_supervisor_call() {
+        // The reporter's 13 words at 0x210180: mmap, store through the mapping,
+        // load it back, subtract, exit. Driven the way a host drives them - run,
+        // answer the call, resume at the instruction after it, keeping the
+        // context as it came back.
+        //
+        // The engine used to leave the previous fault in the context, and the
+        // memory helper's `leave_on_fault` guard then treated it as its own: the
+        // resumed body ran its first two instructions, left at the `str`, and the
+        // guest never reached `mov x8, #93`. So the host saw the mmap call again
+        // and a third call from an address whose replay finds nothing.
+        let words = [
+            0xd280_0000u32,
+            0xd282_0001,
+            0xd280_0062,
+            0xd280_0443,
+            0xd280_0004,
+            0xd280_0005,
+            0xd280_1bc8,
+            0xd400_0001,
+            0xaa00_03eb,
+            0xd280_0123,
+            0xf900_0163,
+            0xf940_0164,
+            0xd100_2480,
+            0xd280_0ba8,
+            0xd400_0001,
+            0xd65f_03c0,
+        ];
+        let runtime = TranslationRuntime::new(map_of(0x21_0180, &words));
+        let mut memory = GuestMemory::new().expect("memory");
+        memory
+            .map_region(0x4000, vec![0; 0x1000])
+            .expect("the mapping the call answers with");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        context.registers[8] = 222;
+
+        runtime.call(0x21_0180, &mut context);
+        assert_eq!(
+            context.fault, EXCEPTION_FAULT,
+            "the mmap call stops the chain"
+        );
+        assert_eq!(context.registers[8], 222);
+
+        // Answer it: the page is mapped and X0 is its address. No field of the
+        // context is cleared by hand, which is the point of the test.
+        context.registers[0] = 0x4000;
+        runtime.call(0x21_01a0, &mut context);
+        assert_eq!(
+            context.registers[11], 0x4000,
+            "the first instruction after the call ran"
+        );
+        assert_eq!(
+            context.registers[8], 93,
+            "and the body reached mov x8, #93 rather than leaving at the store"
+        );
+        assert_eq!(
+            context.registers[4], 9,
+            "the store and the load both happened"
+        );
+        assert_eq!(
+            context.fault, EXCEPTION_FAULT,
+            "the chain stopped at the second supervisor call, not the first"
+        );
+        assert_eq!(context.exception, 0, "svc #0 is the immediate of that call");
     }
 
     #[test]
