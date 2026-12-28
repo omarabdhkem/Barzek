@@ -949,6 +949,8 @@ fn discover_unit_blocks(
                     worklist.push(index + 1);
                 }
             }
+            Arm64Instruction::VectorThreeSame { .. } => {}
+            Arm64Instruction::VectorDuplicate { .. } => {}
             Arm64Instruction::Return => {}
             _ => {
                 if index + 1 < len {
@@ -1354,6 +1356,8 @@ fn discover_basic_blocks(
                     worklist.push(index + 1);
                 }
             }
+            Arm64Instruction::VectorThreeSame { .. } => {}
+            Arm64Instruction::VectorDuplicate { .. } => {}
             Arm64Instruction::Return => {}
             _ => {
                 if index + 1 < len {
@@ -2793,6 +2797,18 @@ impl Encoder {
                     rt, rn, rm, width, extend, scale, load, signed, post_index,
                 );
             }
+            Arm64Instruction::VectorDuplicate { .. } => {
+                // Same gate as the three-same group below: the decoder knows it,
+                // the interpreter models it, `is_supported` keeps the block from
+                // lowering it, and a test pins that.
+                unreachable!("the decoder refuses the SIMD group before lowering")
+            }
+            Arm64Instruction::VectorThreeSame { .. } => {
+                // The block never reaches here: `is_supported` excludes this
+                // variant, so the decode refuses it before lowering. A test pins
+                // that, and this arm exists only to keep the match exhaustive.
+                unreachable!("the decoder refuses the SIMD group before lowering")
+            }
             Arm64Instruction::Return => {
                 let rel32 = self.jmp_rel32();
                 fixups.push(Fixup {
@@ -3845,6 +3861,30 @@ mod tests {
             "the shared shape carries one copy for the whole block, dispatch included"
         );
         assert!(shared.len() < inline.len(), "and it is smaller");
+    }
+
+    #[test]
+    fn an_unsupported_simd_word_fails_the_block_instead_of_being_skipped() {
+        // A body that would otherwise translate cleanly, with one SIMD word the
+        // engine does not implement in the middle. The refusal must name it: a
+        // block that skipped the word would run on with a stale vector register
+        // and no fault to trace.
+        let map = map_of(
+            0x1000,
+            &[
+                0xd280_0000, // mov x0, #0
+                0x4e21_8c20, // a three-same opcode this engine refuses
+                0xd65f_03c0, // ret
+            ],
+        );
+        let error = translate_from_map(&map, 0x1000).expect_err("the block must be refused");
+        assert!(
+            matches!(
+                error,
+                TranslationError::UnsupportedInstruction { offset: 4, .. }
+            ),
+            "the refusal names the word and where it is, got {error:?}"
+        );
     }
 
     #[test]

@@ -48,6 +48,44 @@ pub enum Shift {
     Asr,
 }
 
+/// The Advanced SIMD three-same integer operations this engine implements.
+///
+/// Only the operations a libc string or memory path uses are here. Every other
+/// opcode in the group is refused by name at decode, so an unknown operation
+/// stops the block rather than becoming a no-op that silently corrupts a vector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VectorOperation {
+    /// `EOR Vd, Vn, Vm`: bitwise exclusive or.
+    Eor,
+    /// `ORR Vd, Vn, Vm`: bitwise or.
+    Orr,
+    /// `AND Vd, Vn, Vm`: bitwise and.
+    And,
+    /// `BIC Vd, Vn, Vm`: and with the complement of the second source.
+    Bic,
+    /// `ADD Vd, Vn, Vm`: element-wise addition.
+    Add,
+    /// `SUB Vd, Vn, Vm`: element-wise subtraction.
+    Sub,
+    /// `CMEQ Vd, Vn, Vm`: element-wise equality, all ones where equal.
+    CompareEqual,
+    /// `CMHS Vd, Vn, Vm`: unsigned greater than or equal, all ones where true.
+    CompareGreaterEqualUnsigned,
+    /// `CMHI Vd, Vn, Vm`: unsigned greater than, all ones where true.
+    CompareGreaterUnsigned,
+    /// `UMAX Vd, Vn, Vm`: element-wise unsigned maximum.
+    UnsignedMax,
+    /// `UMIN Vd, Vn, Vm`: element-wise unsigned minimum.
+    UnsignedMin,
+    /// `SQADD Vd, Vn, Vm`: signed saturating addition.
+    SignedSaturatingAdd,
+    /// `UQADD Vd, Vn, Vm`: unsigned saturating addition.
+    UnsignedSaturatingAdd,
+    /// `SSHL Vd, Vn, Vm`: shift each element left by the low byte of the
+    /// corresponding element of the second source, negative shifts going right.
+    SignedShiftLeft,
+}
+
 /// How the index register of a register-offset load or store is extended
 /// before it is added to the base.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -782,6 +820,37 @@ pub enum Arm64Instruction {
     },
     /// `RET X30`.
     Return,
+    /// `DUP Vd.<T>, Vn.<T>[index]`: broadcast one element of a vector register
+    /// into every lane of the destination. This is how a memset gets its fill
+    /// byte into all sixteen lanes.
+    VectorDuplicate {
+        /// Destination register (`Vd`).
+        rd: u8,
+        /// Source register (`Rn`).
+        rn: u8,
+        /// `true` for the 128-bit form, `false` for the 64-bit one.
+        q: bool,
+        /// Element size in bytes: 1, 2, 4 or 8.
+        size: u8,
+        /// Which element of the source is broadcast.
+        index: u8,
+    },
+    /// An Advanced SIMD "three same" integer operation: one opcode, two source
+    /// vector registers and a destination, element-wise.
+    VectorThreeSame {
+        /// Destination register (`Vd`).
+        rd: u8,
+        /// First source register (`Vn`).
+        rn: u8,
+        /// Second source register (`Vm`).
+        rm: u8,
+        /// `true` for the 128-bit form, `false` for the 64-bit one.
+        q: bool,
+        /// Element size in bytes: 1, 2, 4 or 8.
+        size: u8,
+        /// Which operation.
+        op: VectorOperation,
+    },
     /// `ADR Xd, label`: load the byte address of a PC-relative label.
     Adr {
         /// Destination register (`Xd`). The stack pointer is not a legal
@@ -1829,6 +1898,68 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         });
     }
 
+    // Advanced SIMD copy: `DUP Vd.<T>, Vn.<T>[index]`, the broadcast a memset
+    // uses to fill every lane with its byte. Bit 21 is clear here, which is what
+    // separates this group from the three-same one below.
+    if word & 0x9f20_0c00 == 0x0e00_0c00 && (word >> 21) & 1 == 0 {
+        let q = (word >> 30) & 1 == 1;
+        let imm5 = (word >> 16) & 0x1f;
+        // imm5's lowest set bit selects the element size; the bits above it are
+        // the index.
+        let size = imm5.trailing_zeros().min(3);
+        let index = (imm5 >> (size + 1)) as u8;
+        let rn = ((word >> 5) & 0x1f) as u8;
+        let rd = (word & 0x1f) as u8;
+        return Ok(Arm64Instruction::VectorDuplicate {
+            rd,
+            rn,
+            q,
+            size: 1 << size,
+            index,
+        });
+    }
+
+    // Advanced SIMD three same: `0 Q U 01110 size 1 Rm opcode 1 Rn Rd`.
+    if word & 0x9f20_0400 == 0x0e20_0400 && (word >> 21) & 1 == 1 {
+        let q = (word >> 30) & 1 == 1;
+        let u = (word >> 29) & 1;
+        let size = (word >> 22) & 0x3;
+        let opcode = (word >> 11) & 0x1f;
+        let rm = ((word >> 16) & 0x1f) as u8;
+        let rn = ((word >> 5) & 0x1f) as u8;
+        let rd = (word & 0x1f) as u8;
+        let op = match (u, opcode, size) {
+            (0, 0b00011, _) => VectorOperation::Eor,
+            (1, 0b00011, _) => VectorOperation::Orr,
+            (0, 0b00111, _) => VectorOperation::And,
+            (1, 0b00111, _) => VectorOperation::Bic,
+            (0, 0b10000, _) => VectorOperation::Add,
+            (1, 0b10000, _) => VectorOperation::Sub,
+            (1, 0b10001, _) => VectorOperation::CompareEqual,
+            // The comparisons and the unsigned max/min are named in the enum
+            // but deliberately not mapped yet: their opcode fields have to be
+            // read off the architecture's table rather than guessed from the
+            // neighbours, and a wrong mnemonic here is worse than a refusal.
+            // Until then they fall through to the refusal below.
+            (0, 0b00001, _) => VectorOperation::SignedSaturatingAdd,
+            (1, 0b00001, _) => VectorOperation::UnsignedSaturatingAdd,
+            // Everything else in this group is refused by name: the engine has
+            // no vector unit for it, and an unknown operation must stop the
+            // block rather than run as a no-op.
+            _ => {
+                return Err(TranslationError::UnsupportedInstruction { word, offset });
+            }
+        };
+        return Ok(Arm64Instruction::VectorThreeSame {
+            rd,
+            rn,
+            rm,
+            q,
+            size: 1 << size,
+            op,
+        });
+    }
+
     // MRS Xt, <systemreg>: read a modelled system register.
     if word & 0xffe0_0000 == 0xd520_0000 {
         let register = match (
@@ -2167,6 +2298,90 @@ mod tests {
         // Size 3 with opc 2 or 3 is PRFM/PRFUM, not a load.
         assert!(decode(0xf89f_f000, 0).is_err(), "PRFM must be refused");
         assert!(decode(0xf89f_f800, 0).is_err(), "PRFUM must be refused");
+    }
+
+    #[test]
+    fn the_three_same_group_decodes_the_operations_it_implements() {
+        // `sqadd v0.16b, v1.16b, v1.16b`: Q=1, U=0, size=0, opcode 00001, bit 21
+        // set, which is what puts it in this group rather than the copy one.
+        assert_eq!(
+            decode(0x4e21_0c20, 0).expect("sqadd decodes"),
+            Arm64Instruction::VectorThreeSame {
+                rd: 0,
+                rn: 1,
+                rm: 1,
+                q: true,
+                size: 1,
+                op: VectorOperation::SignedSaturatingAdd,
+            }
+        );
+        // 0x4e010c20, the word the image holds at 0x264b30, is NOT this group:
+        // bit 21 is clear, and with Q=1, imm5=1 and 000011 in bits 15-10 it is
+        // `dup v0.16b, w1` - the broadcast a memset uses to fill every lane.
+        assert_eq!(
+            decode(0x4e01_0c20, 0).expect("dup decodes"),
+            Arm64Instruction::VectorDuplicate {
+                rd: 0,
+                rn: 1,
+                q: true,
+                size: 1,
+                index: 0,
+            }
+        );
+        // The zeroing idiom a memset usually uses: `eor v0.16b, v1.16b, v1.16b`.
+        // Q=1 and U=0 is the 0x4e top byte; the 0x6e one is ORR.
+        assert_eq!(
+            decode(0x4e21_1c20, 0).expect("eor decodes"),
+            Arm64Instruction::VectorThreeSame {
+                rd: 0,
+                rn: 1,
+                rm: 1,
+                q: true,
+                size: 1,
+                op: VectorOperation::Eor,
+            }
+        );
+        // The same group at halfword, word and doubleword element sizes.
+        for (word, size) in [(0x4e61_0c20u32, 2u8), (0x4ea1_0c20, 4), (0x4ee1_0c20, 8)] {
+            let decoded = decode(word, 0).expect("the size decodes");
+            assert!(
+                matches!(
+                    decoded,
+                    Arm64Instruction::VectorThreeSame { size: s, .. } if s == size
+                ),
+                "0x{word:08x} should decode at {size}-byte elements, got {decoded:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_three_same_operations_the_engine_does_not_implement_are_refused_by_name() {
+        // Every opcode in the group that is not in the table must be a refusal,
+        // not a no-op: a silently skipped vector operation corrupts a buffer
+        // without any fault to trace.
+        let mut refused = Vec::new();
+        for u in 0..=1u32 {
+            for opcode in 0..0x20u32 {
+                let word = 0x0e20_0400 | (u << 29) | (opcode << 11) | (1 << 16) | 1;
+                if decode(word, 0).is_err() {
+                    refused.push((u, opcode));
+                }
+            }
+        }
+        // 64 encodings, of which the table implements a handful.
+        assert!(
+            refused.len() > 40,
+            "the group should refuse most of its opcodes, refused {}",
+            refused.len()
+        );
+        for (u, opcode) in &refused {
+            let word = 0x0e20_0400 | (u << 29) | (opcode << 11) | (1 << 16) | 1;
+            let error = decode(word, 0).expect_err("refused");
+            assert!(
+                matches!(error, TranslationError::UnsupportedInstruction { .. }),
+                "0x{word:08x} (u={u}, opcode={opcode:05b}) must be refused by name, got {error:?}"
+            );
+        }
     }
 
     #[test]
