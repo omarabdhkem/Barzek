@@ -723,6 +723,58 @@ mod tests {
     }
 
     #[test]
+    fn the_lowered_three_same_operations_agree_with_the_interpreter() {
+        // DUP to seed v0, then eor, orr, and, add, sub, cmeq, sqadd and uqadd,
+        // each reading v0 and v2 and writing v3, so every one of them sees a
+        // non-zero, non-uniform source.
+        let words: [u32; 10] = [
+            0x4e01_0c20,
+            0x4e22_1c23,
+            0x6e22_1c23,
+            0x4e22_3c23,
+            0x4e22_8423,
+            0x6e22_8423,
+            0x6e22_8c23,
+            0x4e22_0c23,
+            0x6e22_0c23,
+            0xd65f_03c0,
+        ];
+        let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let mut source = [0u8; 16];
+        source[0] = 0xab;
+        let mut other = [0u8; 16];
+        for (index, byte) in other.iter_mut().enumerate() {
+            *byte = 0x30u8.wrapping_add(index as u8 * 7);
+        }
+
+        let mut memory = GuestMemory::new().expect("memory");
+        memory.set_vector_register(1, source);
+        memory.set_vector_register(2, other);
+        let function =
+            crate::interpreter::ReferenceInterpreter::compile_at(&bytes, 0x1000).expect("body");
+        function
+            .execute_with_state([0; 6], &mut memory, 100)
+            .expect("the interpreter runs");
+        let expected: Vec<[u8; 16]> = (0..4).map(|index| memory.vector_register(index)).collect();
+
+        let mut memory = GuestMemory::new().expect("memory");
+        memory.set_vector_register(1, source);
+        memory.set_vector_register(2, other);
+        let runtime = TranslationRuntime::new(map_of(0x1000, &words));
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        runtime.call(0x1000, &mut context);
+        assert_eq!(context.fault, 0, "the block did not fault");
+        for (index, want) in expected.iter().enumerate() {
+            assert_eq!(
+                memory.vector_register(index),
+                *want,
+                "v{index} must match the interpreter's"
+            );
+        }
+    }
+
+    #[test]
     fn the_lowered_simd_operations_agree_with_the_interpreter() {
         // `dup v0.16b, w1`, `eor v2.16b, v0.16b, v3.16b`, `add v4.8h, v0.8h,
         // v3.8h` and the 64-bit `dup v5.8b, w1`, which must leave the upper half
