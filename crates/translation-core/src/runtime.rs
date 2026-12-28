@@ -22,6 +22,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::code_map::CodeMap;
 use crate::error::TranslationError;
 use crate::exec_mem::ExecutableCode;
+use crate::interpreter::{ExecutionStop, GuestState, Nzcv, ReferenceInterpreter};
+use crate::memory::GuestMemory;
 use crate::translator::{GuestContext, translate_from_map_on_demand};
 
 /// The fault recorded when a call target cannot be translated at run time.
@@ -93,6 +95,52 @@ impl std::fmt::Display for TraceEntry {
 ///
 /// A block names the runtime that produced it, so a block is valid only while
 /// its runtime is alive, and the cache keyed by address is per-runtime.
+/// The guest state at one body's entry, kept so a fault can be replayed.
+///
+/// A host arms [`TranslationRuntime::arm_snapshots`] before a run, reads
+/// [`TranslationRuntime::snapshot`] after it, and asks
+/// [`TranslationRuntime::first_divergence`] where the translated path and the
+/// reference interpreter first disagree in that body.
+#[derive(Clone, Debug)]
+pub struct BodySnapshot {
+    /// The body's entry address.
+    pub pc: u64,
+    /// Guest `X0..=X30` at the entry.
+    pub registers: [u64; 31],
+    /// The guest stack pointer at the entry.
+    pub sp: u64,
+    /// The guest flags at the entry, in the low byte.
+    pub flags: u64,
+    /// The whole memory image at the entry.
+    pub memory: GuestMemory,
+}
+
+/// Where the translated path and the reference interpreter first disagree.
+#[derive(Clone, Debug)]
+pub struct Divergence {
+    /// How many instructions ran before the one that differs.
+    pub instruction: usize,
+    /// The address of the instruction that differs.
+    pub pc: u64,
+    /// The word at that address.
+    pub word: u32,
+    /// The registers the translated path reached.
+    pub translated: [u64; 31],
+    /// The registers the interpreter reached from the same entry.
+    pub interpreted: [u64; 31],
+    /// The stack pointer the translated path reached.
+    pub translated_sp: u64,
+    /// The stack pointer the interpreter reached.
+    pub interpreted_sp: u64,
+    /// The flags the translated path reached, in the low byte.
+    pub translated_flags: u64,
+    /// The flags the interpreter reached.
+    pub interpreted_flags: Nzcv,
+}
+
+/// A cache of translated blocks over one code map, with the dispatcher that
+/// enters them, the instruments a host can turn on, and the refusal a failed
+/// translation leaves behind.
 pub struct TranslationRuntime {
     map: CodeMap,
     cache: Mutex<HashMap<u64, CachedBlock>>,
@@ -107,6 +155,13 @@ pub struct TranslationRuntime {
     /// wants to bisect a fault turns it on, runs, and reads [`Self::trace`] -
     /// nothing is printed, and nothing changes about the run itself.
     trace: Mutex<Option<std::collections::VecDeque<TraceEntry>>>,
+    /// The most recent body entry, when a host asked for snapshots.
+    ///
+    /// One clone alive at a time: each body entry replaces the last, so a run
+    /// pays one memory copy per body and a fault can be replayed from the body
+    /// that produced it. Nothing is captured until [`Self::arm_snapshots`].
+    snapshot: Mutex<Option<BodySnapshot>>,
+    snapshot_armed: std::sync::atomic::AtomicBool,
 }
 
 impl TranslationRuntime {
@@ -119,7 +174,129 @@ impl TranslationRuntime {
             refusal: Mutex::new(None),
             options: crate::translator::Options::default(),
             trace: Mutex::new(None),
+            snapshot: Mutex::new(None),
+            snapshot_armed: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// Replay a body through the reference interpreter and report where the two
+    /// paths first disagree.
+    ///
+    /// One instruction at a time on both sides: the translated step runs a map
+    /// holding exactly the word being executed, the interpreter is compiled from
+    /// the same word and asked for one step. `against` is the code the
+    /// interpreter reads - the map's own body in the ordinary case, and a
+    /// deliberately different body in the test that proves this reports
+    /// something rather than nothing.
+    pub fn first_divergence_against(
+        &self,
+        snapshot: &BodySnapshot,
+        against: &[u8],
+        max_instructions: usize,
+    ) -> Option<Divergence> {
+        let mut registers = snapshot.registers;
+        let mut sp = snapshot.sp;
+        let mut flags_byte = snapshot.flags;
+        let mut flags = Nzcv {
+            n: snapshot.flags & 0x8 != 0,
+            z: snapshot.flags & 0x4 != 0,
+            c: snapshot.flags & 0x2 != 0,
+            v: snapshot.flags & 0x1 != 0,
+        };
+        let mut memory = snapshot.memory.clone();
+        let mut pc = snapshot.pc;
+        for index in 0..max_instructions {
+            // A branch may leave the body backwards, and then there is no
+            // instruction in `against` to compare against.
+            let offset = pc.checked_sub(snapshot.pc).map(|value| value as usize)?;
+            // The word the guest executes comes from the map; the interpreter
+            // reads `against` at the same offset.
+            let (body_start, body_offset) = self.map.region_of(pc)?;
+            let body = self.map.body_at(body_start)?;
+            let word = body
+                .get(body_offset..body_offset + 4)
+                .map(|bytes| u32::from_le_bytes(bytes.try_into().expect("four bytes")))?;
+            let interpreted_word = against
+                .get(offset..offset + 4)
+                .map(|bytes| u32::from_le_bytes(bytes.try_into().expect("four bytes")))
+                .unwrap_or(word);
+
+            let mut map = CodeMap::new();
+            map.insert(pc, word.to_le_bytes().to_vec()).ok()?;
+            let step = TranslationRuntime::new(map);
+            let mut translated_memory = memory.clone();
+            let mut context = GuestContext {
+                registers,
+                sp,
+                flags: flags_byte,
+                fault: 0,
+                memory: &mut translated_memory,
+                steps: crate::MAX_EXECUTION_STEPS as u64,
+                thread_pointer: 0,
+                exception: 0,
+                exception_pc: 0,
+                fault_address: 0,
+                fault_address_valid: 0,
+            };
+            let next = step.call(pc, &mut context);
+
+            let interpreter =
+                ReferenceInterpreter::compile_at(&interpreted_word.to_le_bytes(), pc).ok()?;
+            let mut interpreted_memory = memory.clone();
+            let interpreted = interpreter
+                .execute_stepwise(
+                    &GuestState {
+                        registers,
+                        sp,
+                        flags,
+                    },
+                    &mut interpreted_memory,
+                    1,
+                )
+                .ok()?;
+            let interpreted = match interpreted {
+                ExecutionStop::Returned(state) | ExecutionStop::BudgetExhausted(state) => state,
+            };
+
+            let translated_flags = context.flags & 0xff;
+            let interpreted_flags = u64::from(interpreted.flags.n) << 3
+                | u64::from(interpreted.flags.z) << 2
+                | u64::from(interpreted.flags.c) << 1
+                | u64::from(interpreted.flags.v);
+            if context.registers != interpreted.registers
+                || context.sp != interpreted.sp
+                || translated_flags != interpreted_flags
+            {
+                return Some(Divergence {
+                    instruction: index,
+                    pc,
+                    word,
+                    translated: context.registers,
+                    interpreted: interpreted.registers,
+                    translated_sp: context.sp,
+                    interpreted_sp: interpreted.sp,
+                    translated_flags,
+                    interpreted_flags: interpreted.flags,
+                });
+            }
+            registers = context.registers;
+            sp = context.sp;
+            flags_byte = context.flags;
+            flags = interpreted.flags;
+            memory = translated_memory;
+            pc = if next != 0 { next } else { pc + 4 };
+        }
+        None
+    }
+
+    /// The same comparison against the map's own body at the snapshot's entry.
+    pub fn first_divergence(
+        &self,
+        snapshot: &BodySnapshot,
+        max_instructions: usize,
+    ) -> Option<Divergence> {
+        let code = self.map.body_at(snapshot.pc)?.to_vec();
+        self.first_divergence_against(snapshot, &code, max_instructions)
     }
 
     /// Watch one guest register.
@@ -300,6 +477,37 @@ impl TranslationRuntime {
         result
     }
 
+    /// Start keeping the guest state at each body entry, so a fault can be
+    /// replayed from the body that produced it.
+    pub fn arm_snapshots(&self) {
+        self.snapshot_armed
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The most recent body entry's state, if snapshots are armed.
+    pub fn snapshot(&self) -> Option<BodySnapshot> {
+        self.snapshot.lock().expect("snapshot lock").clone()
+    }
+
+    fn record_snapshot(&self, target: u64, context: &GuestContext) {
+        if !self
+            .snapshot_armed
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return;
+        }
+        // SAFETY: the context owns the memory pointer for the whole call, and
+        // the snapshot is taken while no block is running.
+        let memory = unsafe { &*context.memory }.clone();
+        *self.snapshot.lock().expect("snapshot lock") = Some(BodySnapshot {
+            pc: target,
+            registers: context.registers,
+            sp: context.sp,
+            flags: context.flags,
+            memory,
+        });
+    }
+
     fn record_entry(&self, target: u64, sp: u64) {
         let mut trace = self.trace.lock().expect("trace lock");
         if let Some(trace) = trace.as_mut() {
@@ -360,6 +568,7 @@ impl TranslationRuntime {
     fn run_chain(&self, mut target: u64, context: &mut GuestContext) -> u64 {
         loop {
             self.record_entry(target, context.sp);
+            self.record_snapshot(target, context);
             let entry = match self.block_for(target) {
                 Ok(entry) => entry,
                 Err(error) => {
@@ -1014,6 +1223,53 @@ mod tests {
         assert_eq!(
             context.registers[22], 0x2222_2222_2222_2222,
             "through the unit: and the second"
+        );
+    }
+
+    #[test]
+    fn the_replay_reports_where_the_two_paths_part_company() {
+        // The instrument: a body that agrees reports nothing, and a body the
+        // interpreter reads differently reports the instruction that differs.
+        // Without the second, the first would be a comparison that compares
+        // nothing - which is how the first version of this passed.
+        let words = [
+            0xd280_0020u32, // mov x0, #1
+            0xd280_0061,    // mov x1, #3
+            0x8b01_0000,    // add x0, x0, x1
+            0xd65f_03c0,    // ret
+        ];
+        let runtime = TranslationRuntime::new(map_of(0x8300, &words));
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        runtime.arm_snapshots();
+        runtime.call(0x8300, &mut context);
+        assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
+        let snapshot = runtime.snapshot().expect("the entry was captured");
+        assert_eq!(snapshot.pc, 0x8300, "the snapshot is the body's entry");
+        assert!(
+            runtime.first_divergence(&snapshot, 8).is_none(),
+            "the two paths agree on this body: {:?}",
+            runtime.first_divergence(&snapshot, 8)
+        );
+
+        // The same body with one immediate changed: the paths part at that
+        // instruction, and the report says which, where, and with what.
+        let mut altered: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        altered[4..8].copy_from_slice(&0xd280_00a1u32.to_le_bytes()); // mov x1, #5
+        let divergence = runtime
+            .first_divergence_against(&snapshot, &altered, 8)
+            .expect("a body that differs must report where");
+        assert_eq!(divergence.instruction, 1, "the second instruction differs");
+        assert_eq!(divergence.pc, 0x8304, "at its own address");
+        assert_eq!(
+            divergence.word, 0xd280_0061,
+            "with the word the guest actually executes there"
+        );
+        assert_eq!(
+            (divergence.translated[1], divergence.interpreted[1]),
+            (3, 5),
+            "and both states side by side"
         );
     }
 
