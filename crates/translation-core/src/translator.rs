@@ -3935,6 +3935,38 @@ mod tests {
     }
 
     #[test]
+    fn the_unit_path_refuses_what_the_decoder_refuses_too() {
+        // Two bodies, so the translation goes the unit way rather than the
+        // single-body one, and the second body holds a word the decoder refuses.
+        // If the unit path skipped the gate, that word would reach the lowering.
+        let mut map = CodeMap::new();
+        map.insert(
+            0x1000,
+            [0xd65f_03c0u32]
+                .iter()
+                .flat_map(|w| w.to_le_bytes())
+                .collect(),
+        )
+        .expect("caller");
+        map.insert(
+            0x2000,
+            [0x4e21_8c20u32, 0xd65f_03c0]
+                .iter()
+                .flat_map(|w| w.to_le_bytes())
+                .collect(),
+        )
+        .expect("callee");
+        let error = translate_from_map(&map, 0x2000).expect_err("the unit must be refused");
+        assert!(
+            matches!(
+                error,
+                TranslationError::UnsupportedInstruction { offset: 0, .. }
+            ),
+            "the refusal must name the word, got {error:?}"
+        );
+    }
+
+    #[test]
     fn an_unsupported_simd_word_fails_the_block_instead_of_being_skipped() {
         // A body that would otherwise translate cleanly, with one SIMD word the
         // engine does not implement in the middle. The refusal must name it: a
