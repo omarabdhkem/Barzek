@@ -610,6 +610,53 @@ mod tests {
     // above is the case this change covers.
 
     #[test]
+    fn an_indirect_branch_that_never_lowers_is_refused_before_it_can_report_an_address() {
+        // The rule, pinned rather than assumed: a body holding `br` or `blr` to
+        // a register no analysis resolved is refused at translation, so the
+        // block never runs and there is no value to report. The refusal names
+        // the register and the offset; the fault is the entry guard's, with no
+        // address, because nothing has executed yet.
+        let runtime = TranslationRuntime::new(map_of(0x1000, &[0xd61f_0020, 0xd65f_03c0]));
+        let mut memory = GuestMemory::new().expect("guest memory");
+        let mut context = context(&mut memory);
+        context.registers[1] = 0xdead_0000;
+        runtime.call(0x1000, &mut context);
+        assert_eq!(
+            context.fault, CALL_TARGET_FAULT,
+            "the entry guard refused the body"
+        );
+        assert_eq!(
+            context.fault_address_valid, 0,
+            "and no address was reported, since the guest never ran"
+        );
+        let refusal = runtime.refusal().expect("the refusal is recorded");
+        assert!(
+            matches!(refusal, TranslationError::IndirectCall { register: 1, .. }),
+            "the refusal names the register, got {refusal:?}"
+        );
+    }
+
+    #[test]
+    fn the_guard_that_runs_before_any_body_stays_address_less() {
+        // Falling off the end of a body is a guard, not a branch the guest
+        // took: nothing has named an address, so the fault reports none rather
+        // than an address it made up.
+        let runtime = TranslationRuntime::new(map_of(0x1000, &[0xd280_0000]));
+        let mut memory = GuestMemory::new().expect("guest memory");
+        let mut context = context(&mut memory);
+        runtime.call(0x1000, &mut context);
+        assert_eq!(
+            context.fault,
+            crate::GUEST_MEMORY_FAULT,
+            "the guard faulted"
+        );
+        assert_eq!(
+            context.fault_address_valid, 0,
+            "and it carries no address, which is not the same as address zero"
+        );
+    }
+
+    #[test]
     fn a_block_that_does_not_fault_leaves_no_address() {
         let runtime = TranslationRuntime::new(map_of(0x1000, &[0xd65f_03c0]));
         let mut memory = GuestMemory::new().expect("guest memory");
