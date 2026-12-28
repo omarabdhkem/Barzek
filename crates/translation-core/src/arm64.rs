@@ -46,6 +46,8 @@ pub enum Shift {
     Lsr,
     /// Arithmetic shift right.
     Asr,
+    /// Rotate right, which only the variable-shift form has.
+    Ror,
 }
 
 /// The Advanced SIMD three-same integer operations this engine implements.
@@ -607,13 +609,17 @@ pub enum Arm64Instruction {
         amount: u8,
     },
     /// `LSL Xd, Xn, Xm` variable logical shift left.
-    LslVariable {
-        /// Destination register (`Xd`).
+    VariableShift {
+        /// Destination register (`Xd`/`Wd`).
         rd: u8,
-        /// Source register (`Xn`).
+        /// Source register (`Xn`/`Wn`).
         rn: u8,
-        /// Shift amount register (`Xm`).
+        /// Shift amount register (`Xm`/`Wm`).
         rm: u8,
+        /// Which of the four shifts this is.
+        op: Shift,
+        /// `true` for the 64-bit form (`sf`), `false` for the 32-bit one.
+        wide: bool,
     },
     /// `LSR Xd, Xn, #amount` immediate logical shift right.
     Lsr {
@@ -623,15 +629,6 @@ pub enum Arm64Instruction {
         rn: u8,
         /// Shift amount in bits.
         amount: u8,
-    },
-    /// `LSR Xd, Xn, Xm` variable logical shift right.
-    LsrVariable {
-        /// Destination register (`Xd`).
-        rd: u8,
-        /// Source register (`Xn`).
-        rn: u8,
-        /// Shift amount register (`Xm`).
-        rm: u8,
     },
     /// `ASR Xd, Xn, #amount` immediate arithmetic shift right.
     Asr {
@@ -749,8 +746,11 @@ pub enum Arm64Instruction {
         rn: u8,
         /// Unsigned byte offset from the base register.
         offset: i64,
-        /// Access width in bytes (1, 2, or 4).
+        /// Access width in bytes (1, 2, 4 or 8).
         width: u8,
+        /// `true` for the sign-extending loads (`LDRSB`, `LDRSH`, `LDRSW`),
+        /// which fill the destination from the loaded value's top bit.
+        signed: bool,
     },
     /// `STRB`/`STRH`/`STR Wt` unsigned-offset store of a byte, halfword, or word.
     StoreSized {
@@ -802,6 +802,104 @@ pub enum Arm64Instruction {
         /// `true` for `LDURSB`/`LDURSH`/`LDURSW`, which sign-extend what they
         /// load to the destination register's width.
         signed: bool,
+    },
+    /// `CAS`: compare and swap, the 64-bit atomic musl's lazy init uses.
+    ///
+    /// One thread cannot contend, so the ordering bits are hints that change
+    /// nothing here; what the instruction means is: load the word, compare it
+    /// with `rs`, store `rt` if they match, and leave the loaded value in `rs`
+    /// if they do not.
+    CompareAndSwap {
+        /// The expected value, and where a mismatched load is written back.
+        rs: u8,
+        /// The value stored when the comparison matches.
+        rt: u8,
+        /// The address.
+        rn: u8,
+        /// `true` for the 64-bit form.
+        wide: bool,
+    },
+    /// `SBFM`/`BFM`/`UBFM`: the bitfield family.
+    ///
+    /// One encoding, three operations: the field is the source rotated right by
+    /// `immr` and masked to `imms + 1` bits, and the operation decides what
+    /// happens to it - sign-extended into the destination, zero-extended into
+    /// it, or inserted into the destination's low bits keeping the rest.
+    Bitfield {
+        /// Destination register (`Rd`).
+        rd: u8,
+        /// Source register (`Rn`).
+        rn: u8,
+        /// Right rotation applied before the field is taken.
+        immr: u8,
+        /// Highest bit of the field.
+        imms: u8,
+        /// Which of the three operations this is.
+        op: BitfieldOperation,
+        /// `true` for the 64-bit form (`sf`), `false` for the 32-bit one.
+        wide: bool,
+    },
+    /// `MSR <system register>, Xt`: write a guest-visible system register.
+    ///
+    /// Only the thread pointers are writable here, because they are the guest's
+    /// own state: musl sets one in `__set_thread_area` before anything touches
+    /// thread-local storage, and a guest whose write were dropped would work
+    /// until the first access that read the engine's copy instead.
+    WriteSystemRegister {
+        /// The register whose value is written.
+        rt: u8,
+        /// The system register written.
+        register: SystemRegister,
+    },
+    /// `DC ZVA, Xt`: zero the cache line that holds `Xt`'s address.
+    ///
+    /// `memset` uses it to zero a block, so what it clears has to be the line
+    /// size the guest was told by `CTR_EL0` and `DCZID_EL0` - see
+    /// [`CACHE_LINE_BYTES`].
+    DataCacheZero {
+        /// The register holding the address whose line is zeroed.
+        rt: u8,
+    },
+    /// `CCMN`/`CCMP` with a register operand: compare, conditionally.
+    ///
+    /// When `condition` holds the flags come from `Rn + Rm` (or `Rn - Rm` for
+    /// the compare form); when it does not they take `nzcv` unchanged. The
+    /// flags are written either way, which is what makes this a flag-setting
+    /// instruction and not a branch.
+    ConditionalCompare {
+        /// First operand register (`Rn`).
+        rn: u8,
+        /// Second operand register (`Rm`).
+        rm: u8,
+        /// The condition the comparison is made under.
+        cond: Condition,
+        /// The flags taken when the condition does not hold.
+        nzcv: u8,
+        /// `true` for the compare-negative form (`CCMN`), `false` for `CCMP`.
+        negate: bool,
+        /// `true` when the second operand is the five-bit immediate in `rm`.
+        immediate: bool,
+    },
+    /// `LDP`/`STP` of a pair of vector registers.
+    ///
+    /// The width comes from `opc`: `00` is the 32-bit S form, `01` the 64-bit D
+    /// form and `10` the 128-bit Q form. `opc` `11` is unallocated, and the
+    /// census's class - bits 31..21 all `10101101000` - is the Q one.
+    VectorLoadStorePair {
+        /// First vector register (`Rt`).
+        rt: u8,
+        /// Second vector register (`Rt2`).
+        rt2: u8,
+        /// Base address register (`Xn` or `SP`).
+        rn: u8,
+        /// Signed byte offset from the base, already scaled by the width.
+        offset: i64,
+        /// `true` for a load, `false` for a store.
+        load: bool,
+        /// Addressing mode (offset, pre-index, or post-index).
+        mode: AddressMode,
+        /// Access width in bytes for each register: 4, 8 or 16.
+        width: u8,
     },
     /// `LDP`/`STP` pair load/store with offset or indexing.
     LoadStorePair {
@@ -982,6 +1080,26 @@ pub enum ExceptionKind {
     Halt,
 }
 
+/// Which bitfield operation an `SBFM`/`BFM`/`UBFM` word encodes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BitfieldOperation {
+    /// `SBFM`: sign-extend the field into the destination.
+    Signed,
+    /// `BFM`: insert the field into the destination's low bits.
+    Insert,
+    /// `UBFM`: zero-extend the field into the destination.
+    Unsigned,
+}
+
+/// The guest's cache line, in bytes.
+///
+/// One number, used three ways: `CTR_EL0` reports it as `DminLine`,
+/// `DCZID_EL0` reports it as the `DC ZVA` block size, and the lowering of
+/// `DC ZVA` zeroes exactly this many bytes. Those agreeing by construction is
+/// the point - a guest that reads the line size and then zeroes a line must get
+/// the same answer from both.
+pub const CACHE_LINE_BYTES: usize = 64;
+
 /// System registers the reference subset models with a defined value.
 ///
 /// Each register listed here is read-only in the architecture or
@@ -1011,18 +1129,19 @@ impl SystemRegister {
     /// The value this register reads as.
     ///
     /// The thread pointers are software-defined and nothing in the subset
-    /// writes them, so they read as zero. `CTR_EL0` reports 64-byte minimum
-    /// cache lines with PIPT instruction caching, which is what cache-sizing
-    /// code in the guest expects. `DCZID_EL0` sets `DZ`, telling the guest
-    /// that `DC ZVA` is prohibited: the subset does not implement it, and a
-    /// guest told otherwise would zero cache lines we cannot model. The
+    /// writes them, so they read as zero. `CTR_EL0` reports the line size in
+    /// [`CACHE_LINE_BYTES`] with PIPT instruction caching, which is what
+    /// cache-sizing code in the guest expects. `DCZID_EL0` clears `DZ`, so the
+    /// guest is told `DC ZVA` is allowed, and reports the same block size - the
+    /// two must agree, because a guest reads one and executes the other. The
     /// floating-point registers read as zero because no floating-point
     /// instruction is in the subset.
     pub const fn value(self) -> u64 {
         match self {
             Self::ThreadPointerEl0 | Self::ThreadPointer2El0 => 0,
             Self::CacheTypeEl0 => 0x8444_c004,
-            Self::DataCacheZeroIdEl0 => 0x10,
+            // DZ clear, and BS = log2 of the block size in words.
+            Self::DataCacheZeroIdEl0 => ((CACHE_LINE_BYTES / 4) as u64).trailing_zeros() as u64,
             Self::FloatingPointControl | Self::FloatingPointStatus => 0,
         }
     }
@@ -1318,7 +1437,11 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
     // ADD/SUB (shifted register), including the documented LSL/LSR/ASR
     // operand shifts. Flag-setting variants are only accepted for CMP.
     if sf == 1 && set_flags == 0 && arithmetic_group == 0b0_1011 && shift_bits <= 2 && bit_21 == 0 {
-        check_registers(&[rd, rn, rm], offset)?;
+        // `Rn` is the stack pointer when it reads 31 here, and only here: this
+        // arm has `S` clear, and with `S` set the same field is the zero
+        // register instead. `Rd` and `Rm` are ordinary registers, where 31 is
+        // XZR and the lowerer already handles it.
+        check_registers(&[rd, rm], offset)?;
         let shift = decode_shift(shift_bits);
         return Ok(if op == 0 && shift == Shift::Lsl && imm6 == 0 {
             Arm64Instruction::Add { rd, rn, rm }
@@ -1408,14 +1531,28 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
     }
 
     let logical_group = (word >> 24) & 0x1f;
-    let variable_shift = word & 0xffe0_fc00;
-    if variable_shift == 0x9ac0_2000 || variable_shift == 0x9ac0_2400 {
-        check_registers(&[rd, rn, rm], offset)?;
-        return Ok(if variable_shift == 0x9ac0_2000 {
-            Arm64Instruction::LslVariable { rd, rn, rm }
-        } else {
-            Arm64Instruction::LsrVariable { rd, rn, rm }
-        });
+    // Data-processing (2 source), the variable shifts: `sf 0 0 11010110 Rm
+    // opcode Rn Rd`, with opcode 8..11 naming LSL, LSR, ASR and ROR. Both
+    // widths decode; the shift count is the register's low bits, mod 32 or 64.
+    if word & 0x1fe0_0000 == 0x1ac0_0000 {
+        let opcode = (word >> 10) & 0x3f;
+        let op = match opcode {
+            0b001000 => Some(Shift::Lsl),
+            0b001001 => Some(Shift::Lsr),
+            0b001010 => Some(Shift::Asr),
+            0b001011 => Some(Shift::Ror),
+            _ => None,
+        };
+        if let Some(op) = op {
+            check_registers(&[rd, rn, rm], offset)?;
+            return Ok(Arm64Instruction::VariableShift {
+                rd,
+                rn,
+                rm,
+                op,
+                wide: sf == 1,
+            });
+        }
     }
 
     // Logical (immediate), both widths: AND/ORR/EOR against one expanded
@@ -1767,24 +1904,64 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         }
     }
 
+    // Load-acquire and store-release: the single-register forms at every width,
+    // and the RCpc acquire loads. These are the plain load and store with an
+    // ordering the guest cannot observe here, because a Barzek guest runs on
+    // one thread and nothing else looks at the same memory. The ordering is
+    // therefore decoded and dropped rather than left unmodelled: each word
+    // lowers as the load or store of the same width and a zero offset.
+    let ordering = word & 0x3fff_fc00;
+    if ordering == 0x08df_fc00 || ordering == 0x38bf_c000 {
+        let size = (word >> 30) & 0x3;
+        // The acquire loads have all four sizes; the RCpc ones have no 64-bit
+        // form, and the word that would be it is unallocated.
+        if ordering == 0x38bf_c000 && size == 3 {
+            return Err(TranslationError::UnsupportedInstruction { word, offset });
+        }
+        check_gpr_or_zero(rd, offset)?;
+        check_gpr_or_sp(rn, offset)?;
+        return Ok(Arm64Instruction::LoadSized {
+            rt: rd,
+            rn,
+            offset: 0,
+            width: 1u8 << size,
+            signed: false,
+        });
+    }
+    if ordering == 0x089f_fc00 {
+        let size = (word >> 30) & 0x3;
+        check_gpr_or_zero(rd, offset)?;
+        check_gpr_or_sp(rn, offset)?;
+        return Ok(Arm64Instruction::StoreSized {
+            rt: rd,
+            rn,
+            offset: 0,
+            width: 1u8 << size,
+        });
+    }
+
     // Unsigned-offset byte, halfword, and word LDR/STR.
     if word & 0x3f00_0000 == 0x3900_0000 {
         let size = (word >> 30) & 0x3;
         let opc = (word >> 22) & 0x3;
-        if size < 3 {
-            if opc > 1 {
+        // `opc` 00 stores, 01 loads zero-extended, 10 and 11 load and
+        // sign-extend. The sign-extending loads are the byte and halfword ones
+        // at every size, and the word one at size 2.
+        if size < 3 || (size == 2 && opc >= 2) {
+            if opc > 1 && size == 3 {
                 return Err(TranslationError::UnsupportedInstruction { word, offset });
             }
             check_gpr_or_zero(rd, offset)?;
             check_gpr_or_sp(rn, offset)?;
             let width = 1u8 << size;
             let byte_offset = i64::from((word >> 10) & 0xfff) * i64::from(width);
-            return Ok(if opc == 1 {
+            return Ok(if opc >= 1 {
                 Arm64Instruction::LoadSized {
                     rt: rd,
                     rn,
                     offset: byte_offset,
                     width,
+                    signed: opc >= 2,
                 }
             } else {
                 Arm64Instruction::StoreSized {
@@ -1852,6 +2029,150 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
             mode,
             width: 1 << size,
             signed: opc >= 0b10,
+        });
+    }
+
+    // `CAS`: `sz 001000 L 1 Rs o0 Rn Rt`. The ordering bits are hints at one
+    // thread, so only the shape and the registers matter here.
+    if word & 0x3f00_fc00 == 0x0800_7c00 {
+        let wide = (word >> 30) & 0x3 == 0b11;
+        let rs = ((word >> 16) & 0x1f) as u8;
+        let rn = ((word >> 5) & 0x1f) as u8;
+        let rt = (word & 0x1f) as u8;
+        check_gpr_or_zero(rs, offset)?;
+        check_gpr_or_zero(rt, offset)?;
+        check_gpr_or_sp(rn, offset)?;
+        return Ok(Arm64Instruction::CompareAndSwap { rs, rt, rn, wide });
+    }
+
+    // `SBFM`/`BFM`/`UBFM`: `sf opc 100110 N immr imms Rn Rd`.
+    //
+    // `N` must equal `sf`, and `opc` picks the operation. `sxtw x2, w0` - the
+    // first bitfield word main executes - is the signed form with a field that
+    // spans the whole 32-bit source.
+    if word & 0x1f80_0000 == 0x1300_0000 {
+        let wide = (word >> 31) & 1 == 1;
+        if ((word >> 22) & 1 == 1) != wide {
+            return Err(TranslationError::UnsupportedInstruction { word, offset });
+        }
+        let op = match (word >> 29) & 0x3 {
+            0b00 => BitfieldOperation::Signed,
+            0b01 => BitfieldOperation::Insert,
+            0b10 => BitfieldOperation::Unsigned,
+            _ => return Err(TranslationError::UnsupportedInstruction { word, offset }),
+        };
+        let rd = (word & 0x1f) as u8;
+        let rn = ((word >> 5) & 0x1f) as u8;
+        let immr = ((word >> 16) & 0x3f) as u8;
+        let imms = ((word >> 10) & 0x3f) as u8;
+        check_gpr_or_zero(rd, offset)?;
+        check_gpr_or_zero(rn, offset)?;
+        return Ok(Arm64Instruction::Bitfield {
+            rd,
+            rn,
+            immr,
+            imms,
+            op,
+            wide,
+        });
+    }
+
+    // `MSR TPIDR_EL0, Xt` and its second thread pointer: the system group with
+    // `L` clear and a register this engine models as writable guest state.
+    if word & 0xffc0_0000 == 0xd500_0000 && (word >> 21) & 1 == 0 {
+        let op0 = (word >> 19) & 0x3;
+        let op1 = (word >> 16) & 0x7;
+        let crn = (word >> 12) & 0xf;
+        let crm = (word >> 8) & 0xf;
+        let op2 = (word >> 5) & 0x7;
+        let register = match (op0, op1, crn, crm, op2) {
+            (3, 3, 13, 0, 2) => Some(SystemRegister::ThreadPointerEl0),
+            // TPIDR2_EL0 has no field in the context, so a write to it is
+            // refused rather than silently dropped.
+            _ => None,
+        };
+        if let Some(register) = register {
+            let rt = (word & 0x1f) as u8;
+            check_gpr_or_zero(rt, offset)?;
+            return Ok(Arm64Instruction::WriteSystemRegister { rt, register });
+        }
+    }
+
+    // `DC ZVA, Xt` in the system group: `1101 0101 00 0 01 011 0111 0100 001 Rt`.
+    if word & 0xffff_ffe0 == 0xd50b_7420 {
+        let rt = (word & 0x1f) as u8;
+        check_gpr_or_zero(rt, offset)?;
+        return Ok(Arm64Instruction::DataCacheZero { rt });
+    }
+
+    // Conditional compare, register form: `sf op S 11010010 Rm cond 00 Rn o3 nzcv`.
+    //
+    // The census's class, bits 31..21 = 01111010010, is the 32-bit CCMN form:
+    // every word in it has sf 0, op 1, S 1 and o3 0. The other three
+    // combinations are decoded here too, because refusing them would report the
+    // same class as a hole it is not.
+    // Bits 11..10 are `10` for the register form and `00` for the immediate
+    // one; both are in the census's class, so both are decoded.
+    if word & 0x7fe0_0c00 & !0xc00 == 0x7a40_0000
+        && matches!((word >> 10) & 0x3, 0b10 | 0b00)
+        && (word >> 4) & 1 == 0
+    {
+        let rn = ((word >> 5) & 0x1f) as u8;
+        let rm = ((word >> 16) & 0x1f) as u8;
+        // Condition codes 1110 and 1111 are AL/NV here; both compare
+        // unconditionally, which is what `condition_code` maps them to.
+        let cond = condition_code((word >> 12) & 0xf)
+            .ok_or(TranslationError::UnsupportedInstruction { word, offset })?;
+        check_gpr_or_zero(rn, offset)?;
+        check_gpr_or_zero(rm, offset)?;
+        return Ok(Arm64Instruction::ConditionalCompare {
+            rn,
+            rm,
+            cond,
+            nzcv: (word & 0xf) as u8,
+            negate: (word >> 30) & 1 == 1,
+            immediate: (word >> 11) & 0x3 == 0b00,
+        });
+    }
+
+    // STP/LDP of a vector register pair: `opc 101 1 0 mode L imm7 Rt2 Rn Rt`.
+    //
+    // This is the group the census calls "loads and stores" and the one the
+    // image stops on at 0x264ba4. Its `opc` names the element width the way the
+    // scalar pair's `size` does, except that `opc` `11` is unallocated rather
+    // than a third width.
+    if word & 0x3e00_0000 == 0x2c00_0000 {
+        let opc = (word >> 30) & 0x3;
+        let width: u8 = match opc {
+            0b00 => 4,
+            0b01 => 8,
+            0b10 => 16,
+            _ => return Err(TranslationError::UnsupportedInstruction { word, offset }),
+        };
+        let mode = match (word >> 23) & 0x3 {
+            // LDNP/STNP. The non-temporal hint is deliberately dropped: the
+            // bridge cannot honour it, and the values moved are identical.
+            0b00 => AddressMode::Offset,
+            0b01 => AddressMode::PostIndex,
+            0b10 => AddressMode::Offset,
+            0b11 => AddressMode::PreIndex,
+            _ => return Err(TranslationError::UnsupportedInstruction { word, offset }),
+        };
+        let rt2 = ((word >> 10) & 0x1f) as u8;
+        let rn = ((word >> 5) & 0x1f) as u8;
+        let rt = (word & 0x1f) as u8;
+        // A vector register field is five bits and all thirty-two exist, so
+        // there is nothing to refuse; the base may be SP, as for every load.
+        check_gpr_or_sp(rn, offset)?;
+        let scaled = sign_extend(u64::from((word >> 15) & 0x7f), 7) * i64::from(width);
+        return Ok(Arm64Instruction::VectorLoadStorePair {
+            rt,
+            rt2,
+            rn,
+            offset: scaled,
+            load: (word >> 22) & 1 != 0,
+            mode,
+            width,
         });
     }
 
@@ -2463,6 +2784,347 @@ mod tests {
                 ),
                 "0x{word:08x} should decode at {size}-byte elements, got {decoded:?}"
             );
+        }
+    }
+
+    #[test]
+    fn the_shifted_register_add_sub_reads_the_stack_pointer_from_rn_31() {
+        // `sub x1, sp, x1`: Rn = 31 with S clear is the stack pointer, and the
+        // image's `static_init_tls` does exactly this at offset 248.
+        assert_eq!(
+            decode(0xcb01_03e1, 0).expect("a shifted-register subtraction"),
+            Arm64Instruction::Sub {
+                rd: 1,
+                rn: 31,
+                rm: 1
+            }
+        );
+        // With `S` set the same field is the zero register, not the stack
+        // pointer, and this engine accepts flag-setting ADD/SUB only as CMP -
+        // so the word is refused rather than read as a stack-pointer read. That
+        // is the case a blanket "allow 31 in Rn" would have got wrong.
+        assert!(
+            decode(0xeb01_03e1, 0).is_err(),
+            "`subs x1, sp, x1` must not decode as a stack-pointer read"
+        );
+    }
+
+    #[test]
+    fn the_data_cache_zero_decodes_with_any_register_in_rt() {
+        // Rt is a free field, so the pattern has to leave bits 4..0 out of the
+        // comparison. A mask that kept them would accept only Rt = 0 - which is
+        // the word a single-word test would use, and the image's word has Rt = 3.
+        for rt in [0u32, 3, 17, 31] {
+            let word = 0xd50b_7420 | rt;
+            assert_eq!(
+                decode(word, 0).expect("a system instruction"),
+                Arm64Instruction::DataCacheZero { rt: rt as u8 },
+                "{word:#010x} with Rt = {rt}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_word_in_the_conditional_compare_class_decodes_to_the_compare_it_encodes() {
+        // Every distinct word whose bits 31..21 are 01111010010 in the real
+        // image - the class the run stops on at 0x264bc0. All 73 are the 32-bit
+        // CCMN register form, and each field is compared against the bits that
+        // encode it.
+        const CLASS: [u32; 73] = [
+            0x7a40d8c4u32,
+            0x7a400a80u32,
+            0x7a40d844u32,
+            0x7a400800u32,
+            0x7a400b40u32,
+            0x7a40d864u32,
+            0x7a421a82u32,
+            0x7a480120u32,
+            0x7a400820u32,
+            0x7a400aa0u32,
+            0x7a401264u32,
+            0x7a40d904u32,
+            0x7a40d924u32,
+            0x7a4389c2u32,
+            0x7a481140u32,
+            0x7a492004u32,
+            0x7a492160u32,
+            0x7a4a1120u32,
+            0x7a400804u32,
+            0x7a400844u32,
+            0x7a400881u32,
+            0x7a4008c1u32,
+            0x7a400940u32,
+            0x7a400980u32,
+            0x7a400b00u32,
+            0x7a401800u32,
+            0x7a4018a4u32,
+            0x7a401900u32,
+            0x7a401904u32,
+            0x7a402820u32,
+            0x7a402904u32,
+            0x7a402944u32,
+            0x7a403904u32,
+            0x7a408020u32,
+            0x7a40c920u32,
+            0x7a40d804u32,
+            0x7a40d884u32,
+            0x7a40d8e4u32,
+            0x7a40d944u32,
+            0x7a411844u32,
+            0x7a413040u32,
+            0x7a420920u32,
+            0x7a421902u32,
+            0x7a429860u32,
+            0x7a430a64u32,
+            0x7a431924u32,
+            0x7a431944u32,
+            0x7a439924u32,
+            0x7a439944u32,
+            0x7a451080u32,
+            0x7a46da64u32,
+            0x7a481200u32,
+            0x7a482024u32,
+            0x7a483122u32,
+            0x7a492140u32,
+            0x7a492280u32,
+            0x7a492284u32,
+            0x7a493140u32,
+            0x7a4a1160u32,
+            0x7a4a2800u32,
+            0x7a4a29e0u32,
+            0x7a4a81a2u32,
+            0x7a4b0140u32,
+            0x7a4b2122u32,
+            0x7a4c00a0u32,
+            0x7a4c2162u32,
+            0x7a4c3120u32,
+            0x7a511240u32,
+            0x7a521040u32,
+            0x7a5328c0u32,
+            0x7a580102u32,
+            0x7a592920u32,
+            0x7a5a2a20u32,
+        ];
+        for word in CLASS {
+            let decoded =
+                decode(word, 0).unwrap_or_else(|error| panic!("{word:#010x} refused: {error}"));
+            let Arm64Instruction::ConditionalCompare {
+                rn,
+                rm,
+                cond,
+                nzcv,
+                negate,
+                immediate,
+            } = decoded
+            else {
+                panic!("{word:#010x} decoded as {decoded:?}, not a conditional compare")
+            };
+            assert_eq!(u32::from(rn), (word >> 5) & 0x1f, "{word:#010x} Rn");
+            assert_eq!(u32::from(rm), (word >> 16) & 0x1f, "{word:#010x} Rm");
+            assert_eq!(
+                cond,
+                condition_code((word >> 12) & 0xf).expect("every code maps"),
+                "{word:#010x} cond"
+            );
+            assert_eq!(u32::from(nzcv), word & 0xf, "{word:#010x} nzcv");
+            assert_eq!(negate, (word >> 30) & 1 == 1, "{word:#010x} op");
+            assert_eq!(
+                immediate,
+                (word >> 11) & 0x3 == 0b00,
+                "{word:#010x} register or immediate form"
+            );
+        }
+    }
+
+    #[test]
+    fn every_word_in_the_vector_pair_class_decodes_to_the_pair_it_encodes() {
+        // Every distinct word in the image whose bits 31..21 are 10101101000 -
+        // the class the engine stops on at 0x264ba4, taken from the census of
+        // the real 5.1 MB binary rather than from the one word that stopped the
+        // run. Each must decode, and the fields must come back the way the word
+        // encodes them, so a wrong bit position cannot pass on a single sample.
+        const CLASS: [u32; 151] = [
+            0xad000660u32,
+            0xad0007e0u32,
+            0xad0107e0u32,
+            0xad000400u32,
+            0xad000121u32,
+            0xad000100u32,
+            0xad000241u32,
+            0xad0003e0u32,
+            0xad000440u32,
+            0xad000580u32,
+            0xad0009a0u32,
+            0xad000a60u32,
+            0xad0103e0u32,
+            0xad0203e0u32,
+            0xad0283e0u32,
+            0xad0303e0u32,
+            0xad0383e0u32,
+            0xad000101u32,
+            0xad000162u32,
+            0xad000460u32,
+            0xad000520u32,
+            0xad000640u32,
+            0xad000923u32,
+            0xad0183e0u32,
+            0xad030be0u32,
+            0xad0317e6u32,
+            0xad000001u32,
+            0xad000181u32,
+            0xad0001c1u32,
+            0xad0001e1u32,
+            0xad000341u32,
+            0xad0003e1u32,
+            0xad000500u32,
+            0xad000540u32,
+            0xad0005c0u32,
+            0xad000600u32,
+            0xad0087e0u32,
+            0xad010060u32,
+            0xad010182u32,
+            0xad0103e1u32,
+            0xad010a60u32,
+            0xad0186a0u32,
+            0xad019ff0u32,
+            0xad020981u32,
+            0xad030181u32,
+            0xad0483e0u32,
+            0xad0807e0u32,
+            0xad1807e0u32,
+            0xad000041u32,
+            0xad000120u32,
+            0xad000201u32,
+            0xad000221u32,
+            0xad000222u32,
+            0xad000280u32,
+            0xad000321u32,
+            0xad0004a0u32,
+            0xad0004c0u32,
+            0xad000542u32,
+            0xad000620u32,
+            0xad000960u32,
+            0xad000a80u32,
+            0xad0047f2u32,
+            0xad006f3au32,
+            0xad008be1u32,
+            0xad010000u32,
+            0xad010100u32,
+            0xad010101u32,
+            0xad010120u32,
+            0xad010161u32,
+            0xad0101c2u32,
+            0xad010280u32,
+            0xad010460u32,
+            0xad0104a0u32,
+            0xad0105e0u32,
+            0xad010662u32,
+            0xad010680u32,
+            0xad010800u32,
+            0xad010be3u32,
+            0xad01773cu32,
+            0xad018500u32,
+            0xad0187e0u32,
+            0xad018e60u32,
+            0xad020100u32,
+            0xad020120u32,
+            0xad020261u32,
+            0xad020280u32,
+            0xad020281u32,
+            0xad0203e2u32,
+            0xad020660u32,
+            0xad0207e0u32,
+            0xad020920u32,
+            0xad020961u32,
+            0xad020be0u32,
+            0xad020be1u32,
+            0xad020fe1u32,
+            0xad027f3eu32,
+            0xad0283e1u32,
+            0xad030100u32,
+            0xad030161u32,
+            0xad030263u32,
+            0xad030280u32,
+            0xad032728u32,
+            0xad038340u32,
+            0xad040261u32,
+            0xad0402e0u32,
+            0xad0403e0u32,
+            0xad042f2au32,
+            0xad0483e1u32,
+            0xad050262u32,
+            0xad0502e0u32,
+            0xad05372cu32,
+            0xad0583e1u32,
+            0xad0602e0u32,
+            0xad063f2eu32,
+            0xad0683e1u32,
+            0xad0702e0u32,
+            0xad070321u32,
+            0xad070be1u32,
+            0xad0802e0u32,
+            0xad0902e0u32,
+            0xad0903e2u32,
+            0xad0907e0u32,
+            0xad0a02e0u32,
+            0xad0a07e0u32,
+            0xad0a83e1u32,
+            0xad0b02e0u32,
+            0xad0b07e0u32,
+            0xad0c02e0u32,
+            0xad0c0540u32,
+            0xad0c07e0u32,
+            0xad0c0fe0u32,
+            0xad0d02e0u32,
+            0xad0d07e0u32,
+            0xad0e02e0u32,
+            0xad0e07e0u32,
+            0xad0f02e0u32,
+            0xad0f07e0u32,
+            0xad1007e0u32,
+            0xad1107e0u32,
+            0xad118700u32,
+            0xad1207e0u32,
+            0xad1387e0u32,
+            0xad1487e0u32,
+            0xad1507e0u32,
+            0xad1587e0u32,
+            0xad168be1u32,
+            0xad1707e0u32,
+            0xad1903e2u32,
+            0xad1907e0u32,
+            0xad190be1u32,
+            0xad1a07e0u32,
+        ];
+        for word in CLASS {
+            let decoded =
+                decode(word, 0).unwrap_or_else(|error| panic!("{word:#010x} refused: {error}"));
+            let Arm64Instruction::VectorLoadStorePair {
+                rt,
+                rt2,
+                rn,
+                offset,
+                load,
+                mode,
+                width,
+            } = decoded
+            else {
+                panic!("{word:#010x} decoded as {decoded:?}, not a vector pair")
+            };
+            assert_eq!(width, 16, "{word:#010x} is the 128-bit form");
+            assert_eq!(u32::from(rt), word & 0x1f, "{word:#010x} Rt");
+            assert_eq!(u32::from(rt2), (word >> 10) & 0x1f, "{word:#010x} Rt2");
+            assert_eq!(u32::from(rn), (word >> 5) & 0x1f, "{word:#010x} Rn");
+            assert_eq!(load, (word >> 22) & 1 == 1, "{word:#010x} L");
+            let expected_mode = match (word >> 23) & 0x3 {
+                0b00 | 0b10 => AddressMode::Offset,
+                0b01 => AddressMode::PostIndex,
+                _ => AddressMode::PreIndex,
+            };
+            assert_eq!(mode, expected_mode, "{word:#010x} mode");
+            let raw = i64::from((word >> 15) & 0x7f);
+            let signed = if raw & 0x40 != 0 { raw - 0x80 } else { raw };
+            assert_eq!(offset, signed * 16, "{word:#010x} offset scaled by 16");
         }
     }
 

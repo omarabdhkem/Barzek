@@ -69,6 +69,26 @@ struct CachedBlock {
     entry: BlockEntry,
 }
 
+/// One body the run entered, with the guest stack pointer it was entered at.
+///
+/// The address alone says where the guest went; the stack pointer says what it
+/// thought its frame was when it got there. A chain that walks into a body with
+/// a zero or wandering SP looks exactly like a healthy chain in a list of
+/// addresses, and this is what tells the two apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TraceEntry {
+    /// The body's first guest address.
+    pub body: u64,
+    /// The guest stack pointer at the moment the dispatcher entered the body.
+    pub sp: u64,
+}
+
+impl std::fmt::Display for TraceEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:#018x} sp={:#018x}", self.body, self.sp)
+    }
+}
+
 /// The map and the cache a block calls through when a call leaves its own body.
 ///
 /// A block names the runtime that produced it, so a block is valid only while
@@ -80,6 +100,13 @@ pub struct TranslationRuntime {
     refusal: Mutex<Option<TranslationError>>,
     /// The emission shape every block this runtime produces is translated with.
     options: crate::translator::Options,
+    /// The bodies this run entered, newest last, when a host asked for them.
+    ///
+    /// Off by default, because a normal run should not pay for it: the field is
+    /// `None` and recording is one branch on a null check per entry. A host that
+    /// wants to bisect a fault turns it on, runs, and reads [`Self::trace`] -
+    /// nothing is printed, and nothing changes about the run itself.
+    trace: Mutex<Option<std::collections::VecDeque<TraceEntry>>>,
 }
 
 impl TranslationRuntime {
@@ -91,6 +118,7 @@ impl TranslationRuntime {
             translations: AtomicUsize::new(0),
             refusal: Mutex::new(None),
             options: crate::translator::Options::default(),
+            trace: Mutex::new(None),
         }
     }
 
@@ -194,6 +222,11 @@ impl TranslationRuntime {
     /// through the root puts the host's `X30` back; one that stopped on a fault
     /// keeps the guest's, which the resume will need.
     ///
+    /// That asymmetry is deliberate, and it is the contract a host is held to:
+    /// a context a faulting `call` returned is a live guest, not a finished one,
+    /// so a host that faults and then reuses it must continue through
+    /// [`resume`](Self::resume) rather than treating the context as spent.
+    ///
     /// Enter a block as a continuation of a chain that is already running.
     ///
     /// The difference from [`call`](Self::call) is the guest's `X30`. A chain
@@ -237,6 +270,52 @@ impl TranslationRuntime {
         result
     }
 
+    fn record_entry(&self, target: u64, sp: u64) {
+        let mut trace = self.trace.lock().expect("trace lock");
+        if let Some(trace) = trace.as_mut() {
+            if trace.len() == trace.capacity() {
+                trace.pop_front();
+            }
+            trace.push_back(TraceEntry { body: target, sp });
+        }
+    }
+
+    /// Record the bodies this runtime enters, keeping the last `capacity`.
+    ///
+    /// A host that has a fault with no address can dump the trace and see the
+    /// path the guest took to get there. Nothing is recorded until this is
+    /// called, and calling it again replaces the trace.
+    pub fn enable_trace(&self, capacity: usize) {
+        let mut trace = self.trace.lock().expect("trace lock");
+        *trace = Some(std::collections::VecDeque::with_capacity(capacity));
+        if let Some(trace) = trace.as_mut() {
+            trace.reserve(capacity);
+        }
+    }
+
+    /// The bodies entered since [`Self::enable_trace`], oldest first.
+    pub fn trace(&self) -> Vec<u64> {
+        self.trace_entries()
+            .into_iter()
+            .map(|entry| entry.body)
+            .collect()
+    }
+
+    /// The bodies entered since [`Self::enable_trace`] with their stack
+    /// pointers, oldest first.
+    ///
+    /// Same entries [`Self::trace`] returns, each carrying the guest SP the body
+    /// was entered at. Printing the entries prints both, so a dump of a chain
+    /// shows the frame the guest was standing on at every step.
+    pub fn trace_entries(&self) -> Vec<TraceEntry> {
+        self.trace
+            .lock()
+            .expect("trace lock")
+            .as_ref()
+            .map(|trace| trace.iter().copied().collect())
+            .unwrap_or_default()
+    }
+
     /// The dispatcher: one host frame for the whole chain.
     ///
     /// Each iteration enters one block and reads the address it handed back. A
@@ -250,6 +329,7 @@ impl TranslationRuntime {
     /// the fault the same return reports today.
     fn run_chain(&self, mut target: u64, context: &mut GuestContext) -> u64 {
         loop {
+            self.record_entry(target, context.sp);
             let entry = match self.block_for(target) {
                 Ok(entry) => entry,
                 Err(error) => {
@@ -434,6 +514,649 @@ mod tests {
         assert_eq!(
             first.registers[0], 0x7f00_0000_1000,
             "the value is in the guest's register file, not in a host register"
+        );
+    }
+
+    #[test]
+    fn falling_off_the_end_of_a_body_reports_the_site_it_ran_off() {
+        // A body with no terminator: the guard fires, and the address recorded is
+        // the address the body was trying to continue at - the site, which is a
+        // translation-time constant rather than anything the guest named.
+        let words: [u32; 2] = [0xd280_0020, 0xd280_0040]; // mov x0, #1; mov x0, #2
+        let runtime = TranslationRuntime::new(map_of(0x1000, &words));
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        runtime.call(0x1000, &mut context);
+        assert_ne!(context.fault, 0, "running off the end faults");
+        assert_eq!(
+            context.fault_address, 0x1000,
+            "and the fault names the body it happened in"
+        );
+        assert_eq!(
+            context.fault_address_valid, 1,
+            "the site is a valid address"
+        );
+    }
+
+    #[test]
+    fn the_acquire_and_release_words_are_the_plain_loads_and_stores() {
+        // A guest here runs on one thread, so the ordering an acquire or a
+        // release asks for has no second observer to order against. Each word
+        // is pinned to the plain load or store of the same width: the store
+        // puts the low bytes in memory and the load reads them back.
+        let cases: [(u32, u32, u64, u64); 5] = [
+            (0x089f_fc01, 0x08df_fc02, 1, 0xdead_beef), // stlrb / ldarb
+            (0x489f_fc01, 0x48df_fc02, 2, 0xdead_beef), // stlrh / ldarh
+            (0x889f_fc01, 0x88df_fc02, 4, 0xdead_beef), // stlr / ldar, 32-bit
+            (0xc89f_fc01, 0xc8df_fc02, 8, 0x0123_4567_89ab_cdef), // stlr / ldar, 64-bit
+            (0x889f_fc01, 0xb8bf_c002, 4, 0xdead_beef), // stlr / ldapr, the RCpc load
+        ];
+        for (store, load, width, value) in cases {
+            let mask = if width == 8 {
+                u64::MAX
+            } else {
+                (1 << (width * 8)) - 1
+            };
+            let expected = value & mask;
+            let words = [store, load, 0xd65f_03c0];
+
+            let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+            let mut reference_memory = GuestMemory::new().expect("memory");
+            reference_memory
+                .map_region(0x8000, vec![0; 16])
+                .expect("scratch");
+            let function = crate::interpreter::ReferenceInterpreter::compile_at(&bytes, 0x1000)
+                .expect("the reference interpreter takes it");
+            let state = function
+                .execute_with_state([0x8000, value, 0, 0, 0, 0], &mut reference_memory, 10)
+                .expect("the interpreter runs");
+            assert_eq!(
+                state.registers[2], expected,
+                "{store:#010x}/{load:#010x} interpreter"
+            );
+
+            let mut memory = GuestMemory::new().expect("memory");
+            memory.map_region(0x8000, vec![0; 16]).expect("scratch");
+            let runtime = TranslationRuntime::new(map_of(0x1000, &words));
+            let make_context = context;
+            let mut context = make_context(&mut memory);
+            context.registers[0] = 0x8000;
+            context.registers[1] = value;
+            runtime.call(0x1000, &mut context);
+            assert_eq!(
+                context.fault,
+                0,
+                "{store:#010x}/{load:#010x} ran: {:?} at {:#x}",
+                runtime.refusal(),
+                context.fault_address
+            );
+            assert_eq!(
+                context.registers[2], expected,
+                "{store:#010x}/{load:#010x} lowered"
+            );
+            assert_eq!(
+                memory.read_width(0x8000, width).expect("the store landed"),
+                expected,
+                "{store:#010x} stored {expected:#x} at its own width"
+            );
+        }
+    }
+
+    #[test]
+    fn the_two_acquire_and_release_words_the_image_carries_run() {
+        // The words the census found in the image: `stlrb w8, [x9]` and
+        // `ldar w8, [x8]`. Pinning the decoded shape is not enough for these,
+        // because the shape is shared with every plain load and store; what has
+        // to hold is that the guest's own words run and move the byte.
+        let mut memory = GuestMemory::new().expect("memory");
+        memory.map_region(0x8000, vec![0; 16]).expect("scratch");
+        let make_context = context;
+
+        let store = TranslationRuntime::new(map_of(0x3000, &[0x089f_fd28, 0xd65f_03c0]));
+        let mut context = make_context(&mut memory);
+        context.registers[8] = 0xdead_beef;
+        context.registers[9] = 0x8000;
+        store.call(0x3000, &mut context);
+        assert_eq!(context.fault, 0, "stlrb ran: {:?}", store.refusal());
+        assert_eq!(
+            memory.read_width(0x8000, 1).expect("the store landed"),
+            0xef,
+            "the release store wrote the low byte"
+        );
+
+        let load = TranslationRuntime::new(map_of(0x3010, &[0x88df_fd08, 0xd65f_03c0]));
+        let mut context = make_context(&mut memory);
+        context.registers[8] = 0x8000;
+        load.call(0x3010, &mut context);
+        assert_eq!(context.fault, 0, "ldar ran: {:?}", load.refusal());
+        assert_eq!(
+            context.registers[8], 0xef,
+            "and the acquire load read the word back, zero-extended"
+        );
+
+        // The RCpc load has no 64-bit form, so the word that would be it is
+        // refused rather than decoded as a 64-bit acquire load.
+        assert!(
+            matches!(
+                crate::arm64::decode(0xf8bf_c000, 0),
+                Err(crate::TranslationError::UnsupportedInstruction { .. })
+            ),
+            "the unallocated size of the RCpc load is refused"
+        );
+    }
+
+    #[test]
+    fn the_signed_offset_loads_sign_extend_and_the_unsigned_one_does_not() {
+        // LDRSB, LDRSH and LDRSW sign-extend from the loaded value's top bit;
+        // the plain LDRB keeps zero-extending. The image's 0xb9800017 is the
+        // word form, `ldrsw x23, [x0]`.
+        let cases: [(u32, u64, u64); 4] = [
+            (0x3980_0001, 0x80, 0xffff_ffff_ffff_ff80), // ldrsb w1, [x0]
+            (0x79c0_0001, 0x8000, 0xffff_ffff_ffff_8000), // ldrsh w1, [x0]
+            (0xb980_0001, 0x8000_0001, 0xffff_ffff_8000_0001), // ldrsw x1, [x0]
+            (0x3940_0001, 0x80, 0x80),                  // ldrb w1, [x0]: zero-extended
+        ];
+        for (word, in_memory, expected) in cases {
+            let words = [word, 0xd65f_03c0];
+            let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+            let mut expected_memory = GuestMemory::new().expect("memory");
+            expected_memory
+                .map_region(0x8000, vec![0; 16])
+                .expect("scratch");
+            expected_memory
+                .write_width(0x8000, 4, in_memory)
+                .expect("the initial value");
+            let function = crate::interpreter::ReferenceInterpreter::compile_at(&bytes, 0x1000)
+                .expect("the reference interpreter takes it");
+            let state = function
+                .execute_with_state([0x8000, 0, 0, 0, 0, 0], &mut expected_memory, 10)
+                .expect("the interpreter runs");
+            assert_eq!(state.registers[1], expected, "{word:#010x} interpreter");
+
+            let mut memory = GuestMemory::new().expect("memory");
+            memory.map_region(0x8000, vec![0; 16]).expect("scratch");
+            memory
+                .write_width(0x8000, 4, in_memory)
+                .expect("the initial value");
+            let runtime = TranslationRuntime::new(map_of(0x1000, &words));
+            let make_context = context;
+            let mut context = make_context(&mut memory);
+            context.registers[0] = 0x8000;
+            runtime.call(0x1000, &mut context);
+            assert_eq!(
+                context.fault,
+                0,
+                "{word:#010x} ran: {:?}",
+                runtime.refusal()
+            );
+            assert_eq!(context.registers[1], expected, "{word:#010x} lowered");
+        }
+    }
+
+    #[test]
+    fn the_lowered_variable_shifts_agree_with_the_interpreter() {
+        // LSLV, LSRV, ASRV and RORV at both widths, with a count of zero, a
+        // count that wraps the width, and a negative source for the arithmetic
+        // form, which is where a logical shift right would differ. The registers
+        // are 1, 2 and 3 so the harness can set them: rd 1, rn 2, rm 3.
+        let word = |wide: bool, opcode: u32| -> u32 {
+            let mut word = 0x1ac0_0000u32 | (3 << 16) | (opcode << 10) | (2 << 5) | 1;
+            if wide {
+                word |= 0x8000_0000;
+            }
+            word
+        };
+        let cases: [(u32, u64, u64); 8] = [
+            (word(false, 8), 0x1234_5678, 0), // lslv w1, w2, w3, count 0
+            (word(false, 8), 0x1234_5678, 4),
+            (word(false, 8), 0x1234_5678, 36), // wraps to 4 at 32 bits
+            (word(false, 9), 0x8000_0001, 1),  // lsrv
+            (word(true, 9), 0xffff_ffff_ffff_0001, 1), // the 64-bit lsr form
+            (word(false, 10), 0xffff_0001, 1), // asrv, negative source
+            (word(false, 11), 0x1234_5678, 8), // rorv
+            (word(true, 8), 0x1234_5678, 4),   // the 64-bit lsl form
+        ];
+        for (instruction, source, count) in cases {
+            let words = [instruction, 0xd65f_03c0];
+            let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+            let mut expected_memory = GuestMemory::new().expect("memory");
+            let function = crate::interpreter::ReferenceInterpreter::compile_at(&bytes, 0x1000)
+                .expect("the reference interpreter takes it");
+            let state = function
+                .execute_with_state([0, 0, source, count, 0, 0], &mut expected_memory, 10)
+                .expect("the interpreter runs");
+            let expected = state.registers[1];
+
+            let runtime = TranslationRuntime::new(map_of(0x1000, &words));
+            let mut memory = GuestMemory::new().expect("memory");
+            let make_context = context;
+            let mut context = make_context(&mut memory);
+            context.registers[2] = source;
+            context.registers[3] = count;
+            runtime.call(0x1000, &mut context);
+            assert_eq!(
+                context.fault,
+                0,
+                "{instruction:#010x} ran: {:?}",
+                runtime.refusal()
+            );
+            assert_eq!(
+                context.registers[1], expected,
+                "{instruction:#010x} source {source:#x} count {count}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_lowered_compare_and_swap_agrees_with_the_interpreter() {
+        // The image's own word, 0xc8a07c41: `cas x0, x1, [x2]`. A match stores
+        // and leaves the expected register alone; a mismatch leaves memory
+        // byte-identical and writes the load back into x0.
+        let words: [u32; 2] = [0xc8a0_7c41, 0xd65f_03c0]; // cas x0, x1, [x2]; ret
+        let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let cases: [(u64, u64, u64, u64); 2] = [
+            // expected matches what memory holds: the swap happens.
+            (
+                0x0102_0304_0506_0708,
+                0xaaaa_bbbb_cccc_dddd,
+                0x0102_0304_0506_0708,
+                1,
+            ),
+            // expected does not match: memory keeps its value, x0 takes it.
+            (
+                0xffff_ffff_ffff_ffff,
+                0xaaaa_bbbb_cccc_dddd,
+                0x0102_0304_0506_0708,
+                0,
+            ),
+        ];
+        for (expected, desired, in_memory, should_swap) in cases {
+            let mut memory = GuestMemory::new().expect("memory");
+            memory.map_region(0x8000, vec![0; 16]).expect("scratch");
+            memory
+                .write_width(0x8000, 8, in_memory)
+                .expect("the initial value");
+            let mut state_memory = GuestMemory::new().expect("memory");
+            state_memory
+                .map_region(0x8000, vec![0; 16])
+                .expect("scratch");
+            state_memory
+                .write_width(0x8000, 8, in_memory)
+                .expect("the initial value");
+            let function = crate::interpreter::ReferenceInterpreter::compile_at(&bytes, 0x1000)
+                .expect("the reference interpreter takes it");
+            let state = function
+                .execute_with_state([expected, desired, 0x8000, 0, 0, 0], &mut state_memory, 10)
+                .expect("the interpreter runs");
+            let expected_memory_value = state_memory.read_width(0x8000, 8).expect("the word");
+
+            let runtime = TranslationRuntime::new(map_of(0x1000, &words));
+            let make_context = context;
+            let mut context = make_context(&mut memory);
+            context.registers[0] = expected;
+            context.registers[1] = desired;
+            context.registers[2] = 0x8000;
+            runtime.call(0x1000, &mut context);
+            assert_eq!(context.fault, 0, "the swap ran: {:?}", runtime.refusal());
+            assert_eq!(
+                memory.read_width(0x8000, 8).expect("the word"),
+                expected_memory_value,
+                "the word in memory matches the interpreter"
+            );
+            assert_eq!(
+                context.registers[0], state.registers[0],
+                "and so does the expected register"
+            );
+            if should_swap == 1 {
+                assert_eq!(
+                    expected_memory_value, desired,
+                    "a match stores the desired value"
+                );
+            } else {
+                assert_eq!(
+                    expected_memory_value, in_memory,
+                    "a mismatch leaves memory byte-identical"
+                );
+                assert_eq!(context.registers[0], in_memory, "and x0 takes the load");
+            }
+        }
+    }
+
+    #[test]
+    fn the_lowered_bitfield_operations_agree_with_the_interpreter() {
+        // One word per case that the arithmetic gets wrong: the field spanning
+        // the register (main's own `sxtw x2, w0`), immr at zero, immr non-zero
+        // with a field that wraps, imms at the top bit, and the insert form that
+        // and the extend forms keeping the rest of the register clear.
+        let cases: [(u32, u64, u64); 4] = [
+            // sxtw x2, w0: signed, immr 0, imms 31.
+            (0x9340_7c02, 0x0000_0000_8000_0001, 0),
+            // ubfm x1, x0, #0, #63: the whole register, no rotate.
+            (0xd340_7c01, 0xdead_beef_cafe_babe, 0),
+            // ubfm x1, x0, #8, #15: a field that wraps round the rotation.
+            (0xd344_5401, 0x1122_3344_5566_7788, 0),
+            // sbfm x1, x0, #0, #7: the low byte, sign-extended.
+            (0x9340_1c01, 0x0000_0000_0000_0080, 0),
+        ];
+        for (word, source, destination) in cases {
+            let words = [word, 0xd65f_03c0];
+            let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+
+            let mut expected_memory = GuestMemory::new().expect("memory");
+            let function = crate::interpreter::ReferenceInterpreter::compile_at(&bytes, 0x1000)
+                .expect("the reference interpreter takes it");
+            let state = function
+                .execute_with_state([source, destination, 0, 0, 0, 0], &mut expected_memory, 10)
+                .expect("the interpreter runs");
+            let expected = state.registers[1];
+
+            let runtime = TranslationRuntime::new(map_of(0x1000, &words));
+            let mut memory = GuestMemory::new().expect("memory");
+            let make_context = context;
+            let mut context = make_context(&mut memory);
+            context.registers[0] = source;
+            context.registers[1] = destination;
+            runtime.call(0x1000, &mut context);
+            assert_eq!(
+                context.fault,
+                0,
+                "{word:#010x} ran: {:?}",
+                runtime.refusal()
+            );
+            assert_eq!(
+                context.registers[1], expected,
+                "{word:#010x} with source {source:#x}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unresolved_indirect_call_returns_to_the_next_instruction() {
+        // `blr x0` with nothing proving where x0 points - the shape in
+        // `__libc_start_init`, which runs each init function in turn. The return
+        // address is the next instruction's, known at translation time, and the
+        // target is validated by the dispatcher's entry rule.
+        let mut map = CodeMap::new();
+        map.insert(
+            0x1000,
+            [0xd63f_0000u32] // blr x0
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("the call");
+        map.insert(
+            0x1004,
+            [0xd280_001eu32, 0xd65f_03c0] // mov x30, #0; ret
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("the return address");
+        map.insert(
+            0x1020,
+            [0xd280_00e0u32, 0xd65f_03c0] // mov x0, #7; ret
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("the init function");
+        let runtime = TranslationRuntime::new(map);
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        context.registers[0] = 0x1020;
+        runtime.call(0x1000, &mut context);
+        assert_eq!(context.fault, 0, "the call ran: {:?}", runtime.refusal());
+        assert_eq!(
+            context.registers[0], 7,
+            "the init function ran and its result came back"
+        );
+        assert_eq!(
+            context.registers[30], 0,
+            "and the return went to the instruction after the call, which cleared X30"
+        );
+    }
+
+    #[test]
+    fn the_trace_carries_the_stack_pointer_each_body_was_entered_at() {
+        // The caller pushes a frame, enters the callee on it, and comes back to
+        // its continuation. The callee is reached through a register, so the
+        // unit cannot carry it and the dispatcher has to enter it - which is
+        // what makes this a chain of entries rather than one unit.
+        let mut map = CodeMap::new();
+        map.insert(
+            0x2000,
+            [0xd100_43ffu32, 0xd63f_0020] // sub sp, sp, #16; blr x1
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("the caller");
+        map.insert(
+            0x2008,
+            [0x9100_43ffu32, 0xd280_001e, 0xd65f_03c0] // add sp, sp, #16; mov x30, #0; ret
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("the continuation");
+        map.insert(
+            0x2020,
+            [0xd65f_03c0u32] // ret
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("the callee");
+        let runtime = TranslationRuntime::new(map);
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        context.registers[1] = 0x2020;
+
+        runtime.enable_trace(8);
+        runtime.call(0x2000, &mut context);
+        assert_eq!(
+            context.fault,
+            0,
+            "the chain ran: {:?} at {:#x}",
+            runtime.refusal(),
+            context.fault_address
+        );
+
+        let entries = runtime.trace_entries();
+        assert_eq!(
+            entries.iter().map(|entry| entry.body).collect::<Vec<_>>(),
+            vec![0x2000, 0x2020, 0x2008],
+            "the caller, the callee it entered on its frame, and the continuation"
+        );
+        let (caller, callee, continuation) = (entries[0], entries[1], entries[2]);
+        assert_ne!(caller.sp, 0, "the caller entered on a real stack: {caller}");
+        assert_ne!(callee.sp, 0, "and so did the callee: {callee}");
+        assert_ne!(
+            caller.sp, callee.sp,
+            "the caller pushed a frame before it entered the callee"
+        );
+        assert_eq!(
+            callee.sp,
+            caller.sp - 16,
+            "the callee entered on the frame the caller had just pushed: {caller} then {callee}"
+        );
+        assert_eq!(
+            continuation.sp, callee.sp,
+            "and the continuation came back to the same frame: {continuation}"
+        );
+        assert_eq!(
+            entries[0].to_string(),
+            format!("{:#018x} sp={:#018x}", caller.body, caller.sp),
+            "a printed entry carries the address and the stack pointer together"
+        );
+    }
+
+    #[test]
+    fn the_trace_records_the_bodies_a_run_entered_and_keeps_the_last_ones() {
+        // Off by default, so a normal run pays one null check per entry; on, it
+        // keeps the last N so a host can dump the path to a fault. The chain here
+        // enters the caller, then the callee, then returns through the caller.
+        let mut map = CodeMap::new();
+        map.insert(
+            0x1000,
+            [0x9400_0004u32] // bl +0x10 -> 0x1010
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("the call");
+        map.insert(
+            0x1004,
+            [0xd280_001eu32, 0xd65f_03c0] // mov x30, #0; ret
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("the return");
+        map.insert(
+            0x1010,
+            [0xd280_0f60u32, 0xd65f_03c0] // mov x0, #123; ret
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("the callee");
+        let runtime = TranslationRuntime::new(map);
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+
+        let mut quiet = make_context(&mut memory);
+        runtime.call(0x1000, &mut quiet);
+        assert!(
+            runtime.trace().is_empty(),
+            "nothing is recorded until a host asks for it"
+        );
+
+        runtime.enable_trace(2);
+        let mut context = make_context(&mut memory);
+        runtime.call(0x1000, &mut context);
+        assert_eq!(context.fault, 0, "the chain ran: {:?}", runtime.refusal());
+        // The closure carries the callee and the return address inside one
+        // unit, so the dispatcher enters once; a second call enters once more.
+        assert_eq!(
+            runtime.trace(),
+            vec![0x1000],
+            "one entry per body the dispatcher entered"
+        );
+        let mut again = make_context(&mut memory);
+        runtime.call(0x1000, &mut again);
+        let mut third = make_context(&mut memory);
+        runtime.call(0x1000, &mut third);
+        assert_eq!(
+            runtime.trace(),
+            vec![0x1000, 0x1000],
+            "and the trace keeps the last two entries, oldest first"
+        );
+    }
+
+    #[test]
+    fn a_return_to_an_unmapped_address_reports_that_address() {
+        // A `ret` to an address no region holds: the dispatcher refuses it, and
+        // the address the guest returned to is the one thing the caller needs.
+        // Without a runtime the same fault is raised by the unit's own stub,
+        // which now records the address too.
+        let words: [u32; 2] = [0xd65f_03c0, 0xd65f_03c0]; // ret; ret
+        let runtime = TranslationRuntime::new(map_of(0x1000, &words));
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        context.registers[30] = 0xdead_beef;
+        // `resume`, not `call`: a chain root clears X30, and the point here is
+        // what happens to a return address the guest already holds.
+        runtime.resume(0x1000, &mut context);
+        assert_eq!(
+            context.fault, CALL_TARGET_FAULT,
+            "the return named an address no region holds"
+        );
+        assert_eq!(
+            context.fault_address, 0xdead_beef,
+            "and the fault carries that address"
+        );
+        assert_eq!(context.fault_address_valid, 1, "the address is valid");
+    }
+
+    #[test]
+    fn an_indirect_branch_inside_a_unit_lands_on_the_body_it_names() {
+        // The image's `br x16` inside a unit: the register's value is handed to
+        // the dispatcher, which enters the body it names rather than the
+        // translator guessing a target.
+        let mut map = CodeMap::new();
+        map.insert(
+            0x1000,
+            [0xd61f_0200u32, 0xd65f_03c0] // br x16; ret
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("the branching body");
+        map.insert(
+            0x1040,
+            [0xd280_00a0u32, 0xd65f_03c0] // mov x0, #5; ret
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("the target body");
+        let runtime = TranslationRuntime::new(map);
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+
+        let mut context = make_context(&mut memory);
+        context.registers[16] = 0x1040;
+        runtime.call(0x1000, &mut context);
+        assert_eq!(context.fault, 0, "the hop ran: {:?}", runtime.refusal());
+        assert_eq!(context.registers[0], 5, "it landed on the body it named");
+
+        // A register naming the middle of a body is still refused by the entry
+        // rule, which is the check that makes an unresolved branch safe.
+        let mut refused = make_context(&mut memory);
+        refused.registers[16] = 0x1004;
+        runtime.call(0x1000, &mut refused);
+        assert_ne!(
+            refused.fault, 0,
+            "a mid-body target faults rather than being entered"
+        );
+        assert_eq!(
+            refused.registers[0], 0,
+            "and the instruction there did not run"
+        );
+    }
+
+    #[test]
+    fn the_guest_writes_its_thread_pointer_and_reads_back_what_it_wrote() {
+        // `msr tpidr_el0, x0` then `mrs x1, tpidr_el0`: the image's
+        // `__set_thread_area` at 0x265270 writes the guest's own thread pointer,
+        // and the read form must answer with it rather than with the value the
+        // emulator put in the context at entry.
+        let words: [u32; 3] = [
+            0xd51b_d040, // msr tpidr_el0, x0
+            0xd53b_d041, // mrs x1, tpidr_el0
+            0xd65f_03c0, // ret
+        ];
+        let runtime = TranslationRuntime::new(map_of(0x1000, &words));
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        context.thread_pointer = 0x1111_2222_3333_4444;
+        context.registers[0] = 0xaaaa_bbbb_cccc_dddd;
+        runtime.call(0x1000, &mut context);
+        assert_eq!(context.fault, 0, "the pair ran: {:?}", runtime.refusal());
+        assert_eq!(
+            context.thread_pointer, 0xaaaa_bbbb_cccc_dddd,
+            "the guest's write landed in the one copy the engine reads"
+        );
+        assert_eq!(
+            context.registers[1], 0xaaaa_bbbb_cccc_dddd,
+            "and the read form answers with the guest's value"
         );
     }
 
@@ -719,37 +1442,6 @@ mod tests {
     }
 
     #[test]
-    fn probe_bisect_simd() {
-        let cases: [(&str, Vec<u32>); 5] = [
-            ("eor-only", vec![0x4e23_1c02, 0xd65f_03c0]),
-            ("two-dup", vec![0x4e01_0c20, 0x4e01_0c24, 0xd65f_03c0]),
-            ("dup", vec![0x4e01_0c20, 0xd65f_03c0]),
-            ("dup+eor", vec![0x4e01_0c20, 0x4e23_1c02, 0xd65f_03c0]),
-            (
-                "dup+eor+add",
-                vec![0x4e01_0c20, 0x4e23_1c02, 0x4e63_8404, 0xd65f_03c0],
-            ),
-        ];
-        for (name, words) in cases {
-            let mut memory = GuestMemory::new().expect("memory");
-            let mut source = [0u8; 16];
-            source[0] = 0xab;
-            memory.set_vector_register(1, source);
-            let runtime = TranslationRuntime::new(map_of(0x1000, &words));
-            let make_context = context;
-            let mut context = make_context(&mut memory);
-            runtime.call(0x1000, &mut context);
-            eprintln!(
-                "DIAG {name} fault={} refusal={:?} v2={:?} v4={:?}",
-                context.fault,
-                runtime.refusal(),
-                memory.vector_register(2),
-                memory.vector_register(4)
-            );
-        }
-    }
-
-    #[test]
     fn the_lowered_byte_vector_load_and_store_agree_with_the_interpreter() {
         // `str b0, [x1, #2]` then `ldr b1, [x1, #2]`: one byte out and back, with
         // the rest of the destination register zeroed by the load.
@@ -794,6 +1486,68 @@ mod tests {
             [0u8; 15],
             "the scalar load zeroed the rest"
         );
+    }
+
+    #[test]
+    fn the_lowered_vector_loads_and_stores_agree_with_the_interpreter_at_every_width() {
+        // The same one-lane round trip at the halfword, word and doubleword
+        // widths. The scalar load zeroes the rest of the register at every
+        // width, which is the part a wrong `movzx` would break silently.
+        // The width comes from `(size, opc)`, not from size alone: the wide
+        // opc pair at a given size is the narrower of the two widths there.
+        for (store, width) in [
+            (0x3d80_0820u32, 1usize), // str b0, [x1, #2]
+            (0x7d80_0820, 2),         // str h0, [x1, #2]
+            (0x3d00_0820, 4),         // str s0, [x1, #2]
+            (0x7d00_0820, 8),         // str d0, [x1, #2]
+            (0xbd00_0820, 16),        // str q0, [x1, #2]
+        ] {
+            let words: [u32; 3] = [
+                store,
+                store | 0x0040_0001, // the load, into the next register, same width and offset
+                0xd65f_03c0,
+            ];
+            let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+            let mut value = [0u8; 16];
+            for (index, byte) in value.iter_mut().enumerate() {
+                *byte = 0x30u8.wrapping_add(index as u8);
+            }
+
+            let mut memory = GuestMemory::new().expect("memory");
+            memory.map_region(0x8000, vec![0; 64]).expect("scratch");
+            memory.set_vector_register(0, value);
+            let function =
+                crate::interpreter::ReferenceInterpreter::compile_at(&bytes, 0x1000).expect("body");
+            function
+                .execute_with_state([0, 0x8000, 0, 0, 0, 0], &mut memory, 100)
+                .expect("the interpreter runs");
+            let expected = memory.vector_register(1);
+
+            let mut memory = GuestMemory::new().expect("memory");
+            memory.map_region(0x8000, vec![0; 64]).expect("scratch");
+            memory.set_vector_register(0, value);
+            let runtime = TranslationRuntime::new(map_of(0x1000, &words));
+            let make_context = context;
+            let mut context = make_context(&mut memory);
+            context.registers[1] = 0x8000;
+            runtime.call(0x1000, &mut context);
+            assert_eq!(context.fault, 0, "the {width}-byte block did not fault");
+            assert_eq!(
+                memory.vector_register(1),
+                expected,
+                "the {width}-byte round trip matches the interpreter"
+            );
+            assert_eq!(
+                memory.vector_register(1)[..width],
+                value[..width],
+                "the {width}-byte lane the guest stored"
+            );
+            assert_eq!(
+                memory.vector_register(1)[width..],
+                vec![0u8; 16 - width],
+                "the scalar load zeroed the rest"
+            );
+        }
     }
 
     #[test]
@@ -1003,6 +1757,344 @@ mod tests {
     }
 
     #[test]
+    fn a_branch_to_a_mid_body_address_no_fallthrough_reaches_runs() {
+        // The reported shape exactly: the branch at 0x210250 reaches 0x2102ac,
+        // and inside its own body nothing reaches that instruction - the
+        // unconditional branch at 0x2102a8 jumps past it to the `ret`. A
+        // reachability walk seeded only at the body's first instruction never
+        // marks it, so it never became a leader and no label was emitted, even
+        // though the unit carried the body and the branch named it.
+        let mut map = CodeMap::new();
+        map.insert(
+            0x21_0250,
+            [0xb500_02e0u32, 0xd65f_03c0] // cbnz x0, +0x5c -> 0x2102ac
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("the branching body");
+        let mut target_body = vec![0xd280_0000u32; 8]; // mov x0, #0, eight times
+        target_body.push(0x1400_0002); // b +0x8 -> 0x2102b0, past the target
+        target_body.push(0xd280_0060); // mov x0, #3   <- 0x2102ac, branch-only
+        target_body.push(0xd65f_03c0); // ret
+        map.insert(
+            0x21_0288,
+            target_body
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("the target body");
+        let runtime = TranslationRuntime::new(map);
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        context.registers[0] = 1;
+        runtime.call(0x21_0250, &mut context);
+        assert_eq!(context.fault, 0, "the branch ran: {:?}", runtime.refusal());
+        assert_eq!(
+            context.registers[0], 3,
+            "and landed on 0x2102ac, which only the branch reaches"
+        );
+    }
+
+    #[test]
+    fn the_sixteen_byte_bridge_moves_one_element_and_reports_the_byte_that_faulted() {
+        // One element, one call. A pair of eight-byte accesses dressed as one
+        // would write the first half and fault on the second, leaving the guest
+        // a torn element; this writes sixteen bytes or none of them and names
+        // the byte the fault landed on.
+        let mut guest = GuestMemory::new().expect("memory");
+        guest.map_region(0x8000, vec![0; 16]).expect("scratch");
+        let make_context = context;
+        let mut ctx = make_context(&mut guest);
+        let context_pointer: *mut GuestContext = &mut ctx;
+        let memory_pointer: *mut GuestMemory = ctx.memory;
+
+        let mut written = [0u8; 16];
+        for (index, byte) in written.iter_mut().enumerate() {
+            *byte = 0xa0u8.wrapping_add(index as u8);
+        }
+        crate::translator::write_memory_helper16b(
+            context_pointer,
+            memory_pointer,
+            0x8000,
+            written.as_ptr(),
+        );
+        assert_eq!(ctx.fault, 0, "sixteen bytes went out");
+
+        let mut read_back = [0u8; 16];
+        crate::translator::read_memory_helper16b(
+            context_pointer,
+            memory_pointer,
+            0x8000,
+            read_back.as_mut_ptr(),
+        );
+        assert_eq!(ctx.fault, 0, "sixteen bytes came back");
+        assert_eq!(read_back, written, "the element round-tripped whole");
+
+        // The same read at an address whose eleventh byte is outside the region:
+        // the fault names that byte, not the element's first one.
+        ctx.fault = 0;
+        ctx.fault_address = 0;
+        crate::translator::read_memory_helper16b(
+            context_pointer,
+            memory_pointer,
+            0x8006,
+            read_back.as_mut_ptr(),
+        );
+        assert_ne!(ctx.fault, 0, "the read ran off the region");
+        assert_eq!(
+            ctx.fault_address, 0x8010,
+            "the fault names the first byte past the region, not the element's start"
+        );
+    }
+
+    #[test]
+    fn the_lowered_subtraction_reads_the_stack_pointer_from_rn_31() {
+        // The image's word at 0x25e6b0: `sub x1, sp, x1`. Rn = 31 in this form
+        // is the stack pointer, and the frame keeps it where the register file's
+        // thirty-first slot would be, so the read has to land on it.
+        let words: [u32; 2] = [0xcb01_03e1, 0xd65f_03c0]; // sub x1, sp, x1; ret
+        let runtime = TranslationRuntime::new(map_of(0x1000, &words));
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        let sp = context.sp;
+        context.registers[1] = 0x10;
+        runtime.call(0x1000, &mut context);
+        assert_eq!(
+            context.fault,
+            0,
+            "the subtraction ran: {:?}",
+            runtime.refusal()
+        );
+        assert_eq!(
+            context.registers[1],
+            sp - 0x10,
+            "the result is the stack pointer minus x1"
+        );
+    }
+
+    #[test]
+    fn the_indexed_vector_pair_writes_the_base_back_and_moves_the_elements() {
+        // The image's own word, 0xad820060, is `stp q0, q0, [x3, #64]!`: a
+        // pre-index store, so the base moves before the access and the elements
+        // land at base + 64. The image shows the offset form two instructions
+        // earlier, so both forms are exercised here against the same register.
+        let words: [u32; 3] = [
+            0xad01_0060, // stp q0, q0, [x3]      (offset form, already lowered)
+            0xad82_0060, // stp q0, q0, [x3, #64]! (pre-index)
+            0xd65f_03c0, // ret
+        ];
+        let mut pattern = [0u8; 16];
+        for (index, byte) in pattern.iter_mut().enumerate() {
+            *byte = 0x20u8.wrapping_add(index as u8);
+        }
+        let mut memory = GuestMemory::new().expect("memory");
+        memory.map_region(0x8000, vec![0; 128]).expect("scratch");
+        memory.set_vector_register(0, pattern);
+        let runtime = TranslationRuntime::new(map_of(0x1000, &words));
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        context.registers[3] = 0x8000;
+        runtime.call(0x1000, &mut context);
+        assert_eq!(context.fault, 0, "the pair ran: {:?}", runtime.refusal());
+        assert_eq!(
+            context.registers[3], 0x8040,
+            "the base moved by the offset, which is what pre-index means"
+        );
+        assert_eq!(
+            memory.read_width(0x8000, 8).expect("the first element"),
+            u64::from_le_bytes(pattern[..8].try_into().expect("eight bytes")),
+            "the offset form wrote at the base"
+        );
+        assert_eq!(
+            memory.read_width(0x8040, 8).expect("the pre-index element"),
+            u64::from_le_bytes(pattern[..8].try_into().expect("eight bytes")),
+            "and the pre-index form wrote at base + 64"
+        );
+    }
+
+    #[test]
+    fn the_lowered_data_cache_zero_clears_one_line_and_no_more() {
+        // `dc zva, x0` at 0x8000: the whole line goes and the byte after it
+        // stays. The line is the size the guest is told by CTR_EL0 and
+        // DCZID_EL0, which is the same constant the lowering uses.
+        let words: [u32; 2] = [0xd50b_7423, 0xd65f_03c0]; // dc zva, x3; ret
+        let mut memory = GuestMemory::new().expect("memory");
+        memory
+            .map_region(0x8000, vec![0xff; crate::arm64::CACHE_LINE_BYTES + 1])
+            .expect("scratch");
+        let runtime = TranslationRuntime::new(map_of(0x1000, &words));
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        context.registers[3] = 0x8000;
+        runtime.call(0x1000, &mut context);
+        assert_eq!(context.fault, 0, "the zeroing ran: {:?}", runtime.refusal());
+        assert_eq!(
+            memory.read_width(0x8000, 8).expect("the line"),
+            0,
+            "the first eight bytes of the line are zero"
+        );
+        assert_eq!(
+            memory
+                .read_width(0x8000 + crate::arm64::CACHE_LINE_BYTES as u64 - 8, 8)
+                .expect("the end of the line"),
+            0,
+            "and so is the last eight"
+        );
+        assert_eq!(
+            memory
+                .read_width(0x8000 + crate::arm64::CACHE_LINE_BYTES as u64, 1)
+                .expect("past the line"),
+            0xff,
+            "the byte past the line is untouched"
+        );
+    }
+
+    #[test]
+    fn the_lowered_conditional_compare_sets_the_flags_from_the_sum_only_when_it_holds() {
+        // `ccmn` writes the flags either way. Three cases: the condition holds
+        // and the sum carries out of 32 bits, the condition does not hold so the
+        // immediate lands unchanged, and the immediate operand form.
+        let cases: [(u32, [u64; 2], u64, u64); 3] = [
+            // ccmn w0, w1, #4, eq with Z set: 0xffffffff + 1 = 0 with carry.
+            (0x7a41_0804, [0xffff_ffff, 1], 0b0100, 0b0110),
+            // The same word with Z clear: eq does not hold, flags take the 4.
+            (0x7a41_0804, [0xffff_ffff, 1], 0b0000, 0b0100),
+            // ccmn w0, #1, #2, eq with Z set: 0 + 1 = 1, no carry.
+            (0x7a41_0002, [0, 0], 0b0100, 0b0000),
+        ];
+        for (word, operands, flags_in, expected) in cases {
+            let words = [word, 0xd65f_03c0];
+            let runtime = TranslationRuntime::new(map_of(0x1000, &words));
+            let mut memory = GuestMemory::new().expect("memory");
+            let make_context = context;
+            let mut context = make_context(&mut memory);
+            context.registers[0] = operands[0];
+            context.registers[1] = operands[1];
+            context.flags = flags_in;
+            runtime.call(0x1000, &mut context);
+            assert_eq!(
+                context.fault,
+                0,
+                "{word:#010x} ran: {:?}",
+                runtime.refusal()
+            );
+            assert_eq!(
+                context.flags, expected,
+                "{word:#010x} with flags in {flags_in:#06b}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_lowered_vector_pair_moves_sixteen_bytes_per_register_from_a_misaligned_address() {
+        // `stp q0, q1, [x1]` then `ldp q2, q3, [x1]`, with x1 one byte past the
+        // region's start: the element is deliberately misaligned, so an aligned
+        // SSE form added to the lowering later fails here instead of crashing a
+        // host. The reference interpreter refuses the pair, so the expected
+        // bytes are the ones the guest stored.
+        let words: [u32; 3] = [
+            0xad00_0420, // stp q0, q1, [x1]
+            0xad40_0c22, // ldp q2, q3, [x1]
+            0xd65f_03c0, // ret
+        ];
+        let mut first = [0u8; 16];
+        let mut second = [0u8; 16];
+        for index in 0..16 {
+            first[index] = 0x10u8.wrapping_add(index as u8);
+            second[index] = 0x80u8.wrapping_sub(index as u8);
+        }
+
+        let mut memory = GuestMemory::new().expect("memory");
+        memory.map_region(0x8000, vec![0; 64]).expect("scratch");
+        memory.set_vector_register(0, first);
+        memory.set_vector_register(1, second);
+        let runtime = TranslationRuntime::new(map_of(0x1000, &words));
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        context.registers[1] = 0x8001;
+        runtime.call(0x1000, &mut context);
+        assert_eq!(context.fault, 0, "the pair ran: {:?}", runtime.refusal());
+        assert_eq!(
+            memory.vector_register(2),
+            first,
+            "the first element came back whole from a misaligned address"
+        );
+        assert_eq!(
+            memory.vector_register(3),
+            second,
+            "and the second element too"
+        );
+    }
+
+    #[test]
+    fn a_branch_across_a_split_to_an_instruction_no_fallthrough_reaches_runs() {
+        // The smallest statement of the bug, from the reporter: `cbz w0, over`
+        // is the only edge that reaches `over`, the unconditional `b skip` in
+        // front of it means nothing in that body falls through to `over`, and
+        // the bodies are split at the supervisor calls - so `over` is in the
+        // middle of a body, not at its start. A reachability walk seeded only at
+        // each body's first instruction marks it unreachable, so it never
+        // becomes a leader, no label is emitted, and the run refuses the branch.
+        let mut map = CodeMap::new();
+        map.insert(
+            0x1000,
+            [
+                0x5280_0000u32, // mov w0, #0
+                0x3400_00a0,    // cbz w0, +0x14 -> 0x1018 (over)
+                0xd280_0ba8,    // mov x8, #93
+                0xd280_0000,    // mov x0, #0
+                0xd400_0001,    // svc #0
+            ]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect(),
+        )
+        .expect("the branching body");
+        map.insert(
+            0x1014,
+            [
+                0x1400_0004u32, // b +0x10 -> 0x1024 (skip)
+                0xd280_00a0,    // over: mov x0, #5, reached only by the branch
+                0xd280_0ba8,    // mov x8, #93
+                0xd400_0001,    // svc #0
+            ]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect(),
+        )
+        .expect("the body holding over in its middle");
+        map.insert(
+            0x1024,
+            [
+                0xd280_0120u32, // skip: mov x0, #9
+                0xd280_0ba8,    // mov x8, #93
+                0xd400_0001,    // svc #0
+            ]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect(),
+        )
+        .expect("the body holding skip");
+        let runtime = TranslationRuntime::new(map);
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        runtime.call(0x1000, &mut context);
+        assert_eq!(
+            context.fault,
+            EXCEPTION_FAULT,
+            "the branch ran and stopped at a supervisor call: {:?}",
+            runtime.refusal()
+        );
+        assert_eq!(context.registers[0], 5, "it landed on over, not on skip");
+        assert_eq!(context.registers[8], 93, "and stopped at over's svc");
+    }
+
+    #[test]
     fn a_conditional_branch_into_the_middle_of_another_body_runs() {
         // The second reported word: `b.ne` at 0x210214 naming 0x2102a4, which is
         // 0x1c bytes into the body at 0x210288.
@@ -1079,6 +2171,36 @@ mod tests {
             returned.fault,
             crate::GUEST_MEMORY_FAULT,
             "a guest-computed mid-body return is still refused"
+        );
+    }
+
+    #[test]
+    fn a_faulting_call_does_not_put_the_hosts_return_address_back() {
+        // `call` clears X30 for the chain root and puts the host's value back
+        // only when the chain returned through that root. A chain that stopped
+        // on a fault has not finished: its X30 is the address the guest will
+        // need when the host resumes it. A host that faults and then reuses the
+        // context therefore sees the guest's X30, not its own - this pins that,
+        // because putting the host's value back is what lost the return address.
+        let mut map = CodeMap::new();
+        map.insert(
+            0x1000,
+            [0xd280_0000u32, 0xf940_0001, 0xd65f_03c0] // mov x0, #0; ldr x1, [x0]; ret
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("the faulting body");
+        let runtime = TranslationRuntime::new(map);
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        context.registers[30] = 0xdead_beef;
+        runtime.call(0x1000, &mut context);
+        assert_ne!(context.fault, 0, "the load at address zero faulted");
+        assert_eq!(
+            context.registers[30], 0,
+            "the guest's X30 stays as the chain left it, not the host's"
         );
     }
 
@@ -1271,12 +2393,14 @@ mod tests {
     // above is the case this change covers.
 
     #[test]
-    fn an_indirect_branch_that_never_lowers_is_refused_before_it_can_report_an_address() {
-        // The rule, pinned rather than assumed: a body holding `br` or `blr` to
-        // a register no analysis resolved is refused at translation, so the
-        // block never runs and there is no value to report. The refusal names
-        // the register and the offset; the fault is the entry guard's, with no
-        // address, because nothing has executed yet.
+    fn an_indirect_branch_to_a_bad_address_runs_and_faults_with_that_address() {
+        // A `BR` the analysis cannot resolve is not refused at translation: the
+        // block ends by handing the register to the dispatcher, and the
+        // dispatcher's entry rule decides where control may go. A target that is
+        // not a body start therefore runs and faults, and the fault carries the
+        // address - which is more useful to both sides than a refusal before the
+        // guest executed anything. The address is asserted, not just the fault,
+        // because "it faulted" is true of the refusal path too.
         let runtime = TranslationRuntime::new(map_of(0x1000, &[0xd61f_0020, 0xd65f_03c0]));
         let mut memory = GuestMemory::new().expect("guest memory");
         let mut context = context(&mut memory);
@@ -1284,24 +2408,21 @@ mod tests {
         runtime.call(0x1000, &mut context);
         assert_eq!(
             context.fault, CALL_TARGET_FAULT,
-            "the entry guard refused the body"
+            "the dispatcher refused the target the guest named"
         );
         assert_eq!(
-            context.fault_address_valid, 0,
-            "and no address was reported, since the guest never ran"
+            context.fault_address, 0xdead_0000,
+            "and the fault carries the address the register held"
         );
-        let refusal = runtime.refusal().expect("the refusal is recorded");
-        assert!(
-            matches!(refusal, TranslationError::IndirectCall { register: 1, .. }),
-            "the refusal names the register, got {refusal:?}"
-        );
+        assert_eq!(context.fault_address_valid, 1, "the address is valid");
     }
 
     #[test]
-    fn the_guard_that_runs_before_any_body_stays_address_less() {
-        // Falling off the end of a body is a guard, not a branch the guest
-        // took: nothing has named an address, so the fault reports none rather
-        // than an address it made up.
+    fn the_guard_reports_the_site_the_body_ran_off() {
+        // Falling off the end of a body is a guard, not a branch the guest took:
+        // nothing has named an address, so the fault reports the site - the
+        // address the body was trying to continue at, which is a
+        // translation-time constant - rather than an address it made up.
         let runtime = TranslationRuntime::new(map_of(0x1000, &[0xd280_0000]));
         let mut memory = GuestMemory::new().expect("guest memory");
         let mut context = context(&mut memory);
@@ -1312,8 +2433,12 @@ mod tests {
             "the guard faulted"
         );
         assert_eq!(
-            context.fault_address_valid, 0,
-            "and it carries no address, which is not the same as address zero"
+            context.fault_address, 0x1000,
+            "and it carries the body it happened in"
+        );
+        assert_eq!(
+            context.fault_address_valid, 1,
+            "which is a site, not an address the guest named"
         );
     }
 
@@ -1381,11 +2506,14 @@ mod tests {
 
     #[test]
     fn a_caller_whose_callee_cannot_lower_still_lowers_and_refuses_at_execution() {
-        // `sxtw x2, w20` is outside the supported subset, so the callee cannot
-        // be translated. The caller must not inherit that: it lowers, and the
-        // refusal arrives when the call executes, naming the address. `svc` used
-        // to stand here and no longer refuses: #221 decodes it.
-        let unsupported: [u32; 2] = [0x9340_7e82, 0xd65f_03c0];
+        // `bfm x1, x0, #4, #11` is outside the supported subset - the insert
+        // form of the bitfield family is refused while its lowering disagrees
+        // with the reference interpreter - so the callee cannot be translated.
+        // The caller must not inherit that: it lowers, and the refusal arrives
+        // when the call executes, naming the address. `svc` used to stand here
+        // and no longer refuses (#221 decodes it), and `sxtw` used to stand here
+        // and no longer refuses either (the extend forms are lowered now).
+        let unsupported: [u32; 2] = [0xb344_2c01, 0xd65f_03c0];
         let runtime = TranslationRuntime::new(two_regions(&unsupported));
         let mut memory = GuestMemory::new().expect("guest memory");
         let mut context = context(&mut memory);
