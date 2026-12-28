@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 27;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 28;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -1227,7 +1227,7 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::ReadSystemRegister { .. }
             | Arm64Instruction::VectorDuplicate { .. }
             | Arm64Instruction::VectorLoadStore {
-                width: 1 | 2 | 4 | 8,
+                width: 1 | 2 | 4 | 8 | 16,
                 ..
             }
             // The 128-bit vector pair, offset form only: the image's class is
@@ -3191,8 +3191,8 @@ impl Encoder {
     /// a width mistake here moves the wrong number of bytes with no fault.
     fn lower_vector_load_store(&mut self, rt: u8, rn: u8, offset: i64, load: bool, width: u8) {
         debug_assert!(
-            matches!(width, 1 | 2 | 4 | 8),
-            "the 128-bit form needs a bridge that carries sixteen bytes"
+            matches!(width, 1 | 2 | 4 | 8 | 16),
+            "the widths the bridge carries"
         );
         let base_disp = if rn == 31 {
             SP_OFFSET
@@ -3204,6 +3204,29 @@ impl Encoder {
             self.add_immediate(R11, offset as i32);
         }
         self.store_frame(HELPER_ADDRESS_SLOT, R11);
+        if width == 16 {
+            // One element, one call, through the bridge that takes the scratch's
+            // address: a fault leaves the register untouched rather than half
+            // written.
+            if !load {
+                self.vector_address_into(R10, rt);
+                for half in 0..2usize {
+                    self.code
+                        .extend_from_slice(&[0x49, 0x8b, 0x42, (half * 8) as u8]); // mov rax, [r10+half*8]
+                    self.store_frame(SCRATCH_SLOT + half * 8, RAX);
+                }
+            }
+            self.call_memory_helper16b(load);
+            if load {
+                self.vector_address_into(R10, rt);
+                for half in 0..2usize {
+                    self.load_frame(RAX, SCRATCH_SLOT + half * 8);
+                    self.code
+                        .extend_from_slice(&[0x49, 0x89, 0x42, (half * 8) as u8]); // mov [r10+half*8], rax
+                }
+            }
+            return;
+        }
         if !load {
             self.vector_address_into(R10, rt);
             match width {
