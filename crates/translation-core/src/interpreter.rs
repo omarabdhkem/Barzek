@@ -38,6 +38,31 @@ pub struct Nzcv {
     pub v: bool,
 }
 
+/// How a reference execution stopped.
+///
+/// A single-step loop asks for one instruction at a time, so the budget running
+/// out is the normal answer rather than a failure; carrying the state with it is
+/// what lets a caller compare instruction by instruction. The error form stays
+/// for the callers that treat an exhausted budget as a failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExecutionStop {
+    /// The body returned.
+    Returned(ExecutionState),
+    /// The budget ran out, with the state the run reached.
+    BudgetExhausted(ExecutionState),
+}
+
+/// A guest state a reference execution starts from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GuestState {
+    /// Guest `X0..=X30`.
+    pub registers: [u64; 31],
+    /// Guest stack pointer.
+    pub sp: u64,
+    /// Guest condition flags.
+    pub flags: Nzcv,
+}
+
 /// Complete guest state observed after a reference execution terminates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExecutionState {
@@ -300,14 +325,50 @@ impl ReferenceInterpreter {
         memory: &mut GuestMemory,
         max_steps: usize,
     ) -> Result<ExecutionState, TranslationError> {
+        let mut registers = [0u64; 31];
+        registers[..6].copy_from_slice(&arguments);
+        let sp = memory.stack_pointer();
+        let state = GuestState {
+            registers,
+            sp,
+            flags: Nzcv::default(),
+        };
+        self.execute_from_state(&state, memory, max_steps)
+    }
+
+    /// Execute from a complete guest state, which is what a replay of a body
+    /// needs: a state that arrived from the translated path carries registers
+    /// beyond the six arguments, a stack pointer of its own and flags.
+    pub fn execute_from_state(
+        &self,
+        state: &GuestState,
+        memory: &mut GuestMemory,
+        max_steps: usize,
+    ) -> Result<ExecutionState, TranslationError> {
+        match self.execute_stepwise(state, memory, max_steps)? {
+            ExecutionStop::Returned(state) => Ok(state),
+            ExecutionStop::BudgetExhausted(_) => {
+                Err(TranslationError::StepBudgetExceeded { max_steps })
+            }
+        }
+    }
+
+    /// Execute from a complete guest state and report how the run stopped,
+    /// which is what a single-step caller needs: a budget that runs out hands
+    /// back the state it reached instead of an error that discards it.
+    pub fn execute_stepwise(
+        &self,
+        state: &GuestState,
+        memory: &mut GuestMemory,
+        max_steps: usize,
+    ) -> Result<ExecutionStop, TranslationError> {
         let budget = max_steps.min(MAX_EXECUTION_STEPS);
         if budget == 0 {
             return Err(TranslationError::StepBudgetExceeded { max_steps: budget });
         }
-        let mut registers = [0u64; 31];
-        registers[..6].copy_from_slice(&arguments);
-        let mut sp = memory.stack_pointer();
-        let mut nzcv = Nzcv::default();
+        let mut registers = state.registers;
+        let mut sp = state.sp;
+        let mut nzcv = state.flags;
         let mut pc = 0usize;
 
         for _ in 0..budget {
@@ -456,11 +517,10 @@ impl ReferenceInterpreter {
                         };
                         memory.write_width(base, width, value)?;
                     } else {
-                        // The architecture puts the loaded value in `Rt`, not in
-                        // the compare register. This was `rs`, which agrees with
-                        // nothing but the translator's own mistake; both are
-                        // corrected here, and the agreement test with them.
-                        write_register(&mut registers, rt, loaded);
+                        // The architecture puts the observed value in `Rs`, the
+                        // compare register: that is how a retry loop learns what
+                        // memory held. `Rt` keeps the value it would have stored.
+                        write_register(&mut registers, rs, loaded);
                     }
                     next_pc
                 }
@@ -531,6 +591,15 @@ impl ReferenceInterpreter {
                         word: 0,
                         offset: pc * 4,
                     });
+                }
+                I::VectorModifiedImmediate { rd, q, pattern } => {
+                    let mut out = [0u8; 16];
+                    out[..8].copy_from_slice(&pattern.to_le_bytes());
+                    if q {
+                        out[8..].copy_from_slice(&pattern.to_le_bytes());
+                    }
+                    memory.vector_registers[rd as usize] = out;
+                    next_pc
                 }
                 I::VectorDuplicate {
                     rd,
@@ -696,6 +765,32 @@ impl ReferenceInterpreter {
                 I::AndImmediate { rd, rn, immediate } => {
                     let left = read_register(&registers, rn);
                     write_register(&mut registers, rd, left & immediate);
+                    next_pc
+                }
+                I::AndsImmediate {
+                    rd,
+                    rn,
+                    immediate,
+                    wide,
+                } => {
+                    let left = if wide {
+                        read_register(&registers, rn)
+                    } else {
+                        u64::from(read_register(&registers, rn) as u32)
+                    };
+                    let result = if wide {
+                        left & immediate
+                    } else {
+                        u64::from((left as u32) & (immediate as u32))
+                    };
+                    write_register(&mut registers, rd, result);
+                    let sign = if wide { 1u64 << 63 } else { 1u64 << 31 };
+                    nzcv = Nzcv {
+                        n: result & sign != 0,
+                        z: result == 0,
+                        c: false,
+                        v: false,
+                    };
                     next_pc
                 }
                 I::OrrImmediate { rd, rn, immediate } => {
@@ -882,8 +977,10 @@ impl ReferenceInterpreter {
                     rm,
                     shift,
                     amount,
+                    invert,
                 } => {
-                    let right = shift_value(read_register(&registers, rm), shift, amount);
+                    let shifted = shift_value(read_register(&registers, rm), shift, amount);
+                    let right = if invert { !shifted } else { shifted };
                     let left = read_zero_register(&registers, rn);
                     write_register(&mut registers, rd, left & right);
                     next_pc
@@ -894,8 +991,10 @@ impl ReferenceInterpreter {
                     rm,
                     shift,
                     amount,
+                    invert,
                 } => {
-                    let right = shift_value(read_register(&registers, rm), shift, amount);
+                    let shifted = shift_value(read_register(&registers, rm), shift, amount);
+                    let right = if invert { !shifted } else { shifted };
                     let left = read_zero_register(&registers, rn);
                     write_register(&mut registers, rd, left | right);
                     next_pc
@@ -906,8 +1005,10 @@ impl ReferenceInterpreter {
                     rm,
                     shift,
                     amount,
+                    invert,
                 } => {
-                    let right = shift_value(read_register(&registers, rm), shift, amount);
+                    let shifted = shift_value(read_register(&registers, rm), shift, amount);
+                    let right = if invert { !shifted } else { shifted };
                     let left = read_zero_register(&registers, rn);
                     write_register(&mut registers, rd, left ^ right);
                     next_pc
@@ -942,9 +1043,15 @@ impl ReferenceInterpreter {
                     rm,
                     shift,
                     amount,
+                    invert,
                 } => {
                     let left = read_zero_register(&registers, rn) & 0xffff_ffff;
-                    let right = shift_value32(read_zero_register(&registers, rm), shift, amount);
+                    let shifted = shift_value32(read_zero_register(&registers, rm), shift, amount);
+                    let right = if invert {
+                        !shifted & 0xffff_ffff
+                    } else {
+                        shifted
+                    };
                     write_register(&mut registers, rd, left & right);
                     next_pc
                 }
@@ -954,9 +1061,15 @@ impl ReferenceInterpreter {
                     rm,
                     shift,
                     amount,
+                    invert,
                 } => {
                     let left = read_zero_register(&registers, rn) & 0xffff_ffff;
-                    let right = shift_value32(read_zero_register(&registers, rm), shift, amount);
+                    let shifted = shift_value32(read_zero_register(&registers, rm), shift, amount);
+                    let right = if invert {
+                        !shifted & 0xffff_ffff
+                    } else {
+                        shifted
+                    };
                     write_register(&mut registers, rd, left | right);
                     next_pc
                 }
@@ -966,9 +1079,15 @@ impl ReferenceInterpreter {
                     rm,
                     shift,
                     amount,
+                    invert,
                 } => {
                     let left = read_zero_register(&registers, rn) & 0xffff_ffff;
-                    let right = shift_value32(read_zero_register(&registers, rm), shift, amount);
+                    let shifted = shift_value32(read_zero_register(&registers, rm), shift, amount);
+                    let right = if invert {
+                        !shifted & 0xffff_ffff
+                    } else {
+                        shifted
+                    };
                     write_register(&mut registers, rd, left ^ right);
                     next_pc
                 }
@@ -1237,6 +1356,7 @@ impl ReferenceInterpreter {
                     scale,
                     load,
                     signed,
+                    narrow,
                     post_index,
                 } => {
                     let base = if rn == 31 { sp } else { registers[rn as usize] };
@@ -1255,7 +1375,14 @@ impl ReferenceInterpreter {
                         let mut value = memory.read_width(address, u64::from(width))?;
                         if signed {
                             let bits = u32::from(width) * 8;
-                            value = (((value << (64 - bits)) as i64) >> (64 - bits)) as u64;
+                            value = if narrow {
+                                // A write to a W register: sign-extend within
+                                // 32 bits and zero the upper half.
+                                let shifted = (value as u32) << (32 - bits);
+                                u64::from((shifted as i32 >> (32 - bits)) as u32)
+                            } else {
+                                (((value << (64 - bits)) as i64) >> (64 - bits)) as u64
+                            };
                         }
                         write_register(&mut registers, rt, value);
                     } else {
@@ -1346,12 +1473,12 @@ impl ReferenceInterpreter {
                 I::Return => {
                     let link = registers[30];
                     if link == 0 {
-                        return Ok(ExecutionState {
+                        return Ok(ExecutionStop::Returned(ExecutionState {
                             result: registers[0],
                             registers,
                             sp,
                             flags: nzcv,
-                        });
+                        }));
                     }
                     match &self.unit_return_addresses {
                         Some(addresses) => {
@@ -1378,7 +1505,12 @@ impl ReferenceInterpreter {
                 }
             };
         }
-        Err(TranslationError::StepBudgetExceeded { max_steps: budget })
+        Ok(ExecutionStop::BudgetExhausted(ExecutionState {
+            result: registers[0],
+            registers,
+            sp,
+            flags: nzcv,
+        }))
     }
 }
 
@@ -1764,6 +1896,46 @@ mod tests {
     fn plan(words: &[u32]) -> ReferenceInterpreter {
         let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
         ReferenceInterpreter::compile(&bytes).unwrap()
+    }
+
+    #[test]
+    fn an_exhausted_budget_hands_back_the_state_it_reached() {
+        // The single-step answer: the budget running out is the normal way a
+        // stepper asks for the next instruction, and the state it reached is
+        // the thing it asked for. The error form stays for callers that treat
+        // an exhausted budget as a failure.
+        let code = [0xd280_0020u32, 0xd280_0061, 0xd65f_03c0]; // mov x0,#1 ; mov x1,#3 ; ret
+        let bytes: Vec<u8> = code.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let function = ReferenceInterpreter::compile_at(&bytes, 0).expect("it compiles");
+        let mut memory = GuestMemory::new().expect("memory");
+        let state = GuestState {
+            registers: [0; 31],
+            sp: memory.stack_pointer(),
+            flags: Nzcv::default(),
+        };
+        match function
+            .execute_stepwise(&state, &mut memory, 1)
+            .expect("one step is not an error")
+        {
+            ExecutionStop::BudgetExhausted(state) => {
+                assert_eq!(state.registers[0], 1, "the first instruction ran");
+                assert_eq!(state.registers[1], 0, "and only the first");
+            }
+            ExecutionStop::Returned(_) => panic!("one step of three cannot return"),
+        }
+        // The same run through the error-shaped API still reports the budget.
+        assert!(matches!(
+            function.execute_from_state(&state, &mut memory, 1),
+            Err(TranslationError::StepBudgetExceeded { .. })
+        ));
+        // And a body that returns reports the return, not the budget.
+        match function
+            .execute_stepwise(&state, &mut memory, 8)
+            .expect("it runs")
+        {
+            ExecutionStop::Returned(state) => assert_eq!(state.registers[1], 3),
+            ExecutionStop::BudgetExhausted(_) => panic!("three steps of eight must return"),
+        }
     }
 
     #[test]

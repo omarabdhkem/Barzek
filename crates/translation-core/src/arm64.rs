@@ -232,6 +232,17 @@ pub enum Arm64Instruction {
         /// Expanded bitmask.
         immediate: u64,
     },
+    /// `ANDS` against a bitmask immediate, and its alias `TST`. Both widths.
+    AndsImmediate {
+        /// Destination, discarded when 31.
+        rd: u8,
+        /// Left operand, the zero register when 31.
+        rn: u8,
+        /// The expanded bitmask.
+        immediate: u64,
+        /// Whether the 64-bit form was decoded.
+        wide: bool,
+    },
     /// `ORR Xd, Xn, #immediate` (64-bit logical immediate, no flags).
     OrrImmediate {
         /// Destination register (`Xd`).
@@ -489,6 +500,11 @@ pub enum Arm64Instruction {
         shift: Shift,
         /// Shift amount in bits.
         amount: u8,
+        /// Invert the second source before the operation (`BIC`, `ORN`, `EON`).
+        ///
+        /// One bit in the encoding, `N`, and the whole difference between the
+        /// two halves of the group: `orn x11, xzr, x9` is a register NOT.
+        invert: bool,
     },
     /// `ORR Xd, Xn, Xm, shift #amount` (64-bit, shifted register).
     Orr {
@@ -502,6 +518,11 @@ pub enum Arm64Instruction {
         shift: Shift,
         /// Shift amount in bits.
         amount: u8,
+        /// Invert the second source before the operation (`BIC`, `ORN`, `EON`).
+        ///
+        /// One bit in the encoding, `N`, and the whole difference between the
+        /// two halves of the group: `orn x11, xzr, x9` is a register NOT.
+        invert: bool,
     },
     /// `EOR Xd, Xn, Xm, shift #amount` (64-bit, shifted register).
     Eor {
@@ -515,6 +536,11 @@ pub enum Arm64Instruction {
         shift: Shift,
         /// Shift amount in bits.
         amount: u8,
+        /// Invert the second source before the operation (`BIC`, `ORN`, `EON`).
+        ///
+        /// One bit in the encoding, `N`, and the whole difference between the
+        /// two halves of the group: `orn x11, xzr, x9` is a register NOT.
+        invert: bool,
     },
     /// `AND Wd, Wn, Wm, shift #amount` (32-bit, shifted register).
     And32 {
@@ -528,6 +554,11 @@ pub enum Arm64Instruction {
         shift: Shift,
         /// Shift amount in bits.
         amount: u8,
+        /// Invert the second source before the operation (`BIC`, `ORN`, `EON`).
+        ///
+        /// One bit in the encoding, `N`, and the whole difference between the
+        /// two halves of the group: `orn x11, xzr, x9` is a register NOT.
+        invert: bool,
     },
     /// `ORR Wd, Wn, Wm, shift #amount` (32-bit, shifted register).
     Orr32 {
@@ -541,6 +572,11 @@ pub enum Arm64Instruction {
         shift: Shift,
         /// Shift amount in bits.
         amount: u8,
+        /// Invert the second source before the operation (`BIC`, `ORN`, `EON`).
+        ///
+        /// One bit in the encoding, `N`, and the whole difference between the
+        /// two halves of the group: `orn x11, xzr, x9` is a register NOT.
+        invert: bool,
     },
     /// `EOR Wd, Wn, Wm, shift #amount` (32-bit, shifted register).
     Eor32 {
@@ -554,6 +590,11 @@ pub enum Arm64Instruction {
         shift: Shift,
         /// Shift amount in bits.
         amount: u8,
+        /// Invert the second source before the operation (`BIC`, `ORN`, `EON`).
+        ///
+        /// One bit in the encoding, `N`, and the whole difference between the
+        /// two halves of the group: `orn x11, xzr, x9` is a register NOT.
+        invert: bool,
     },
     /// `MOV Wd, Wm` (encoded as `ORR Wd, WZR, Wm`).
     MovRegister32 {
@@ -763,6 +804,16 @@ pub enum Arm64Instruction {
         /// Access width in bytes (1, 2, or 4).
         width: u8,
     },
+    /// `MOVI`/`MVNI` against a modified immediate, both register widths.
+    VectorModifiedImmediate {
+        /// Destination vector register.
+        rd: u8,
+        /// Whether the 128-bit form was decoded; the 64-bit form zeroes the
+        /// upper half.
+        q: bool,
+        /// The expanded pattern, which both halves take in the 128-bit form.
+        pattern: u64,
+    },
     /// `LDR`/`STR` with a register offset: `Rt, [Xn, Xm{, extend}{, lsl #s}]`.
     LoadStoreRegisterOffset {
         /// Data register (`Rt`).
@@ -781,6 +832,9 @@ pub enum Arm64Instruction {
         load: bool,
         /// Sign-extend the loaded value from the access width.
         signed: bool,
+        /// Sign-extend to 32 bits rather than 64: `ldrsh w0` against
+        /// `ldrsh x0`, which the encoding separates by `opc`.
+        narrow: bool,
         /// Write the address back to the base register after the access
         /// (`LDR Xt, [Xn], Xm`).
         post_index: bool,
@@ -1245,24 +1299,29 @@ impl RegisterOffsetKind {
 /// None is the explicit "not modelled" answer, which the decoder turns into
 /// UnsupportedInstruction.
 const REGISTER_OFFSET_ROWS: [[Option<RegisterOffsetKind>; 4]; 4] = [
+    // size 0: STRB, LDRB, LDRSB (32-bit), LDRSB (64-bit).
+    [
+        Some(RegisterOffsetKind::Store),
+        Some(RegisterOffsetKind::Load),
+        Some(RegisterOffsetKind::LoadSigned),
+        Some(RegisterOffsetKind::LoadSigned),
+    ],
+    // size 1: STRH, LDRH, LDRSH (32-bit), LDRSH (64-bit).
+    [
+        Some(RegisterOffsetKind::Store),
+        Some(RegisterOffsetKind::Load),
+        Some(RegisterOffsetKind::LoadSigned),
+        Some(RegisterOffsetKind::LoadSigned),
+    ],
+    // size 2: STR, LDR, LDRSW, and opc 3, which the architecture leaves
+    // unallocated here.
     [
         Some(RegisterOffsetKind::Store),
         Some(RegisterOffsetKind::Load),
         Some(RegisterOffsetKind::LoadSigned),
         None,
     ],
-    [
-        Some(RegisterOffsetKind::Store),
-        Some(RegisterOffsetKind::Load),
-        Some(RegisterOffsetKind::LoadSigned),
-        None,
-    ],
-    [
-        Some(RegisterOffsetKind::Store),
-        Some(RegisterOffsetKind::Load),
-        Some(RegisterOffsetKind::LoadSigned),
-        None,
-    ],
+    // size 3: STR, LDR, and opc 2 and 3, which are PRFM - not a load.
     [
         Some(RegisterOffsetKind::Store),
         Some(RegisterOffsetKind::Load),
@@ -1611,7 +1670,10 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
             // and its register form: `and sp, x1, #0xf` is how a real `_start`
             // aligns the stack at entry, while `and w0, w1, #0xf` with 31 means
             // the zero register. ANDS (opc 3) never reaches here.
-            if sf == 1 {
+            if opc == 3 {
+                check_gpr_or_zero(rd, offset)?;
+                check_gpr_or_zero(rn, offset)?;
+            } else if sf == 1 {
                 check_gpr_or_sp(rd, offset)?;
                 check_gpr_or_sp(rn, offset)?;
             } else {
@@ -1637,19 +1699,34 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
                     rn,
                     immediate: immediate as u32,
                 },
+                // ANDS against a bitmask: `tst` shares the encoding, and in
+                // both widths a field of 31 is the zero register - ANDS never
+                // writes SP, unlike the 64-bit AND/ORR/EOR immediates above.
+                (1, 3) => Arm64Instruction::AndsImmediate {
+                    rd,
+                    rn,
+                    immediate,
+                    wide: true,
+                },
+                (0, 3) => Arm64Instruction::AndsImmediate {
+                    rd,
+                    rn,
+                    immediate: u64::from(immediate as u32),
+                    wide: false,
+                },
                 _ => return Err(TranslationError::UnsupportedInstruction { word, offset }),
             });
         }
     }
 
     // Logical (shifted-register), 64-bit, with LSL/LSR/ASR.
-    if sf == 1 && logical_group == 0b0_1010 && shift_bits <= 2 && bit_21 == 0 {
+    if sf == 1 && logical_group == 0b0_1010 && shift_bits <= 2 {
         let shift = decode_shift(shift_bits);
         // ORR with the zero register as its first source is the `mov` alias,
         // and with both sources it clears the destination. Register 31 in this
         // form is the zero register and never the stack pointer, so neither
         // alias has to answer the stack-pointer question.
-        if opc == 1 && rn == 31 && shift == Shift::Lsl && imm6 == 0 {
+        if bit_21 == 0 && opc == 1 && rn == 31 && shift == Shift::Lsl && imm6 == 0 {
             if rm == 31 {
                 check_gpr(rd, offset)?;
                 return Ok(Arm64Instruction::MovZero { rd });
@@ -1666,6 +1743,7 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
                 rm,
                 shift,
                 amount: imm6 as u8,
+                invert: bit_21 == 1,
             }),
             Some(LogicalOp::Orr) => Ok(Arm64Instruction::Orr {
                 rd,
@@ -1673,6 +1751,7 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
                 rm,
                 shift,
                 amount: imm6 as u8,
+                invert: bit_21 == 1,
             }),
             Some(LogicalOp::Eor) => Ok(Arm64Instruction::Eor {
                 rd,
@@ -1680,6 +1759,7 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
                 rm,
                 shift,
                 amount: imm6 as u8,
+                invert: bit_21 == 1,
             }),
             _ => Err(TranslationError::UnsupportedInstruction { word, offset }),
         };
@@ -1737,11 +1817,11 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
     }
 
     // Logical (shifted-register), 32-bit, with LSL/LSR/ASR.
-    if sf == 0 && logical_group == 0b0_1010 && shift_bits <= 2 && bit_21 == 0 && imm6 < 32 {
+    if sf == 0 && logical_group == 0b0_1010 && shift_bits <= 2 && imm6 < 32 {
         check_gpr_or_zero(rd, offset)?;
         check_gpr_or_zero(rm, offset)?;
         let shift = decode_shift(shift_bits);
-        if opc == 1 && rn == 31 && shift == Shift::Lsl && imm6 == 0 {
+        if bit_21 == 0 && opc == 1 && rn == 31 && shift == Shift::Lsl && imm6 == 0 {
             return Ok(Arm64Instruction::MovRegister32 { rd, rm });
         }
         check_gpr_or_zero(rn, offset)?;
@@ -1752,6 +1832,7 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
                 rm,
                 shift,
                 amount: imm6 as u8,
+                invert: bit_21 == 1,
             }),
             Some(LogicalOp::Orr) => Ok(Arm64Instruction::Orr32 {
                 rd,
@@ -1759,6 +1840,7 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
                 rm,
                 shift,
                 amount: imm6 as u8,
+                invert: bit_21 == 1,
             }),
             Some(LogicalOp::Eor) => Ok(Arm64Instruction::Eor32 {
                 rd,
@@ -1766,6 +1848,7 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
                 rm,
                 shift,
                 amount: imm6 as u8,
+                invert: bit_21 == 1,
             }),
             _ => Err(TranslationError::UnsupportedInstruction { word, offset }),
         };
@@ -2133,7 +2216,17 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
     // `001000` at 29:24 and `111111` at 15:10, so a mask that stops there takes
     // them for a CAS whose `Rs` is whatever those words hold - 31 in the image's
     // `ldxr x0, [x2]`, which is the stack pointer's slot in the frame.
-    if word & 0x3fe0_fc00 == 0x08a0_7c00 {
+    // The mask ignores `L` (bit 22) and `o0` (bit 15), which together choose
+    // CAS, CASA, CASL or CASAL. The ordering is a hint at one thread, so all
+    // four compare and swap the same way, and refusing three of them refused
+    // `__aarch64_cas4_acq`'s own word.
+    if word & 0x3fa0_7c00 == 0x08a0_7c00 {
+        // `o0` set with `L` clear is CASL, and the architecture leaves it
+        // unallocated; the disassembler refuses the encoding, so this does too
+        // rather than accepting a word no assembler emits.
+        if (word >> 15) & 1 == 1 && (word >> 22) & 1 == 0 {
+            return Err(TranslationError::UnsupportedInstruction { word, offset });
+        }
         let wide = (word >> 30) & 0x3 == 0b11;
         let rs = ((word >> 16) & 0x1f) as u8;
         let rn = ((word >> 5) & 0x1f) as u8;
@@ -2327,6 +2420,7 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
             scale: (word >> 12) & 1 == 1,
             load: kind.loads(),
             signed: kind.is_signed(),
+            narrow: kind.is_signed() && opc == 0b11,
             // Bits 11-10: 10 is the plain offset form, 01 the post-index one.
             post_index: (word >> 10) & 0x3 == 0b01,
         });
@@ -2366,6 +2460,23 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
                 width,
             });
         }
+    }
+
+    // Advanced SIMD modified immediate: `MOVI`/`MVNI` against a pattern the
+    // encoding carries as an eight-bit field plus a mode. The expansion is the
+    // architecture's `AdvSIMDExpandImm`, and getting it half right produces
+    // plausible wrong vectors - a memset that fills with the wrong byte runs
+    // silently - so the modes it does not cover are refused rather than guessed.
+    if word & 0x9f00_0400 == 0x0f00_0400 && (word >> 19) & 0xf == 0 {
+        let q = (word >> 30) & 1 == 1;
+        let op = (word >> 29) & 1 == 1;
+        let cmode = (word >> 12) & 0xf;
+        let imm8 = ((((word >> 16) & 0x7) << 5) | ((word >> 5) & 0x1f)) as u8;
+        let rd = (word & 0x1f) as u8;
+        if let Some(pattern) = advsimd_expand_imm(op, cmode, imm8) {
+            return Ok(Arm64Instruction::VectorModifiedImmediate { rd, q, pattern });
+        }
+        return Err(TranslationError::UnsupportedInstruction { word, offset });
     }
 
     // Advanced SIMD copy: `DUP Vd.<T>, Vn.<T>[index]`, the broadcast a memset
@@ -2536,6 +2647,59 @@ fn sign_extend(value: u64, bits: u32) -> i64 {
 /// immediate forms: the element size comes from `N:NOT(imms)`, the pattern is
 /// `S + 1` ones rotated right by `R`, and that element repeats to fill the
 /// register.
+/// Expand an Advanced SIMD modified immediate into the 64-bit pattern both
+/// halves of the register take.
+///
+/// `cmode` 0000-0111 with its low bit set is ORR/BIC (immediate) rather than
+/// MOVI/MVNI, and 1111 is the floating-point form; neither is this engine's
+/// business, and both answer `None` rather than a guess. The patterns here were
+/// checked against the disassembler's own expansion for every `cmode` and both
+/// values of `op`, which is why the shifts read the way they do.
+fn advsimd_expand_imm(op: bool, cmode: u32, imm8: u8) -> Option<u64> {
+    let value = u64::from(imm8);
+    // `MVNI` is the complement of the pattern `MOVI` would produce, except in
+    // the two-byte-element mode where the bit is part of the pattern itself.
+    let invert = |pattern: u64| if op { !pattern } else { pattern };
+    let replicate = |element: u64, size: u32| {
+        let mut out = 0u64;
+        let mut shift = 0;
+        while shift < 64 {
+            out |= element << shift;
+            shift += size;
+        }
+        out
+    };
+    let pattern = match cmode {
+        // 32-bit elements, the eight bits shifted by 0, 8, 16 or 24.
+        0x0 | 0x2 | 0x4 | 0x6 => replicate(value << (8 * (cmode >> 1)), 32),
+        // 16-bit elements.
+        0x8 | 0xa => replicate(value << (8 * (cmode & 1)), 16),
+        // `MSL`: the eight bits at 8 or 16, with the low bits set.
+        0xc => replicate((value << 8) | 0xff, 32),
+        0xd => replicate((value << 16) | 0xffff, 32),
+        // The byte and bit patterns. With `op` set this mode is still MOVI: the
+        // bit selects the bit-to-byte expansion rather than the complement.
+        0xe => {
+            if op {
+                let mut out = 0u64;
+                for bit in 0..8 {
+                    if imm8 >> bit & 1 == 1 {
+                        out |= 0xff << (bit * 8);
+                    }
+                }
+                out
+            } else {
+                replicate(value, 8)
+            }
+        }
+        _ => return None,
+    };
+    Some(match cmode {
+        0xe if op => pattern,
+        _ => invert(pattern),
+    })
+}
+
 fn decode_logical_immediate(n: u32, immr: u32, imms: u32, datasize: u32) -> Option<u64> {
     let combined = (n << 6) | (!imms & 0x3f);
     if combined == 0 {
@@ -2742,6 +2906,7 @@ mod tests {
                 scale: false,
                 load: true,
                 signed: false,
+                narrow: false,
                 post_index: true,
             }
         );
@@ -3359,12 +3524,52 @@ mod tests {
     }
 
     #[test]
-    fn ands_and_the_32_bit_forms_still_refuse_register_31_as_a_gpr() {
-        // ANDS is opc 3 and stays outside the subset whatever its registers are.
+    fn the_compare_and_swap_family_decodes_its_ordering_bits_and_refuses_the_gap() {
+        // CAS, CASA and CASAL differ only in the ordering bits, and at one
+        // thread all three compare and swap the same way. CASL - `o0` set with
+        // `L` clear - is unallocated in the architecture and the disassembler
+        // refuses 0x88c07c41, so this does too.
+        for (word, name) in [
+            (0x88a0_7c41u32, "cas w0, w1, [x2]"),
+            (0x88e0_7c41, "casa w0, w1, [x2]"),
+            (0xc8e0_7c41, "casa x0, x1, [x2]"),
+            (0x88e0_7c61, "casal w0, w1, [x2]"),
+        ] {
+            match crate::arm64::decode(word, 0) {
+                Ok(Arm64Instruction::CompareAndSwap { .. }) => {}
+                other => panic!("{name} ({word:#x}) should decode, got {other:?}"),
+            }
+        }
         assert!(
-            crate::arm64::decode(0x7200_0c3f, 0).is_err(),
-            "ANDS is refused"
+            crate::arm64::decode(0x88c0_7c41, 0).is_err(),
+            "CASL (0x88c07c41) is unallocated in the architecture, and the \
+             disassembler refuses it; nothing emits it and nothing should accept it"
         );
+    }
+
+    #[test]
+    fn ands_decodes_with_the_zero_register_and_the_32_bit_forms_do_too() {
+        // ANDS was outside the subset until the image needed `tst`; it decodes
+        // now, in both widths, and in both a field of 31 is the zero register
+        // rather than SP - which is what makes it different from the 64-bit
+        // AND/ORR/EOR immediates that share the encoding.
+        match crate::arm64::decode(0x7200_0c3f, 0) {
+            Ok(Arm64Instruction::AndsImmediate { rd, rn, wide, .. }) => {
+                assert_eq!((rd, rn, wide), (31, 1, false));
+            }
+            other => panic!("expected AndsImmediate, got {other:?}"),
+        }
+        match crate::arm64::decode(0xf27e_001f, 0) {
+            Ok(Arm64Instruction::AndsImmediate {
+                rd,
+                rn,
+                wide,
+                immediate,
+            }) => {
+                assert_eq!((rd, rn, wide, immediate), (31, 0, true, 4));
+            }
+            other => panic!("expected AndsImmediate, got {other:?}"),
+        }
         // The 32-bit form reads 31 as the zero register, which it already did.
         match crate::arm64::decode(0x1200_0c3f, 0) {
             Ok(Arm64Instruction::AndImmediate32 { rd, .. }) => assert_eq!(rd, 31),

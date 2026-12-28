@@ -22,6 +22,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::code_map::CodeMap;
 use crate::error::TranslationError;
 use crate::exec_mem::ExecutableCode;
+use crate::interpreter::{ExecutionStop, GuestState, Nzcv, ReferenceInterpreter};
+use crate::memory::GuestMemory;
 use crate::translator::{GuestContext, translate_from_map_on_demand};
 
 /// The fault recorded when a call target cannot be translated at run time.
@@ -93,6 +95,52 @@ impl std::fmt::Display for TraceEntry {
 ///
 /// A block names the runtime that produced it, so a block is valid only while
 /// its runtime is alive, and the cache keyed by address is per-runtime.
+/// The guest state at one body's entry, kept so a fault can be replayed.
+///
+/// A host arms [`TranslationRuntime::arm_snapshots`] before a run, reads
+/// [`TranslationRuntime::snapshot`] after it, and asks
+/// [`TranslationRuntime::first_divergence`] where the translated path and the
+/// reference interpreter first disagree in that body.
+#[derive(Clone, Debug)]
+pub struct BodySnapshot {
+    /// The body's entry address.
+    pub pc: u64,
+    /// Guest `X0..=X30` at the entry.
+    pub registers: [u64; 31],
+    /// The guest stack pointer at the entry.
+    pub sp: u64,
+    /// The guest flags at the entry, in the low byte.
+    pub flags: u64,
+    /// The whole memory image at the entry.
+    pub memory: GuestMemory,
+}
+
+/// Where the translated path and the reference interpreter first disagree.
+#[derive(Clone, Debug)]
+pub struct Divergence {
+    /// How many instructions ran before the one that differs.
+    pub instruction: usize,
+    /// The address of the instruction that differs.
+    pub pc: u64,
+    /// The word at that address.
+    pub word: u32,
+    /// The registers the translated path reached.
+    pub translated: [u64; 31],
+    /// The registers the interpreter reached from the same entry.
+    pub interpreted: [u64; 31],
+    /// The stack pointer the translated path reached.
+    pub translated_sp: u64,
+    /// The stack pointer the interpreter reached.
+    pub interpreted_sp: u64,
+    /// The flags the translated path reached, in the low byte.
+    pub translated_flags: u64,
+    /// The flags the interpreter reached.
+    pub interpreted_flags: Nzcv,
+}
+
+/// A cache of translated blocks over one code map, with the dispatcher that
+/// enters them, the instruments a host can turn on, and the refusal a failed
+/// translation leaves behind.
 pub struct TranslationRuntime {
     map: CodeMap,
     cache: Mutex<HashMap<u64, CachedBlock>>,
@@ -107,6 +155,13 @@ pub struct TranslationRuntime {
     /// wants to bisect a fault turns it on, runs, and reads [`Self::trace`] -
     /// nothing is printed, and nothing changes about the run itself.
     trace: Mutex<Option<std::collections::VecDeque<TraceEntry>>>,
+    /// The most recent body entry, when a host asked for snapshots.
+    ///
+    /// One clone alive at a time: each body entry replaces the last, so a run
+    /// pays one memory copy per body and a fault can be replayed from the body
+    /// that produced it. Nothing is captured until [`Self::arm_snapshots`].
+    snapshot: Mutex<Option<BodySnapshot>>,
+    snapshot_armed: std::sync::atomic::AtomicBool,
 }
 
 impl TranslationRuntime {
@@ -119,7 +174,129 @@ impl TranslationRuntime {
             refusal: Mutex::new(None),
             options: crate::translator::Options::default(),
             trace: Mutex::new(None),
+            snapshot: Mutex::new(None),
+            snapshot_armed: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// Replay a body through the reference interpreter and report where the two
+    /// paths first disagree.
+    ///
+    /// One instruction at a time on both sides: the translated step runs a map
+    /// holding exactly the word being executed, the interpreter is compiled from
+    /// the same word and asked for one step. `against` is the code the
+    /// interpreter reads - the map's own body in the ordinary case, and a
+    /// deliberately different body in the test that proves this reports
+    /// something rather than nothing.
+    pub fn first_divergence_against(
+        &self,
+        snapshot: &BodySnapshot,
+        against: &[u8],
+        max_instructions: usize,
+    ) -> Option<Divergence> {
+        let mut registers = snapshot.registers;
+        let mut sp = snapshot.sp;
+        let mut flags_byte = snapshot.flags;
+        let mut flags = Nzcv {
+            n: snapshot.flags & 0x8 != 0,
+            z: snapshot.flags & 0x4 != 0,
+            c: snapshot.flags & 0x2 != 0,
+            v: snapshot.flags & 0x1 != 0,
+        };
+        let mut memory = snapshot.memory.clone();
+        let mut pc = snapshot.pc;
+        for index in 0..max_instructions {
+            // A branch may leave the body backwards, and then there is no
+            // instruction in `against` to compare against.
+            let offset = pc.checked_sub(snapshot.pc).map(|value| value as usize)?;
+            // The word the guest executes comes from the map; the interpreter
+            // reads `against` at the same offset.
+            let (body_start, body_offset) = self.map.region_of(pc)?;
+            let body = self.map.body_at(body_start)?;
+            let word = body
+                .get(body_offset..body_offset + 4)
+                .map(|bytes| u32::from_le_bytes(bytes.try_into().expect("four bytes")))?;
+            let interpreted_word = against
+                .get(offset..offset + 4)
+                .map(|bytes| u32::from_le_bytes(bytes.try_into().expect("four bytes")))
+                .unwrap_or(word);
+
+            let mut map = CodeMap::new();
+            map.insert(pc, word.to_le_bytes().to_vec()).ok()?;
+            let step = TranslationRuntime::new(map);
+            let mut translated_memory = memory.clone();
+            let mut context = GuestContext {
+                registers,
+                sp,
+                flags: flags_byte,
+                fault: 0,
+                memory: &mut translated_memory,
+                steps: crate::MAX_EXECUTION_STEPS as u64,
+                thread_pointer: 0,
+                exception: 0,
+                exception_pc: 0,
+                fault_address: 0,
+                fault_address_valid: 0,
+            };
+            let next = step.call(pc, &mut context);
+
+            let interpreter =
+                ReferenceInterpreter::compile_at(&interpreted_word.to_le_bytes(), pc).ok()?;
+            let mut interpreted_memory = memory.clone();
+            let interpreted = interpreter
+                .execute_stepwise(
+                    &GuestState {
+                        registers,
+                        sp,
+                        flags,
+                    },
+                    &mut interpreted_memory,
+                    1,
+                )
+                .ok()?;
+            let interpreted = match interpreted {
+                ExecutionStop::Returned(state) | ExecutionStop::BudgetExhausted(state) => state,
+            };
+
+            let translated_flags = context.flags & 0xff;
+            let interpreted_flags = u64::from(interpreted.flags.n) << 3
+                | u64::from(interpreted.flags.z) << 2
+                | u64::from(interpreted.flags.c) << 1
+                | u64::from(interpreted.flags.v);
+            if context.registers != interpreted.registers
+                || context.sp != interpreted.sp
+                || translated_flags != interpreted_flags
+            {
+                return Some(Divergence {
+                    instruction: index,
+                    pc,
+                    word,
+                    translated: context.registers,
+                    interpreted: interpreted.registers,
+                    translated_sp: context.sp,
+                    interpreted_sp: interpreted.sp,
+                    translated_flags,
+                    interpreted_flags: interpreted.flags,
+                });
+            }
+            registers = context.registers;
+            sp = context.sp;
+            flags_byte = context.flags;
+            flags = interpreted.flags;
+            memory = translated_memory;
+            pc = if next != 0 { next } else { pc + 4 };
+        }
+        None
+    }
+
+    /// The same comparison against the map's own body at the snapshot's entry.
+    pub fn first_divergence(
+        &self,
+        snapshot: &BodySnapshot,
+        max_instructions: usize,
+    ) -> Option<Divergence> {
+        let code = self.map.body_at(snapshot.pc)?.to_vec();
+        self.first_divergence_against(snapshot, &code, max_instructions)
     }
 
     /// Watch one guest register.
@@ -300,6 +477,37 @@ impl TranslationRuntime {
         result
     }
 
+    /// Start keeping the guest state at each body entry, so a fault can be
+    /// replayed from the body that produced it.
+    pub fn arm_snapshots(&self) {
+        self.snapshot_armed
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The most recent body entry's state, if snapshots are armed.
+    pub fn snapshot(&self) -> Option<BodySnapshot> {
+        self.snapshot.lock().expect("snapshot lock").clone()
+    }
+
+    fn record_snapshot(&self, target: u64, context: &GuestContext) {
+        if !self
+            .snapshot_armed
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return;
+        }
+        // SAFETY: the context owns the memory pointer for the whole call, and
+        // the snapshot is taken while no block is running.
+        let memory = unsafe { &*context.memory }.clone();
+        *self.snapshot.lock().expect("snapshot lock") = Some(BodySnapshot {
+            pc: target,
+            registers: context.registers,
+            sp: context.sp,
+            flags: context.flags,
+            memory,
+        });
+    }
+
     fn record_entry(&self, target: u64, sp: u64) {
         let mut trace = self.trace.lock().expect("trace lock");
         if let Some(trace) = trace.as_mut() {
@@ -360,6 +568,7 @@ impl TranslationRuntime {
     fn run_chain(&self, mut target: u64, context: &mut GuestContext) -> u64 {
         loop {
             self.record_entry(target, context.sp);
+            self.record_snapshot(target, context);
             let entry = match self.block_for(target) {
                 Ok(entry) => entry,
                 Err(error) => {
@@ -752,9 +961,12 @@ mod tests {
         runtime.call(0x6000, &mut context);
         assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
         assert_eq!(context.sp, entry, "the stack pointer did not move");
+        // `Rs` is the zero register in this word, so the observed value has
+        // nowhere to go and `Rt` - x0, the value that would have been stored -
+        // keeps what it had.
         assert_eq!(
-            context.registers[0], 0x1122_3344_5566_7788,
-            "and the mismatch left the loaded word in Xt"
+            context.registers[0], 0xdead,
+            "the mismatch discarded the observed word into the zero register"
         );
         assert_eq!(
             memory.read_width(0x8000, 8).expect("the word"),
@@ -1012,6 +1224,506 @@ mod tests {
             context.registers[22], 0x2222_2222_2222_2222,
             "through the unit: and the second"
         );
+    }
+
+    #[test]
+    fn the_replay_reports_where_the_two_paths_part_company() {
+        // The instrument: a body that agrees reports nothing, and a body the
+        // interpreter reads differently reports the instruction that differs.
+        // Without the second, the first would be a comparison that compares
+        // nothing - which is how the first version of this passed.
+        let words = [
+            0xd280_0020u32, // mov x0, #1
+            0xd280_0061,    // mov x1, #3
+            0x8b01_0000,    // add x0, x0, x1
+            0xd65f_03c0,    // ret
+        ];
+        let runtime = TranslationRuntime::new(map_of(0x8300, &words));
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        runtime.arm_snapshots();
+        runtime.call(0x8300, &mut context);
+        assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
+        let snapshot = runtime.snapshot().expect("the entry was captured");
+        assert_eq!(snapshot.pc, 0x8300, "the snapshot is the body's entry");
+        assert!(
+            runtime.first_divergence(&snapshot, 8).is_none(),
+            "the two paths agree on this body: {:?}",
+            runtime.first_divergence(&snapshot, 8)
+        );
+
+        // The same body with one immediate changed: the paths part at that
+        // instruction, and the report says which, where, and with what.
+        let mut altered: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        altered[4..8].copy_from_slice(&0xd280_00a1u32.to_le_bytes()); // mov x1, #5
+        let divergence = runtime
+            .first_divergence_against(&snapshot, &altered, 8)
+            .expect("a body that differs must report where");
+        assert_eq!(divergence.instruction, 1, "the second instruction differs");
+        assert_eq!(divergence.pc, 0x8304, "at its own address");
+        assert_eq!(
+            divergence.word, 0xd280_0061,
+            "with the word the guest actually executes there"
+        );
+        assert_eq!(
+            (divergence.translated[1], divergence.interpreted[1]),
+            (3, 5),
+            "and both states side by side"
+        );
+    }
+
+    #[test]
+    fn a_sign_extending_load_leaves_the_loaded_value_not_the_address() {
+        // The shape that would produce a wild branch: a load whose destination
+        // ends up holding the address it computed instead of the value at that
+        // address. Each of these asserts the whole destination register, so a
+        // sign-extended value and the address cannot be confused.
+        let mut memory = GuestMemory::new().expect("memory");
+        // At 0x8100: -2 as a halfword, then -3 as a word, then -4 as a byte.
+        // One word of -3 at the base: the halfword and the byte read from it
+        // are -3 as well, so every width reads the same value at the same
+        // address and only the extension differs.
+        let mut bytes = vec![0u8; 64];
+        bytes[0..4].copy_from_slice(&(-3i32).to_le_bytes());
+        memory.map_region(0x8100, bytes).expect("data");
+        let runtime = TranslationRuntime::new(map_of(
+            0x8200,
+            &[
+                0x78e2_c820u32, // ldrsh w0, [x1, w2, sxtw]
+                0x78a2_c823,    // ldrsh x3, [x1, w2, sxtw]
+                0xb8a2_c824,    // ldrsw x4, [x1, w2, sxtw]
+                0x38e2_c825,    // ldrsb w5, [x1, w2, sxtw]
+                0x3862_c826,    // ldrb w6, [x1, w2, sxtw]
+                0xd65f_03c0,    // ret
+            ],
+        ));
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        context.registers[1] = 0x8100;
+        context.registers[2] = 0;
+        runtime.call(0x8200, &mut context);
+        assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
+        assert_eq!(
+            context.registers[0], 0xffff_fffd,
+            "ldrsh w: sign-extended within 32 bits, not the address"
+        );
+        assert_eq!(
+            context.registers[3],
+            (-3i64) as u64,
+            "ldrsh x: the same halfword extended to 64 bits"
+        );
+        assert_eq!(
+            context.registers[4],
+            (-3i64) as u64,
+            "ldrsw x: the sign-extended word -3"
+        );
+        assert_eq!(
+            context.registers[5], 0xffff_fffd,
+            "ldrsb w: the sign-extended byte -3, in 32 bits"
+        );
+        assert_eq!(
+            context.registers[6], 0xfd,
+            "ldrb w: the same byte, zero-extended"
+        );
+    }
+
+    #[test]
+    fn a_store_exclusive_reports_whether_the_monitor_was_held() {
+        // A store-exclusive that reports success without the monitor is the same
+        // class of silent wrong as a compare and swap that loses the observed
+        // value: every lock the guest builds on it would be broken. Three cases
+        // per width: the monitor taken by this thread, never taken, and cleared
+        // by an intervening store.
+        let run = |words: &[u32], wide: bool, in_memory: u64| {
+            let mut memory = GuestMemory::new().expect("memory");
+            memory.map_region(0x8000, vec![0u8; 16]).expect("scratch");
+            let width = if wide { 8 } else { 4 };
+            memory
+                .write_width(0x8000, width, in_memory)
+                .expect("the word");
+            let runtime = TranslationRuntime::new(map_of(0x8100, words));
+            let make_context = context;
+            let mut context = make_context(&mut memory);
+            context.registers[1] = 0xfeed;
+            context.registers[2] = 0x8000;
+            context.registers[3] = 0xbeef;
+            runtime.call(0x8100, &mut context);
+            assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
+            (
+                context.registers[0],
+                memory.read_width(0x8000, width).expect("the word"),
+            )
+        };
+
+        for (load, store, wide, desired) in [
+            (0x885f_7c41u32, 0x8800_7c43u32, false, 0xbeefu64),
+            (0xc85f_7c41, 0xc800_7c43, true, 0xbeef),
+        ] {
+            let label = if wide { "64-bit" } else { "32-bit" };
+            // Held: the load takes the monitor, the store lands and reports 0.
+            assert_eq!(
+                run(&[load, store, 0xd65f_03c0], wide, 0x1122),
+                (0, desired),
+                "{label}: the monitor was held, so the store lands and reports success"
+            );
+            // Never taken: the store reports 1 and writes nothing.
+            assert_eq!(
+                run(&[store, 0xd65f_03c0], wide, 0x1122),
+                (1, 0x1122),
+                "{label}: no monitor, so the store reports failure and writes nothing"
+            );
+            // Cleared by an intervening store: the monitor is gone.
+            assert_eq!(
+                run(&[load, 0xf900_0043, store, 0xd65f_03c0], wide, 0x1122),
+                (1, 0xbeef),
+                "{label}: an intervening store clears the monitor, so the store fails"
+            );
+        }
+    }
+
+    #[test]
+    fn the_acquire_compare_and_swap_runs_like_the_plain_one() {
+        // The image's word at 0x26c5dc: `casa w0, w1, [x2]`, the acquire form
+        // inside `__aarch64_cas4_acq`. The ordering is a hint at one thread, so
+        // the compare and swap is the same work, and the decoder used to refuse
+        // every `L`-set form.
+        let mut memory = GuestMemory::new().expect("memory");
+        memory.map_region(0x8000, vec![0u8; 16]).expect("scratch");
+        memory
+            .write_width(0x8000, 4, 0x1122_3344)
+            .expect("the word");
+        let runtime = TranslationRuntime::new(map_of(0x7e00, &[0x88e0_7c41, 0xd65f_03c0]));
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        context.registers[0] = 0x1122_3344;
+        context.registers[1] = 0xdead_beef;
+        context.registers[2] = 0x8000;
+        runtime.call(0x7e00, &mut context);
+        assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
+        assert_eq!(
+            memory.read_width(0x8000, 4).expect("the word"),
+            0xdead_beef,
+            "a match stored the new value"
+        );
+        assert_eq!(
+            context.registers[0], 0x1122_3344,
+            "and the compare register kept the value it compared"
+        );
+    }
+
+    #[test]
+    fn a_compare_and_swap_reports_the_observed_word_in_the_compare_register() {
+        // Both paths at both widths. A match stores `Rt` and leaves `Rs`; a
+        // mismatch leaves memory byte-identical and puts the observed word in
+        // `Rs`, which is how a retry loop learns what it lost to.
+        let run = |word: u32, wide: bool, compared: u64, desired: u64, in_memory: u64| {
+            let mut memory = GuestMemory::new().expect("memory");
+            memory.map_region(0x8000, vec![0u8; 16]).expect("scratch");
+            let width = if wide { 8 } else { 4 };
+            memory
+                .write_width(0x8000, width, in_memory)
+                .expect("the word");
+            let runtime = TranslationRuntime::new(map_of(0x7f00, &[word, 0xd65f_03c0]));
+            let make_context = context;
+            let mut context = make_context(&mut memory);
+            context.registers[0] = compared;
+            context.registers[1] = desired;
+            context.registers[2] = 0x8000;
+            runtime.call(0x7f00, &mut context);
+            assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
+            (
+                context.registers[0],
+                context.registers[1],
+                memory.read_width(0x8000, width).expect("the word"),
+            )
+        };
+
+        // 64-bit, match: the store lands and neither register changes.
+        let (rs, rt, memory) = run(0xc8a0_7c41, true, 0x1122, 0xdead, 0x1122);
+        assert_eq!(
+            (rs, rt, memory),
+            (0x1122, 0xdead, 0xdead),
+            "cas x0, x1, [x2], match"
+        );
+        // 64-bit, mismatch: memory unchanged, the observed word in Rs.
+        let (rs, rt, memory) = run(0xc8a0_7c41, true, 0x1122, 0xdead, 0x3344);
+        assert_eq!(
+            (rs, rt, memory),
+            (0x3344, 0xdead, 0x3344),
+            "cas x0, x1, [x2], mismatch"
+        );
+        // 64-bit, differing in one byte only: a comparison done at 32 bits would
+        // call this a match and store.
+        let (rs, _, memory) = run(
+            0xc8a0_7c41,
+            true,
+            0x1122_3344_5566_7788,
+            0xdead,
+            0x1122_3344_5566_7789,
+        );
+        assert_eq!(
+            (rs, memory),
+            (0x1122_3344_5566_7789, 0x1122_3344_5566_7789),
+            "one byte apart is a mismatch"
+        );
+        // 32-bit, match: the upper half of the compare register is not part of
+        // the comparison, which a 64-bit compare would get wrong.
+        let (rs, rt, memory) = run(
+            0x88a0_7c41,
+            false,
+            0xffff_ffff_1122_3344,
+            0xdead_beef,
+            0x1122_3344,
+        );
+        assert_eq!(
+            (rs, rt, memory),
+            (0xffff_ffff_1122_3344, 0xdead_beef, 0xdead_beef),
+            "cas w0, w1, [x2], match at 32 bits"
+        );
+        // 32-bit, mismatch.
+        let (rs, _, memory) = run(0x88a0_7c41, false, 0x1122_3344, 0xdead_beef, 0x1122_3345);
+        assert_eq!(
+            (rs, memory),
+            (0x1122_3345, 0x1122_3345),
+            "cas w0, w1, [x2], mismatch at 32 bits"
+        );
+    }
+
+    #[test]
+    fn orn_inverts_its_second_source_after_the_shift() {
+        // The image's word at 0x224a84 is `mvn x11, x9` - ORN with the zero
+        // register - and the shifted form is the one that catches an inversion
+        // applied before the shift rather than after it.
+        let runtime = TranslationRuntime::new(map_of(
+            0x7d00,
+            &[
+                0xd280_01e9u32, // mov x9, #0xf
+                0xaa29_03eb,    // mvn x11, x9
+                0xaa29_13ec,    // mvn x12, x9, lsl #4
+                0xd65f_03c0,    // ret
+            ],
+        ));
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        runtime.call(0x7d00, &mut context);
+        assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
+        assert_eq!(
+            context.registers[11], !0x0fu64,
+            "the second source inverted: mvn x11, x9"
+        );
+        assert_eq!(
+            context.registers[12], !0xf0u64,
+            "shifted first, then inverted: mvn x12, x9, lsl #4"
+        );
+    }
+
+    #[test]
+    fn movi_builds_the_pattern_the_encoding_names() {
+        // The image's word at the vector wall: `movi v0.2d, #0`, the zeroing
+        // move every Rust binary opens a vector with. The other two are the two
+        // halves of the cmode table that are easiest to get wrong: the
+        // bit-to-byte expansion, and the byte that repeats through the register.
+        let runtime = TranslationRuntime::new(map_of(
+            0x7c00,
+            &[
+                0x6f00_e400u32, // movi v0.2d, #0
+                0x6f02_e741,    // movi v1.2d, #0x00ff00ff00ff00ff
+                0x4f02_e742,    // movi v2.16b, #0x5a
+                0xd65f_03c0,    // ret
+            ],
+        ));
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        runtime.call(0x7c00, &mut context);
+        assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
+        assert_eq!(memory.vector_register(0), [0u8; 16], "the zeroing move");
+        // 0x5a has bits 1, 3, 4 and 6 set, and each becomes a byte of 0xff.
+        let bit_to_byte = [
+            0x00, 0xff, 0x00, 0xff, 0xff, 0x00, 0xff, 0x00, 0x00, 0xff, 0x00, 0xff, 0xff, 0x00,
+            0xff, 0x00,
+        ];
+        assert_eq!(
+            memory.vector_register(1),
+            bit_to_byte,
+            "the bit-to-byte expansion, both halves"
+        );
+        assert_eq!(
+            memory.vector_register(2),
+            [
+                0x5a5a_5a5a_5a5a_5a5au64.to_le_bytes(),
+                0x5a5a_5a5a_5a5a_5a5au64.to_le_bytes()
+            ]
+            .concat()
+            .as_slice(),
+            "the byte repeated through the register"
+        );
+    }
+
+    #[test]
+    fn a_register_offset_load_extends_the_index_by_its_own_option() {
+        // `ldrsh w20, [x0, w19, sxtw #1]` is the image's word at 0x25dfb8. The
+        // index register is read as a 32-bit value and sign-extended, then
+        // scaled by the access size: with the upper half of x19 set, a lowering
+        // that shifted the whole register instead of its low word would compute
+        // an address megabytes away.
+        let word = |size: u32, opc: u32, rm: u32, option: u32, scale: u32, rn: u32, rt: u32| {
+            0x3820_0800u32
+                | (size << 30)
+                | (opc << 22)
+                | (rm << 16)
+                | (option << 13)
+                | (scale << 12)
+                | (rn << 5)
+                | rt
+        };
+        // The image's own encoding, for the record.
+        assert_eq!(word(1, 3, 19, 6, 1, 0, 20), 0x78f3_d814);
+
+        let mut memory = GuestMemory::new().expect("memory");
+        let data: Vec<u8> = (0..32u16).map(|index| index as u8).collect();
+        memory.map_region(0x8000, data).expect("data");
+        let runtime = TranslationRuntime::new(map_of(
+            0x7b00,
+            &[
+                word(1, 3, 19, 6, 1, 0, 20), // ldrsh w20, [x0, w19, sxtw #1]
+                0xd65f_03c0,                 // ret
+            ],
+        ));
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        context.registers[0] = 0x8000;
+        // The upper half is set and must not reach the address: sxtw takes the
+        // low word, which is 2, and the scale makes that four bytes.
+        context.registers[19] = 0xffff_ffff_0000_0002;
+        runtime.call(0x7b00, &mut context);
+        assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
+        assert_eq!(
+            context.registers[20] & 0xffff,
+            0x0504,
+            "the halfword at 0x8004: the low word of x19, scaled by two"
+        );
+    }
+
+    #[test]
+    fn ands_against_a_bitmask_sets_the_flags_and_its_alias_is_tst() {
+        // The image's own word at 0x2618f0: `tst x0, #4`, the only occurrence in
+        // the binary, inside `__libc_sigaction`. The mask expansion is shared with
+        // AND, ORR and EOR immediates; this form differs in what it writes and in
+        // what 31 means.
+        let words = [
+            0xd280_0020u32, // mov x0, #1
+            0xf27e_001f,    // tst x0, #4, which the mask does not share
+            0xd65f_03c0,    // ret
+        ];
+        let runtime = TranslationRuntime::new(map_of(0x7a00, &words));
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        runtime.call(0x7a00, &mut context);
+        assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
+        assert_eq!(
+            context.flags & 0x4,
+            0x4,
+            "the zero flag is set: the AND of 1 and 4 is zero"
+        );
+        assert_eq!(context.flags & 0x8, 0, "and the sign flag is clear");
+
+        // The same word with a mask that does share the bit, and a mask with a
+        // hole and a rotation: 0xf27e001f is #4, and #0xffff_ffff_0000_0001 is
+        // the wrapping run, which is where a bitmask expansion usually goes
+        // wrong.
+        for (mask, value, zero) in [
+            (0xf240_001fu32, 1u64, false), // tst x0, #1 with x0 = 1: shared
+            (0xf27e_001f, 4, false),       // tst x0, #4 with x0 = 4: shared
+            (0xf27e_001f, 1, true),        // tst x0, #4 with x0 = 1: no shared bit
+        ] {
+            let runtime = TranslationRuntime::new(map_of(
+                0x7a20,
+                &[
+                    0xd280_0020u32 | ((value as u32) << 5), // mov x0, #value
+                    mask,
+                    0xd65f_03c0,
+                ],
+            ));
+            let mut memory = GuestMemory::new().expect("memory");
+            let mut context = make_context(&mut memory);
+            runtime.call(0x7a20, &mut context);
+            assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
+            assert_eq!(
+                context.flags & 0x4 == 0x4,
+                zero,
+                "the zero flag for mask {mask:#x} against {value}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_test_bit_branch_to_a_body_the_unit_did_not_carry_dispatches_when_taken() {
+        // Seventeen `tbnz` sites, each naming its own body, with the closure
+        // bound at sixteen: the last two targets are not carried, and the
+        // seventeenth is the one taken. Without the dispatch the fixup has no
+        // label and the whole unit fails, which is what the image hit.
+        let bodies = 17usize;
+        let mut map = CodeMap::new();
+        let entry = 0x35000u64;
+        let mut words: Vec<u32> = Vec::new();
+        for index in 0..bodies {
+            let target = 0x35200 + (index as u64) * 8;
+            let displacement = (target - (entry + (index as u64) * 4)) / 4;
+            words.push(0x3700_0000 | ((index as u32) << 19) | ((displacement as u32) << 5));
+        }
+        words.push(0xd280_0c60); // mov x0, #99, the fall-through
+        words.push(0xd65f_03c0); // ret
+        map.insert(
+            entry,
+            words.iter().flat_map(|word| word.to_le_bytes()).collect(),
+        )
+        .expect("the entry");
+        for index in 0..bodies {
+            map.insert(
+                0x35200 + (index as u64) * 8,
+                [
+                    0xd280_0000u32 | (((index as u32) + 1) << 5), // mov x0, #index+1
+                    0xd65f_03c0,                                  // ret
+                ]
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+            )
+            .expect("a target");
+        }
+
+        // Taken: bit 16 is set, so only the seventeenth branch is taken.
+        let runtime = TranslationRuntime::new(map.clone());
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        context.registers[0] = 1 << 16;
+        runtime.call(entry, &mut context);
+        assert_eq!(
+            context.fault,
+            0,
+            "the taken branch dispatched: {:?}",
+            runtime.refusal()
+        );
+        assert_eq!(context.registers[0], 17, "and the seventeenth body ran");
+
+        // Not taken: the same branch with the bit clear falls through.
+        let runtime = TranslationRuntime::new(map);
+        let mut memory = GuestMemory::new().expect("memory");
+        let mut context = make_context(&mut memory);
+        context.registers[0] = 0;
+        runtime.call(entry, &mut context);
+        assert_eq!(
+            context.fault,
+            0,
+            "the untaken branch fell through: {:?}",
+            runtime.refusal()
+        );
+        assert_eq!(context.registers[0], 99, "and the fall-through stood");
     }
 
     #[test]
@@ -2376,11 +3088,20 @@ mod tests {
                     expected_memory_value, in_memory,
                     "a mismatch leaves memory byte-identical"
                 );
-                // Corrected expectation: the architecture writes the loaded
-                // value to `Rt`, and this word's `Rt` is x1. The test used to
-                // assert it landed in x0, the compare register, which is what
-                // the interpreter and the lowering both did wrong together.
-                assert_eq!(context.registers[1], in_memory, "and x1 takes the load");
+                // The architecture writes the observed value to `Rs`, the
+                // compare register, which is how a retry loop learns what
+                // memory held; `Rt` keeps the value it would have stored. This
+                // test and the interpreter both asserted `Rt` for a while, and
+                // the interpreter's comment said the manual agreed - it does
+                // not.
+                assert_eq!(
+                    context.registers[0], in_memory,
+                    "and x0, the compare register, takes the observed value"
+                );
+                assert_eq!(
+                    context.registers[1], desired,
+                    "while x1 keeps the value it would have stored"
+                );
             }
         }
     }
