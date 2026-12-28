@@ -81,7 +81,7 @@ pub fn create_trampoline(
 /// Bytes the trampoline reserves for the context: the register file, `sp`,
 /// `flags`, `fault`, the memory pointer, the chain's remaining steps and the
 /// thread pointer and the exception immediate.
-const GUEST_CONTEXT_SIZE: usize = GUEST_REGISTERS * 8 + 56;
+const GUEST_CONTEXT_SIZE: usize = GUEST_REGISTERS * 8 + 72;
 
 /// Create a W^X trampoline for one translated x86_64 block.
 ///
@@ -181,6 +181,8 @@ fn translated_trampoline(
         GUEST_REGISTERS * 8 + 24,
         GUEST_REGISTERS * 8 + 40,
         GUEST_REGISTERS * 8 + 48,
+        GUEST_REGISTERS * 8 + 56,
+        GUEST_REGISTERS * 8 + 64,
     ] {
         emit_store_rsp32(&mut code, 0, (8 + offset) as i32);
     }

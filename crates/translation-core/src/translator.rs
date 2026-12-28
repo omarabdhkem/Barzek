@@ -181,6 +181,16 @@ pub struct GuestContext {
     /// [`EXCEPTION_FAULT`], [`BREAKPOINT_FAULT`] or [`HALT_FAULT`] is set.
     /// Zero otherwise.
     pub exception: u64,
+    /// The guest address a fault happened at, when
+    /// [`fault_address_valid`](Self::fault_address_valid) is 1.
+    ///
+    /// Zero when the fault carried no address, and zero is not the same as
+    /// "faulted at address zero": the valid flag is what distinguishes them, so
+    /// a caller that reads the address without checking it can be wrong in a way
+    /// nobody sees.
+    pub fault_address: u64,
+    /// 1 when the fault that ended the block recorded an address.
+    pub fault_address_valid: u64,
 }
 
 /// Translate one function into an x86_64 block.
@@ -1601,7 +1611,11 @@ extern "C" fn read_memory_helper8(
         Ok(value) => value,
         Err(_) => {
             // SAFETY: the same context pointer was supplied to the translated block.
-            unsafe { (*context).fault = 1 };
+            unsafe {
+                (*context).fault = 1;
+                (*context).fault_address = address;
+                (*context).fault_address_valid = 1;
+            };
             0
         }
     }
@@ -1619,7 +1633,11 @@ extern "C" fn write_memory_helper8(
         .is_err()
     {
         // SAFETY: the same context pointer was supplied to the translated block.
-        unsafe { (*context).fault = 1 };
+        unsafe {
+            (*context).fault = 1;
+            (*context).fault_address = address;
+            (*context).fault_address_valid = 1;
+        };
     }
 }
 
@@ -1633,7 +1651,11 @@ extern "C" fn read_memory_helper16(
         Ok(value) => value,
         Err(_) => {
             // SAFETY: the same context pointer was supplied to the translated block.
-            unsafe { (*context).fault = 1 };
+            unsafe {
+                (*context).fault = 1;
+                (*context).fault_address = address;
+                (*context).fault_address_valid = 1;
+            };
             0
         }
     }
@@ -1651,7 +1673,11 @@ extern "C" fn write_memory_helper16(
         .is_err()
     {
         // SAFETY: the same context pointer was supplied to the translated block.
-        unsafe { (*context).fault = 1 };
+        unsafe {
+            (*context).fault = 1;
+            (*context).fault_address = address;
+            (*context).fault_address_valid = 1;
+        };
     }
 }
 
@@ -1665,7 +1691,11 @@ extern "C" fn read_memory_helper32(
         Ok(value) => value,
         Err(_) => {
             // SAFETY: the same context pointer was supplied to the translated block.
-            unsafe { (*context).fault = 1 };
+            unsafe {
+                (*context).fault = 1;
+                (*context).fault_address = address;
+                (*context).fault_address_valid = 1;
+            };
             0
         }
     }
@@ -1683,7 +1713,11 @@ extern "C" fn write_memory_helper32(
         .is_err()
     {
         // SAFETY: the same context pointer was supplied to the translated block.
-        unsafe { (*context).fault = 1 };
+        unsafe {
+            (*context).fault = 1;
+            (*context).fault_address = address;
+            (*context).fault_address_valid = 1;
+        };
     }
 }
 
@@ -1697,7 +1731,11 @@ extern "C" fn read_memory_helper(
         Ok(value) => value,
         Err(_) => {
             // SAFETY: the same context pointer was supplied to the translated block.
-            unsafe { (*context).fault = 1 };
+            unsafe {
+                (*context).fault = 1;
+                (*context).fault_address = address;
+                (*context).fault_address_valid = 1;
+            };
             0
         }
     }
@@ -1712,7 +1750,11 @@ extern "C" fn write_memory_helper(
     // SAFETY: the translated block receives these pointers from its live context.
     if unsafe { &mut *memory }.write_u64(address, value).is_err() {
         // SAFETY: the same context pointer was supplied to the translated block.
-        unsafe { (*context).fault = 1 };
+        unsafe {
+            (*context).fault = 1;
+            (*context).fault_address = address;
+            (*context).fault_address_valid = 1;
+        };
     }
 }
 
@@ -3580,6 +3622,8 @@ mod tests {
             flags: 0,
             thread_pointer: 0,
             exception: 0,
+            fault_address: 0,
+            fault_address_valid: 0,
             fault: 0,
             steps: crate::MAX_EXECUTION_STEPS as u64,
             memory: &mut memory,
@@ -3755,6 +3799,8 @@ mod tests {
             flags: 0,
             thread_pointer: 0,
             exception: 0,
+            fault_address: 0,
+            fault_address_valid: 0,
             fault: 0,
             steps: crate::MAX_EXECUTION_STEPS as u64,
             memory: &mut memory,
@@ -3847,6 +3893,8 @@ mod tests {
             flags: 0,
             thread_pointer: 0,
             exception: 0,
+            fault_address: 0,
+            fault_address_valid: 0,
             fault: 0,
             steps: crate::MAX_EXECUTION_STEPS as u64,
             memory: &mut memory,
@@ -4065,6 +4113,8 @@ mod tests {
             flags: 0,
             thread_pointer: 0,
             exception: 0,
+            fault_address: 0,
+            fault_address_valid: 0,
             fault: 0,
             steps: crate::MAX_EXECUTION_STEPS as u64,
             memory: &mut memory,
@@ -4100,6 +4150,8 @@ mod tests {
             flags: 0,
             thread_pointer: 0,
             exception: 0,
+            fault_address: 0,
+            fault_address_valid: 0,
             fault: 0,
             steps: crate::MAX_EXECUTION_STEPS as u64,
             memory: &mut memory,
