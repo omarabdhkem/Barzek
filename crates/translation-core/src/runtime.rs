@@ -1999,9 +1999,12 @@ mod tests {
                 "asr w0, w0, #27 of a negative word",
             ),
         ];
-        // BFM is decoded and executed by the interpreter, and refused by the
-        // translator: that gap is recorded here rather than left to be found by
-        // a run. The interpreter's answer is the architectural one.
+        // BFM, the insert form, on both paths. Capstone calls this word
+        // `bfxil w0, w0, #0x1b, #5`: `imms` (31) is not below `immr` (27), so it
+        // is the BFXIL alias and the field goes to bit 0. Its architectural
+        // answer for 0x5f31481b is 0x5f31480b - the source's bits 31:27 are
+        // 0b01011, placed at bit 0, with every bit above bit 4 kept - which is
+        // also what this test asserted before the insert form was lowered.
         {
             let word = 0x331b_7c00u32; // bfxil w0, w0, #27, #5
             let interpreter =
@@ -2035,10 +2038,14 @@ mod tests {
             let mut context = context(&mut memory);
             context.registers[0] = 0x5f31_481b;
             let runtime = TranslationRuntime::new(map_of(0x8300, &[word, 0xd65f_03c0]));
-            runtime.call(0x8300, &mut context);
+            let result = runtime.call(0x8300, &mut context);
             assert_eq!(
-                context.fault, CALL_TARGET_FAULT,
-                "the translator still refuses the insert form, by name"
+                context.fault, 0,
+                "the translator lowers the insert form now"
+            );
+            assert_eq!(
+                result, 0x5f31_480b,
+                "and answers what the interpreter answers"
             );
         }
         for &(word, input, expected, label) in cases {
@@ -5650,14 +5657,16 @@ mod tests {
 
     #[test]
     fn a_caller_whose_callee_cannot_lower_still_lowers_and_refuses_at_execution() {
-        // `bfm x1, x0, #4, #11` is outside the supported subset - the insert
-        // form of the bitfield family is refused while its lowering disagrees
-        // with the reference interpreter - so the callee cannot be translated.
+        // An SVE word is outside the supported subset - this engine targets
+        // baseline AArch64, so it can never become supported - and the callee
+        // therefore cannot be translated. The word here used to be `bfm`, whose
+        // insert form is lowered now. The fixture has to name something the
+        // engine will never support, or it expires the moment the decoder grows.
         // The caller must not inherit that: it lowers, and the refusal arrives
         // when the call executes, naming the address. `svc` used to stand here
         // and no longer refuses (#221 decodes it), and `sxtw` used to stand here
         // and no longer refuses either (the extend forms are lowered now).
-        let unsupported: [u32; 2] = [0xb344_2c01, 0xd65f_03c0];
+        let unsupported: [u32; 2] = [0x04e0_e3e0, 0xd65f_03c0];
         let runtime = TranslationRuntime::new(two_regions(&unsupported));
         let mut memory = GuestMemory::new().expect("guest memory");
         let mut context = context(&mut memory);
