@@ -915,16 +915,31 @@ fn translate_unit_inner(
                 encoder.lower(*instruction, index * 4, &mut fixups);
             }
         }
-        // Falling off the end of any body is a branch-target fault, exactly as
-        // it is for a single body. The fault names the body it happened in: a
-        // body identity the encoder knows at emission time, not a guest-supplied
-        // address, and the `valid` flag is what lets a reader tell the two apart.
-        encoder.store_fault_site(*base);
-        let guard = encoder.jmp_rel32();
-        fixups.push(Fixup {
-            rel32_offset: guard,
-            target: FixupTarget::Invalid,
-        });
+        // Straight-line code that runs past the end of its body continues at the
+        // next address when the map holds a body there: a map may cut a body
+        // wherever it needs to, and the address after the last instruction is
+        // where the next one starts. When it does not, this is the branch-target
+        // fault it always was, unchanged - same body base, same fault code. The
+        // distinction is worth keeping: the fault says the translator cut a
+        // block where it should not have, and a dispatch refusal would say the
+        // guest branched somewhere that is not code.
+        //
+        // The single-body path in `translate` has no map to consult, so a
+        // fall-through there is still a fault, and that is correct: a caller
+        // using it has taken responsibility for the body's boundary.
+        let continues = on_demand
+            .as_ref()
+            .is_some_and(|(_, map)| map.body_at(end).is_some());
+        if continues {
+            encoder.emit_dispatched_call(end);
+        } else {
+            encoder.store_fault_site(*base);
+            let guard = encoder.jmp_rel32();
+            fixups.push(Fixup {
+                rel32_offset: guard,
+                target: FixupTarget::Invalid,
+            });
+        }
     }
 
     // The addresses a `ret` may legitimately return to: the instruction after
@@ -3939,11 +3954,6 @@ impl Encoder {
         } else {
             0
         };
-        if mode == arm64::AddressMode::PostIndex && rn != 31 {
-            self.load_frame(R11, base_disp);
-            self.add_immediate(R11, offset as i32);
-            self.store_frame(base_disp, R11);
-        }
         for (index, register) in [rt, rt2].into_iter().enumerate() {
             self.load_frame(R11, base_disp);
             let element = element_base + (index as i64) * i64::from(width);
@@ -3969,10 +3979,20 @@ impl Encoder {
                 }
             }
         }
-        if mode == arm64::AddressMode::PreIndex && rn != 31 {
+        // The writeback goes through the stack-pointer path: a base of SP is
+        // legal here - `ldp q0, q1, [sp], #32` is an ordinary instruction - and
+        // declining to move SP, as this used to, runs plausible code with a
+        // wrong register. It is emitted after the accesses, which is what the
+        // ISA says the post-index form does; the fixture cannot tell the two
+        // orders apart, so this is the reading of the manual and not a bug the
+        // tests caught.
+        if matches!(
+            mode,
+            arm64::AddressMode::PreIndex | arm64::AddressMode::PostIndex
+        ) {
             self.load_frame(R11, base_disp);
             self.add_immediate(R11, offset as i32);
-            self.store_frame(base_disp, R11);
+            self.store_stack_or_register(rn, R11);
         }
     }
 
@@ -5488,6 +5508,66 @@ mod tests {
         let (result, context) = run(&[0xd280_0540, 0xd65f_03c0], [0; 6]);
         assert_eq!(result, 42);
         assert_eq!(context.registers[0], 42);
+    }
+
+    #[test]
+    fn every_guest_register_store_in_the_lowering_is_guarded() {
+        // A decoded destination of 31 is the zero register or the stack pointer,
+        // and `register_offset(31)` is the frame's stack-pointer slot: a lowering
+        // that stores a destination without deciding which of the two 31 means
+        // writes the guest's SP, and three bugs tonight came from that one slot.
+        // This is the check that keeps a new lowering from doing it silently, and
+        // it is a search over the lowering's own source rather than a list
+        // somebody maintains by hand.
+        //
+        // Every shape that names a register slot is here with the reason it is
+        // safe:
+        //
+        // - `register_offset(30)` twice: `bl` and `blr` write the link register,
+        //   which is a real register and cannot be the zero register;
+        // - `register_offset(index)` twice: the block entry copying the guest's
+        //   register file from the context, where the loop stops below 31;
+        // - `register_offset(index as usize)` once: inside the discarding
+        //   helper, which is the guard;
+        // - `register_offset(rs as usize)` once: a store-exclusive's status
+        //   register, written under an `rs != 31` test;
+        // - `sp_or_register_offset(rd as usize)` four times: add and sub
+        //   immediate, where the ISA says 31 is SP, and each is followed by the
+        //   stack-pointer record;
+        // - `disp` once: inside the writeback helper, which decides what 31
+        //   means before it gets there. The vector writebacks call it rather
+        //   than storing the slot themselves, so a base of SP moves SP.
+        let source = include_str!("translator.rs");
+        let mut found: Vec<String> = Vec::new();
+        for line in source.lines() {
+            let Some(rest) = line.split("store_frame(").nth(1) else {
+                continue;
+            };
+            let argument = rest.split(',').next().unwrap_or_default().trim();
+            if argument.contains("register_offset") || argument == "disp" || argument == "base_disp"
+            {
+                found.push(argument.to_string());
+            }
+        }
+        found.sort();
+        let expected = vec![
+            "disp",
+            "register_offset(30)",
+            "register_offset(30)",
+            "register_offset(index as usize)",
+            "register_offset(index)",
+            "register_offset(index)",
+            "register_offset(rs as usize)",
+            "sp_or_register_offset(rd as usize)",
+            "sp_or_register_offset(rd as usize)",
+            "sp_or_register_offset(rd as usize)",
+            "sp_or_register_offset(rd as usize)",
+        ];
+        assert_eq!(
+            found, expected,
+            "a lowering stores a guest register without going through a guard: decide whether 31 \
+             is the zero register or SP, and add the shape here with the reason it is safe"
+        );
     }
 
     #[test]
