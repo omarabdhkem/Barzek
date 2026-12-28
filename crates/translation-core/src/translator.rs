@@ -48,6 +48,10 @@ pub struct Options {
 
 /// Offset of guest `Xn` inside the frame.
 const fn register_offset(index: usize) -> usize {
+    // A decoded register field is 31 for the zero register or SP, and
+    // `31 * 8` is exactly `SP_OFFSET`: passing 31 here writes the guest's stack
+    // pointer through a register index. Every caller decides what 31 means
+    // before it gets here.
     index * 8
 }
 
@@ -3342,15 +3346,26 @@ impl Encoder {
         self.call_memory_helper(true, width);
         // The loaded value has to survive the store path's own helper call.
         self.store_frame(TEMP_SLOT, RAX);
-        self.load_frame(R11, register_offset(rs as usize));
+        // `Rs` is a register field, so 31 is the zero register and not a slot:
+        // the compare value is zero, and a mismatch leaves the loaded value
+        // nowhere.
+        if rs == 31 {
+            self.code.extend_from_slice(&[0x45, 0x31, 0xdb]); // xor r11d, r11d
+        } else {
+            self.load_frame(R11, register_offset(rs as usize));
+        }
         if !wide {
-            self.code.extend_from_slice(&[0x89, 0xdb]); // mov ebx, ebx
+            self.code.extend_from_slice(&[0x45, 0x89, 0xdb]); // mov r11d, r11d
         }
         self.code.extend_from_slice(&[0x4c, 0x39, 0xd8]); // cmp rax, r11
         let mismatch = self.jcc_rel32(0x5); // jne
-        self.load_frame(R11, register_offset(rt as usize));
+        if rt == 31 {
+            self.code.extend_from_slice(&[0x45, 0x31, 0xdb]); // xor r11d, r11d
+        } else {
+            self.load_frame(R11, register_offset(rt as usize));
+        }
         if !wide {
-            self.code.extend_from_slice(&[0x89, 0xdb]);
+            self.code.extend_from_slice(&[0x45, 0x89, 0xdb]); // mov r11d, r11d
         }
         self.store_frame(HELPER_VALUE_SLOT, R11);
         self.call_memory_helper(false, width);
@@ -3358,7 +3373,9 @@ impl Encoder {
         let here = self.code.len();
         self.patch_rel32(mismatch, here);
         self.load_frame(RAX, TEMP_SLOT);
-        self.store_frame(register_offset(rs as usize), RAX);
+        if rt != 31 {
+            self.store_frame(register_offset(rt as usize), RAX);
+        }
         let end = self.code.len();
         self.patch_rel32(done, end);
     }

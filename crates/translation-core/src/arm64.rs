@@ -2034,6 +2034,8 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
 
     // `CAS`: `sz 001000 L 1 Rs o0 Rn Rt`. The ordering bits are hints at one
     // thread, so only the shape and the registers matter here.
+    // The mask covers bits 23:21 as well: without them the load-exclusive group
+    // (`LDXR`, `0x085f7c00`) matches, and it decodes as a CAS whose `Rs` is 31.
     if word & 0x3f00_fc00 == 0x0800_7c00 {
         let wide = (word >> 30) & 0x3 == 0b11;
         let rs = ((word >> 16) & 0x1f) as u8;

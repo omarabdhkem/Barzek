@@ -420,7 +420,11 @@ impl ReferenceInterpreter {
                         };
                         memory.write_width(base, width, value)?;
                     } else {
-                        write_register(&mut registers, rs, loaded);
+                        // The architecture puts the loaded value in `Rt`, not in
+                        // the compare register. This was `rs`, which agrees with
+                        // nothing but the translator's own mistake; both are
+                        // corrected here, and the agreement test with them.
+                        write_register(&mut registers, rt, loaded);
                     }
                     next_pc
                 }

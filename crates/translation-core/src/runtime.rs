@@ -697,6 +697,58 @@ mod tests {
     }
 
     #[test]
+    fn a_compare_and_swap_against_the_zero_register_leaves_the_stack_pointer_alone() {
+        // 0xc85f7c40 is `ldxr x0, [x2]`. The CAS decode's mask did not look at
+        // bits 23:21, so the load-exclusive group matched it and it became a CAS
+        // with `Rs` = 31 - and 31 * 8 is the frame's stack pointer slot, so the
+        // mismatch path wrote the loaded word into SP and the next body started
+        // on a zero stack. `cas xzr, x0, [x2]` is the real `Rs` = 31 form: it
+        // compares against zero and writes nothing.
+        let mut memory = GuestMemory::new().expect("memory");
+        memory.map_region(0x8000, vec![0; 16]).expect("scratch");
+        let make_context = context;
+
+        // `cas xzr, x0, [x2]`: compare zero against memory, mismatch, and the
+        // loaded value lands in X0 while SP does not move.
+        memory
+            .write_width(0x8000, 8, 0x1122_3344_5566_7788)
+            .expect("the compared word");
+        let runtime = TranslationRuntime::new(map_of(0x6000, &[0xc8bf_7c40, 0xd65f_03c0]));
+        let mut context = make_context(&mut memory);
+        let entry = context.sp;
+        context.registers[0] = 0xdead;
+        context.registers[2] = 0x8000;
+        runtime.call(0x6000, &mut context);
+        assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
+        assert_eq!(context.sp, entry, "the stack pointer did not move");
+        assert_eq!(
+            context.registers[0], 0x1122_3344_5566_7788,
+            "and the mismatch left the loaded word in Xt"
+        );
+        assert_eq!(
+            memory.read_width(0x8000, 8).expect("the word"),
+            0x1122_3344_5566_7788,
+            "with nothing stored"
+        );
+
+        // `cas x1, xzr, [x2]`: the compare matches, so the store lands and
+        // writes zero, and Xt receives nothing because it is the zero register.
+        let runtime = TranslationRuntime::new(map_of(0x6010, &[0xc8a1_7c5f, 0xd65f_03c0]));
+        let mut context = make_context(&mut memory);
+        let entry = context.sp;
+        context.registers[1] = 0x1122_3344_5566_7788;
+        context.registers[2] = 0x8000;
+        runtime.call(0x6010, &mut context);
+        assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
+        assert_eq!(context.sp, entry, "the stack pointer did not move");
+        assert_eq!(
+            memory.read_width(0x8000, 8).expect("the word"),
+            0,
+            "the matching compare stored Xt, which is zero"
+        );
+    }
+
+    #[test]
     fn the_acquire_and_release_words_are_the_plain_loads_and_stores() {
         // A guest here runs on one thread, so the ordering an acquire or a
         // release asks for has no second observer to order against. Each word
@@ -975,7 +1027,11 @@ mod tests {
                     expected_memory_value, in_memory,
                     "a mismatch leaves memory byte-identical"
                 );
-                assert_eq!(context.registers[0], in_memory, "and x0 takes the load");
+                // Corrected expectation: the architecture writes the loaded
+                // value to `Rt`, and this word's `Rt` is x1. The test used to
+                // assert it landed in x0, the compare register, which is what
+                // the interpreter and the lowering both did wrong together.
+                assert_eq!(context.registers[1], in_memory, "and x1 takes the load");
             }
         }
     }
