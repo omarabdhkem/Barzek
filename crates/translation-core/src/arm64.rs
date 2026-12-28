@@ -1234,8 +1234,18 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         let immr = (word >> 16) & 0x3f;
         let imms = (word >> 10) & 0x3f;
         if let Some(immediate) = decode_logical_immediate(n, immr, imms, datasize) {
-            check_gpr(rd, offset)?;
-            check_gpr_or_zero(rn, offset)?;
+            // Register 31 is SP in the 64-bit AND/ORR/EOR immediate forms and
+            // XZR in the 32-bit ones, which is the difference between this form
+            // and its register form: `and sp, x1, #0xf` is how a real `_start`
+            // aligns the stack at entry, while `and w0, w1, #0xf` with 31 means
+            // the zero register. ANDS (opc 3) never reaches here.
+            if sf == 1 {
+                check_gpr_or_sp(rd, offset)?;
+                check_gpr_or_sp(rn, offset)?;
+            } else {
+                check_gpr_or_zero(rd, offset)?;
+                check_gpr_or_zero(rn, offset)?;
+            }
             return Ok(match (sf, opc) {
                 (1, 0) => Arm64Instruction::AndImmediate { rd, rn, immediate },
                 (1, 1) => Arm64Instruction::OrrImmediate { rd, rn, immediate },
@@ -1856,6 +1866,48 @@ fn supported_gpr(register: u8) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// Register 31 in the 64-bit logical-immediate forms is the stack pointer.
+    #[test]
+    fn the_logical_immediate_form_accepts_the_stack_pointer() {
+        // `and sp, x1, #0xf`: Rd is 31, the stack pointer.
+        match crate::arm64::decode(0x9240_0c3f, 0) {
+            Ok(Arm64Instruction::AndImmediate { rd, rn, .. }) => {
+                assert_eq!(rd, 31, "Rd 31 is the stack pointer in this form");
+                assert_eq!(rn, 1);
+            }
+            other => panic!("expected AndImmediate with Rd 31, got {other:?}"),
+        }
+        // `and x0, sp, #0xf`: Rn is 31.
+        let word = (0x9240_0c20u32 & !(0x1f << 5)) | (31 << 5);
+        match crate::arm64::decode(word, 0) {
+            Ok(Arm64Instruction::AndImmediate { rd, rn, .. }) => {
+                assert_eq!(rd, 0);
+                assert_eq!(rn, 31, "Rn 31 is the stack pointer in this form");
+            }
+            other => panic!("expected AndImmediate with Rn 31, got {other:?}"),
+        }
+        // The real instruction that stopped the static image: `and sp, x0, #...`
+        // at the sixth instruction of `_start`.
+        assert!(
+            crate::arm64::decode(0x927c_ec1f, 0).is_ok(),
+            "the stack-alignment instruction a real _start uses must decode"
+        );
+    }
+
+    #[test]
+    fn ands_and_the_32_bit_forms_still_refuse_register_31_as_a_gpr() {
+        // ANDS is opc 3 and stays outside the subset whatever its registers are.
+        assert!(
+            crate::arm64::decode(0x7200_0c3f, 0).is_err(),
+            "ANDS is refused"
+        );
+        // The 32-bit form reads 31 as the zero register, which it already did.
+        match crate::arm64::decode(0x1200_0c3f, 0) {
+            Ok(Arm64Instruction::AndImmediate32 { rd, .. }) => assert_eq!(rd, 31),
+            other => panic!("expected AndImmediate32, got {other:?}"),
+        }
+    }
+
     use super::*;
 
     #[test]

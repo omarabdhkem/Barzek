@@ -2963,7 +2963,14 @@ impl Encoder {
     /// result before it is stored back into the guest register file.
     fn lower_logical_immediate(&mut self, opcode: u8, rd: u8, rn: u8, immediate: u64, wide: bool) {
         if wide {
-            self.load_guest_value(rn);
+            // In the 64-bit forms register 31 is the stack pointer, not the zero
+            // register, so it is read and written through the context's `sp`
+            // field rather than a register slot.
+            if rn == 31 {
+                self.load_frame(RAX, SP_OFFSET);
+            } else {
+                self.load_guest_value(rn);
+            }
             self.mov_imm64(R11, immediate);
             self.alu_register(opcode, RAX, R11);
         } else {
@@ -2975,7 +2982,11 @@ impl Encoder {
             self.mov_imm32(R11, immediate as u32);
             self.alu_register32(opcode, RAX, R11);
         }
-        self.store_frame(register_offset(rd as usize), RAX);
+        if wide && rd == 31 {
+            self.store_frame(SP_OFFSET, RAX);
+        } else {
+            self.store_frame(register_offset(rd as usize), RAX);
+        }
     }
 
     /// `CSEL` and friends: evaluate the condition into `rax`, build the true
