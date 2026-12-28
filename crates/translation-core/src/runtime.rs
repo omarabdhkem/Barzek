@@ -752,9 +752,12 @@ mod tests {
         runtime.call(0x6000, &mut context);
         assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
         assert_eq!(context.sp, entry, "the stack pointer did not move");
+        // `Rs` is the zero register in this word, so the observed value has
+        // nowhere to go and `Rt` - x0, the value that would have been stored -
+        // keeps what it had.
         assert_eq!(
-            context.registers[0], 0x1122_3344_5566_7788,
-            "and the mismatch left the loaded word in Xt"
+            context.registers[0], 0xdead,
+            "the mismatch discarded the observed word into the zero register"
         );
         assert_eq!(
             memory.read_width(0x8000, 8).expect("the word"),
@@ -1011,6 +1014,114 @@ mod tests {
         assert_eq!(
             context.registers[22], 0x2222_2222_2222_2222,
             "through the unit: and the second"
+        );
+    }
+
+    #[test]
+    fn the_acquire_compare_and_swap_runs_like_the_plain_one() {
+        // The image's word at 0x26c5dc: `casa w0, w1, [x2]`, the acquire form
+        // inside `__aarch64_cas4_acq`. The ordering is a hint at one thread, so
+        // the compare and swap is the same work, and the decoder used to refuse
+        // every `L`-set form.
+        let mut memory = GuestMemory::new().expect("memory");
+        memory.map_region(0x8000, vec![0u8; 16]).expect("scratch");
+        memory
+            .write_width(0x8000, 4, 0x1122_3344)
+            .expect("the word");
+        let runtime = TranslationRuntime::new(map_of(0x7e00, &[0x88e0_7c41, 0xd65f_03c0]));
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        context.registers[0] = 0x1122_3344;
+        context.registers[1] = 0xdead_beef;
+        context.registers[2] = 0x8000;
+        runtime.call(0x7e00, &mut context);
+        assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
+        assert_eq!(
+            memory.read_width(0x8000, 4).expect("the word"),
+            0xdead_beef,
+            "a match stored the new value"
+        );
+        assert_eq!(
+            context.registers[0], 0x1122_3344,
+            "and the compare register kept the value it compared"
+        );
+    }
+
+    #[test]
+    fn a_compare_and_swap_reports_the_observed_word_in_the_compare_register() {
+        // Both paths at both widths. A match stores `Rt` and leaves `Rs`; a
+        // mismatch leaves memory byte-identical and puts the observed word in
+        // `Rs`, which is how a retry loop learns what it lost to.
+        let run = |word: u32, wide: bool, compared: u64, desired: u64, in_memory: u64| {
+            let mut memory = GuestMemory::new().expect("memory");
+            memory.map_region(0x8000, vec![0u8; 16]).expect("scratch");
+            let width = if wide { 8 } else { 4 };
+            memory
+                .write_width(0x8000, width, in_memory)
+                .expect("the word");
+            let runtime = TranslationRuntime::new(map_of(0x7f00, &[word, 0xd65f_03c0]));
+            let make_context = context;
+            let mut context = make_context(&mut memory);
+            context.registers[0] = compared;
+            context.registers[1] = desired;
+            context.registers[2] = 0x8000;
+            runtime.call(0x7f00, &mut context);
+            assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
+            (
+                context.registers[0],
+                context.registers[1],
+                memory.read_width(0x8000, width).expect("the word"),
+            )
+        };
+
+        // 64-bit, match: the store lands and neither register changes.
+        let (rs, rt, memory) = run(0xc8a0_7c41, true, 0x1122, 0xdead, 0x1122);
+        assert_eq!(
+            (rs, rt, memory),
+            (0x1122, 0xdead, 0xdead),
+            "cas x0, x1, [x2], match"
+        );
+        // 64-bit, mismatch: memory unchanged, the observed word in Rs.
+        let (rs, rt, memory) = run(0xc8a0_7c41, true, 0x1122, 0xdead, 0x3344);
+        assert_eq!(
+            (rs, rt, memory),
+            (0x3344, 0xdead, 0x3344),
+            "cas x0, x1, [x2], mismatch"
+        );
+        // 64-bit, differing in one byte only: a comparison done at 32 bits would
+        // call this a match and store.
+        let (rs, _, memory) = run(
+            0xc8a0_7c41,
+            true,
+            0x1122_3344_5566_7788,
+            0xdead,
+            0x1122_3344_5566_7789,
+        );
+        assert_eq!(
+            (rs, memory),
+            (0x1122_3344_5566_7789, 0x1122_3344_5566_7789),
+            "one byte apart is a mismatch"
+        );
+        // 32-bit, match: the upper half of the compare register is not part of
+        // the comparison, which a 64-bit compare would get wrong.
+        let (rs, rt, memory) = run(
+            0x88a0_7c41,
+            false,
+            0xffff_ffff_1122_3344,
+            0xdead_beef,
+            0x1122_3344,
+        );
+        assert_eq!(
+            (rs, rt, memory),
+            (0xffff_ffff_1122_3344, 0xdead_beef, 0xdead_beef),
+            "cas w0, w1, [x2], match at 32 bits"
+        );
+        // 32-bit, mismatch.
+        let (rs, _, memory) = run(0x88a0_7c41, false, 0x1122_3344, 0xdead_beef, 0x1122_3345);
+        assert_eq!(
+            (rs, memory),
+            (0x1122_3345, 0x1122_3345),
+            "cas w0, w1, [x2], mismatch at 32 bits"
         );
     }
 
@@ -2612,11 +2723,20 @@ mod tests {
                     expected_memory_value, in_memory,
                     "a mismatch leaves memory byte-identical"
                 );
-                // Corrected expectation: the architecture writes the loaded
-                // value to `Rt`, and this word's `Rt` is x1. The test used to
-                // assert it landed in x0, the compare register, which is what
-                // the interpreter and the lowering both did wrong together.
-                assert_eq!(context.registers[1], in_memory, "and x1 takes the load");
+                // The architecture writes the observed value to `Rs`, the
+                // compare register, which is how a retry loop learns what
+                // memory held; `Rt` keeps the value it would have stored. This
+                // test and the interpreter both asserted `Rt` for a while, and
+                // the interpreter's comment said the manual agreed - it does
+                // not.
+                assert_eq!(
+                    context.registers[0], in_memory,
+                    "and x0, the compare register, takes the observed value"
+                );
+                assert_eq!(
+                    context.registers[1], desired,
+                    "while x1 keeps the value it would have stored"
+                );
             }
         }
     }

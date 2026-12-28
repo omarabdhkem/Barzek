@@ -456,11 +456,10 @@ impl ReferenceInterpreter {
                         };
                         memory.write_width(base, width, value)?;
                     } else {
-                        // The architecture puts the loaded value in `Rt`, not in
-                        // the compare register. This was `rs`, which agrees with
-                        // nothing but the translator's own mistake; both are
-                        // corrected here, and the agreement test with them.
-                        write_register(&mut registers, rt, loaded);
+                        // The architecture puts the observed value in `Rs`, the
+                        // compare register: that is how a retry loop learns what
+                        // memory held. `Rt` keeps the value it would have stored.
+                        write_register(&mut registers, rs, loaded);
                     }
                     next_pc
                 }

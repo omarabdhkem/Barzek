@@ -3841,9 +3841,13 @@ impl Encoder {
         let done = self.jmp_rel32();
         let here = self.code.len();
         self.patch_rel32(mismatch, here);
+        // A mismatch leaves the observed value in `Rs`, the comparand register -
+        // not in `Rt`, which is the value the store would have written. Writing
+        // `Rt` here reports nothing to the retry loop and silently clobbers the
+        // register the caller passed as the new value.
         self.load_frame(RAX, TEMP_SLOT);
-        if rt != 31 {
-            self.store_register_or_discard(rt, RAX);
+        if rs != 31 {
+            self.store_register_or_discard(rs, RAX);
         }
         let end = self.code.len();
         self.patch_rel32(done, end);

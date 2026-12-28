@@ -2213,7 +2213,17 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
     // `001000` at 29:24 and `111111` at 15:10, so a mask that stops there takes
     // them for a CAS whose `Rs` is whatever those words hold - 31 in the image's
     // `ldxr x0, [x2]`, which is the stack pointer's slot in the frame.
-    if word & 0x3fe0_fc00 == 0x08a0_7c00 {
+    // The mask ignores `L` (bit 22) and `o0` (bit 15), which together choose
+    // CAS, CASA, CASL or CASAL. The ordering is a hint at one thread, so all
+    // four compare and swap the same way, and refusing three of them refused
+    // `__aarch64_cas4_acq`'s own word.
+    if word & 0x3fa0_7c00 == 0x08a0_7c00 {
+        // `o0` set with `L` clear is CASL, and the architecture leaves it
+        // unallocated; the disassembler refuses the encoding, so this does too
+        // rather than accepting a word no assembler emits.
+        if (word >> 15) & 1 == 1 && (word >> 22) & 1 == 0 {
+            return Err(TranslationError::UnsupportedInstruction { word, offset });
+        }
         let wide = (word >> 30) & 0x3 == 0b11;
         let rs = ((word >> 16) & 0x1f) as u8;
         let rn = ((word >> 5) & 0x1f) as u8;
@@ -3505,6 +3515,30 @@ mod tests {
         assert!(
             crate::arm64::decode(adds, 0).is_err(),
             "ADDS extended refuses"
+        );
+    }
+
+    #[test]
+    fn the_compare_and_swap_family_decodes_its_ordering_bits_and_refuses_the_gap() {
+        // CAS, CASA and CASAL differ only in the ordering bits, and at one
+        // thread all three compare and swap the same way. CASL - `o0` set with
+        // `L` clear - is unallocated in the architecture and the disassembler
+        // refuses 0x88c07c41, so this does too.
+        for (word, name) in [
+            (0x88a0_7c41u32, "cas w0, w1, [x2]"),
+            (0x88e0_7c41, "casa w0, w1, [x2]"),
+            (0xc8e0_7c41, "casa x0, x1, [x2]"),
+            (0x88e0_7c61, "casal w0, w1, [x2]"),
+        ] {
+            match crate::arm64::decode(word, 0) {
+                Ok(Arm64Instruction::CompareAndSwap { .. }) => {}
+                other => panic!("{name} ({word:#x}) should decode, got {other:?}"),
+            }
+        }
+        assert!(
+            crate::arm64::decode(0x88c0_7c41, 0).is_err(),
+            "CASL (0x88c07c41) is unallocated in the architecture, and the \
+             disassembler refuses it; nothing emits it and nothing should accept it"
         );
     }
 
