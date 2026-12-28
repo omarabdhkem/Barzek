@@ -1135,8 +1135,12 @@ impl ReferenceInterpreter {
                     next_pc
                 }
                 I::Extract { rd, rn, rm, lsb } => {
-                    let low = read_register(&registers, rn);
-                    let high = read_register(&registers, rm);
+                    // Xn is the high half and Xm the low half: the result is
+                    // (Xm >> lsb) | (Xn << (64 - lsb)). These two were the other
+                    // way round, and so was the lowering, which is why the
+                    // differential could not see it either.
+                    let low = read_register(&registers, rm);
+                    let high = read_register(&registers, rn);
                     // A shift of 64 is not a shift, so the zero case is its
                     // own branch rather than a wrapping shift.
                     let value = if lsb == 0 {
@@ -1148,8 +1152,8 @@ impl ReferenceInterpreter {
                     next_pc
                 }
                 I::Extract32 { rd, rn, rm, lsb } => {
-                    let low = read_register(&registers, rn) as u32;
-                    let high = read_register(&registers, rm) as u32;
+                    let low = read_register(&registers, rm) as u32;
+                    let high = read_register(&registers, rn) as u32;
                     let value = if lsb == 0 {
                         low
                     } else {
@@ -2591,7 +2595,13 @@ mod tests {
             ),
             Ok(2)
         );
-        // extr x0, x1, x2, #4 over 0xab:f0.
+        // `extr x0, x1, x2, #4` with Xn = x1 = 0xf0 and Xm = x2 = 0xab. Xn is
+        // the high half and Xm the low half, so the result is
+        // (0xab >> 4) | (0xf0 << 60). 0xf0 << 60 is zero - the low four bits of
+        // 0xf0 are what would land in a 64-bit register and they are all zero -
+        // so the answer is 0xa. The expectation here used to be the other
+        // reading, and the interpreter had the registers exchanged the same
+        // way, so the two agreed with each other and with nothing else.
         let extr = plan(&[0x93c21020, 0xd65f03c0]);
         assert_eq!(
             extr.execute(
@@ -2599,7 +2609,7 @@ mod tests {
                 &mut GuestMemory::new().unwrap(),
                 10
             ),
-            Ok(0xb000_0000_0000_000f)
+            Ok(0xa)
         );
     }
 

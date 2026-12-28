@@ -246,7 +246,7 @@ fn fixtures() -> Vec<Fixture> {
                     label: "small operands, no high half".to_string(),
                     arguments: [3, 5, 7, 11, 100, 0],
                     memory: GuestMemory::new().unwrap(),
-                    expected: 0x0500_0000_0000_00f1,
+                    expected: 0x0300_0000_0000_00f1,
                     result_register: 0,
                 },
                 multiply_mix_case(
@@ -1398,8 +1398,11 @@ fn extract_edges_case(a: u64, b: u64, c: u64) -> FixtureCase {
 }
 
 fn reference_extract_edges(a: u64, b: u64, c: u64) -> u64 {
-    let moved = a;
-    let top = (a >> 63) | (b << 1);
+    // `extr x6, x0, x1, #0` answers Xm, which is x1, and `extr x7, x0, x1, #63`
+    // answers (Xm >> 63) | (Xn << 1) = (x1 >> 63) | (x0 << 1). Both lines here
+    // used to name the halves the other way round, matching the bug.
+    let moved = b;
+    let top = (b >> 63) | (a << 1);
     let rotated = c.rotate_right(17);
     moved ^ top ^ rotated
 }
@@ -1458,7 +1461,11 @@ fn reference_multiply_mix(a: u64, b: u64, c: u64, d: u64, e: u64) -> u64 {
     let madd = c.wrapping_mul(d).wrapping_add(e);
     let msub = e.wrapping_sub(a.wrapping_mul(c));
     let umulh = ((u128::from(a) * u128::from(b)) >> 64) as u64;
-    let extr = (a >> 8) | (b << 56);
+    // `extr x10, x0, x1, #8`: Xn = x0 is the high half and Xm = x1 the low
+    // half, so the result is (x1 >> 8) | (x0 << 56). This reference had the two
+    // exchanged, in the same direction as the lowering it was checking, which
+    // is why the two agreed with each other and with nothing else.
+    let extr = (b >> 8) | (a << 56);
     mul ^ madd ^ msub ^ umulh ^ extr
 }
 
