@@ -1151,6 +1151,7 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::LoadStorePair { .. }
             | Arm64Instruction::ReadSystemRegister { .. }
             | Arm64Instruction::VectorDuplicate { .. }
+            | Arm64Instruction::VectorLoadStore { width: 1, .. }
             | Arm64Instruction::VectorThreeSame {
                 op: arm64::VectorOperation::Eor
                     | arm64::VectorOperation::Orr
@@ -1514,6 +1515,7 @@ fn patch_fixups(
 
 const RAX: u8 = 0;
 const RSP: u8 = 4;
+const R10: u8 = 10;
 const R11: u8 = 11;
 
 const RCX: u8 = 1;
@@ -2838,11 +2840,13 @@ impl Encoder {
                 size,
                 index,
             } => self.lower_vector_duplicate(rd, rn, q, size, index),
-            Arm64Instruction::VectorLoadStore { .. } => {
-                // Not lowered yet; `is_supported` keeps it out, so this arm is
-                // unreachable in a translated block and a run refuses the word.
-                unreachable!("the decoder refuses SIMD load/store before lowering")
-            }
+            Arm64Instruction::VectorLoadStore {
+                rt,
+                rn,
+                offset,
+                load,
+                width,
+            } => self.lower_vector_load_store(rt, rn, offset, load, width),
             Arm64Instruction::VectorThreeSame {
                 rd,
                 rn,
@@ -2968,6 +2972,55 @@ impl Encoder {
         let offset = std::mem::offset_of!(crate::memory::GuestMemory, vector_registers) as i32
             + i32::from(index) * 16;
         self.add_immediate(RAX, offset);
+    }
+
+    /// Put the address of vector register `index` in `dest`, which must not be
+    /// `R11`.
+    fn vector_address_into(&mut self, dest: u8, index: u8) {
+        self.load_frame(R11, CONTEXT_SLOT);
+        self.mem_op(
+            0x8b,
+            dest,
+            R11,
+            std::mem::offset_of!(GuestContext, memory) as i32,
+        );
+        let offset = std::mem::offset_of!(crate::memory::GuestMemory, vector_registers) as i32
+            + i32::from(index) * 16;
+        self.add_immediate(dest, offset);
+    }
+
+    /// Move one byte between a vector register and guest memory.
+    ///
+    /// Only the byte form is lowered: it is the one the image refuses. The wider
+    /// forms stay refused by `is_supported` until each has its own test, because
+    /// a width mistake here moves the wrong number of bytes with no fault.
+    fn lower_vector_load_store(&mut self, rt: u8, rn: u8, offset: i64, load: bool, width: u8) {
+        debug_assert_eq!(width, 1, "only the byte form is lowered");
+        let base_disp = if rn == 31 {
+            SP_OFFSET
+        } else {
+            register_offset(rn as usize)
+        };
+        self.load_frame(R11, base_disp);
+        if offset != 0 {
+            self.add_immediate(R11, offset as i32);
+        }
+        self.store_frame(HELPER_ADDRESS_SLOT, R11);
+        if !load {
+            self.vector_address_into(R10, rt);
+            self.code.extend_from_slice(&[0x41, 0x0f, 0xb6, 0x02]); // movzx eax, byte [r10]
+            self.store_frame(HELPER_VALUE_SLOT, RAX);
+        }
+        self.call_memory_helper(load, 1);
+        if load {
+            self.store_frame(TEMP_SLOT, RAX);
+            self.vector_address_into(R10, rt);
+            self.code.extend_from_slice(&[0x49, 0xc7, 0x02, 0, 0, 0, 0]); // mov qword [r10], 0
+            self.code
+                .extend_from_slice(&[0x49, 0xc7, 0x42, 0x08, 0, 0, 0, 0]); // mov qword [r10+8], 0
+            self.load_frame(RAX, TEMP_SLOT);
+            self.code.extend_from_slice(&[0x41, 0x88, 0x02]); // mov [r10], al
+        }
     }
 
     fn lower_vector_duplicate(&mut self, rd: u8, rn: u8, q: bool, size: u8, index: u8) {
