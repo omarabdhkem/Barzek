@@ -1015,6 +1015,80 @@ mod tests {
     }
 
     #[test]
+    fn a_post_index_pair_access_against_a_register_base_uses_the_base_itself() {
+        // The post-index writeback used to be emitted before the accesses, so a
+        // post-index access read from base plus offset instead of base. A base of
+        // SP hid that, because the writeback was declined there; a general-purpose
+        // base is what shows it.
+        let markers: Vec<u8> = (0..64u16).map(|index| (0x40 + index) as u8).collect();
+        let word = |bytes: &[u8], at: usize| {
+            u64::from_le_bytes(bytes[at..at + 8].try_into().expect("eight bytes"))
+        };
+
+        // Load: `ldp q0, q1, [x1], #32` then store the pair where x2 points, so
+        // the bytes say which address the load used.
+        let mut memory = GuestMemory::new().expect("memory");
+        memory.map_region(0x8000, markers.clone()).expect("source");
+        memory.map_zeroed(0x8100, 64).expect("destination");
+        let runtime = TranslationRuntime::new(map_of(
+            0x7600,
+            &[
+                0xacc1_0420u32, // ldp q0, q1, [x1], #32
+                0xad00_0440,    // stp q0, q1, [x2], so the bytes say what was read
+                0xd65f_03c0,    // ret
+            ],
+        ));
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        context.registers[1] = 0x8000;
+        context.registers[2] = 0x8100;
+        runtime.call(0x7600, &mut context);
+        assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
+        assert_eq!(context.registers[1], 0x8020, "the load moved its base once");
+        for at in 0..4usize {
+            assert_eq!(
+                memory
+                    .read_width(0x8100 + at as u64 * 8, 8)
+                    .expect("stored"),
+                word(&markers, at * 8),
+                "the load read the element at the base, word {at}"
+            );
+        }
+
+        // Store: `ldp q0, q1, [x0]` then `stp q0, q1, [x1], #32`, so the bytes at
+        // the destination say the store used the base and the base moved after.
+        let mut memory = GuestMemory::new().expect("memory");
+        memory.map_region(0x8000, markers.clone()).expect("source");
+        memory.map_zeroed(0x8100, 64).expect("destination");
+        let runtime = TranslationRuntime::new(map_of(
+            0x7620,
+            &[
+                0xad40_0400u32, // ldp q0, q1, [x0]
+                0xac81_0420,    // stp q0, q1, [x1], #32
+                0xd65f_03c0,    // ret
+            ],
+        ));
+        let mut context = make_context(&mut memory);
+        context.registers[0] = 0x8000;
+        context.registers[1] = 0x8100;
+        runtime.call(0x7620, &mut context);
+        assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
+        assert_eq!(
+            context.registers[1], 0x8120,
+            "the store moved its base once"
+        );
+        for at in 0..4usize {
+            assert_eq!(
+                memory
+                    .read_width(0x8100 + at as u64 * 8, 8)
+                    .expect("stored"),
+                word(&markers, at * 8),
+                "the store wrote the element at its own address, word {at}"
+            );
+        }
+    }
+
+    #[test]
     fn a_vector_pair_whose_base_is_the_stack_pointer_moves_it() {
         // `ldp q0, q1, [sp], #32` and `stp q0, q0, [sp, #-32]!` are ordinary
         // instructions, and both move SP. The lowering used to decline the

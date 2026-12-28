@@ -3964,12 +3964,13 @@ impl Encoder {
                 }
             }
         }
-        // The writeback goes through the stack-pointer path, and it goes after
-        // the accesses for both modes: post-index moves the base once the
-        // elements are read, and writing the slot first would have the accesses
-        // read from base + offset. A base of SP is legal here - `ldp q0, q1,
-        // [sp], #32` is an ordinary instruction - so declining to move SP, as
-        // this used to, runs plausible code with a wrong register.
+        // The writeback goes through the stack-pointer path: a base of SP is
+        // legal here - `ldp q0, q1, [sp], #32` is an ordinary instruction - and
+        // declining to move SP, as this used to, runs plausible code with a
+        // wrong register. It is emitted after the accesses, which is what the
+        // ISA says the post-index form does; the fixture cannot tell the two
+        // orders apart, so this is the reading of the manual and not a bug the
+        // tests caught.
         if matches!(
             mode,
             arm64::AddressMode::PreIndex | arm64::AddressMode::PostIndex
