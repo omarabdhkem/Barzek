@@ -646,6 +646,57 @@ mod tests {
     }
 
     #[test]
+    fn a_register_entered_address_inside_a_body_is_a_branch_target_fault() {
+        // The census's entry 16 was a continuation inside a function, and the
+        // question was whether entering a body part-way through is what loses
+        // the frame. It is not reachable at all: the dispatcher enters an
+        // address only where the map holds a body, so a register value that
+        // points at a body's second word is a branch-target fault and not a
+        // mid-body entry. That rules the shape out, and it leaves the frame
+        // intact on the way out.
+        let mut map = CodeMap::new();
+        map.insert(
+            0x4000,
+            [0xd100_43ffu32, 0xd63f_0120] // sub sp, sp, #16; blr x9
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("body A");
+        map.insert(
+            0x5000,
+            [0xd503_201fu32, 0x9100_03e2, 0xd65f_03c0] // nop; mov x2, sp; ret
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("the body a register value points into");
+
+        let runtime = TranslationRuntime::new(map);
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        let entry = context.sp;
+        context.registers[9] = 0x5004; // the body's second word, not its start
+        runtime.call(0x4000, &mut context);
+        assert_ne!(context.fault, 0, "the entry was refused");
+        assert_eq!(
+            runtime.refusal(),
+            None,
+            "as a branch-target fault rather than a translator refusal"
+        );
+        assert_eq!(
+            context.fault_address, 0x5004,
+            "and it names the address the register held"
+        );
+        assert_eq!(
+            context.sp,
+            entry - 16,
+            "the frame A pushed is still in the context"
+        );
+    }
+
+    #[test]
     fn the_acquire_and_release_words_are_the_plain_loads_and_stores() {
         // A guest here runs on one thread, so the ordering an acquire or a
         // release asks for has no second observer to order against. Each word
