@@ -52,19 +52,20 @@ initialize("arm64") -> true
 isCompatibleWith(3) -> true, isCompatibleWith(6) -> false
 isSupported(libsynthetic_arm64.so) -> true
 loadLibrary(libsynthetic_arm64.so) -> 0x1
-getTrampoline(handle, "add", "JJJ") -> 0x7fecc7748000
+getTrampoline(handle, "add", "JJJ") -> 0x7f1e9f414000
 add(20, 22) -> 42
 getTrampoline(handle, "div", "JJJ") -> refused:
   getTrampoline: unsupported ARM64 instruction 0x04e0e3e0 at code offset 0
 unloadLibrary(handle) -> 0, then -1 for the stale handle
 ```
 
-Recorded on commit `79a9755`, Rust 1.90.0, x86_64 Linux. The refused word in
-that line is now an SVE encoding (`0x04e0e3e0`) rather than the `sdiv` the run
-printed: this engine targets baseline AArch64, so SVE is the kind of word the
-refusal is for, and `sdiv` has since been lowered. The handles and the
-trampoline address are addresses from that run and change between runs; the
-values after `->` that are not addresses are asserted by the test. Two lines are
+Recorded on commit `8b7db1e`, Rust 1.101.0, x86_64 Linux. The refused word is
+an SVE encoding: this engine targets baseline AArch64, so a word it will never
+support is what the refusal path is for, and the comment beside the fixture says
+why the example has to be one of those rather than an instruction the decoder
+may learn later. The handles and the trampoline address are addresses from that
+run and change between runs; the values after `->` that are not addresses are
+asserted by the test. Two lines are
 the project in miniature: `add(20, 22) -> 42` is guest ARM64 executed as
 generated x86_64, and the refused trampoline names the encoding it could not
 lower and where it sits, rather than returning a plausible wrong answer.
