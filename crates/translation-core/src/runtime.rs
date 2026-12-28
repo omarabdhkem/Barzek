@@ -443,6 +443,32 @@ mod tests {
     }
 
     #[test]
+    fn a_return_to_an_unmapped_address_reports_that_address() {
+        // A `ret` to an address no region holds: the dispatcher refuses it, and
+        // the address the guest returned to is the one thing the caller needs.
+        // Without a runtime the same fault is raised by the unit's own stub,
+        // which now records the address too.
+        let words: [u32; 2] = [0xd65f_03c0, 0xd65f_03c0]; // ret; ret
+        let runtime = TranslationRuntime::new(map_of(0x1000, &words));
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        context.registers[30] = 0xdead_beef;
+        // `resume`, not `call`: a chain root clears X30, and the point here is
+        // what happens to a return address the guest already holds.
+        runtime.resume(0x1000, &mut context);
+        assert_eq!(
+            context.fault, CALL_TARGET_FAULT,
+            "the return named an address no region holds"
+        );
+        assert_eq!(
+            context.fault_address, 0xdead_beef,
+            "and the fault carries that address"
+        );
+        assert_eq!(context.fault_address_valid, 1, "the address is valid");
+    }
+
+    #[test]
     fn an_indirect_branch_inside_a_unit_lands_on_the_body_it_names() {
         // The image's `br x16` inside a unit: the register's value is handed to
         // the dispatcher, which enters the body it names rather than the

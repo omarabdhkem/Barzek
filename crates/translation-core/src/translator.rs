@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 33;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 34;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -4052,9 +4052,33 @@ impl Encoder {
             self.load_frame(RAX, register_offset(30));
             self.store_frame(NEXT_SLOT, RAX);
             self.leave();
+            return;
         }
+        // No runtime: an address this unit does not hold is the branch-target
+        // fault, and RAX still holds the address the guest returned to, so it is
+        // recorded. The stub that follows sets the fault itself; this only fills
+        // in where it happened.
+        self.load_frame(R11, CONTEXT_SLOT);
+        self.store_base(
+            R11,
+            std::mem::offset_of!(GuestContext, fault_address) as i32,
+            RAX,
+        );
+        self.mov_imm64(RAX, 1);
+        self.store_base(
+            R11,
+            std::mem::offset_of!(GuestContext, fault_address_valid) as i32,
+            RAX,
+        );
     }
 
+    /// The branch-target fault, with no address of its own.
+    ///
+    /// The return path stores the address the guest returned to before reaching
+    /// here, because it has one. The guard that catches falling off the end of a
+    /// body does not: the guest named no address, and storing whatever is in a
+    /// register would report a fault at an address nothing asked for - which is
+    /// what the `valid` flag exists to distinguish.
     fn emit_invalid_branch_fault(&mut self) {
         self.load_frame(R11, CONTEXT_SLOT);
         self.mov_imm64(RAX, GUEST_MEMORY_FAULT);
