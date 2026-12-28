@@ -190,8 +190,28 @@ impl TranslationRuntime {
     /// This is the host boundary, so it is where the chain's allowance is set
     /// and where `X30` is cleared: the outermost `ret` then names zero, which is
     /// the one address a chain cannot continue at, so the chain ends instead of
-    /// returning into a host frame that is not there. The guest's own `X30` is
-    /// put back before this returns, so the host's register file is untouched.
+    /// returning into a host frame that is not there. A chain that returned
+    /// through the root puts the host's `X30` back; one that stopped on a fault
+    /// keeps the guest's, which the resume will need.
+    ///
+    /// Enter a block as a continuation of a chain that is already running.
+    ///
+    /// The difference from [`call`](Self::call) is the guest's `X30`. A chain
+    /// root clears it, so the outermost `ret` names zero and the chain ends. A
+    /// host that answered a supervisor call and is continuing the same guest
+    /// must not clear it: the guest's return address is live, and clearing it
+    /// makes the wrapper's own `ret` look like the root returning, which ends
+    /// the run as if the process had finished - silently, with no fault.
+    pub fn resume(&self, target: u64, context: &mut GuestContext) -> u64 {
+        context.steps = crate::MAX_EXECUTION_STEPS as u64;
+        context.fault = 0;
+        context.exception = 0;
+        context.fault_address = 0;
+        context.fault_address_valid = 0;
+        self.run_chain(target, context)
+    }
+
+    /// Run the chain entered at `target` as a new root.
     pub fn call(&self, target: u64, context: &mut GuestContext) -> u64 {
         context.steps = crate::MAX_EXECUTION_STEPS as u64;
         // A call is a fresh run, so the fault outputs belong to it and not to the
@@ -206,7 +226,14 @@ impl TranslationRuntime {
         let saved_return = context.registers[30];
         context.registers[30] = 0;
         let result = self.run_chain(target, context);
-        context.registers[30] = saved_return;
+        if context.fault == 0 {
+            // The chain returned through the root, so the guest is finished with
+            // this entry and the host's own X30 goes back. A chain that stopped
+            // on a fault has not finished: its X30 is the return address the
+            // guest will need when the host resumes it, and putting the host's
+            // value back here is what lost it.
+            context.registers[30] = saved_return;
+        }
         result
     }
 
@@ -926,6 +953,98 @@ mod tests {
             0xab,
             "a post-index store writes at the base and then moves it"
         );
+    }
+
+    #[test]
+    fn a_resume_keeps_the_return_address_that_a_chain_root_clears() {
+        // The reporter's shape: `_start` calls `one`, which makes a supervisor
+        // call and returns; the host answers and resumes at the `ret`. If the
+        // resume cleared X30, that `ret` would name zero, the chain would end as
+        // if the process finished, and `two` would never run.
+        //
+        // 0x1000: bl 0x2000 (one); bl 0x2020 (two); ret
+        // 0x2000: svc #0; ret
+        // 0x2020: svc #0; ret
+        let mut map = CodeMap::new();
+        // The map is split at call sites, as a loader splits it: a return into
+        // the middle of a body would be refused as an address no body starts at.
+        map.insert(
+            0x1000,
+            [0x9400_0400u32]
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("start");
+        map.insert(
+            0x1004,
+            [0x9400_0407u32]
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("start, second call");
+        map.insert(
+            0x1008,
+            [0xd65f_03c0u32]
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("start, the root's return");
+        map.insert(
+            0x2000,
+            [0xd400_0001u32, 0xd65f_03c0]
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("one");
+        map.insert(
+            0x2020,
+            [0xd400_0001u32, 0xd65f_03c0]
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("two");
+        let runtime = TranslationRuntime::new(map);
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+
+        runtime.call(0x1000, &mut context);
+        assert_eq!(context.fault, EXCEPTION_FAULT, "the first call reached one");
+        assert_eq!(
+            context.registers[30], 0x1004,
+            "and its return address is live"
+        );
+
+        // The host answers and resumes at the `ret`, as a syscall loop does.
+        runtime.resume(0x2004, &mut context);
+        assert_eq!(
+            context.fault, EXCEPTION_FAULT,
+            "the chain continued into two rather than ending at the first return"
+        );
+        assert_eq!(
+            context.registers[30], 0x1008,
+            "the second call's return address"
+        );
+
+        // The root's own return address is zero, as the host sets it; the ret in
+        // `two` then ends the chain rather than looping.
+        context.registers[30] = 0;
+        runtime.resume(0x2024, &mut context);
+        assert_eq!(
+            context.fault, 0,
+            "the chain returned through the root and ended"
+        );
+
+        // And a chain root still ends at X30 = 0, which is what the clearing
+        // exists for: the original behaviour is pinned, not lost.
+        let mut fresh = make_context(&mut memory);
+        runtime.call(0x1008, &mut fresh);
+        assert_eq!(fresh.fault, 0, "a root's ret to zero ends the chain");
     }
 
     #[test]
