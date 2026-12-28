@@ -55,11 +55,14 @@ loadLibrary(libsynthetic_arm64.so) -> 0x1
 getTrampoline(handle, "add", "JJJ") -> 0x7fecc7748000
 add(20, 22) -> 42
 getTrampoline(handle, "div", "JJJ") -> refused:
-  getTrampoline: unsupported ARM64 instruction 0x9ac10c00 at code offset 0
+  getTrampoline: unsupported ARM64 instruction 0x04e0e3e0 at code offset 0
 unloadLibrary(handle) -> 0, then -1 for the stale handle
 ```
 
-Recorded on commit `79a9755`, Rust 1.90.0, x86_64 Linux. The handles and the
+Recorded on commit `79a9755`, Rust 1.90.0, x86_64 Linux. The refused word in
+that line is now an SVE encoding (`0x04e0e3e0`) rather than the `sdiv` the run
+printed: this engine targets baseline AArch64, so SVE is the kind of word the
+refusal is for, and `sdiv` has since been lowered. The handles and the
 trampoline address are addresses from that run and change between runs; the
 values after `->` that are not addresses are asserted by the test. Two lines are
 the project in miniature: `add(20, 22) -> 42` is guest ARM64 executed as
