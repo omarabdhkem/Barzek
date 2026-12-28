@@ -800,6 +800,267 @@ mod tests {
     }
 
     #[test]
+    fn a_call_to_a_body_that_is_only_a_ret_returns_the_callee_saved_registers() {
+        // 0x25e1d0 in the image is four bytes: a single `ret`, sitting just
+        // before __init_libc's prologue and called with `bl` from 0x25e2e4. It
+        // is the only thing between a correct x19 and a wrong one, so: a caller
+        // that calls it and then reads its callee-saved registers back.
+        let mut map = CodeMap::new();
+        map.insert(
+            0x9600,
+            [
+                0x9400_0008u32, // bl 0x9620
+                0xaa13_03e0,    // mov x0, x19
+                0xaa14_03e1,    // mov x1, x20
+                0xaa15_03e2,    // mov x2, x21
+                0xd280_001e,    // mov x30, #0
+                0xd65f_03c0,    // ret
+            ]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect(),
+        )
+        .expect("the caller");
+        map.insert(
+            0x9620,
+            [0xd65f_03c0u32] // ret, and nothing else
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("the thunk");
+        let runtime = TranslationRuntime::new(map);
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        context.sp -= 256;
+        context.registers[19] = 0x1111_1111_1111_1111;
+        context.registers[20] = 0x2222_2222_2222_2222;
+        context.registers[21] = 0x3333_3333_3333_3333;
+        runtime.call(0x9600, &mut context);
+        assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
+        assert_eq!(context.registers[0], 0x1111_1111_1111_1111, "x19 survived");
+        assert_eq!(context.registers[1], 0x2222_2222_2222_2222, "x20 survived");
+        assert_eq!(context.registers[2], 0x3333_3333_3333_3333, "x21 survived");
+
+        // And where the caller itself was reached through a register call.
+        let mut map = CodeMap::new();
+        map.insert(
+            0x9620,
+            [0xd63f_0120u32, 0xd65f_03c0] // blr x9; ret
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("the entry");
+        map.insert(
+            0x9630,
+            [
+                0x9400_000cu32, // bl 0x9660
+                0xaa13_03e0,    // mov x0, x19
+                0xaa14_03e1,    // mov x1, x20
+                0xd280_001e,    // mov x30, #0
+                0xd65f_03c0,    // ret
+            ]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect(),
+        )
+        .expect("the caller reached through a register");
+        map.insert(
+            0x9660,
+            [0xd65f_03c0u32]
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("the thunk again");
+        let runtime = TranslationRuntime::new(map);
+        let mut context = make_context(&mut memory);
+        context.sp -= 256;
+        context.registers[9] = 0x9630;
+        context.registers[19] = 0x1111_1111_1111_1111;
+        context.registers[20] = 0x2222_2222_2222_2222;
+        runtime.call(0x9620, &mut context);
+        assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
+        assert_eq!(context.registers[0], 0x1111_1111_1111_1111, "x19 survived");
+        assert_eq!(context.registers[1], 0x2222_2222_2222_2222, "x20 survived");
+    }
+
+    #[test]
+    fn a_pair_store_at_a_stack_offset_writes_both_registers() {
+        let words = [
+            0xa901_53f3, // 0x9500: stp x19, x20, [sp, #16]
+            0xd280_0013, // 0x9504: mov x19, #0
+            0xd280_0014, // 0x9508: mov x20, #0
+            0xa941_5bf5, // 0x950c: ldp x21, x22, [sp, #16]
+            0xd65f_03c0, // 0x9510: ret
+        ];
+        let runtime = TranslationRuntime::new(map_of(0x9500, &words));
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        context.sp -= 256;
+        context.registers[19] = 0x1111_1111_1111_1111;
+        context.registers[20] = 0x2222_2222_2222_2222;
+        runtime.call(0x9500, &mut context);
+        assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
+        assert_eq!(
+            context.registers[21], 0x1111_1111_1111_1111,
+            "the pair store wrote the first register"
+        );
+        assert_eq!(
+            context.registers[22], 0x2222_2222_2222_2222,
+            "and the second"
+        );
+
+        // The exact sequence the failing callee used, as one body: two pair
+        // stores at different offsets, the registers clobbered, then the
+        // restore from the lower pair.
+        let words = [
+            0xa901_53f3, // 0x9540: stp x19, x20, [sp, #16]
+            0xa902_53f3, // 0x9544: stp x19, x20, [sp, #32]
+            0xd295_5553, // 0x9548: mov x19, #0xaaaa
+            0xd297_7774, // 0x954c: mov x20, #0xbbbb
+            0xa941_53f3, // 0x9550: ldp x19, x20, [sp, #16]
+            0xd65f_03c0, // 0x9554: ret
+        ];
+        let runtime = TranslationRuntime::new(map_of(0x9540, &words));
+        let mut context = make_context(&mut memory);
+        context.sp -= 256;
+        context.registers[19] = 0x1111_1111_1111_1111;
+        context.registers[20] = 0x2222_2222_2222_2222;
+        runtime.call(0x9540, &mut context);
+        assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
+        assert_eq!(
+            context.registers[19], 0x1111_1111_1111_1111,
+            "two pairs and a restore: the first register"
+        );
+        assert_eq!(
+            context.registers[20], 0x2222_2222_2222_2222,
+            "two pairs and a restore: the second"
+        );
+
+        // The same instructions inside a callee that a unit carries.
+        let mut map = CodeMap::new();
+        map.insert(
+            0x9520,
+            [0x9400_0004u32, 0xd65f_03c0] // bl 0x9530; ret
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("the caller");
+        map.insert(
+            0x9530,
+            [
+                0xa901_53f3u32,
+                0xd280_0013,
+                0xd280_0014,
+                0xa941_5bf5,
+                0xd280_001e,
+                0xd65f_03c0,
+            ]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect(),
+        )
+        .expect("the callee");
+        let runtime = TranslationRuntime::new(map);
+        let mut context = make_context(&mut memory);
+        context.sp -= 256;
+        context.registers[19] = 0x1111_1111_1111_1111;
+        context.registers[20] = 0x2222_2222_2222_2222;
+        runtime.call(0x9520, &mut context);
+        assert_eq!(context.fault, 0, "the unit ran: {:?}", runtime.refusal());
+        assert_eq!(
+            context.registers[21], 0x1111_1111_1111_1111,
+            "through the unit: the first register"
+        );
+        assert_eq!(
+            context.registers[22], 0x2222_2222_2222_2222,
+            "through the unit: and the second"
+        );
+    }
+
+    #[test]
+    #[ignore = "reproduction: the caller reads x19 back and x20 as zero, while the same \
+                sequence as one body and inside a unit passes; the difference is the \
+                caller's own frame around the call"]
+    fn a_callee_that_saves_and_restores_a_pair_returns_the_callers_values() {
+        // The shape left in the live run: a callee saves x19 and x20, uses
+        // them, restores them from the same slot, and returns. If a restore
+        // reads the wrong slot, the caller sees a neighbouring register's value.
+        let cases: [(u64, u32, u32, u32); 3] = [
+            // (sp offset, save word, extra save word, restore word)
+            (16, 0xa901_53f3, 0xa902_53f3, 0xa941_53f3), // one pair at #16
+            (32, 0xa902_53f3, 0xa901_53f3, 0xa942_53f3), // one pair at #32
+            (16, 0xa901_53f3, 0xa901_03f3, 0xa941_53f3), // and a lower pair too
+        ];
+        for (offset, save, extra_save, restore) in cases {
+            let mut map = CodeMap::new();
+            map.insert(
+                0x9400,
+                [
+                    0xd101_03ffu32, // sub sp, sp, #64
+                    0x9400_0007,    // bl 0x9420
+                    0x9101_03ff,    // add sp, sp, #64
+                    0xaa13_03e0,    // mov x0, x19
+                    0xaa14_03e1,    // mov x1, x20
+                    0xd280_001e,    // mov x30, #0
+                    0xd65f_03c0,    // ret
+                ]
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+            )
+            .expect("the caller");
+            map.insert(
+                0x9420,
+                [
+                    save,        // stp x19, x20, [sp, #offset]
+                    extra_save,  // a second pair, so the frame is not one slot
+                    0xd295_5553, // mov x19, #0xaaaa
+                    0xd297_7774, // mov x20, #0xbbbb
+                    restore,     // ldp x19, x20, [sp, #offset]
+                    // No `mov x30, #0` here: the callee returns through the
+                    // link register the call set, which is the point of the
+                    // test.
+                    0xd65f_03c0, // ret
+                ]
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+            )
+            .expect("the callee");
+
+            let runtime = TranslationRuntime::new(map);
+            let mut memory = GuestMemory::new().expect("memory");
+            let make_context = context;
+            let mut context = make_context(&mut memory);
+            context.sp -= 256;
+            context.registers[19] = 0x1111_1111_1111_1111;
+            context.registers[20] = 0x2222_2222_2222_2222;
+            runtime.call(0x9400, &mut context);
+            assert_eq!(
+                context.fault,
+                0,
+                "offset {offset} ran: {:?} at {:#x}",
+                runtime.refusal(),
+                context.fault_address
+            );
+            assert_eq!(
+                context.registers[0], 0x1111_1111_1111_1111,
+                "offset {offset}: the caller read x19 back"
+            );
+            assert_eq!(
+                context.registers[1], 0x2222_2222_2222_2222,
+                "offset {offset}: and x20"
+            );
+        }
+    }
+
+    #[test]
     fn a_move_immediate_lands_in_its_own_destination_and_not_one_slot_low() {
         // The poll wrapper's four words, with the register dump beside them:
         // `mov x5, #8` left 8 in x4. One slot low is eight bytes, so the test
