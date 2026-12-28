@@ -1069,6 +1069,8 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::MovRegister32 { .. }
             | Arm64Instruction::CompareRegister32 { .. }
             | Arm64Instruction::AddShifted { .. }
+            | Arm64Instruction::AddExtended { .. }
+            | Arm64Instruction::SubExtended { .. }
             | Arm64Instruction::SubShifted { .. }
             | Arm64Instruction::Adds { .. }
             | Arm64Instruction::Subs { .. }
@@ -2084,6 +2086,42 @@ impl Encoder {
                 self.shift_immediate(R11, shift, amount);
                 self.alu_register(0x2b, RAX, R11);
                 self.store_frame(register_offset(rd as usize), RAX);
+            }
+            Arm64Instruction::AddExtended {
+                rd,
+                rn,
+                rm,
+                option,
+                amount,
+            }
+            | Arm64Instruction::SubExtended {
+                rd,
+                rn,
+                rm,
+                option,
+                amount,
+            } => {
+                // The second operand is widened and shifted before the
+                // arithmetic; the first and the destination may be the stack
+                // pointer, which is read and written through the context.
+                if rn == 31 {
+                    self.load_frame(RAX, SP_OFFSET);
+                } else {
+                    self.load_frame(RAX, register_offset(rn as usize));
+                }
+                self.load_frame(R11, register_offset(rm as usize));
+                self.extend_operand(option, amount);
+                let opcode = if matches!(instruction, Arm64Instruction::AddExtended { .. }) {
+                    0x03
+                } else {
+                    0x2b
+                };
+                self.alu_register(opcode, RAX, R11);
+                if rd == 31 {
+                    self.store_frame(SP_OFFSET, RAX);
+                } else {
+                    self.store_frame(register_offset(rd as usize), RAX);
+                }
             }
             // `add`/`sub` leave host SF, ZF, CF and OF in exactly the guest
             // N, C, Z and V positions, so the result doubles as the flag
@@ -3410,6 +3448,40 @@ impl Encoder {
         self.code.push(0xba);
         self.code.push(0xc0 | (4 << 3) | (reg & 7)); // bt r/m64, imm8
         self.code.push(bit);
+    }
+
+    /// Widen the operand in `R11` the way an extended-register form asks, then
+    /// shift it left. Sign extension is done with a shift pair so no new
+    /// instruction encoding is needed.
+    fn extend_operand(&mut self, option: arm64::Extend, amount: u8) {
+        match option {
+            arm64::Extend::Uxtb => {
+                self.mov_imm64(RCX, 0xff);
+                self.alu_register(0x23, R11, RCX);
+            }
+            arm64::Extend::Uxth => {
+                self.mov_imm64(RCX, 0xffff);
+                self.alu_register(0x23, R11, RCX);
+            }
+            arm64::Extend::Uxtw => {
+                self.mov_imm64(RCX, 0xffff_ffff);
+                self.alu_register(0x23, R11, RCX);
+            }
+            arm64::Extend::Uxtx | arm64::Extend::Sxtx => {}
+            arm64::Extend::Sxtb => {
+                self.shift_immediate(R11, arm64::Shift::Lsl, 56);
+                self.shift_immediate(R11, arm64::Shift::Asr, 56);
+            }
+            arm64::Extend::Sxth => {
+                self.shift_immediate(R11, arm64::Shift::Lsl, 48);
+                self.shift_immediate(R11, arm64::Shift::Asr, 48);
+            }
+            arm64::Extend::Sxtw => {
+                self.shift_immediate(R11, arm64::Shift::Lsl, 32);
+                self.shift_immediate(R11, arm64::Shift::Asr, 32);
+            }
+        }
+        self.shift_immediate(R11, arm64::Shift::Lsl, amount);
     }
 
     fn shift_immediate(&mut self, reg: u8, shift: arm64::Shift, amount: u8) {

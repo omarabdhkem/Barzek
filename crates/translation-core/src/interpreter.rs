@@ -322,6 +322,30 @@ impl ReferenceInterpreter {
             pc = match instruction {
                 // Hints and BTI landing pads retire without changing state.
                 I::Hint { .. } => next_pc,
+                I::AddExtended {
+                    rd,
+                    rn,
+                    rm,
+                    option,
+                    amount,
+                }
+                | I::SubExtended {
+                    rd,
+                    rn,
+                    rm,
+                    option,
+                    amount,
+                } => {
+                    let extended = extend_operand(read_register(&registers, rm), option, amount);
+                    let left = read_register(&registers, rn);
+                    let value = if matches!(instruction, I::AddExtended { .. }) {
+                        left.wrapping_add(extended)
+                    } else {
+                        left.wrapping_sub(extended)
+                    };
+                    write_register(&mut registers, rd, value);
+                    next_pc
+                }
                 // The engine surfaces the exception rather than answering it:
                 // the interpreter stops where the translated block stops, with
                 // the same kind and the same immediate.
@@ -1243,6 +1267,21 @@ fn add_signed(base: u64, offset: i64) -> Result<u64, TranslationError> {
         address: base,
         width: 8,
     })
+}
+
+/// One extended-register operand: widen the low bits, then shift left.
+fn extend_operand(value: u64, option: crate::arm64::Extend, amount: u8) -> u64 {
+    use crate::arm64::Extend;
+    let widened = match option {
+        Extend::Uxtb => value & 0xff,
+        Extend::Uxth => value & 0xffff,
+        Extend::Uxtw => value & 0xffff_ffff,
+        Extend::Uxtx | Extend::Sxtx => value,
+        Extend::Sxtb => (value as u8 as i8) as i64 as u64,
+        Extend::Sxth => (value as u16 as i16) as i64 as u64,
+        Extend::Sxtw => (value as u32 as i32) as i64 as u64,
+    };
+    widened << amount
 }
 
 #[cfg(test)]

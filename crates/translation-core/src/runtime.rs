@@ -465,6 +465,45 @@ mod tests {
     }
 
     #[test]
+    fn the_translator_and_the_interpreter_agree_on_the_extended_register_add() {
+        // One body per option, run through both backends with the same inputs:
+        // the engine's translation has to agree with the reference model on the
+        // widening, the shift and the arithmetic, or the model cannot validate it.
+        for option in 0..=7u32 {
+            // The same instruction with the option field replaced, so every
+            // widening is exercised on one encoding rather than on eight
+            // hand-written words.
+            let word = (0x8b21_cc42u32 & !(0b111 << 13)) | (option << 13);
+            let body: Vec<u8> = [word, 0xd65f_03c0]
+                .iter()
+                .flat_map(|w| w.to_le_bytes())
+                .collect();
+            let mut interpreter_memory = GuestMemory::new().expect("memory");
+            let function = crate::interpreter::ReferenceInterpreter::compile(&body)
+                .unwrap_or_else(|error| panic!("{option}: the interpreter refuses: {error}"));
+            let interpreted = function
+                .execute_with_state([5, 0xffff_fff9, 0, 0, 0, 0], &mut interpreter_memory, 100)
+                .unwrap_or_else(|error| panic!("{option}: the interpreter failed: {error}"))
+                .registers[2];
+
+            let mut map = crate::CodeMap::new();
+            map.insert(0, body).expect("body");
+            let runtime = TranslationRuntime::new(map);
+            let mut memory = GuestMemory::new().expect("memory");
+            let mut context = context(&mut memory);
+            context.registers[0] = 5;
+            context.registers[1] = 0xffff_fff9;
+            let translated = runtime.call(0, &mut context);
+            assert_eq!(context.fault, 0, "{option}: the block did not fault");
+            assert_eq!(
+                context.registers[2], interpreted,
+                "{option}: the translated x2 must be what the interpreter's x2 is"
+            );
+            let _ = translated;
+        }
+    }
+
+    #[test]
     fn a_faulting_load_reports_the_address_it_faulted_at() {
         // `ldr x0, [x1]; ret` with x1 in no mapped region: the address the guest
         // touched is in the context, so a caller does not have to replay the run
