@@ -1783,24 +1783,16 @@ fn memory_image(memory: &GuestMemory) -> Vec<Option<u64>> {
 }
 
 /// Run one case through the translated backend, optionally watching a register.
+///
+/// The run goes through `TranslationRuntime` rather than the sealed block the
+/// differential comparison uses, because a watch is a property of the runtime:
+/// it decides what the translator emits. Both paths run the same translated
+/// code, so a difference here would be a difference in the emission.
 fn translator_run_watching(
     code: &[u8],
     case: &FixtureCase,
     register: Option<u8>,
 ) -> (ObservedRun, usize) {
-    let backend = TranslatorBackend::new();
-    let block = backend
-        .translate_with_options(
-            &TranslationRequest {
-                code,
-                guest_address: GUEST_ADDRESS,
-            },
-            Options::default(),
-        )
-        .expect("the fixture lowers");
-    let machine_code = block.code().expect("the backend produced code");
-    let executable =
-        ExecutableCode::from_code(machine_code).expect("the translated code is sealed");
     let mut memory = case.memory.clone();
     let mut registers = [0u64; 31];
     registers[..case.arguments.len()].copy_from_slice(&case.arguments);
