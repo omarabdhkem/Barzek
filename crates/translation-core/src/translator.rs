@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 59;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 60;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -2827,14 +2827,22 @@ impl Encoder {
                 self.store_register_or_discard(rd, RDX);
             }
             Arm64Instruction::Extract { rd, rn, rm, lsb } => {
-                self.load_operand(RAX, rn);
-                self.load_operand(R11, rm);
+                // "Extract" concatenates Xn:Xm with Xn the HIGH half and Xm the
+                // LOW half, so the result is (Xm >> lsb) | (Xn << (64 - lsb)).
+                // `shrd` takes its destination as the low half, which is why
+                // the first source register is loaded second here. The two were
+                // the other way round, and `ror` - the same register in both
+                // slots - is why no rotate-shaped fixture could see it.
+                self.load_operand(RAX, rm);
+                self.load_operand(R11, rn);
                 self.shrd_immediate(true, RAX, R11, lsb);
                 self.store_register_or_discard(rd, RAX);
             }
             Arm64Instruction::Extract32 { rd, rn, rm, lsb } => {
-                self.load_operand32(RAX, rn);
-                self.load_operand32(R11, rm);
+                // The same funnel over 32-bit halves: (Wm >> lsb) | (Wn << (32 -
+                // lsb)).
+                self.load_operand32(RAX, rm);
+                self.load_operand32(R11, rn);
                 self.shrd_immediate(false, RAX, R11, lsb);
                 self.store_register_or_discard(rd, RAX);
             }
@@ -6610,20 +6618,24 @@ mod tests {
 
     #[test]
     fn lowers_extract_as_a_funnel_shift() {
-        // EXTR X0, X0, X1, #8 shifts Xn down and brings Xm up into the
-        // vacated high bits.
+        // `extr x0, x0, x1, #8`: Xn is the HIGH half and Xm the LOW half, so
+        // the result is (Xm >> 8) | (Xn << 56) - x1 contributes nothing at this
+        // shift and x0's low byte moves to the top. This test used to assert
+        // the other reading, and it passed because the lowering had the two
+        // registers exchanged in the same direction: a fixture built from the
+        // misreading cannot catch it.
         let (result, _) = run(
             &[0x93c1_2000, 0xd65f_03c0],
             [0x1122_3344_5566_7788, 0xab, 0, 0, 0, 0],
         );
-        assert_eq!(result, 0xab11_2233_4455_6677);
+        assert_eq!(result, 0x8800_0000_0000_0000);
 
-        // LSB 0 is a plain move of Xn.
+        // LSB 0 is a plain move of Xm, which is the second source register.
         let (result, _) = run(
             &[0x93c1_0000, 0xd65f_03c0],
             [0x1122_3344_5566_7788, 0xab, 0, 0, 0, 0],
         );
-        assert_eq!(result, 0x1122_3344_5566_7788);
+        assert_eq!(result, 0xab);
 
         // ROR is EXTR with the same register in both halves.
         let (result, _) = run(
