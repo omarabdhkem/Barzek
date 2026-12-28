@@ -41,6 +41,11 @@ pub struct GuestMemory {
     pub(crate) write_memory_bridge8: usize,
     pub(crate) write_memory_bridge16: usize,
     pub(crate) write_memory_bridge32: usize,
+    // The sixteen-byte pair, which passes the address of a frame scratch rather
+    // than a value: a register holds eight bytes and a guest element can be
+    // sixteen.
+    pub(crate) read_memory_bridge16b: usize,
+    pub(crate) write_memory_bridge16b: usize,
 }
 
 impl GuestMemory {
@@ -71,6 +76,8 @@ impl GuestMemory {
                 write_memory_bridge32,
             ],
         ) = crate::translator::sized_memory_bridge_addresses();
+        let (read_memory_bridge16b, write_memory_bridge16b) =
+            crate::translator::sixteen_byte_bridge_addresses();
         let mut memory = Self {
             regions: Vec::new(),
             stack_pointer: STACK_TOP,
@@ -83,6 +90,8 @@ impl GuestMemory {
             write_memory_bridge8,
             write_memory_bridge16,
             write_memory_bridge32,
+            read_memory_bridge16b,
+            write_memory_bridge16b,
         };
         memory.map_region(stack_base, vec![0; stack_size])?;
         Ok(memory)

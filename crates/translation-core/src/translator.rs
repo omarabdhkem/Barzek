@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 25;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 26;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -70,8 +70,15 @@ const HELPER_WIDTH_SLOT: usize = HELPER_VALUE_SLOT + 8;
 const TEMP_SLOT: usize = HELPER_WIDTH_SLOT + 8;
 const TEMP2_SLOT: usize = TEMP_SLOT + 8;
 
+/// Frame slot holding the sixteen bytes a 128-bit guest access moves.
+///
+/// The memory bridges pass a value in a register, and a register holds eight
+/// bytes. A sixteen-byte access passes a pointer to these bytes instead, which
+/// is what makes one element one call rather than two that can half complete.
+const SCRATCH_SLOT: usize = TEMP2_SLOT + 8;
+
 /// Frame slot holding the guest steps this call may still execute.
-const STEPS_SLOT: usize = TEMP2_SLOT + 8;
+const STEPS_SLOT: usize = SCRATCH_SLOT + 16;
 
 /// Frame slot holding the guest address the chain continues at, or zero.
 ///
@@ -1599,6 +1606,8 @@ unsafe extern "C" {
     fn translation_core_read_memory_bridge8();
     fn translation_core_read_memory_bridge16();
     fn translation_core_read_memory_bridge32();
+    fn translation_core_read_memory_bridge16b();
+    fn translation_core_write_memory_bridge16b();
     fn translation_core_write_memory_bridge8();
     fn translation_core_write_memory_bridge16();
     fn translation_core_write_memory_bridge32();
@@ -1615,6 +1624,13 @@ pub(crate) fn sized_memory_bridge_addresses() -> ([usize; 3], [usize; 3]) {
             translation_core_write_memory_bridge16 as *const () as usize,
             translation_core_write_memory_bridge32 as *const () as usize,
         ],
+    )
+}
+
+pub(crate) fn sixteen_byte_bridge_addresses() -> (usize, usize) {
+    (
+        translation_core_read_memory_bridge16b as *const () as usize,
+        translation_core_write_memory_bridge16b as *const () as usize,
     )
 }
 
@@ -1734,6 +1750,97 @@ translation_core_write_memory_bridge32:
     read_helper32 = sym read_memory_helper32,
     write_helper32 = sym write_memory_helper32,
 );
+
+// The sixteen-byte pair: the value is not in a register, so the bridge passes
+// the address of the frame scratch instead of a value.
+core::arch::global_asm!(
+    r#"
+    .text
+    .global translation_core_read_memory_bridge16b
+    .type translation_core_read_memory_bridge16b,@function
+translation_core_read_memory_bridge16b:
+    push rax
+    mov rdi, [rsp]
+    mov rsi, [rsp + {memory_slot}]
+    mov rdx, [rsp + {address_slot}]
+    lea rcx, [rsp + {scratch_slot}]
+    call {read_helper16b}
+    add rsp, 8
+    ret
+    .size translation_core_read_memory_bridge16b, .-translation_core_read_memory_bridge16b
+
+    .global translation_core_write_memory_bridge16b
+    .type translation_core_write_memory_bridge16b,@function
+translation_core_write_memory_bridge16b:
+    push rax
+    mov rdi, [rsp]
+    mov rsi, [rsp + {memory_slot}]
+    mov rdx, [rsp + {address_slot}]
+    lea rcx, [rsp + {scratch_slot}]
+    call {write_helper16b}
+    add rsp, 8
+    ret
+    .size translation_core_write_memory_bridge16b, .-translation_core_write_memory_bridge16b
+    "#,
+    memory_slot = const HELPER_MEMORY_SLOT + 16,
+    address_slot = const HELPER_ADDRESS_SLOT + 16,
+    scratch_slot = const SCRATCH_SLOT + 16,
+    read_helper16b = sym read_memory_helper16b,
+    write_helper16b = sym write_memory_helper16b,
+);
+
+/// Read sixteen bytes into `out`, reporting the first byte that faulted.
+pub(crate) extern "C" fn read_memory_helper16b(
+    context: *mut GuestContext,
+    memory: *mut GuestMemory,
+    address: u64,
+    out: *mut u8,
+) {
+    // SAFETY: the translated block passes its own live context, sandbox and frame
+    // scratch, and `out` names sixteen writable bytes in that frame.
+    let memory = unsafe { &*memory };
+    for index in 0..16u64 {
+        match memory.read_width(address.wrapping_add(index), 1) {
+            Ok(value) => unsafe { *out.wrapping_add(index as usize) = value as u8 },
+            Err(_) => {
+                // SAFETY: the same context pointer was supplied to the block.
+                unsafe {
+                    (*context).fault = 1;
+                    (*context).fault_address = address.wrapping_add(index);
+                    (*context).fault_address_valid = 1;
+                }
+                return;
+            }
+        }
+    }
+}
+
+/// Write sixteen bytes from `src`, reporting the first byte that faulted.
+pub(crate) extern "C" fn write_memory_helper16b(
+    context: *mut GuestContext,
+    memory: *mut GuestMemory,
+    address: u64,
+    src: *const u8,
+) {
+    // SAFETY: the translated block passes its own live context, sandbox and frame
+    // scratch, and `src` names sixteen readable bytes in that frame.
+    let memory = unsafe { &mut *memory };
+    for index in 0..16u64 {
+        let value = unsafe { *src.wrapping_add(index as usize) };
+        if memory
+            .write_width(address.wrapping_add(index), 1, u64::from(value))
+            .is_err()
+        {
+            // SAFETY: the same context pointer was supplied to the block.
+            unsafe {
+                (*context).fault = 1;
+                (*context).fault_address = address.wrapping_add(index);
+                (*context).fault_address_valid = 1;
+            }
+            return;
+        }
+    }
+}
 
 extern "C" fn read_memory_helper8(
     context: *mut GuestContext,
@@ -4107,9 +4214,9 @@ mod tests {
     /// Counting that pair counts copies of the epilogue, and not the context
     /// loads the fault check performs, which are followed by a compare.
     fn epilogue_copies(block: &[u8]) -> usize {
-        // The epilogue's tail: `add rsp, 0x158` (FRAME_SIZE, 344) then `ret`.
+        // The epilogue's tail: `add rsp, 0x168` (FRAME_SIZE, 360) then `ret`.
         // Nothing else in a block adds the frame back and returns.
-        const TAIL: [u8; 8] = [0x48, 0x81, 0xc4, 0x58, 0x01, 0x00, 0x00, 0xc3];
+        const TAIL: [u8; 8] = [0x48, 0x81, 0xc4, 0x68, 0x01, 0x00, 0x00, 0xc3];
         block.windows(8).filter(|window| *window == TAIL).count()
     }
 

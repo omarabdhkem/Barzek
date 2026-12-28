@@ -1080,6 +1080,58 @@ mod tests {
     }
 
     #[test]
+    fn the_sixteen_byte_bridge_moves_one_element_and_reports_the_byte_that_faulted() {
+        // One element, one call. A pair of eight-byte accesses dressed as one
+        // would write the first half and fault on the second, leaving the guest
+        // a torn element; this writes sixteen bytes or none of them and names
+        // the byte the fault landed on.
+        let mut guest = GuestMemory::new().expect("memory");
+        guest.map_region(0x8000, vec![0; 16]).expect("scratch");
+        let make_context = context;
+        let mut ctx = make_context(&mut guest);
+        let context_pointer: *mut GuestContext = &mut ctx;
+        let memory_pointer: *mut GuestMemory = ctx.memory;
+
+        let mut written = [0u8; 16];
+        for (index, byte) in written.iter_mut().enumerate() {
+            *byte = 0xa0u8.wrapping_add(index as u8);
+        }
+        crate::translator::write_memory_helper16b(
+            context_pointer,
+            memory_pointer,
+            0x8000,
+            written.as_ptr(),
+        );
+        assert_eq!(ctx.fault, 0, "sixteen bytes went out");
+
+        let mut read_back = [0u8; 16];
+        crate::translator::read_memory_helper16b(
+            context_pointer,
+            memory_pointer,
+            0x8000,
+            read_back.as_mut_ptr(),
+        );
+        assert_eq!(ctx.fault, 0, "sixteen bytes came back");
+        assert_eq!(read_back, written, "the element round-tripped whole");
+
+        // The same read at an address whose eleventh byte is outside the region:
+        // the fault names that byte, not the element's first one.
+        ctx.fault = 0;
+        ctx.fault_address = 0;
+        crate::translator::read_memory_helper16b(
+            context_pointer,
+            memory_pointer,
+            0x8006,
+            read_back.as_mut_ptr(),
+        );
+        assert_ne!(ctx.fault, 0, "the read ran off the region");
+        assert_eq!(
+            ctx.fault_address, 0x8010,
+            "the fault names the first byte past the region, not the element's start"
+        );
+    }
+
+    #[test]
     fn a_branch_across_a_split_to_an_instruction_no_fallthrough_reaches_runs() {
         // The smallest statement of the bug, from the reporter: `cbz w0, over`
         // is the only edge that reaches `over`, the unconditional `b skip` in
