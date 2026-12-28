@@ -1891,7 +1891,9 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
             _ => return Err(TranslationError::UnsupportedInstruction { word, offset }),
         };
         let mode = match (word >> 23) & 0x3 {
-            0b00 => AddressMode::Offset, // LDNP/STNP: no writeback
+            // LDNP/STNP. The non-temporal hint is deliberately dropped: the
+            // bridge cannot honour it, and the values moved are identical.
+            0b00 => AddressMode::Offset,
             0b01 => AddressMode::PostIndex,
             0b10 => AddressMode::Offset,
             0b11 => AddressMode::PreIndex,

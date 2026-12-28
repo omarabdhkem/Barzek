@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 26;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 27;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -1228,6 +1228,14 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::VectorDuplicate { .. }
             | Arm64Instruction::VectorLoadStore {
                 width: 1 | 2 | 4 | 8,
+                ..
+            }
+            // The 128-bit vector pair, offset form only: the image's class is
+            // this one, and the indexed forms need the writeback the lowerer
+            // does not do yet.
+            | Arm64Instruction::VectorLoadStorePair {
+                width: 16,
+                mode: crate::arm64::AddressMode::Offset,
                 ..
             }
             | Arm64Instruction::VectorThreeSame {
@@ -3011,11 +3019,15 @@ impl Encoder {
                     rt, rn, rm, width, extend, scale, load, signed, post_index,
                 );
             }
-            // Refused by `is_supported` before lowering is reached; the arm
-            // exists so the match stays exhaustive when the lowering lands.
-            Arm64Instruction::VectorLoadStorePair { .. } => {
-                panic!("the vector pair is refused before lowering")
-            }
+            Arm64Instruction::VectorLoadStorePair {
+                rt,
+                rt2,
+                rn,
+                offset,
+                load,
+                width,
+                ..
+            } => self.lower_vector_load_store_pair(rt, rt2, rn, offset, load, width),
             Arm64Instruction::VectorDuplicate {
                 rd,
                 rn,
@@ -3217,6 +3229,73 @@ impl Encoder {
                 _ => self.code.extend_from_slice(&[0x49, 0x89, 0x02]), // mov [r10], rax
             }
         }
+    }
+
+    /// `LDP`/`STP` of two vector registers through the sixteen-byte bridge.
+    ///
+    /// Each register is one call, not two halves of eight bytes: a fault then
+    /// leaves a whole element unwritten instead of a torn one.
+    fn lower_vector_load_store_pair(
+        &mut self,
+        rt: u8,
+        rt2: u8,
+        rn: u8,
+        offset: i64,
+        load: bool,
+        width: u8,
+    ) {
+        debug_assert_eq!(width, 16, "only the 128-bit pair is lowered");
+        let base_disp = if rn == 31 {
+            SP_OFFSET
+        } else {
+            register_offset(rn as usize)
+        };
+        for (index, register) in [rt, rt2].into_iter().enumerate() {
+            self.load_frame(R11, base_disp);
+            let element = offset + (index as i64) * i64::from(width);
+            if element != 0 {
+                self.add_immediate(R11, element as i32);
+            }
+            self.store_frame(HELPER_ADDRESS_SLOT, R11);
+            if !load {
+                self.vector_address_into(R10, register);
+                for half in 0..2usize {
+                    self.code
+                        .extend_from_slice(&[0x49, 0x8b, 0x42, (half * 8) as u8]); // mov rax, [r10+half*8]
+                    self.store_frame(SCRATCH_SLOT + half * 8, RAX);
+                }
+            }
+            self.call_memory_helper16b(load);
+            if load {
+                self.vector_address_into(R10, register);
+                for half in 0..2usize {
+                    self.load_frame(RAX, SCRATCH_SLOT + half * 8);
+                    self.code
+                        .extend_from_slice(&[0x49, 0x89, 0x42, (half * 8) as u8]); // mov [r10+half*8], rax
+                }
+            }
+        }
+    }
+
+    /// Call the sixteen-byte bridge, which takes the frame scratch's address
+    /// rather than a value.
+    fn call_memory_helper16b(&mut self, load: bool) {
+        self.load_frame(RAX, CONTEXT_SLOT);
+        self.mem_op(
+            0x8b,
+            R11,
+            RAX,
+            std::mem::offset_of!(GuestContext, memory) as i32,
+        );
+        self.store_frame(HELPER_MEMORY_SLOT, R11);
+        let helper_offset = if load {
+            std::mem::offset_of!(GuestMemory, read_memory_bridge16b)
+        } else {
+            std::mem::offset_of!(GuestMemory, write_memory_bridge16b)
+        };
+        self.mem_op(0x8b, R11, R11, helper_offset as i32);
+        self.code.extend_from_slice(&[0x41, 0xff, 0xd3]); // call r11
+        self.leave_on_fault();
     }
 
     fn lower_vector_duplicate(&mut self, rd: u8, rn: u8, q: bool, size: u8, index: u8) {

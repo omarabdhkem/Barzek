@@ -1132,6 +1132,47 @@ mod tests {
     }
 
     #[test]
+    fn the_lowered_vector_pair_moves_sixteen_bytes_per_register_from_a_misaligned_address() {
+        // `stp q0, q1, [x1]` then `ldp q2, q3, [x1]`, with x1 one byte past the
+        // region's start: the element is deliberately misaligned, so an aligned
+        // SSE form added to the lowering later fails here instead of crashing a
+        // host. The reference interpreter refuses the pair, so the expected
+        // bytes are the ones the guest stored.
+        let words: [u32; 3] = [
+            0xad00_0420, // stp q0, q1, [x1]
+            0xad40_0c22, // ldp q2, q3, [x1]
+            0xd65f_03c0, // ret
+        ];
+        let mut first = [0u8; 16];
+        let mut second = [0u8; 16];
+        for index in 0..16 {
+            first[index] = 0x10u8.wrapping_add(index as u8);
+            second[index] = 0x80u8.wrapping_sub(index as u8);
+        }
+
+        let mut memory = GuestMemory::new().expect("memory");
+        memory.map_region(0x8000, vec![0; 64]).expect("scratch");
+        memory.set_vector_register(0, first);
+        memory.set_vector_register(1, second);
+        let runtime = TranslationRuntime::new(map_of(0x1000, &words));
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        context.registers[1] = 0x8001;
+        runtime.call(0x1000, &mut context);
+        assert_eq!(context.fault, 0, "the pair ran: {:?}", runtime.refusal());
+        assert_eq!(
+            memory.vector_register(2),
+            first,
+            "the first element came back whole from a misaligned address"
+        );
+        assert_eq!(
+            memory.vector_register(3),
+            second,
+            "and the second element too"
+        );
+    }
+
+    #[test]
     fn a_branch_across_a_split_to_an_instruction_no_fallthrough_reaches_runs() {
         // The smallest statement of the bug, from the reporter: `cbz w0, over`
         // is the only edge that reaches `over`, the unconditional `b skip` in
