@@ -38,6 +38,20 @@ pub struct Nzcv {
     pub v: bool,
 }
 
+/// How a reference execution stopped.
+///
+/// A single-step loop asks for one instruction at a time, so the budget running
+/// out is the normal answer rather than a failure; carrying the state with it is
+/// what lets a caller compare instruction by instruction. The error form stays
+/// for the callers that treat an exhausted budget as a failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExecutionStop {
+    /// The body returned.
+    Returned(ExecutionState),
+    /// The budget ran out, with the state the run reached.
+    BudgetExhausted(ExecutionState),
+}
+
 /// A guest state a reference execution starts from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GuestState {
@@ -331,6 +345,23 @@ impl ReferenceInterpreter {
         memory: &mut GuestMemory,
         max_steps: usize,
     ) -> Result<ExecutionState, TranslationError> {
+        match self.execute_stepwise(state, memory, max_steps)? {
+            ExecutionStop::Returned(state) => Ok(state),
+            ExecutionStop::BudgetExhausted(_) => {
+                Err(TranslationError::StepBudgetExceeded { max_steps })
+            }
+        }
+    }
+
+    /// Execute from a complete guest state and report how the run stopped,
+    /// which is what a single-step caller needs: a budget that runs out hands
+    /// back the state it reached instead of an error that discards it.
+    pub fn execute_stepwise(
+        &self,
+        state: &GuestState,
+        memory: &mut GuestMemory,
+        max_steps: usize,
+    ) -> Result<ExecutionStop, TranslationError> {
         let budget = max_steps.min(MAX_EXECUTION_STEPS);
         if budget == 0 {
             return Err(TranslationError::StepBudgetExceeded { max_steps: budget });
@@ -1442,12 +1473,12 @@ impl ReferenceInterpreter {
                 I::Return => {
                     let link = registers[30];
                     if link == 0 {
-                        return Ok(ExecutionState {
+                        return Ok(ExecutionStop::Returned(ExecutionState {
                             result: registers[0],
                             registers,
                             sp,
                             flags: nzcv,
-                        });
+                        }));
                     }
                     match &self.unit_return_addresses {
                         Some(addresses) => {
@@ -1474,7 +1505,12 @@ impl ReferenceInterpreter {
                 }
             };
         }
-        Err(TranslationError::StepBudgetExceeded { max_steps: budget })
+        Ok(ExecutionStop::BudgetExhausted(ExecutionState {
+            result: registers[0],
+            registers,
+            sp,
+            flags: nzcv,
+        }))
     }
 }
 
@@ -1860,6 +1896,46 @@ mod tests {
     fn plan(words: &[u32]) -> ReferenceInterpreter {
         let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
         ReferenceInterpreter::compile(&bytes).unwrap()
+    }
+
+    #[test]
+    fn an_exhausted_budget_hands_back_the_state_it_reached() {
+        // The single-step answer: the budget running out is the normal way a
+        // stepper asks for the next instruction, and the state it reached is
+        // the thing it asked for. The error form stays for callers that treat
+        // an exhausted budget as a failure.
+        let code = [0xd280_0020u32, 0xd280_0061, 0xd65f_03c0]; // mov x0,#1 ; mov x1,#3 ; ret
+        let bytes: Vec<u8> = code.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let function = ReferenceInterpreter::compile_at(&bytes, 0).expect("it compiles");
+        let mut memory = GuestMemory::new().expect("memory");
+        let state = GuestState {
+            registers: [0; 31],
+            sp: memory.stack_pointer(),
+            flags: Nzcv::default(),
+        };
+        match function
+            .execute_stepwise(&state, &mut memory, 1)
+            .expect("one step is not an error")
+        {
+            ExecutionStop::BudgetExhausted(state) => {
+                assert_eq!(state.registers[0], 1, "the first instruction ran");
+                assert_eq!(state.registers[1], 0, "and only the first");
+            }
+            ExecutionStop::Returned(_) => panic!("one step of three cannot return"),
+        }
+        // The same run through the error-shaped API still reports the budget.
+        assert!(matches!(
+            function.execute_from_state(&state, &mut memory, 1),
+            Err(TranslationError::StepBudgetExceeded { .. })
+        ));
+        // And a body that returns reports the return, not the budget.
+        match function
+            .execute_stepwise(&state, &mut memory, 8)
+            .expect("it runs")
+        {
+            ExecutionStop::Returned(state) => assert_eq!(state.registers[1], 3),
+            ExecutionStop::BudgetExhausted(_) => panic!("three steps of eight must return"),
+        }
     }
 
     #[test]
