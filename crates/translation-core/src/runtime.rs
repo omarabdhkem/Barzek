@@ -984,6 +984,95 @@ mod tests {
     }
 
     #[test]
+    #[test]
+    #[ignore = "reproduction: with two pair stores in one callee, guest memory at the \
+                first store's address is zero and the second store's address holds the \
+                values - so the first store either never ran or wrote where the second \
+                one did"]
+    fn two_pair_stores_in_a_callee_land_at_their_own_addresses() {
+        let mut map = CodeMap::new();
+        map.insert(
+            0x9700,
+            [
+                0xd101_03ffu32, // sub sp, sp, #64
+                0x9400_0010,    // bl 0x9740
+                0x9101_03ff,    // add sp, sp, #64
+                0xaa13_03e0,    // mov x0, x19
+                0xaa14_03e1,    // mov x1, x20
+                0xaa15_03e2,    // mov x2, x21
+                0xaa16_03e3,    // mov x3, x22
+                0xd280_001e,    // mov x30, #0
+                0xd65f_03c0,    // ret
+            ]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect(),
+        )
+        .expect("the caller");
+        map.insert(
+            0x9740,
+            [
+                0xa901_53f3u32, // stp x19, x20, [sp, #16]
+                0xa902_53f3,    // stp x19, x20, [sp, #32]
+                0xd295_5553,    // mov x19, #0xaaaa
+                0xd297_7774,    // mov x20, #0xbbbb
+                0xa941_53f3,    // ldp x19, x20, [sp, #16]
+                0xa942_5bf5,    // ldp x21, x22, [sp, #32]
+                0xd65f_03c0,    // ret
+            ]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect(),
+        )
+        .expect("the callee");
+
+        let runtime = TranslationRuntime::new(map);
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        context.sp -= 512;
+        let frame = context.sp - 64;
+        context.registers[19] = 0x1111_1111_1111_1111;
+        context.registers[20] = 0x2222_2222_2222_2222;
+        runtime.call(0x9700, &mut context);
+        assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
+        let dump: Vec<String> = (0..9)
+            .map(|i| {
+                format!(
+                    "+{}={:#x}",
+                    i * 8,
+                    memory.read_width(frame + i * 8, 8).unwrap_or(0)
+                )
+            })
+            .collect();
+        assert_eq!(
+            memory.read_width(frame + 16, 8).expect("the first slot"),
+            0x1111_1111_1111_1111,
+            "the first store's first register, at its own address; frame {:#x}: {}",
+            frame,
+            dump.join(" ")
+        );
+        assert_eq!(
+            memory.read_width(frame + 24, 8).expect("the first slot"),
+            0x2222_2222_2222_2222,
+            "the first store's second register"
+        );
+        assert_eq!(
+            memory.read_width(frame + 32, 8).expect("the second slot"),
+            0x1111_1111_1111_1111,
+            "the second store's first register"
+        );
+        assert_eq!(
+            memory.read_width(frame + 40, 8).expect("the second slot"),
+            0x2222_2222_2222_2222,
+            "and the second store's second register"
+        );
+        assert_eq!(context.registers[0], 0x1111_1111_1111_1111, "x19 restored");
+        assert_eq!(context.registers[1], 0x2222_2222_2222_2222, "x20 restored");
+        assert_eq!(context.registers[2], 0x1111_1111_1111_1111, "x21 from #32");
+        assert_eq!(context.registers[3], 0x2222_2222_2222_2222, "x22 from #32");
+    }
+
     #[ignore = "reproduction: with one pair saved the caller reads both registers back, \
                 and with a second pair saved at another offset it reads x19 back and x20 \
                 as zero; the same sequence as one body and inside a unit passes either way"]
