@@ -489,16 +489,15 @@ mod tests {
 
         // The interpreter agrees on the same body.
         let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
-        let function = crate::interpreter::ReferenceInterpreter::compile(&bytes).expect("body");
+        let function =
+            crate::interpreter::ReferenceInterpreter::compile_at(&bytes, 0x1000).expect("body");
         let mut interpreter_memory = GuestMemory::new().expect("memory");
         let state = function
             .execute_with_state([0; 6], &mut interpreter_memory, 100)
             .expect("interpreter runs");
-        // The reference model places a body at 0 and works from its own PC, so
-        // the same body there yields the offset rather than the mapped address.
         assert_eq!(
-            state.result, 8,
-            "the interpreter computes the same offset from its own PC"
+            state.result, 0x1008,
+            "the interpreter computes the same address as the block"
         );
     }
 
@@ -523,13 +522,12 @@ mod tests {
             "the address the guest computed holds the bytes that were mapped there"
         );
 
-        // The reference model places a body at 0, so the page arithmetic is
-        // checked there with a forward page instead: `adrp x0, #4096`.
-        let bytes: Vec<u8> = [0xb000_0000u32, 0xd65f_03c0]
+        let bytes: Vec<u8> = [0xf0ff_ffe0u32, 0xd65f_03c0]
             .iter()
             .flat_map(|word| word.to_le_bytes())
             .collect();
-        let function = crate::interpreter::ReferenceInterpreter::compile(&bytes).expect("body");
+        let function =
+            crate::interpreter::ReferenceInterpreter::compile_at(&bytes, 0x5000).expect("body");
         let mut interpreter_memory = GuestMemory::new().expect("memory");
         interpreter_memory
             .map_region(0x4000, marker)
@@ -538,8 +536,8 @@ mod tests {
             .execute_with_state([0; 6], &mut interpreter_memory, 100)
             .expect("interpreter runs");
         assert_eq!(
-            state.result, 0x1000,
-            "the interpreter computes the same page"
+            state.result, 0x4000,
+            "the interpreter computes the same page as the block"
         );
     }
 
