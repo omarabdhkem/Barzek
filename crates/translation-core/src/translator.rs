@@ -225,6 +225,14 @@ pub struct GuestContext {
     /// [`EXCEPTION_FAULT`], [`BREAKPOINT_FAULT`] or [`HALT_FAULT`] is set.
     /// Zero otherwise.
     pub exception: u64,
+    /// The guest address of the exception instruction itself, when
+    /// [`EXCEPTION_FAULT`], [`BREAKPOINT_FAULT`] or [`HALT_FAULT`] is set.
+    ///
+    /// Zero otherwise, and zero is a real address, so a host reads it only
+    /// beside a fault code. An image with many `svc #0` sites has no way to say
+    /// which one trapped from the immediate alone; this is the instruction that
+    /// did, and a host that resumes past it adds four.
+    pub exception_pc: u64,
     /// The guest address a fault happened at, when
     /// [`fault_address_valid`](Self::fault_address_valid) is 1.
     ///
@@ -2952,6 +2960,15 @@ impl Encoder {
                     std::mem::offset_of!(GuestContext, exception) as i32,
                     RAX,
                 );
+                // The immediate does not say which `svc` trapped: the image has
+                // many of them with the same one. The instruction's own address
+                // does, and the translator knows it here.
+                self.mov_imm64(RAX, self.current_pc);
+                self.store_base(
+                    R11,
+                    std::mem::offset_of!(GuestContext, exception_pc) as i32,
+                    RAX,
+                );
                 self.leave();
             }
             Arm64Instruction::ReadSystemRegister { rd, register } => {
@@ -5120,6 +5137,7 @@ mod tests {
             flags: 0,
             thread_pointer: 0,
             exception: 0,
+            exception_pc: 0,
             fault_address: 0,
             fault_address_valid: 0,
             fault: 0,
@@ -5354,6 +5372,7 @@ mod tests {
             flags: 0,
             thread_pointer: 0,
             exception: 0,
+            exception_pc: 0,
             fault_address: 0,
             fault_address_valid: 0,
             fault: 0,
@@ -5448,6 +5467,7 @@ mod tests {
             flags: 0,
             thread_pointer: 0,
             exception: 0,
+            exception_pc: 0,
             fault_address: 0,
             fault_address_valid: 0,
             fault: 0,
@@ -5668,6 +5688,7 @@ mod tests {
             flags: 0,
             thread_pointer: 0,
             exception: 0,
+            exception_pc: 0,
             fault_address: 0,
             fault_address_valid: 0,
             fault: 0,
@@ -5705,6 +5726,7 @@ mod tests {
             flags: 0,
             thread_pointer: 0,
             exception: 0,
+            exception_pc: 0,
             fault_address: 0,
             fault_address_valid: 0,
             fault: 0,

@@ -267,6 +267,7 @@ impl TranslationRuntime {
         context.steps = crate::MAX_EXECUTION_STEPS as u64;
         context.fault = 0;
         context.exception = 0;
+        context.exception_pc = 0;
         context.fault_address = 0;
         context.fault_address_valid = 0;
         self.run_chain(target, context)
@@ -282,6 +283,7 @@ impl TranslationRuntime {
         // leave at the first access, silently dropping the rest of the body.
         context.fault = 0;
         context.exception = 0;
+        context.exception_pc = 0;
         context.fault_address = 0;
         context.fault_address_valid = 0;
         let saved_return = context.registers[30];
@@ -442,6 +444,7 @@ mod tests {
             flags: 0,
             thread_pointer: 0,
             exception: 0,
+            exception_pc: 0,
             fault_address: 0,
             fault_address_valid: 0,
             fault: 0,
@@ -1008,6 +1011,31 @@ mod tests {
         assert_eq!(
             context.registers[22], 0x2222_2222_2222_2222,
             "through the unit: and the second"
+        );
+    }
+
+    #[test]
+    fn the_exception_names_the_instruction_that_trapped_not_just_its_immediate() {
+        // Two `svc #0` sites in one body, and the second one runs. The immediate
+        // is the same at both, which is exactly why a host could not tell them
+        // apart before: the image has many `svc #0` sites and the immediate was
+        // the only thing it could match on.
+        let words = [
+            0x1400_0002u32, // 0x7400: b 0x7408, over the first site
+            0xd400_0001,    // 0x7404: svc #0, which this body does not reach
+            0xd400_0001,    // 0x7408: svc #0, the one that traps
+            0xd65f_03c0,    // 0x740c: ret
+        ];
+        let runtime = TranslationRuntime::new(map_of(0x7400, &words));
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        runtime.call(0x7400, &mut context);
+        assert_eq!(context.fault, EXCEPTION_FAULT, "the call was surfaced");
+        assert_eq!(context.exception, 0, "and so was its immediate");
+        assert_eq!(
+            context.exception_pc, 0x7408,
+            "the pc is the second site, not the first, and not the one that did not run"
         );
     }
 
