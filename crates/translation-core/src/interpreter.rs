@@ -915,6 +915,7 @@ impl ReferenceInterpreter {
                     scale,
                     load,
                     signed,
+                    post_index,
                 } => {
                     let base = if rn == 31 { sp } else { registers[rn as usize] };
                     let index = if rm == 31 { 0 } else { registers[rm as usize] };
@@ -924,7 +925,10 @@ impl ReferenceInterpreter {
                         crate::arm64::IndexExtend::Sxtw => (index as u32 as i32 as i64) as u64,
                     };
                     let shift = if scale { width.trailing_zeros() } else { 0 };
-                    let address = base.wrapping_add(index.wrapping_shl(shift));
+                    let indexed = base.wrapping_add(index.wrapping_shl(shift));
+                    // A post-index access happens at the base; the base then
+                    // moves to the indexed address.
+                    let address = if post_index { base } else { indexed };
                     if load {
                         let mut value = memory.read_width(address, u64::from(width))?;
                         if signed {
@@ -935,6 +939,9 @@ impl ReferenceInterpreter {
                     } else {
                         let value = read_zero_register(&registers, rt);
                         memory.write_width(address, u64::from(width), value)?;
+                    }
+                    if post_index {
+                        write_sp_register(&mut registers, &mut sp, rn, indexed);
                     }
                     next_pc
                 }

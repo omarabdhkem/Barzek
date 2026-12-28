@@ -743,6 +743,9 @@ pub enum Arm64Instruction {
         load: bool,
         /// Sign-extend the loaded value from the access width.
         signed: bool,
+        /// Write the address back to the base register after the access
+        /// (`LDR Xt, [Xn], Xm`).
+        post_index: bool,
     },
     /// Unscaled or indexed single-register load/store.
     LoadStoreIndexed {
@@ -1795,7 +1798,7 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
     // Register-offset byte, halfword, word and doubleword LDR/STR: the
     // address is the base plus an extended index register, optionally scaled
     // by the access size.
-    if word & 0x3b20_0c00 == 0x3820_0800 && (word >> 26) & 1 == 0 {
+    if word & 0x3b20_0c00 == 0x3820_0800 || word & 0x3b20_0c00 == 0x3820_0400 {
         let size = (word >> 30) & 0x3;
         let opc = (word >> 22) & 0x3;
         let rm = ((word >> 16) & 0x1f) as u8;
@@ -1821,6 +1824,8 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
             scale: (word >> 12) & 1 == 1,
             load: kind.loads(),
             signed: kind.is_signed(),
+            // Bits 11-10: 10 is the plain offset form, 01 the post-index one.
+            post_index: (word >> 10) & 0x3 == 0b01,
         });
     }
 
@@ -2117,6 +2122,38 @@ mod tests {
                 }
             ),
             "pre-index byte load"
+        );
+    }
+
+    #[test]
+    fn the_register_offset_forms_decode_with_and_without_post_index() {
+        // `ldrb w1, [x0], x2` and its plain-offset twin `ldrb w1, [x0, x2]`:
+        // the same fields, separated only by bits 11-10.
+        let post = decode(0x3862_6401, 0).expect("post-index register offset decodes");
+        assert_eq!(
+            post,
+            Arm64Instruction::LoadStoreRegisterOffset {
+                rt: 1,
+                rn: 0,
+                rm: 2,
+                width: 1,
+                extend: IndexExtend::Lsl,
+                scale: false,
+                load: true,
+                signed: false,
+                post_index: true,
+            }
+        );
+        let plain = decode(0x3862_6801, 0).expect("plain register offset decodes");
+        assert!(
+            matches!(
+                plain,
+                Arm64Instruction::LoadStoreRegisterOffset {
+                    post_index: false,
+                    ..
+                }
+            ),
+            "the offset form must not write the base back"
         );
     }
 
