@@ -142,6 +142,26 @@ pub enum CompareOperation {
     Subtract,
 }
 
+/// The operations of the data-processing (1 source) group.
+///
+/// Each is defined on the register as a whole: the byte reversals name their
+/// granularity, and `CLS` counts the bits after the sign bit that equal it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OneSourceOperation {
+    /// `RBIT`: reverse the order of the bits in the register.
+    ReverseBits,
+    /// `REV16`: reverse the byte order within each halfword.
+    ReverseBytesInHalfwords,
+    /// `REV32`: reverse the byte order within each word. 64-bit only.
+    ReverseBytesInWords,
+    /// `REV`: reverse the byte order of the whole register.
+    ReverseBytes,
+    /// `CLZ`: count the leading zero bits.
+    CountLeadingZeros,
+    /// `CLS`: count the leading bits that match the sign bit.
+    CountLeadingSignBits,
+}
+
 /// A decoded instruction from the reference subset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Arm64Instruction {
@@ -989,6 +1009,19 @@ pub enum Arm64Instruction {
         /// `true` for the 64-bit form.
         wide: bool,
     },
+    /// The data-processing (1 source) operations, which share one encoding and
+    /// differ only in the opcode field: `RBIT`, `REV16`, `REV`/`REV32`, `CLZ`
+    /// and `CLS`.
+    OneSource {
+        /// The destination register (`Rd`).
+        rd: u8,
+        /// The source register (`Rn`).
+        rn: u8,
+        /// Which of the group's operations this word encodes.
+        operation: OneSourceOperation,
+        /// `true` for the 64-bit form.
+        wide: bool,
+    },
     /// `SWP <Ws>, <Wt>, [<Xn|SP>]`: atomically swap a register with memory.
     ///
     /// The value in `Rs` is stored and the old memory value is returned in `Rt`.
@@ -1781,7 +1814,12 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
     // Data-processing (2 source), the variable shifts: `sf 0 0 11010110 Rm
     // opcode Rn Rd`, with opcode 8..11 naming LSL, LSR, ASR and ROR. Both
     // widths decode; the shift count is the register's low bits, mod 32 or 64.
-    if word & 0x1fe0_0000 == 0x1ac0_0000 {
+    // The mask covers bits 30 and 29 as well as 28:21. Without them the
+    // one-source group above matches here - its `opcode` field sits where the
+    // divide opcode does - and `rev x1, x0` (opcode 000011 at 64 bits) decodes
+    // as `sdiv x1, x0, x0`. Bits 30 and 29 are zero in every two-source
+    // encoding, so pinning them costs nothing.
+    if word & 0x7fe0_0000 == 0x1ac0_0000 {
         let opcode = (word >> 10) & 0x3f;
         let op = match opcode {
             0b001000 => Some(Shift::Lsl),
@@ -2425,6 +2463,39 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
             check_gpr_or_zero(rt, offset)?;
             check_gpr_or_sp(rn, offset)?;
             Arm64Instruction::StoreExclusive { rs, rt, rn, width }
+        });
+    }
+
+    // Data-processing (1 source): `sf 1 0 11010110 opcode2 opcode Rn Rd`.
+    // The run reached `rbit w8, w24` at code offset 228 and the whole group was
+    // absent, so every word in it was a refusal. `opcode2` must be 00000: the
+    // other values are the pointer-authentication forms, which are not in this
+    // subset. Register 31 is the zero register in both positions, since these
+    // forms take a register operand and a register destination.
+    if word & 0x7fff_0000 == 0x5ac0_0000 {
+        let wide = (word >> 31) & 1 == 1;
+        let opcode = (word >> 10) & 0x3f;
+        let rn = ((word >> 5) & 0x1f) as u8;
+        let rd = (word & 0x1f) as u8;
+        // `opcode` 000010 and 000011 are the pair the width decides between:
+        // at 64 bits they are REV32 and REV, and at 32 bits 000010 is REV while
+        // 000011 is unallocated. The rest are the same at both widths.
+        let operation = match (wide, opcode) {
+            (_, 0b000000) => OneSourceOperation::ReverseBits,
+            (_, 0b000001) => OneSourceOperation::ReverseBytesInHalfwords,
+            (true, 0b000010) => OneSourceOperation::ReverseBytesInWords,
+            (true, 0b000011) | (false, 0b000010) => OneSourceOperation::ReverseBytes,
+            (_, 0b000100) => OneSourceOperation::CountLeadingZeros,
+            (_, 0b000101) => OneSourceOperation::CountLeadingSignBits,
+            _ => return Err(TranslationError::UnsupportedInstruction { word, offset }),
+        };
+        check_gpr_or_zero(rn, offset)?;
+        check_gpr_or_zero(rd, offset)?;
+        return Ok(Arm64Instruction::OneSource {
+            rd,
+            rn,
+            operation,
+            wide,
         });
     }
 

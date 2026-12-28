@@ -13,7 +13,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::arm64::{self, Arm64Instruction};
+use crate::arm64::{self, Arm64Instruction, OneSourceOperation};
 use crate::code_map::CodeMap;
 use crate::error::TranslationError;
 use crate::memory::GuestMemory;
@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 56;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 57;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -1367,6 +1367,7 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::ReadSystemRegister { .. }
             | Arm64Instruction::WriteSystemRegister { .. }
             | Arm64Instruction::CompareAndSwap { .. }
+            | Arm64Instruction::OneSource { .. }
             | Arm64Instruction::Swap { .. }
             | Arm64Instruction::MultiplyLong { .. }
             | Arm64Instruction::LoadExclusive { .. }
@@ -3538,6 +3539,12 @@ impl Encoder {
                 self.lower_compare_and_swap(rs, rt, rn, wide)
             }
             Arm64Instruction::Swap { rs, rt, rn, width } => self.lower_swap(rs, rt, rn, width),
+            Arm64Instruction::OneSource {
+                rd,
+                rn,
+                operation,
+                wide,
+            } => self.lower_one_source(rd, rn, operation, wide),
             Arm64Instruction::MultiplyLong {
                 rd,
                 rn,
@@ -3937,6 +3944,147 @@ impl Encoder {
     /// One thread cannot contend, so the acquire-release bits are hints; what
     /// matters is that a mismatched compare leaves memory untouched and updates
     /// the expected register with what it read.
+    /// The data-processing (1 source) group: `RBIT`, `REV16`, `REV32`, `REV`,
+    /// `CLZ` and `CLS`.
+    ///
+    /// Register 31 is the zero register in both positions: the manual's
+    /// "Data-processing (1 source)" takes a register operand and a register
+    /// destination, so there is no SP form, no writeback, and none of these
+    /// instructions touches NZCV. Each lowering works on the guest value in
+    /// RAX, and the 32-bit forms leave its upper half zero because every 32-bit
+    /// x86 write to a register clears it.
+    fn lower_one_source(&mut self, rd: u8, rn: u8, operation: OneSourceOperation, wide: bool) {
+        if wide {
+            self.load_operand(RAX, rn);
+        } else {
+            self.load_operand32(RAX, rn);
+        }
+        match operation {
+            OneSourceOperation::ReverseBits => self.lower_reverse_bits(wide),
+            OneSourceOperation::ReverseBytesInHalfwords => {
+                self.lower_reverse_bytes_in_halfwords(wide)
+            }
+            OneSourceOperation::ReverseBytesInWords => self.lower_reverse_bytes_in_words(),
+            OneSourceOperation::ReverseBytes => {
+                if wide {
+                    self.code.extend_from_slice(&[0x48, 0x0f, 0xc8]); // bswap rax
+                } else {
+                    self.code.extend_from_slice(&[0x0f, 0xc8]); // bswap eax
+                }
+            }
+            OneSourceOperation::CountLeadingZeros => self.lower_count_leading_zeros(wide),
+            OneSourceOperation::CountLeadingSignBits => {
+                // CLS is the leading zero count of the value exclusive-ored
+                // with its own arithmetic shift by one: the first bit that
+                // differs from the sign bit is the only one that survives, so
+                // that count is one more than the answer.
+                if wide {
+                    self.code.extend_from_slice(&[0x49, 0x89, 0xc3]); // mov r11, rax
+                    self.code.extend_from_slice(&[0x49, 0xc1, 0xfb, 1]); // sar r11, 1
+                } else {
+                    self.code.extend_from_slice(&[0x41, 0x89, 0xc3]); // mov r11d, eax
+                    self.code.extend_from_slice(&[0x41, 0xc1, 0xfb, 1]); // sar r11d, 1
+                }
+                self.code.extend_from_slice(&[0x4c, 0x31, 0xd8]); // xor rax, r11
+                self.lower_count_leading_zeros(wide);
+                self.code.extend_from_slice(&[0xff, 0xc8]); // dec eax
+            }
+        }
+        self.store_register_or_discard(rd, RAX);
+    }
+
+    /// `RBIT`: swap adjacent bits, then pairs, then nibbles, then reverse the
+    /// bytes. After the three mask-and-shift rounds each byte holds the reverse
+    /// of itself, so reversing the byte order finishes the register.
+    fn lower_reverse_bits(&mut self, wide: bool) {
+        let rounds: [(u8, u64); 3] = [
+            (1, 0x5555_5555_5555_5555),
+            (2, 0x3333_3333_3333_3333),
+            (4, 0x0f0f_0f0f_0f0f_0f0f),
+        ];
+        for (amount, mask) in rounds {
+            if wide {
+                self.mov_imm64(R11, mask);
+                self.code.extend_from_slice(&[0x49, 0x89, 0xc2]); // mov r10, rax
+                self.code.extend_from_slice(&[0x49, 0xc1, 0xea, amount]); // shr r10, amount
+                self.code.extend_from_slice(&[0x4d, 0x21, 0xda]); // and r10, r11
+                self.code.extend_from_slice(&[0x4c, 0x21, 0xd8]); // and rax, r11
+                self.code.extend_from_slice(&[0x48, 0xc1, 0xe0, amount]); // shl rax, amount
+                self.code.extend_from_slice(&[0x4c, 0x09, 0xd0]); // or rax, r10
+            } else {
+                self.mov_imm32(R11, (mask & 0xffff_ffff) as u32);
+                self.code.extend_from_slice(&[0x41, 0x89, 0xc2]); // mov r10d, eax
+                self.code.extend_from_slice(&[0x41, 0xc1, 0xea, amount]); // shr r10d, amount
+                self.code.extend_from_slice(&[0x45, 0x21, 0xda]); // and r10d, r11d
+                self.code.extend_from_slice(&[0x44, 0x21, 0xd8]); // and eax, r11d
+                self.code.extend_from_slice(&[0xc1, 0xe0, amount]); // shl eax, amount
+                self.code.extend_from_slice(&[0x44, 0x09, 0xd0]); // or eax, r10d
+            }
+        }
+        if wide {
+            self.code.extend_from_slice(&[0x48, 0x0f, 0xc8]); // bswap rax
+        } else {
+            self.code.extend_from_slice(&[0x0f, 0xc8]); // bswap eax
+        }
+    }
+
+    /// `REV16`: every halfword keeps its place and swaps its two bytes, which
+    /// is the low byte of each halfword shifted up and the high byte shifted
+    /// down.
+    fn lower_reverse_bytes_in_halfwords(&mut self, wide: bool) {
+        if wide {
+            self.code.extend_from_slice(&[0x49, 0x89, 0xc2]); // mov r10, rax
+            self.mov_imm64(R11, 0x00ff_00ff_00ff_00ff);
+            self.code.extend_from_slice(&[0x4d, 0x21, 0xda]); // and r10, r11
+            self.code.extend_from_slice(&[0x49, 0xc1, 0xe2, 8]); // shl r10, 8
+            self.mov_imm64(R11, 0xff00_ff00_ff00_ff00);
+            self.code.extend_from_slice(&[0x4c, 0x21, 0xd8]); // and rax, r11
+            self.code.extend_from_slice(&[0x48, 0xc1, 0xe8, 8]); // shr rax, 8
+            self.code.extend_from_slice(&[0x4c, 0x09, 0xd0]); // or rax, r10
+        } else {
+            self.code.extend_from_slice(&[0x41, 0x89, 0xc2]); // mov r10d, eax
+            self.mov_imm32(R11, 0x00ff_00ff);
+            self.code.extend_from_slice(&[0x45, 0x21, 0xda]); // and r10d, r11d
+            self.code.extend_from_slice(&[0x41, 0xc1, 0xe2, 8]); // shl r10d, 8
+            self.mov_imm32(R11, 0xff00_ff00);
+            self.code.extend_from_slice(&[0x44, 0x21, 0xd8]); // and eax, r11d
+            self.code.extend_from_slice(&[0xc1, 0xe8, 8]); // shr eax, 8
+            self.code.extend_from_slice(&[0x44, 0x09, 0xd0]); // or eax, r10d
+        }
+    }
+
+    /// `REV32`, 64-bit only: the two words swap places and each reverses its
+    /// own four bytes.
+    fn lower_reverse_bytes_in_words(&mut self) {
+        self.code.extend_from_slice(&[0x49, 0x89, 0xc2]); // mov r10, rax
+        self.code.extend_from_slice(&[0x49, 0xc1, 0xea, 32]); // shr r10, 32
+        self.code.extend_from_slice(&[0x41, 0x0f, 0xca]); // bswap r10d
+        self.code.extend_from_slice(&[0x49, 0xc1, 0xe2, 32]); // shl r10, 32
+        self.code.extend_from_slice(&[0x0f, 0xc8]); // bswap eax
+        self.code.extend_from_slice(&[0x4c, 0x09, 0xd0]); // or rax, r10
+    }
+
+    /// `CLZ`: `bsr` gives the index of the highest set bit, so the count is one
+    /// less than the width minus that index. `bsr` leaves its destination
+    /// undefined for a zero source and sets ZF, so the zero case takes its own
+    /// path and produces the width itself.
+    fn lower_count_leading_zeros(&mut self, wide: bool) {
+        if wide {
+            self.code.extend_from_slice(&[0x49, 0x89, 0xc2]); // mov r10, rax
+            self.code.extend_from_slice(&[0x4d, 0x0f, 0xbd, 0xd2]); // bsr r10, r10
+        } else {
+            self.code.extend_from_slice(&[0x44, 0x0f, 0xbd, 0xd0]); // bsr r10d, eax
+        }
+        let zero = self.jcc_rel32(0x5); // jnz: the source was not zero
+        self.mov_imm32(R10, u32::MAX); // mov r10d, -1
+        let have_index = self.code.len();
+        self.patch_rel32(zero, have_index);
+        self.code.push(0xb8); // mov eax, the width minus one
+        self.code
+            .extend_from_slice(&(if wide { 63u32 } else { 31u32 }).to_le_bytes());
+        self.code.extend_from_slice(&[0x44, 0x29, 0xd0]); // sub eax, r10d
+    }
+
     /// `SWP <Ws>, <Wt>, [<Xn|SP>]`: the old memory value into `Rt`, `Rs` into
     /// memory.
     ///

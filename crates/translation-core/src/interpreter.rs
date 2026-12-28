@@ -1,7 +1,8 @@
 //! Safe, bounded interpreter for the reference ARM64 instruction subset.
 
 use crate::arm64::{
-    AddressMode, Arm64Instruction as I, CompareOperation, Condition, SelectOp, Shift, decode,
+    AddressMode, Arm64Instruction as I, CompareOperation, Condition, OneSourceOperation, SelectOp,
+    Shift, decode,
 };
 use crate::{GuestMemory, TranslationError};
 
@@ -1115,6 +1116,16 @@ impl ReferenceInterpreter {
                     write_register(&mut registers, rd, u64::from(addend.wrapping_sub(product)));
                     next_pc
                 }
+                I::OneSource {
+                    rd,
+                    rn,
+                    operation,
+                    wide,
+                } => {
+                    let value = read_zero_register(&registers, rn);
+                    write_register(&mut registers, rd, one_source_value(operation, value, wide));
+                    next_pc
+                }
                 I::MultiplyHighUnsigned { rd, rn, rm } => {
                     let product = u128::from(read_register(&registers, rn))
                         * u128::from(read_register(&registers, rm));
@@ -1817,6 +1828,75 @@ fn branch_target(
 
 fn read_register(registers: &[u64; 31], register: u8) -> u64 {
     registers.get(usize::from(register)).copied().unwrap_or(0)
+}
+
+/// The data-processing (1 source) operations, each worked from the
+/// architecture's own definition rather than from the translator's lowering, so
+/// the two backends can disagree and be caught.
+///
+/// The width is the register's: a 32-bit form works on the low 32 bits and
+/// leaves the upper half zero, which is what `write_register` below stores.
+fn one_source_value(operation: OneSourceOperation, value: u64, wide: bool) -> u64 {
+    let value = if wide { value } else { u64::from(value as u32) };
+    match operation {
+        OneSourceOperation::ReverseBits => {
+            if wide {
+                value.reverse_bits()
+            } else {
+                u64::from((value as u32).reverse_bits())
+            }
+        }
+        OneSourceOperation::ReverseBytesInHalfwords => {
+            // Each halfword keeps its place and reverses its two bytes.
+            let mut result = 0u64;
+            for index in 0..(if wide { 4 } else { 2 }) {
+                let halfword = (value >> (16 * index)) & 0xffff;
+                let reversed = ((halfword & 0x00ff) << 8) | ((halfword & 0xff00) >> 8);
+                result |= reversed << (16 * index);
+            }
+            result
+        }
+        OneSourceOperation::ReverseBytesInWords => {
+            // 64-bit only: each 32-bit word keeps its place and reverses its
+            // four bytes.
+            let low = u64::from((value as u32).swap_bytes());
+            let high = u64::from(((value >> 32) as u32).swap_bytes());
+            (high << 32) | low
+        }
+        OneSourceOperation::ReverseBytes => {
+            if wide {
+                value.swap_bytes()
+            } else {
+                u64::from((value as u32).swap_bytes())
+            }
+        }
+        OneSourceOperation::CountLeadingZeros => {
+            if wide {
+                u64::from(value.leading_zeros())
+            } else {
+                u64::from((value as u32).leading_zeros())
+            }
+        }
+        OneSourceOperation::CountLeadingSignBits => {
+            // The bits after the sign bit that equal it. Exclusive-oring the
+            // value with its arithmetic shift leaves a one at the first bit
+            // that differs from the sign bit, so the leading zero count of that
+            // is one more than the answer, and the sign bit itself is not
+            // counted: zero has a width-1 answer, and all ones has the same.
+            let shifted = if wide {
+                ((value as i64) >> 1) as u64
+            } else {
+                u64::from(((value as u32 as i32) >> 1) as u32)
+            };
+            let differing = value ^ shifted;
+            let zeros = if wide {
+                u64::from(differing.leading_zeros())
+            } else {
+                u64::from((differing as u32).leading_zeros())
+            };
+            zeros - 1
+        }
+    }
 }
 
 fn read_zero_register(registers: &[u64; 31], register: u8) -> u64 {
