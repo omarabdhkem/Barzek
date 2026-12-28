@@ -357,22 +357,40 @@ impl ReferenceInterpreter {
                     rn,
                     offset,
                     load,
+                    width,
                 } => {
                     let base = read_sp_register(&registers, sp, rn);
                     let address = add_signed(base, offset)?;
                     if load {
-                        let low = memory.read_width(address, 8)?;
-                        let high = memory.read_width(address + 8, 8)?;
+                        // A scalar load zeroes the rest of the register; only
+                        // the 128-bit form fills all sixteen bytes.
                         let mut value = [0u8; 16];
-                        value[..8].copy_from_slice(&low.to_le_bytes());
-                        value[8..].copy_from_slice(&high.to_le_bytes());
+                        if width == 16 {
+                            let low = memory.read_width(address, 8)?;
+                            let high = memory.read_width(address + 8, 8)?;
+                            value[..8].copy_from_slice(&low.to_le_bytes());
+                            value[8..].copy_from_slice(&high.to_le_bytes());
+                        } else {
+                            let loaded = memory.read_width(address, u64::from(width))?;
+                            value[..width as usize]
+                                .copy_from_slice(&loaded.to_le_bytes()[..width as usize]);
+                        }
                         memory.set_vector_register(rt as usize, value);
                     } else {
                         let value = memory.vector_register(rt as usize);
-                        let low = u64::from_le_bytes(value[..8].try_into().expect("eight bytes"));
-                        let high = u64::from_le_bytes(value[8..].try_into().expect("eight bytes"));
-                        memory.write_width(address, 8, low)?;
-                        memory.write_width(address + 8, 8, high)?;
+                        if width == 16 {
+                            let low =
+                                u64::from_le_bytes(value[..8].try_into().expect("eight bytes"));
+                            let high =
+                                u64::from_le_bytes(value[8..].try_into().expect("eight bytes"));
+                            memory.write_width(address, 8, low)?;
+                            memory.write_width(address + 8, 8, high)?;
+                        } else {
+                            let mut bytes = [0u8; 8];
+                            bytes.copy_from_slice(&value[..8]);
+                            let low = u64::from_le_bytes(bytes);
+                            memory.write_width(address, u64::from(width), low)?;
+                        }
                     }
                     next_pc
                 }
@@ -1482,8 +1500,9 @@ mod tests {
 
     #[test]
     fn the_interpreter_moves_a_whole_vector_register_through_memory() {
-        // `str q0, [x1]` then `ldr q1, [x1]`: sixteen bytes out and back.
-        let words: [u32; 3] = [0x3d80_0020, 0x3dc0_0021, 0xd65f_03c0];
+        // `str q0, [x1]` then `ldr q1, [x1]`: sixteen bytes out and back. The Q
+        // form is size 10 with opc 00/01, which is the 0xbd top byte.
+        let words: [u32; 3] = [0xbd00_0020, 0xbd40_0021, 0xd65f_03c0];
         let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
         let function = ReferenceInterpreter::compile_at(&bytes, 0x1000).expect("body");
         let mut memory = GuestMemory::new().expect("memory");
