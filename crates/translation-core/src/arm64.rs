@@ -746,7 +746,7 @@ pub enum Arm64Instruction {
         rn: u8,
         /// Unsigned byte offset from the base register.
         offset: i64,
-        /// Access width in bytes (1, 2, or 4).
+        /// Access width in bytes (1, 2, 4 or 8).
         width: u8,
         /// `true` for the sign-extending loads (`LDRSB`, `LDRSH`, `LDRSW`),
         /// which fill the destination from the loaded value's top bit.
@@ -1902,6 +1902,42 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
                 amount: immr,
             });
         }
+    }
+
+    // Load-acquire and store-release: the single-register forms at every width,
+    // and the RCpc acquire loads. These are the plain load and store with an
+    // ordering the guest cannot observe here, because a Barzek guest runs on
+    // one thread and nothing else looks at the same memory. The ordering is
+    // therefore decoded and dropped rather than left unmodelled: each word
+    // lowers as the load or store of the same width and a zero offset.
+    let ordering = word & 0x3fff_fc00;
+    if ordering == 0x08df_fc00 || ordering == 0x38bf_c000 {
+        let size = (word >> 30) & 0x3;
+        // The acquire loads have all four sizes; the RCpc ones have no 64-bit
+        // form, and the word that would be it is unallocated.
+        if ordering == 0x38bf_c000 && size == 3 {
+            return Err(TranslationError::UnsupportedInstruction { word, offset });
+        }
+        check_gpr_or_zero(rd, offset)?;
+        check_gpr_or_sp(rn, offset)?;
+        return Ok(Arm64Instruction::LoadSized {
+            rt: rd,
+            rn,
+            offset: 0,
+            width: 1u8 << size,
+            signed: false,
+        });
+    }
+    if ordering == 0x089f_fc00 {
+        let size = (word >> 30) & 0x3;
+        check_gpr_or_zero(rd, offset)?;
+        check_gpr_or_sp(rn, offset)?;
+        return Ok(Arm64Instruction::StoreSized {
+            rt: rd,
+            rn,
+            offset: 0,
+            width: 1u8 << size,
+        });
     }
 
     // Unsigned-offset byte, halfword, and word LDR/STR.

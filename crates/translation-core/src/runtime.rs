@@ -540,6 +540,113 @@ mod tests {
     }
 
     #[test]
+    fn the_acquire_and_release_words_are_the_plain_loads_and_stores() {
+        // A guest here runs on one thread, so the ordering an acquire or a
+        // release asks for has no second observer to order against. Each word
+        // is pinned to the plain load or store of the same width: the store
+        // puts the low bytes in memory and the load reads them back.
+        let cases: [(u32, u32, u64, u64); 5] = [
+            (0x089f_fc01, 0x08df_fc02, 1, 0xdead_beef), // stlrb / ldarb
+            (0x489f_fc01, 0x48df_fc02, 2, 0xdead_beef), // stlrh / ldarh
+            (0x889f_fc01, 0x88df_fc02, 4, 0xdead_beef), // stlr / ldar, 32-bit
+            (0xc89f_fc01, 0xc8df_fc02, 8, 0x0123_4567_89ab_cdef), // stlr / ldar, 64-bit
+            (0x889f_fc01, 0xb8bf_c002, 4, 0xdead_beef), // stlr / ldapr, the RCpc load
+        ];
+        for (store, load, width, value) in cases {
+            let mask = if width == 8 {
+                u64::MAX
+            } else {
+                (1 << (width * 8)) - 1
+            };
+            let expected = value & mask;
+            let words = [store, load, 0xd65f_03c0];
+
+            let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+            let mut reference_memory = GuestMemory::new().expect("memory");
+            reference_memory
+                .map_region(0x8000, vec![0; 16])
+                .expect("scratch");
+            let function = crate::interpreter::ReferenceInterpreter::compile_at(&bytes, 0x1000)
+                .expect("the reference interpreter takes it");
+            let state = function
+                .execute_with_state([0x8000, value, 0, 0, 0, 0], &mut reference_memory, 10)
+                .expect("the interpreter runs");
+            assert_eq!(
+                state.registers[2], expected,
+                "{store:#010x}/{load:#010x} interpreter"
+            );
+
+            let mut memory = GuestMemory::new().expect("memory");
+            memory.map_region(0x8000, vec![0; 16]).expect("scratch");
+            let runtime = TranslationRuntime::new(map_of(0x1000, &words));
+            let make_context = context;
+            let mut context = make_context(&mut memory);
+            context.registers[0] = 0x8000;
+            context.registers[1] = value;
+            runtime.call(0x1000, &mut context);
+            assert_eq!(
+                context.fault,
+                0,
+                "{store:#010x}/{load:#010x} ran: {:?} at {:#x}",
+                runtime.refusal(),
+                context.fault_address
+            );
+            assert_eq!(
+                context.registers[2], expected,
+                "{store:#010x}/{load:#010x} lowered"
+            );
+            assert_eq!(
+                memory.read_width(0x8000, width).expect("the store landed"),
+                expected,
+                "{store:#010x} stored {expected:#x} at its own width"
+            );
+        }
+    }
+
+    #[test]
+    fn the_two_acquire_and_release_words_the_image_carries_run() {
+        // The words the census found in the image: `stlrb w8, [x9]` and
+        // `ldar w8, [x8]`. Pinning the decoded shape is not enough for these,
+        // because the shape is shared with every plain load and store; what has
+        // to hold is that the guest's own words run and move the byte.
+        let mut memory = GuestMemory::new().expect("memory");
+        memory.map_region(0x8000, vec![0; 16]).expect("scratch");
+        let make_context = context;
+
+        let store = TranslationRuntime::new(map_of(0x3000, &[0x089f_fd28, 0xd65f_03c0]));
+        let mut context = make_context(&mut memory);
+        context.registers[8] = 0xdead_beef;
+        context.registers[9] = 0x8000;
+        store.call(0x3000, &mut context);
+        assert_eq!(context.fault, 0, "stlrb ran: {:?}", store.refusal());
+        assert_eq!(
+            memory.read_width(0x8000, 1).expect("the store landed"),
+            0xef,
+            "the release store wrote the low byte"
+        );
+
+        let load = TranslationRuntime::new(map_of(0x3010, &[0x88df_fd08, 0xd65f_03c0]));
+        let mut context = make_context(&mut memory);
+        context.registers[8] = 0x8000;
+        load.call(0x3010, &mut context);
+        assert_eq!(context.fault, 0, "ldar ran: {:?}", load.refusal());
+        assert_eq!(
+            context.registers[8], 0xef,
+            "and the acquire load read the word back, zero-extended"
+        );
+
+        // The RCpc load has no 64-bit form, so the word that would be it is
+        // refused rather than decoded as a 64-bit acquire load.
+        assert!(
+            matches!(
+                crate::arm64::decode(0xf8bf_c000, 0),
+                Err(crate::TranslationError::UnsupportedInstruction { .. })
+            ),
+            "the unallocated size of the RCpc load is refused"
+        );
+    }
+
+    #[test]
     fn the_signed_offset_loads_sign_extend_and_the_unsigned_one_does_not() {
         // LDRSB, LDRSH and LDRSW sign-extend from the loaded value's top bit;
         // the plain LDRB keeps zero-extending. The image's 0xb9800017 is the
