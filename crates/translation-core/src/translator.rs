@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 53;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 54;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -1312,6 +1312,8 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::SubShifted { .. }
             | Arm64Instruction::Adds { .. }
             | Arm64Instruction::Subs { .. }
+            | Arm64Instruction::Adds32 { .. }
+            | Arm64Instruction::Subs32 { .. }
             | Arm64Instruction::AddsImmediate32 { .. }
             | Arm64Instruction::SubsImmediate32 { .. }
             | Arm64Instruction::AddsImmediate { .. }
@@ -2739,6 +2741,37 @@ impl Encoder {
                 self.load_operand(R11, rm);
                 self.shift_immediate(R11, shift, amount);
                 self.alu_register(0x2b, RAX, R11);
+                self.store_register_or_discard(rd, RAX);
+                self.materialize_nzcv();
+            }
+            Arm64Instruction::Adds32 {
+                rd,
+                rn,
+                rm,
+                shift,
+                amount,
+            } => {
+                // Every operand and the sum itself are 32-bit, so the host's
+                // carry out of bit 31 is the guest's carry and the 32-bit write
+                // clears the destination's upper half.
+                self.load_operand32(RAX, rn);
+                self.load_operand32(R11, rm);
+                self.shift_immediate32(R11, shift, amount);
+                self.alu_register32(0x03, RAX, R11);
+                self.store_register_or_discard(rd, RAX);
+                self.materialize_nzcv_add();
+            }
+            Arm64Instruction::Subs32 {
+                rd,
+                rn,
+                rm,
+                shift,
+                amount,
+            } => {
+                self.load_operand32(RAX, rn);
+                self.load_operand32(R11, rm);
+                self.shift_immediate32(R11, shift, amount);
+                self.alu_register32(0x2b, RAX, R11);
                 self.store_register_or_discard(rd, RAX);
                 self.materialize_nzcv();
             }

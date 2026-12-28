@@ -899,6 +899,37 @@ impl ReferenceInterpreter {
                     write_register(&mut registers, rd, left.wrapping_sub(right));
                     next_pc
                 }
+                I::Adds32 {
+                    rd,
+                    rn,
+                    rm,
+                    shift,
+                    amount,
+                } => {
+                    // The sum and the flags are both taken in 32 bits: a flag
+                    // result computed on a 64-bit sum would carry out of bit 31
+                    // into bit 32 and report a carry the architecture does not.
+                    let left = (read_zero_register(&registers, rn) & 0xffff_ffff) as u32;
+                    let right =
+                        shift_value32(read_zero_register(&registers, rm), shift, amount) as u32;
+                    let (result, flags) = add_flags32(left, right);
+                    nzcv = flags;
+                    write_register(&mut registers, rd, u64::from(result));
+                    next_pc
+                }
+                I::Subs32 {
+                    rd,
+                    rn,
+                    rm,
+                    shift,
+                    amount,
+                } => {
+                    let left = read_zero_register(&registers, rn) & 0xffff_ffff;
+                    let right = shift_value32(read_zero_register(&registers, rm), shift, amount);
+                    nzcv = compare32(left, right);
+                    write_register(&mut registers, rd, left.wrapping_sub(right) & 0xffff_ffff);
+                    next_pc
+                }
                 I::AndImmediate { rd, rn, immediate } => {
                     let left = read_register(&registers, rn);
                     write_register(&mut registers, rd, left & immediate);
