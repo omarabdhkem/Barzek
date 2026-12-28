@@ -507,6 +507,81 @@ mod tests {
     }
 
     #[test]
+    fn the_lowered_compare_and_swap_agrees_with_the_interpreter() {
+        // The image's own word, 0xc8a07c41: `cas x0, x1, [x2]`. A match stores
+        // and leaves the expected register alone; a mismatch leaves memory
+        // byte-identical and writes the load back into x0.
+        let words: [u32; 2] = [0xc8a0_7c41, 0xd65f_03c0]; // cas x0, x1, [x2]; ret
+        let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let cases: [(u64, u64, u64, u64); 2] = [
+            // expected matches what memory holds: the swap happens.
+            (
+                0x0102_0304_0506_0708,
+                0xaaaa_bbbb_cccc_dddd,
+                0x0102_0304_0506_0708,
+                1,
+            ),
+            // expected does not match: memory keeps its value, x0 takes it.
+            (
+                0xffff_ffff_ffff_ffff,
+                0xaaaa_bbbb_cccc_dddd,
+                0x0102_0304_0506_0708,
+                0,
+            ),
+        ];
+        for (expected, desired, in_memory, should_swap) in cases {
+            let mut memory = GuestMemory::new().expect("memory");
+            memory.map_region(0x8000, vec![0; 16]).expect("scratch");
+            memory
+                .write_width(0x8000, 8, in_memory)
+                .expect("the initial value");
+            let mut state_memory = GuestMemory::new().expect("memory");
+            state_memory
+                .map_region(0x8000, vec![0; 16])
+                .expect("scratch");
+            state_memory
+                .write_width(0x8000, 8, in_memory)
+                .expect("the initial value");
+            let function = crate::interpreter::ReferenceInterpreter::compile_at(&bytes, 0x1000)
+                .expect("the reference interpreter takes it");
+            let state = function
+                .execute_with_state([expected, desired, 0x8000, 0, 0, 0], &mut state_memory, 10)
+                .expect("the interpreter runs");
+            let expected_memory_value = state_memory.read_width(0x8000, 8).expect("the word");
+
+            let runtime = TranslationRuntime::new(map_of(0x1000, &words));
+            let make_context = context;
+            let mut context = make_context(&mut memory);
+            context.registers[0] = expected;
+            context.registers[1] = desired;
+            context.registers[2] = 0x8000;
+            runtime.call(0x1000, &mut context);
+            assert_eq!(context.fault, 0, "the swap ran: {:?}", runtime.refusal());
+            assert_eq!(
+                memory.read_width(0x8000, 8).expect("the word"),
+                expected_memory_value,
+                "the word in memory matches the interpreter"
+            );
+            assert_eq!(
+                context.registers[0], state.registers[0],
+                "and so does the expected register"
+            );
+            if should_swap == 1 {
+                assert_eq!(
+                    expected_memory_value, desired,
+                    "a match stores the desired value"
+                );
+            } else {
+                assert_eq!(
+                    expected_memory_value, in_memory,
+                    "a mismatch leaves memory byte-identical"
+                );
+                assert_eq!(context.registers[0], in_memory, "and x0 takes the load");
+            }
+        }
+    }
+
+    #[test]
     fn the_lowered_bitfield_operations_agree_with_the_interpreter() {
         // One word per case that the arithmetic gets wrong: the field spanning
         // the register (main's own `sxtw x2, w0`), immr at zero, immr non-zero

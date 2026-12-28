@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 38;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 39;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -1231,6 +1231,7 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::LoadStorePair { .. }
             | Arm64Instruction::ReadSystemRegister { .. }
             | Arm64Instruction::WriteSystemRegister { .. }
+            | Arm64Instruction::CompareAndSwap { .. }
             // The extend forms only: the insert form needs the destination's
             // other bits kept, and its lowering disagrees with the reference
             // interpreter today, so it stays refused rather than shipping a
@@ -3037,6 +3038,9 @@ impl Encoder {
             // Refused by `is_supported` until the lowering lands; the arm keeps
             // the match exhaustive.
             Arm64Instruction::DataCacheZero { rt } => self.lower_data_cache_zero(rt),
+            Arm64Instruction::CompareAndSwap { rs, rt, rn, wide } => {
+                self.lower_compare_and_swap(rs, rt, rn, wide)
+            }
             Arm64Instruction::Bitfield {
                 rd,
                 rn,
@@ -3289,6 +3293,45 @@ impl Encoder {
                 _ => self.code.extend_from_slice(&[0x49, 0x89, 0x02]), // mov [r10], rax
             }
         }
+    }
+
+    /// `CAS`: load, compare, store on a match, and write the load back on a
+    /// mismatch.
+    ///
+    /// One thread cannot contend, so the acquire-release bits are hints; what
+    /// matters is that a mismatched compare leaves memory untouched and updates
+    /// the expected register with what it read.
+    fn lower_compare_and_swap(&mut self, rs: u8, rt: u8, rn: u8, wide: bool) {
+        let width = if wide { 8u64 } else { 4 };
+        let base_disp = if rn == 31 {
+            SP_OFFSET
+        } else {
+            register_offset(rn as usize)
+        };
+        self.load_frame(R11, base_disp);
+        self.store_frame(HELPER_ADDRESS_SLOT, R11);
+        self.call_memory_helper(true, width);
+        // The loaded value has to survive the store path's own helper call.
+        self.store_frame(TEMP_SLOT, RAX);
+        self.load_frame(R11, register_offset(rs as usize));
+        if !wide {
+            self.code.extend_from_slice(&[0x89, 0xdb]); // mov ebx, ebx
+        }
+        self.code.extend_from_slice(&[0x4c, 0x39, 0xd8]); // cmp rax, r11
+        let mismatch = self.jcc_rel32(0x5); // jne
+        self.load_frame(R11, register_offset(rt as usize));
+        if !wide {
+            self.code.extend_from_slice(&[0x89, 0xdb]);
+        }
+        self.store_frame(HELPER_VALUE_SLOT, R11);
+        self.call_memory_helper(false, width);
+        let done = self.jmp_rel32();
+        let here = self.code.len();
+        self.patch_rel32(mismatch, here);
+        self.load_frame(RAX, TEMP_SLOT);
+        self.store_frame(register_offset(rs as usize), RAX);
+        let end = self.code.len();
+        self.patch_rel32(done, end);
     }
 
     /// `SBFM`/`BFM`/`UBFM`: rotate, mask, then extend or insert.

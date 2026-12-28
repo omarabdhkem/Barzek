@@ -803,6 +803,22 @@ pub enum Arm64Instruction {
         /// load to the destination register's width.
         signed: bool,
     },
+    /// `CAS`: compare and swap, the 64-bit atomic musl's lazy init uses.
+    ///
+    /// One thread cannot contend, so the ordering bits are hints that change
+    /// nothing here; what the instruction means is: load the word, compare it
+    /// with `rs`, store `rt` if they match, and leave the loaded value in `rs`
+    /// if they do not.
+    CompareAndSwap {
+        /// The expected value, and where a mismatched load is written back.
+        rs: u8,
+        /// The value stored when the comparison matches.
+        rt: u8,
+        /// The address.
+        rn: u8,
+        /// `true` for the 64-bit form.
+        wide: bool,
+    },
     /// `SBFM`/`BFM`/`UBFM`: the bitfield family.
     ///
     /// One encoding, three operations: the field is the source rotated right by
@@ -1960,6 +1976,19 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
             width: 1 << size,
             signed: opc >= 0b10,
         });
+    }
+
+    // `CAS`: `sz 001000 L 1 Rs o0 Rn Rt`. The ordering bits are hints at one
+    // thread, so only the shape and the registers matter here.
+    if word & 0x3f00_fc00 == 0x0800_7c00 {
+        let wide = (word >> 30) & 0x3 == 0b11;
+        let rs = ((word >> 16) & 0x1f) as u8;
+        let rn = ((word >> 5) & 0x1f) as u8;
+        let rt = (word & 0x1f) as u8;
+        check_gpr_or_zero(rs, offset)?;
+        check_gpr_or_zero(rt, offset)?;
+        check_gpr_or_sp(rn, offset)?;
+        return Ok(Arm64Instruction::CompareAndSwap { rs, rt, rn, wide });
     }
 
     // `SBFM`/`BFM`/`UBFM`: `sf opc 100110 N immr imms Rn Rd`.

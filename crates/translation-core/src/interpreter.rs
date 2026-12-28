@@ -398,6 +398,32 @@ impl ReferenceInterpreter {
                 // exists here so the decoder's class can be checked against the
                 // whole image, and the translator refuses it until it is
                 // lowered.
+                I::CompareAndSwap { rs, rt, rn, wide } => {
+                    // The reference interpreter computes what the translator
+                    // must: compare, store on a match, write the load back on a
+                    // mismatch. One thread, so the ordering bits change nothing.
+                    let width = if wide { 8u64 } else { 4 };
+                    let base = read_sp_register(&registers, sp, rn);
+                    let loaded = memory.read_width(base, width)?;
+                    let expected = read_register(&registers, rs);
+                    let expected = if wide {
+                        expected
+                    } else {
+                        expected & u64::from(u32::MAX)
+                    };
+                    if loaded == expected {
+                        let value = read_register(&registers, rt);
+                        let value = if wide {
+                            value
+                        } else {
+                            value & u64::from(u32::MAX)
+                        };
+                        memory.write_width(base, width, value)?;
+                    } else {
+                        write_register(&mut registers, rs, loaded);
+                    }
+                    next_pc
+                }
                 I::Bitfield {
                     rd,
                     rn,
