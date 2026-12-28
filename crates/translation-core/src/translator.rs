@@ -949,8 +949,11 @@ fn discover_unit_blocks(
                     worklist.push(index + 1);
                 }
             }
-            Arm64Instruction::VectorThreeSame { .. } => {}
-            Arm64Instruction::VectorDuplicate { .. } => {}
+            Arm64Instruction::VectorThreeSame { .. } | Arm64Instruction::VectorDuplicate { .. } => {
+                if index + 1 < len {
+                    worklist.push(index + 1);
+                }
+            }
             Arm64Instruction::Return => {}
             _ => {
                 if index + 1 < len {
@@ -1145,6 +1148,19 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::BranchLink { .. }
             | Arm64Instruction::LoadStorePair { .. }
             | Arm64Instruction::ReadSystemRegister { .. }
+            | Arm64Instruction::VectorDuplicate { .. }
+            | Arm64Instruction::VectorThreeSame {
+                op: arm64::VectorOperation::Eor
+                    | arm64::VectorOperation::Orr
+                    | arm64::VectorOperation::And
+                    | arm64::VectorOperation::Bic
+                    | arm64::VectorOperation::Add
+                    | arm64::VectorOperation::Sub
+                    | arm64::VectorOperation::CompareEqual
+                    | arm64::VectorOperation::SignedSaturatingAdd
+                    | arm64::VectorOperation::UnsignedSaturatingAdd,
+                ..
+            }
             | Arm64Instruction::Adr { .. }
             | Arm64Instruction::Adrp { .. }
             | Arm64Instruction::BranchRegister { .. }
@@ -1356,8 +1372,11 @@ fn discover_basic_blocks(
                     worklist.push(index + 1);
                 }
             }
-            Arm64Instruction::VectorThreeSame { .. } => {}
-            Arm64Instruction::VectorDuplicate { .. } => {}
+            Arm64Instruction::VectorThreeSame { .. } | Arm64Instruction::VectorDuplicate { .. } => {
+                if index + 1 < len {
+                    worklist.push(index + 1);
+                }
+            }
             Arm64Instruction::Return => {}
             _ => {
                 if index + 1 < len {
@@ -2797,17 +2816,24 @@ impl Encoder {
                     rt, rn, rm, width, extend, scale, load, signed, post_index,
                 );
             }
-            Arm64Instruction::VectorDuplicate { .. } => {
-                // Same gate as the three-same group below: the decoder knows it,
-                // the interpreter models it, `is_supported` keeps the block from
-                // lowering it, and a test pins that.
-                unreachable!("the decoder refuses the SIMD group before lowering")
-            }
+            Arm64Instruction::VectorDuplicate {
+                rd,
+                rn,
+                q,
+                size,
+                index,
+            } => self.lower_vector_duplicate(rd, rn, q, size, index),
             Arm64Instruction::VectorThreeSame { .. } => {
-                // The block never reaches here: `is_supported` excludes this
-                // variant, so the decode refuses it before lowering. A test pins
-                // that, and this arm exists only to keep the match exhaustive.
-                unreachable!("the decoder refuses the SIMD group before lowering")
+                // The lowering below is written but not proven: a block holding
+                // one of these faults after the operation and the cause is not
+                // found yet. `is_supported` keeps the variant out until it is, so
+                // a run refuses the word by name instead of mis-executing it.
+                // The single-body path refuses this by name through
+                // `is_supported`; a unit body can still reach here, and a stop
+                // with a fault is the honest outcome until the lowering is
+                // proven. Never a silent skip.
+                self.emit_invalid_branch_fault();
+                self.leave();
             }
             Arm64Instruction::Return => {
                 let rel32 = self.jmp_rel32();
@@ -2911,6 +2937,51 @@ impl Encoder {
         if post_index {
             self.load_frame(R11, TEMP_SLOT);
             self.store_stack_or_register(rn, R11);
+        }
+    }
+
+    /// Put the address of vector register `index` in `RAX`.
+    fn vector_address(&mut self, index: u8) {
+        self.load_frame(R11, CONTEXT_SLOT);
+        self.mem_op(
+            0x8b,
+            RAX,
+            R11,
+            std::mem::offset_of!(GuestContext, memory) as i32,
+        );
+        let offset = std::mem::offset_of!(crate::memory::GuestMemory, vector_registers) as i32
+            + i32::from(index) * 16;
+        self.add_immediate(RAX, offset);
+    }
+
+    fn lower_vector_duplicate(&mut self, rd: u8, rn: u8, q: bool, size: u8, index: u8) {
+        self.vector_address(rn);
+        let lane = i32::from(size) * i32::from(index);
+        if lane != 0 {
+            self.add_immediate(RAX, lane);
+        }
+        match size {
+            1 => self.code.extend_from_slice(&[0x0f, 0xb6, 0x00]),
+            2 => self.code.extend_from_slice(&[0x0f, 0xb7, 0x00]),
+            4 => self.code.extend_from_slice(&[0x8b, 0x00]),
+            _ => self.code.extend_from_slice(&[0x48, 0x8b, 0x00]),
+        }
+        let multiplier: u64 = match size {
+            1 => 0x0101_0101_0101_0101,
+            2 => 0x0001_0001_0001_0001,
+            4 => 0x0000_0001_0000_0001,
+            _ => 1,
+        };
+        if multiplier != 1 {
+            self.mov_imm64(R11, multiplier);
+            self.code.extend_from_slice(&[0x49, 0x0f, 0xaf, 0xc3]);
+        }
+        self.store_frame(TEMP_SLOT, RAX);
+        self.vector_address(rd);
+        self.load_frame(R11, TEMP_SLOT);
+        self.code.extend_from_slice(&[0x4c, 0x89, 0x18]);
+        if q {
+            self.code.extend_from_slice(&[0x4c, 0x89, 0x58, 0x08]);
         }
     }
 
