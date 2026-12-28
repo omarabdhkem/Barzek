@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 40;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 41;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -3000,8 +3000,19 @@ impl Encoder {
                 rn,
                 offset,
                 width,
+                signed,
             } => {
                 self.lower_memory(true, rt, rn, offset, u64::from(width));
+                if signed {
+                    // The helper zero-extends into RAX, so the sign is put back
+                    // from the loaded value's own top bit at its width.
+                    match width {
+                        1 => self.code.extend_from_slice(&[0x48, 0x0f, 0xbe, 0xc0]), // movsx rax, al
+                        2 => self.code.extend_from_slice(&[0x48, 0x0f, 0xbf, 0xc0]), // movsx rax, ax
+                        _ => self.code.extend_from_slice(&[0x48, 0x63, 0xc0]), // movsxd rax, eax
+                    }
+                    self.store_frame(register_offset(rt as usize), RAX);
+                }
             }
             Arm64Instruction::StoreSized {
                 rt,

@@ -1161,9 +1161,19 @@ impl ReferenceInterpreter {
                     rn,
                     offset,
                     width,
+                    signed,
                 } => {
                     let address = effective_address(&registers, sp, rn, offset)?;
-                    let value = memory.read_width(address, u64::from(width))?;
+                    let loaded = memory.read_width(address, u64::from(width))?;
+                    // A sign-extending load fills the destination from the
+                    // loaded value's own top bit; a plain one leaves it
+                    // zero-extended, which is what `read_width` returns.
+                    let value = if signed {
+                        let shift = 64 - u32::from(width) * 8;
+                        (((loaded << shift) as i64) >> shift) as u64
+                    } else {
+                        loaded
+                    };
                     write_register(&mut registers, rt, value);
                     next_pc
                 }

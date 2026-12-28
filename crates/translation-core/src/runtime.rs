@@ -507,6 +507,54 @@ mod tests {
     }
 
     #[test]
+    fn the_signed_offset_loads_sign_extend_and_the_unsigned_one_does_not() {
+        // LDRSB, LDRSH and LDRSW sign-extend from the loaded value's top bit;
+        // the plain LDRB keeps zero-extending. The image's 0xb9800017 is the
+        // word form, `ldrsw x23, [x0]`.
+        let cases: [(u32, u64, u64); 4] = [
+            (0x3980_0001, 0x80, 0xffff_ffff_ffff_ff80), // ldrsb w1, [x0]
+            (0x79c0_0001, 0x8000, 0xffff_ffff_ffff_8000), // ldrsh w1, [x0]
+            (0xb980_0001, 0x8000_0001, 0xffff_ffff_8000_0001), // ldrsw x1, [x0]
+            (0x3940_0001, 0x80, 0x80),                  // ldrb w1, [x0]: zero-extended
+        ];
+        for (word, in_memory, expected) in cases {
+            let words = [word, 0xd65f_03c0];
+            let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+            let mut expected_memory = GuestMemory::new().expect("memory");
+            expected_memory
+                .map_region(0x8000, vec![0; 16])
+                .expect("scratch");
+            expected_memory
+                .write_width(0x8000, 4, in_memory)
+                .expect("the initial value");
+            let function = crate::interpreter::ReferenceInterpreter::compile_at(&bytes, 0x1000)
+                .expect("the reference interpreter takes it");
+            let state = function
+                .execute_with_state([0x8000, 0, 0, 0, 0, 0], &mut expected_memory, 10)
+                .expect("the interpreter runs");
+            assert_eq!(state.registers[1], expected, "{word:#010x} interpreter");
+
+            let mut memory = GuestMemory::new().expect("memory");
+            memory.map_region(0x8000, vec![0; 16]).expect("scratch");
+            memory
+                .write_width(0x8000, 4, in_memory)
+                .expect("the initial value");
+            let runtime = TranslationRuntime::new(map_of(0x1000, &words));
+            let make_context = context;
+            let mut context = make_context(&mut memory);
+            context.registers[0] = 0x8000;
+            runtime.call(0x1000, &mut context);
+            assert_eq!(
+                context.fault,
+                0,
+                "{word:#010x} ran: {:?}",
+                runtime.refusal()
+            );
+            assert_eq!(context.registers[1], expected, "{word:#010x} lowered");
+        }
+    }
+
+    #[test]
     fn the_lowered_variable_shifts_agree_with_the_interpreter() {
         // LSLV, LSRV, ASRV and RORV at both widths, with a count of zero, a
         // count that wraps the width, and a negative source for the arithmetic
