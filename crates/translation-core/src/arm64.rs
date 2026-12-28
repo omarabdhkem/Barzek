@@ -832,6 +832,9 @@ pub enum Arm64Instruction {
         load: bool,
         /// Sign-extend the loaded value from the access width.
         signed: bool,
+        /// Sign-extend to 32 bits rather than 64: `ldrsh w0` against
+        /// `ldrsh x0`, which the encoding separates by `opc`.
+        narrow: bool,
         /// Write the address back to the base register after the access
         /// (`LDR Xt, [Xn], Xm`).
         post_index: bool,
@@ -2417,6 +2420,7 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
             scale: (word >> 12) & 1 == 1,
             load: kind.loads(),
             signed: kind.is_signed(),
+            narrow: kind.is_signed() && opc == 0b11,
             // Bits 11-10: 10 is the plain offset form, 01 the post-index one.
             post_index: (word >> 10) & 0x3 == 0b01,
         });
@@ -2902,6 +2906,7 @@ mod tests {
                 scale: false,
                 load: true,
                 signed: false,
+                narrow: false,
                 post_index: true,
             }
         );

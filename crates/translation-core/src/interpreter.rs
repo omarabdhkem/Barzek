@@ -38,6 +38,17 @@ pub struct Nzcv {
     pub v: bool,
 }
 
+/// A guest state a reference execution starts from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GuestState {
+    /// Guest `X0..=X30`.
+    pub registers: [u64; 31],
+    /// Guest stack pointer.
+    pub sp: u64,
+    /// Guest condition flags.
+    pub flags: Nzcv,
+}
+
 /// Complete guest state observed after a reference execution terminates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExecutionState {
@@ -300,14 +311,33 @@ impl ReferenceInterpreter {
         memory: &mut GuestMemory,
         max_steps: usize,
     ) -> Result<ExecutionState, TranslationError> {
+        let mut registers = [0u64; 31];
+        registers[..6].copy_from_slice(&arguments);
+        let mut sp = memory.stack_pointer();
+        let state = GuestState {
+            registers,
+            sp,
+            flags: Nzcv::default(),
+        };
+        self.execute_from_state(&state, memory, max_steps)
+    }
+
+    /// Execute from a complete guest state, which is what a replay of a body
+    /// needs: a state that arrived from the translated path carries registers
+    /// beyond the six arguments, a stack pointer of its own and flags.
+    pub fn execute_from_state(
+        &self,
+        state: &GuestState,
+        memory: &mut GuestMemory,
+        max_steps: usize,
+    ) -> Result<ExecutionState, TranslationError> {
         let budget = max_steps.min(MAX_EXECUTION_STEPS);
         if budget == 0 {
             return Err(TranslationError::StepBudgetExceeded { max_steps: budget });
         }
-        let mut registers = [0u64; 31];
-        registers[..6].copy_from_slice(&arguments);
-        let mut sp = memory.stack_pointer();
-        let mut nzcv = Nzcv::default();
+        let mut registers = state.registers;
+        let mut sp = state.sp;
+        let mut nzcv = state.flags;
         let mut pc = 0usize;
 
         for _ in 0..budget {
@@ -1295,6 +1325,7 @@ impl ReferenceInterpreter {
                     scale,
                     load,
                     signed,
+                    narrow,
                     post_index,
                 } => {
                     let base = if rn == 31 { sp } else { registers[rn as usize] };
@@ -1313,7 +1344,16 @@ impl ReferenceInterpreter {
                         let mut value = memory.read_width(address, u64::from(width))?;
                         if signed {
                             let bits = u32::from(width) * 8;
-                            value = (((value << (64 - bits)) as i64) >> (64 - bits)) as u64;
+                            value = if narrow {
+                                // A write to a W register: sign-extend within
+                                // 32 bits and zero the upper half.
+                                u64::from(
+                                    ((value as u32) << (32 - bits) as u32 >> (32 - bits) as u32)
+                                        as i32 as u32,
+                                )
+                            } else {
+                                (((value << (64 - bits)) as i64) >> (64 - bits)) as u64
+                            };
                         }
                         write_register(&mut registers, rt, value);
                     } else {

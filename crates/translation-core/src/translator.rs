@@ -3487,10 +3487,11 @@ impl Encoder {
                 scale,
                 load,
                 signed,
+                narrow,
                 post_index,
             } => {
                 self.lower_register_offset_memory(
-                    rt, rn, rm, width, extend, scale, load, signed, post_index,
+                    rt, rn, rm, width, extend, scale, load, signed, narrow, post_index,
                 );
             }
             // Refused by `is_supported` until the lowering lands; the arm keeps
@@ -3617,6 +3618,7 @@ impl Encoder {
         scale: bool,
         load: bool,
         signed: bool,
+        narrow: bool,
         post_index: bool,
     ) {
         let base_offset = if rn == 31 {
@@ -3660,8 +3662,19 @@ impl Encoder {
         if load && rt != 31 {
             if signed {
                 let bits = width * 8;
-                self.shift_immediate(RAX, arm64::Shift::Lsl, 64 - bits);
-                self.shift_immediate(RAX, arm64::Shift::Asr, 64 - bits);
+                if narrow {
+                    // `ldrsh w0`: the sign is extended within 32 bits and the
+                    // upper half of the register is zero, which is what a write
+                    // to a W register does. Extending to 64 here would leave
+                    // 0xffff_ffff_ffff_fffe where the guest asked for
+                    // 0x0000_0000_ffff_fffe.
+                    self.shift_immediate32(RAX, arm64::Shift::Lsl, 32 - bits);
+                    self.shift_immediate32(RAX, arm64::Shift::Asr, 32 - bits);
+                    self.code.extend_from_slice(&[0x89, 0xc0]); // mov eax, eax
+                } else {
+                    self.shift_immediate(RAX, arm64::Shift::Lsl, 64 - bits);
+                    self.shift_immediate(RAX, arm64::Shift::Asr, 64 - bits);
+                }
             }
             self.store_register_or_discard(rt, RAX);
         }

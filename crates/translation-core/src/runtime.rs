@@ -1018,6 +1018,61 @@ mod tests {
     }
 
     #[test]
+    fn a_sign_extending_load_leaves_the_loaded_value_not_the_address() {
+        // The shape that would produce a wild branch: a load whose destination
+        // ends up holding the address it computed instead of the value at that
+        // address. Each of these asserts the whole destination register, so a
+        // sign-extended value and the address cannot be confused.
+        let mut memory = GuestMemory::new().expect("memory");
+        // At 0x8100: -2 as a halfword, then -3 as a word, then -4 as a byte.
+        // One word of -3 at the base: the halfword and the byte read from it
+        // are -3 as well, so every width reads the same value at the same
+        // address and only the extension differs.
+        let mut bytes = vec![0u8; 64];
+        bytes[0..4].copy_from_slice(&(-3i32).to_le_bytes());
+        memory.map_region(0x8100, bytes).expect("data");
+        let runtime = TranslationRuntime::new(map_of(
+            0x8200,
+            &[
+                0x78e2_c820u32, // ldrsh w0, [x1, w2, sxtw]
+                0x78a2_c823,    // ldrsh x3, [x1, w2, sxtw]
+                0xb8a2_c824,    // ldrsw x4, [x1, w2, sxtw]
+                0x38e2_c825,    // ldrsb w5, [x1, w2, sxtw]
+                0x3862_c826,    // ldrb w6, [x1, w2, sxtw]
+                0xd65f_03c0,    // ret
+            ],
+        ));
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        context.registers[1] = 0x8100;
+        context.registers[2] = 0;
+        runtime.call(0x8200, &mut context);
+        assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
+        assert_eq!(
+            context.registers[0], 0xffff_fffd,
+            "ldrsh w: sign-extended within 32 bits, not the address"
+        );
+        assert_eq!(
+            context.registers[3],
+            (-3i64) as u64,
+            "ldrsh x: the same halfword extended to 64 bits"
+        );
+        assert_eq!(
+            context.registers[4],
+            (-3i64) as u64,
+            "ldrsw x: the sign-extended word -3"
+        );
+        assert_eq!(
+            context.registers[5], 0xffff_fffd,
+            "ldrsb w: the sign-extended byte -3, in 32 bits"
+        );
+        assert_eq!(
+            context.registers[6], 0xfd,
+            "ldrb w: the same byte, zero-extended"
+        );
+    }
+
+    #[test]
     fn a_store_exclusive_reports_whether_the_monitor_was_held() {
         // A store-exclusive that reports success without the monitor is the same
         // class of silent wrong as a compare and swap that loses the observed
