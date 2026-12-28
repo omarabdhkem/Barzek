@@ -1658,11 +1658,15 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
     // ADD/SUB (shifted register), including the documented LSL/LSR/ASR
     // operand shifts. Flag-setting variants are only accepted for CMP.
     if sf == 1 && set_flags == 0 && arithmetic_group == 0b0_1011 && shift_bits <= 2 && bit_21 == 0 {
-        // `Rn` is the stack pointer when it reads 31 here, and only here: this
-        // arm has `S` clear, and with `S` set the same field is the zero
-        // register instead. `Rd` and `Rm` are ordinary registers, where 31 is
-        // XZR and the lowerer already handles it.
+        // A field of 31 is the zero register in all three positions here. The
+        // stack pointer has no encoding in the shifted-register variant at all;
+        // `add sp, sp, x0` is the extended variant with option UXTX (0x8b2063ff,
+        // bit 21 set), and it decodes in its own arm. Reading 31 as the stack
+        // pointer in this form turned every `neg xd, xm` - `sub xd, xzr, xm` -
+        // into `sp - xm`, which is what walked memrchr_aligned backwards through
+        // the stack.
         check_gpr_or_zero(rd, offset)?;
+        check_gpr_or_zero(rn, offset)?;
         check_gpr_or_zero(rm, offset)?;
         let shift = decode_shift(shift_bits);
         return Ok(if op == 0 && shift == Shift::Lsl && imm6 == 0 {
@@ -3259,9 +3263,12 @@ mod tests {
     }
 
     #[test]
-    fn the_shifted_register_add_sub_reads_the_stack_pointer_from_rn_31() {
-        // `sub x1, sp, x1`: Rn = 31 with S clear is the stack pointer, and the
-        // image's `static_init_tls` does exactly this at offset 248.
+    fn the_shifted_register_add_sub_reads_rn_31_as_the_zero_register() {
+        // 0xcb01_03e1 is `neg x1, x1`, which is `sub x1, xzr, x1`: in the
+        // shifted-register variant a field of 31 is the zero register in every
+        // position. The stack pointer is only reachable from the extended
+        // variant, so 0xcb2363e1 - the same shape with bit 21 set - is the
+        // `sub x1, sp, x3` this test used to claim 0xcb01_03e1 was.
         assert_eq!(
             decode(0xcb01_03e1, 0).expect("a shifted-register subtraction"),
             Arm64Instruction::Sub {
