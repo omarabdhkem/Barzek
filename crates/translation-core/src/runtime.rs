@@ -507,6 +507,54 @@ mod tests {
     }
 
     #[test]
+    fn an_unresolved_indirect_call_returns_to_the_next_instruction() {
+        // `blr x0` with nothing proving where x0 points - the shape in
+        // `__libc_start_init`, which runs each init function in turn. The return
+        // address is the next instruction's, known at translation time, and the
+        // target is validated by the dispatcher's entry rule.
+        let mut map = CodeMap::new();
+        map.insert(
+            0x1000,
+            [0xd63f_0000u32] // blr x0
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("the call");
+        map.insert(
+            0x1004,
+            [0xd280_001eu32, 0xd65f_03c0] // mov x30, #0; ret
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("the return address");
+        map.insert(
+            0x1020,
+            [0xd280_00e0u32, 0xd65f_03c0] // mov x0, #7; ret
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("the init function");
+        let runtime = TranslationRuntime::new(map);
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        context.registers[0] = 0x1020;
+        runtime.call(0x1000, &mut context);
+        assert_eq!(context.fault, 0, "the call ran: {:?}", runtime.refusal());
+        assert_eq!(
+            context.registers[0], 7,
+            "the init function ran and its result came back"
+        );
+        assert_eq!(
+            context.registers[30], 0,
+            "and the return went to the instruction after the call, which cleared X30"
+        );
+    }
+
+    #[test]
     fn the_trace_records_the_bodies_a_run_entered_and_keeps_the_last_ones() {
         // Off by default, so a normal run pays one null check per entry; on, it
         // keeps the last N so a host can dump the path to a fault. The chain here

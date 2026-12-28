@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 36;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 37;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -1364,18 +1364,13 @@ fn indirect_targets(
                             }
                         },
                         // No slot to resolve, or no map to resolve one against.
-                        // A `BR` is a real indirect jump and the lowering ends
-                        // the block by handing the register to the dispatcher, so
-                        // it is left unresolved; a `BLR` needs a return address
-                        // it can name, and is still refused.
+                        // Both are left unresolved and dispatched: a `BR` hands
+                        // the register to the dispatcher, and a `BLR` does the
+                        // same after storing the return address, which is the
+                        // next instruction's address and is known here. The entry
+                        // rule validates the target either way.
                         _ => {
-                            if matches!(instruction, Arm64Instruction::BranchLinkRegister { .. }) {
-                                return Err(TranslationError::IndirectCall {
-                                    mnemonic,
-                                    register: rn,
-                                    offset,
-                                });
-                            }
+                            let _ = mnemonic;
                         }
                     }
                     address_of.fill(None);
@@ -2872,7 +2867,7 @@ impl Encoder {
                 self.store_frame(NEXT_SLOT, RAX);
                 self.leave();
             }
-            Arm64Instruction::BranchLinkRegister { rn: _ } => {
+            Arm64Instruction::BranchLinkRegister { rn } => {
                 let return_address = match self.unit_base {
                     Some(base) => base + (offset + 4) as u64,
                     None => (offset + 4) as u64,
@@ -2891,11 +2886,14 @@ impl Encoder {
                     });
                     return;
                 }
-                let rel32 = self.jmp_rel32();
-                fixups.push(Fixup {
-                    rel32_offset: rel32,
-                    target: FixupTarget::Invalid,
-                });
+                // Nothing resolved this call: it is a real indirect call, so the
+                // return address goes into X30 (already stored above) and the
+                // register's value is handed to the dispatcher, which validates
+                // the target. That is what the architecture does, and it is the
+                // same exit a `BR` uses with one extra store.
+                self.load_frame(RAX, register_offset(rn as usize));
+                self.store_frame(NEXT_SLOT, RAX);
+                self.leave();
             }
             Arm64Instruction::BranchLink { displacement } => {
                 // Inside a unit the return address is a guest address, because
