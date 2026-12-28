@@ -443,6 +443,53 @@ mod tests {
     }
 
     #[test]
+    fn an_indirect_branch_inside_a_unit_lands_on_the_body_it_names() {
+        // The image's `br x16` inside a unit: the register's value is handed to
+        // the dispatcher, which enters the body it names rather than the
+        // translator guessing a target.
+        let mut map = CodeMap::new();
+        map.insert(
+            0x1000,
+            [0xd61f_0200u32, 0xd65f_03c0] // br x16; ret
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("the branching body");
+        map.insert(
+            0x1040,
+            [0xd280_00a0u32, 0xd65f_03c0] // mov x0, #5; ret
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("the target body");
+        let runtime = TranslationRuntime::new(map);
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+
+        let mut context = make_context(&mut memory);
+        context.registers[16] = 0x1040;
+        runtime.call(0x1000, &mut context);
+        assert_eq!(context.fault, 0, "the hop ran: {:?}", runtime.refusal());
+        assert_eq!(context.registers[0], 5, "it landed on the body it named");
+
+        // A register naming the middle of a body is still refused by the entry
+        // rule, which is the check that makes an unresolved branch safe.
+        let mut refused = make_context(&mut memory);
+        refused.registers[16] = 0x1004;
+        runtime.call(0x1000, &mut refused);
+        assert_ne!(
+            refused.fault, 0,
+            "a mid-body target faults rather than being entered"
+        );
+        assert_eq!(
+            refused.registers[0], 0,
+            "and the instruction there did not run"
+        );
+    }
+
+    #[test]
     fn the_guest_writes_its_thread_pointer_and_reads_back_what_it_wrote() {
         // `msr tpidr_el0, x0` then `mrs x1, tpidr_el0`: the image's
         // `__set_thread_area` at 0x265270 writes the guest's own thread pointer,
@@ -1704,12 +1751,14 @@ mod tests {
     // above is the case this change covers.
 
     #[test]
-    fn an_indirect_branch_that_never_lowers_is_refused_before_it_can_report_an_address() {
-        // The rule, pinned rather than assumed: a body holding `br` or `blr` to
-        // a register no analysis resolved is refused at translation, so the
-        // block never runs and there is no value to report. The refusal names
-        // the register and the offset; the fault is the entry guard's, with no
-        // address, because nothing has executed yet.
+    fn an_indirect_branch_to_a_bad_address_runs_and_faults_with_that_address() {
+        // A `BR` the analysis cannot resolve is not refused at translation: the
+        // block ends by handing the register to the dispatcher, and the
+        // dispatcher's entry rule decides where control may go. A target that is
+        // not a body start therefore runs and faults, and the fault carries the
+        // address - which is more useful to both sides than a refusal before the
+        // guest executed anything. The address is asserted, not just the fault,
+        // because "it faulted" is true of the refusal path too.
         let runtime = TranslationRuntime::new(map_of(0x1000, &[0xd61f_0020, 0xd65f_03c0]));
         let mut memory = GuestMemory::new().expect("guest memory");
         let mut context = context(&mut memory);
@@ -1717,17 +1766,13 @@ mod tests {
         runtime.call(0x1000, &mut context);
         assert_eq!(
             context.fault, CALL_TARGET_FAULT,
-            "the entry guard refused the body"
+            "the dispatcher refused the target the guest named"
         );
         assert_eq!(
-            context.fault_address_valid, 0,
-            "and no address was reported, since the guest never ran"
+            context.fault_address, 0xdead_0000,
+            "and the fault carries the address the register held"
         );
-        let refusal = runtime.refusal().expect("the refusal is recorded");
-        assert!(
-            matches!(refusal, TranslationError::IndirectCall { register: 1, .. }),
-            "the refusal names the register, got {refusal:?}"
-        );
+        assert_eq!(context.fault_address_valid, 1, "the address is valid");
     }
 
     #[test]

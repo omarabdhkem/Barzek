@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 32;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 33;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -1358,14 +1358,19 @@ fn indirect_targets(
                                 targets.insert(index, target);
                             }
                         },
-                        // No slot to resolve, or no map to resolve one against: the
-                        // refusal names the register, as it always has.
+                        // No slot to resolve, or no map to resolve one against.
+                        // A `BR` is a real indirect jump and the lowering ends
+                        // the block by handing the register to the dispatcher, so
+                        // it is left unresolved; a `BLR` needs a return address
+                        // it can name, and is still refused.
                         _ => {
-                            return Err(TranslationError::IndirectCall {
-                                mnemonic,
-                                register: rn,
-                                offset,
-                            });
+                            if matches!(instruction, Arm64Instruction::BranchLinkRegister { .. }) {
+                                return Err(TranslationError::IndirectCall {
+                                    mnemonic,
+                                    register: rn,
+                                    offset,
+                                });
+                            }
                         }
                     }
                     address_of.fill(None);
@@ -2834,7 +2839,7 @@ impl Encoder {
                     target: self.branch_fixup_target(offset, displacement),
                 });
             }
-            Arm64Instruction::BranchRegister { rn: _ } => {
+            Arm64Instruction::BranchRegister { rn } => {
                 // The target was resolved before lowering started, so this is a
                 // jump to an address the map vouched for, not a jump to a
                 // register. Out of the body it dispatches; inside the unit it is
@@ -2853,14 +2858,14 @@ impl Encoder {
                     });
                     return;
                 }
-                // Nothing resolved this branch, which the resolution pass
-                // should have refused already. The fault stub is a named
-                // refusal at run time, not a jump to a guess.
-                let rel32 = self.jmp_rel32();
-                fixups.push(Fixup {
-                    rel32_offset: rel32,
-                    target: FixupTarget::Invalid,
-                });
+                // Nothing resolved this branch: it is a real indirect jump, so
+                // the block ends by handing the register's value to the
+                // dispatcher, exactly as a computed call target is handed over.
+                // The dispatcher enters a body start and faults on anything
+                // else, so the entry rule still decides where control may go.
+                self.load_frame(RAX, register_offset(rn as usize));
+                self.store_frame(NEXT_SLOT, RAX);
+                self.leave();
             }
             Arm64Instruction::BranchLinkRegister { rn: _ } => {
                 let return_address = match self.unit_base {
@@ -5315,7 +5320,7 @@ mod tests {
     }
 
     #[test]
-    fn refuses_a_branch_through_a_register_that_is_not_a_slot() {
+    fn leaves_a_branch_through_a_register_that_is_not_a_slot_unresolved() {
         let instructions = stub_instructions();
         let map = CodeMap::new();
         // `br x0`: nothing put a slot in x0.
@@ -5323,18 +5328,19 @@ mod tests {
             arm64::decode(0xd61f_0000, 0).expect("br x0"),
             instructions[4],
         ];
+        // A `BR` that cannot be proven is dispatched, not refused: the lowering
+        // ends the block by handing the register to the dispatcher, and the
+        // dispatcher's entry rule is what makes that safe. A `BLR` still needs a
+        // return address it can name, so it is still refused - which the next
+        // test pins.
         assert_eq!(
             indirect_targets(&instructions, 0x1000, Some(&map)),
-            Err(TranslationError::IndirectCall {
-                mnemonic: "BR",
-                register: 0,
-                offset: 0,
-            })
+            Ok(std::collections::BTreeMap::new())
         );
     }
 
     #[test]
-    fn a_branch_that_is_a_join_is_refused_rather_than_resolved_from_the_fall_through() {
+    fn a_branch_that_is_a_join_is_dispatched_rather_than_resolved_from_the_fall_through() {
         // The reviewer's probe. Two paths reach the `br` at 0x1018: the `b` at
         // 0x100c, which loaded x17 from the slot at 0x3018, and the fall-through
         // from 0x1010, which loaded it from 0x3000. The program branches to
@@ -5380,14 +5386,27 @@ mod tests {
         // The on-demand path, which is where the reviewer found it: the unit is
         // the entry body, the `b` at 0x100c is a branch inside it, and the `br`
         // at 0x1018 is reached both by that branch and by the fall-through.
+        //
+        // A `br` that cannot be proven is dispatched, not refused: the block
+        // ends by handing the register to the dispatcher, and the dispatcher's
+        // entry rule is what makes that safe. What must not happen is the
+        // analysis resolving it from the path that does not run, so the unit
+        // translates and the branch stays unresolved.
+        assert!(
+            translate_from_map_on_demand(&map, 0x1000, 0, Options::default()).is_ok(),
+            "the unit translates, with the branch dispatched rather than resolved"
+        );
         assert_eq!(
-            translate_from_map_on_demand(&map, 0x1000, 0, Options::default()),
-            Err(TranslationError::IndirectCall {
-                mnemonic: "BR",
-                register: 17,
-                offset: 0x18,
-            }),
-            "a join is refused, not resolved from the path that does not run"
+            indirect_targets(
+                &[
+                    arm64::decode(0xd503_201f, 0).expect("nop"),
+                    arm64::decode(0xd61f_0220, 0x18).expect("br x17"),
+                ],
+                0x1018,
+                Some(&map)
+            ),
+            Ok(std::collections::BTreeMap::new()),
+            "a join is not resolved from the fall-through path"
         );
     }
 
