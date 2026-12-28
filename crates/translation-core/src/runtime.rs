@@ -259,9 +259,16 @@ impl TranslationRuntime {
                     );
                     *self.refusal.lock().expect("refusal lock") = Some(error);
                     context.fault = CALL_TARGET_FAULT;
+                    context.fault_address = outcome.next;
+                    context.fault_address_valid = 1;
                     return 0;
                 }
+                // A branch to an address inside a region that no body starts at:
+                // the address is what the caller needs, and it is the address the
+                // guest branched to rather than the one it came from.
                 context.fault = crate::GUEST_MEMORY_FAULT;
+                context.fault_address = outcome.next;
+                context.fault_address_valid = 1;
                 return 0;
             }
             target = outcome.next;
@@ -291,6 +298,8 @@ mod tests {
             flags: 0,
             thread_pointer: 0,
             exception: 0,
+            fault_address: 0,
+            fault_address_valid: 0,
             fault: 0,
             steps: crate::MAX_EXECUTION_STEPS as u64,
             memory,
@@ -452,6 +461,46 @@ mod tests {
         assert_eq!(
             context.registers[0], 0x1234_5678_9abc_def5,
             "x0 is the source, not the destination"
+        );
+    }
+
+    #[test]
+    fn a_faulting_load_reports_the_address_it_faulted_at() {
+        // `ldr x0, [x1]; ret` with x1 in no mapped region: the address the guest
+        // touched is in the context, so a caller does not have to replay the run
+        // through the interpreter to find out where it went.
+        let runtime = TranslationRuntime::new(map_of(0x1000, &[0xf940_0020, 0xd65f_03c0]));
+        let mut memory = GuestMemory::new().expect("guest memory");
+        let mut context = context(&mut memory);
+        context.registers[1] = 0xdead_0000;
+
+        runtime.call(0x1000, &mut context);
+        assert_eq!(context.fault, crate::GUEST_MEMORY_FAULT, "the load faulted");
+        assert_eq!(
+            context.fault_address, 0xdead_0000,
+            "the address is the one the guest loaded from"
+        );
+        assert_eq!(
+            context.fault_address_valid, 1,
+            "and it is marked as present"
+        );
+    }
+
+    // A branch or call the block itself refuses does not carry an address yet:
+    // the fault surfaces at the block's own invalid-target stub, where the target
+    // is not in a frame slot, so it needs plumbing of its own. The memory fault
+    // above is the case this change covers.
+
+    #[test]
+    fn a_block_that_does_not_fault_leaves_no_address() {
+        let runtime = TranslationRuntime::new(map_of(0x1000, &[0xd65f_03c0]));
+        let mut memory = GuestMemory::new().expect("guest memory");
+        let mut context = context(&mut memory);
+        runtime.call(0x1000, &mut context);
+        assert_eq!(context.fault, 0);
+        assert_eq!(
+            context.fault_address_valid, 0,
+            "no fault means no address, which is not the same as address zero"
         );
     }
 
