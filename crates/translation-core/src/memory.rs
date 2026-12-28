@@ -112,6 +112,34 @@ impl GuestMemory {
         self.stack_pointer
     }
 
+    /// Set the SP the guest starts from, for a caller that has already laid
+    /// out its own stack frame.
+    ///
+    /// A caller that never calls this gets the default unchanged: the top of
+    /// the zeroed stack. A value has to be 16-byte aligned, as the ABI
+    /// requires at a function entry, and inside a mapped region, so the first
+    /// push cannot land in unmapped guest memory.
+    pub fn set_stack_pointer(&mut self, sp: u64) -> Result<(), TranslationError> {
+        if sp % 16 != 0 {
+            return Err(TranslationError::InvalidStackPointer {
+                address: sp,
+                reason: "not 16-byte aligned",
+            });
+        }
+        let mapped = self
+            .regions
+            .iter()
+            .any(|region| sp >= region.base && sp <= region.base + region.bytes.len() as u64);
+        if !mapped {
+            return Err(TranslationError::InvalidStackPointer {
+                address: sp,
+                reason: "outside every mapped region",
+            });
+        }
+        self.stack_pointer = sp;
+        Ok(())
+    }
+
     /// Read-only view of the mapped regions as `(base, bytes)` pairs, for
     /// tooling that needs the exact initial guest image.
     pub fn regions(&self) -> impl Iterator<Item = (u64, &[u8])> {
@@ -186,6 +214,45 @@ impl GuestMemory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_caller_can_set_the_entry_stack_pointer_and_the_default_is_unchanged() {
+        let mut memory = GuestMemory::new().expect("guest memory");
+        assert_eq!(
+            memory.stack_pointer(),
+            STACK_TOP,
+            "the default stays the top of the stack"
+        );
+        memory
+            .set_stack_pointer(STACK_TOP - 0x100)
+            .expect("an aligned address inside the stack is usable");
+        assert_eq!(memory.stack_pointer(), STACK_TOP - 0x100);
+    }
+
+    #[test]
+    fn a_stack_pointer_the_guest_could_not_use_is_refused() {
+        let mut memory = GuestMemory::new().expect("guest memory");
+        // Misaligned: the ABI requires 16-byte alignment at an entry.
+        let misaligned = memory.set_stack_pointer(STACK_TOP - 0x108);
+        assert!(
+            matches!(
+                misaligned,
+                Err(TranslationError::InvalidStackPointer { .. })
+            ),
+            "a misaligned entry SP must be refused, got {misaligned:?}"
+        );
+        // Unmapped: below the stack and inside no region.
+        let unmapped = memory.set_stack_pointer(0x1000);
+        assert!(
+            matches!(unmapped, Err(TranslationError::InvalidStackPointer { .. })),
+            "an unmapped entry SP must be refused, got {unmapped:?}"
+        );
+        assert_eq!(
+            memory.stack_pointer(),
+            STACK_TOP,
+            "a refused value leaves the default in place"
+        );
+    }
 
     #[test]
     fn memory_regions_are_bounds_checked_and_little_endian() {
