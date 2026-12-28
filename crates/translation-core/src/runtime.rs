@@ -956,6 +956,42 @@ mod tests {
     }
 
     #[test]
+    fn a_resume_may_enter_in_the_middle_of_a_body_and_a_guest_return_may_not() {
+        // One body, entered in the middle. The address comes from the host's own
+        // attribution of the supervisor call it answered, so it is not the case
+        // the entry rule protects against - that rule is about an address the
+        // guest computed.
+        let words = [0xd280_0020u32, 0xd280_0040, 0xd65f_03c0];
+        let runtime = TranslationRuntime::new(map_of(0x1000, &words));
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        runtime.resume(0x1004, &mut context);
+        assert_eq!(context.fault, 0, "the mid-body resume ran");
+        assert_eq!(
+            context.registers[0], 2,
+            "it started at the instruction after the call"
+        );
+        assert_eq!(
+            context.registers[1], 0,
+            "and not at the body's first instruction"
+        );
+
+        // The same address, this time named by the guest's own return: the entry
+        // rule still refuses it, because a return the guest computed can be
+        // anything and translating from the middle of a body would run a
+        // plausible wrong program.
+        let mut returned = make_context(&mut memory);
+        returned.registers[30] = 0x1004;
+        runtime.resume(0x1008, &mut returned);
+        assert_eq!(
+            returned.fault,
+            crate::GUEST_MEMORY_FAULT,
+            "a guest-computed mid-body return is still refused"
+        );
+    }
+
+    #[test]
     fn a_resume_keeps_the_return_address_that_a_chain_root_clears() {
         // The reporter's shape: `_start` calls `one`, which makes a supervisor
         // call and returns; the host answers and resumes at the `ret`. If the
