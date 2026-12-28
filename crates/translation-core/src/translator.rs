@@ -971,7 +971,14 @@ fn discover_unit_blocks(
         };
 
     let mut reachable = vec![false; len];
-    let mut worklist = vec![0usize];
+    // Seed with the body's first instruction and with every instruction a branch
+    // in the unit names. A target inside this body that only a branch from
+    // another body reaches is not reachable by fallthrough from here, and
+    // seeding only index 0 marked it unreachable - so it never became a leader
+    // and no label was emitted for it, however right `leader_at` was.
+    let mut worklist: Vec<usize> = std::iter::once(0)
+        .chain((0..len).filter(|index| leader_at(base + (*index as u64) * 4)))
+        .collect();
     while let Some(index) = worklist.pop() {
         if index >= len || reachable[index] {
             continue;

@@ -1064,6 +1064,112 @@ mod tests {
     }
 
     #[test]
+    fn a_branch_to_a_mid_body_address_no_fallthrough_reaches_runs() {
+        // The reported shape exactly: the branch at 0x210250 reaches 0x2102ac,
+        // and inside its own body nothing reaches that instruction - the
+        // unconditional branch at 0x2102a8 jumps past it to the `ret`. A
+        // reachability walk seeded only at the body's first instruction never
+        // marks it, so it never became a leader and no label was emitted, even
+        // though the unit carried the body and the branch named it.
+        let mut map = CodeMap::new();
+        map.insert(
+            0x21_0250,
+            [0xb500_02e0u32, 0xd65f_03c0] // cbnz x0, +0x5c -> 0x2102ac
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("the branching body");
+        let mut target_body = vec![0xd280_0000u32; 8]; // mov x0, #0, eight times
+        target_body.push(0x1400_0002); // b +0x8 -> 0x2102b0, past the target
+        target_body.push(0xd280_0060); // mov x0, #3   <- 0x2102ac, branch-only
+        target_body.push(0xd65f_03c0); // ret
+        map.insert(
+            0x21_0288,
+            target_body
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("the target body");
+        let runtime = TranslationRuntime::new(map);
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        context.registers[0] = 1;
+        runtime.call(0x21_0250, &mut context);
+        assert_eq!(context.fault, 0, "the branch ran: {:?}", runtime.refusal());
+        assert_eq!(
+            context.registers[0], 3,
+            "and landed on 0x2102ac, which only the branch reaches"
+        );
+    }
+
+    #[test]
+    fn a_branch_across_a_split_to_an_instruction_no_fallthrough_reaches_runs() {
+        // The smallest statement of the bug, from the reporter: `cbz w0, over`
+        // is the only edge that reaches `over`, the unconditional `b skip` in
+        // front of it means nothing in that body falls through to `over`, and
+        // the bodies are split at the supervisor calls - so `over` is in the
+        // middle of a body, not at its start. A reachability walk seeded only at
+        // each body's first instruction marks it unreachable, so it never
+        // becomes a leader, no label is emitted, and the run refuses the branch.
+        let mut map = CodeMap::new();
+        map.insert(
+            0x1000,
+            [
+                0x5280_0000u32, // mov w0, #0
+                0x3400_00a0,    // cbz w0, +0x14 -> 0x1018 (over)
+                0xd280_0ba8,    // mov x8, #93
+                0xd280_0000,    // mov x0, #0
+                0xd400_0001,    // svc #0
+            ]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect(),
+        )
+        .expect("the branching body");
+        map.insert(
+            0x1014,
+            [
+                0x1400_0004u32, // b +0x10 -> 0x1024 (skip)
+                0xd280_00a0,    // over: mov x0, #5, reached only by the branch
+                0xd280_0ba8,    // mov x8, #93
+                0xd400_0001,    // svc #0
+            ]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect(),
+        )
+        .expect("the body holding over in its middle");
+        map.insert(
+            0x1024,
+            [
+                0xd280_0120u32, // skip: mov x0, #9
+                0xd280_0ba8,    // mov x8, #93
+                0xd400_0001,    // svc #0
+            ]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect(),
+        )
+        .expect("the body holding skip");
+        let runtime = TranslationRuntime::new(map);
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        runtime.call(0x1000, &mut context);
+        assert_eq!(
+            context.fault,
+            EXCEPTION_FAULT,
+            "the branch ran and stopped at a supervisor call: {:?}",
+            runtime.refusal()
+        );
+        assert_eq!(context.registers[0], 5, "it landed on over, not on skip");
+        assert_eq!(context.registers[8], 93, "and stopped at over's svc");
+    }
+
+    #[test]
     fn a_conditional_branch_into_the_middle_of_another_body_runs() {
         // The second reported word: `b.ne` at 0x210214 naming 0x2102a4, which is
         // 0x1c bytes into the body at 0x210288.
