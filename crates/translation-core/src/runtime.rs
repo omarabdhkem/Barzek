@@ -1015,6 +1015,51 @@ mod tests {
     }
 
     #[test]
+    fn a_register_offset_load_extends_the_index_by_its_own_option() {
+        // `ldrsh w20, [x0, w19, sxtw #1]` is the image's word at 0x25dfb8. The
+        // index register is read as a 32-bit value and sign-extended, then
+        // scaled by the access size: with the upper half of x19 set, a lowering
+        // that shifted the whole register instead of its low word would compute
+        // an address megabytes away.
+        let word = |size: u32, opc: u32, rm: u32, option: u32, scale: u32, rn: u32, rt: u32| {
+            0x3820_0800u32
+                | (size << 30)
+                | (opc << 22)
+                | (rm << 16)
+                | (option << 13)
+                | (scale << 12)
+                | (rn << 5)
+                | rt
+        };
+        // The image's own encoding, for the record.
+        assert_eq!(word(1, 3, 19, 6, 1, 0, 20), 0x78f3_d814);
+
+        let mut memory = GuestMemory::new().expect("memory");
+        let data: Vec<u8> = (0..32u16).map(|index| index as u8).collect();
+        memory.map_region(0x8000, data).expect("data");
+        let runtime = TranslationRuntime::new(map_of(
+            0x7b00,
+            &[
+                word(1, 3, 19, 6, 1, 0, 20), // ldrsh w20, [x0, w19, sxtw #1]
+                0xd65f_03c0,                 // ret
+            ],
+        ));
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        context.registers[0] = 0x8000;
+        // The upper half is set and must not reach the address: sxtw takes the
+        // low word, which is 2, and the scale makes that four bytes.
+        context.registers[19] = 0xffff_ffff_0000_0002;
+        runtime.call(0x7b00, &mut context);
+        assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
+        assert_eq!(
+            context.registers[20] & 0xffff,
+            0x0504,
+            "the halfword at 0x8004: the low word of x19, scaled by two"
+        );
+    }
+
+    #[test]
     fn ands_against_a_bitmask_sets_the_flags_and_its_alias_is_tst() {
         // The image's own word at 0x2618f0: `tst x0, #4`, the only occurrence in
         // the binary, inside `__libc_sigaction`. The mask expansion is shared with

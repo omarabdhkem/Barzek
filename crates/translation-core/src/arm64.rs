@@ -1256,24 +1256,29 @@ impl RegisterOffsetKind {
 /// None is the explicit "not modelled" answer, which the decoder turns into
 /// UnsupportedInstruction.
 const REGISTER_OFFSET_ROWS: [[Option<RegisterOffsetKind>; 4]; 4] = [
+    // size 0: STRB, LDRB, LDRSB (32-bit), LDRSB (64-bit).
+    [
+        Some(RegisterOffsetKind::Store),
+        Some(RegisterOffsetKind::Load),
+        Some(RegisterOffsetKind::LoadSigned),
+        Some(RegisterOffsetKind::LoadSigned),
+    ],
+    // size 1: STRH, LDRH, LDRSH (32-bit), LDRSH (64-bit).
+    [
+        Some(RegisterOffsetKind::Store),
+        Some(RegisterOffsetKind::Load),
+        Some(RegisterOffsetKind::LoadSigned),
+        Some(RegisterOffsetKind::LoadSigned),
+    ],
+    // size 2: STR, LDR, LDRSW, and opc 3, which the architecture leaves
+    // unallocated here.
     [
         Some(RegisterOffsetKind::Store),
         Some(RegisterOffsetKind::Load),
         Some(RegisterOffsetKind::LoadSigned),
         None,
     ],
-    [
-        Some(RegisterOffsetKind::Store),
-        Some(RegisterOffsetKind::Load),
-        Some(RegisterOffsetKind::LoadSigned),
-        None,
-    ],
-    [
-        Some(RegisterOffsetKind::Store),
-        Some(RegisterOffsetKind::Load),
-        Some(RegisterOffsetKind::LoadSigned),
-        None,
-    ],
+    // size 3: STR, LDR, and opc 2 and 3, which are PRFM - not a load.
     [
         Some(RegisterOffsetKind::Store),
         Some(RegisterOffsetKind::Load),
