@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 30;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 31;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -1235,11 +1235,7 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             // The 128-bit vector pair, offset form only: the image's class is
             // this one, and the indexed forms need the writeback the lowerer
             // does not do yet.
-            | Arm64Instruction::VectorLoadStorePair {
-                width: 16,
-                mode: crate::arm64::AddressMode::Offset,
-                ..
-            }
+            | Arm64Instruction::VectorLoadStorePair { width: 16, .. }
             | Arm64Instruction::VectorThreeSame {
                 op: arm64::VectorOperation::Eor
                     | arm64::VectorOperation::Orr
@@ -3039,8 +3035,8 @@ impl Encoder {
                 offset,
                 load,
                 width,
-                ..
-            } => self.lower_vector_load_store_pair(rt, rt2, rn, offset, load, width),
+                mode,
+            } => self.lower_vector_load_store_pair(rt, rt2, rn, offset, load, width, mode),
             Arm64Instruction::VectorDuplicate {
                 rd,
                 rn,
@@ -3337,6 +3333,7 @@ impl Encoder {
     ///
     /// Each register is one call, not two halves of eight bytes: a fault then
     /// leaves a whole element unwritten instead of a torn one.
+    #[allow(clippy::too_many_arguments)] // one parameter per decoded field
     fn lower_vector_load_store_pair(
         &mut self,
         rt: u8,
@@ -3345,6 +3342,7 @@ impl Encoder {
         offset: i64,
         load: bool,
         width: u8,
+        mode: arm64::AddressMode,
     ) {
         debug_assert_eq!(width, 16, "only the 128-bit pair is lowered");
         let base_disp = if rn == 31 {
@@ -3352,9 +3350,22 @@ impl Encoder {
         } else {
             register_offset(rn as usize)
         };
+        // Pre-index moves the base before the access and post-index after it;
+        // in both the register ends up at base + offset, and the difference is
+        // which address the elements are read from.
+        let element_base = if mode == arm64::AddressMode::PreIndex {
+            offset
+        } else {
+            0
+        };
+        if mode == arm64::AddressMode::PostIndex && rn != 31 {
+            self.load_frame(R11, base_disp);
+            self.add_immediate(R11, offset as i32);
+            self.store_frame(base_disp, R11);
+        }
         for (index, register) in [rt, rt2].into_iter().enumerate() {
             self.load_frame(R11, base_disp);
-            let element = offset + (index as i64) * i64::from(width);
+            let element = element_base + (index as i64) * i64::from(width);
             if element != 0 {
                 self.add_immediate(R11, element as i32);
             }
@@ -3376,6 +3387,11 @@ impl Encoder {
                         .extend_from_slice(&[0x49, 0x89, 0x42, (half * 8) as u8]); // mov [r10+half*8], rax
                 }
             }
+        }
+        if mode == arm64::AddressMode::PreIndex && rn != 31 {
+            self.load_frame(R11, base_disp);
+            self.add_immediate(R11, offset as i32);
+            self.store_frame(base_disp, R11);
         }
     }
 

@@ -1133,6 +1133,46 @@ mod tests {
     }
 
     #[test]
+    fn the_indexed_vector_pair_writes_the_base_back_and_moves_the_elements() {
+        // The image's own word, 0xad820060, is `stp q0, q0, [x3, #64]!`: a
+        // pre-index store, so the base moves before the access and the elements
+        // land at base + 64. The image shows the offset form two instructions
+        // earlier, so both forms are exercised here against the same register.
+        let words: [u32; 3] = [
+            0xad01_0060, // stp q0, q0, [x3]      (offset form, already lowered)
+            0xad82_0060, // stp q0, q0, [x3, #64]! (pre-index)
+            0xd65f_03c0, // ret
+        ];
+        let mut pattern = [0u8; 16];
+        for (index, byte) in pattern.iter_mut().enumerate() {
+            *byte = 0x20u8.wrapping_add(index as u8);
+        }
+        let mut memory = GuestMemory::new().expect("memory");
+        memory.map_region(0x8000, vec![0; 128]).expect("scratch");
+        memory.set_vector_register(0, pattern);
+        let runtime = TranslationRuntime::new(map_of(0x1000, &words));
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        context.registers[3] = 0x8000;
+        runtime.call(0x1000, &mut context);
+        assert_eq!(context.fault, 0, "the pair ran: {:?}", runtime.refusal());
+        assert_eq!(
+            context.registers[3], 0x8040,
+            "the base moved by the offset, which is what pre-index means"
+        );
+        assert_eq!(
+            memory.read_width(0x8000, 8).expect("the first element"),
+            u64::from_le_bytes(pattern[..8].try_into().expect("eight bytes")),
+            "the offset form wrote at the base"
+        );
+        assert_eq!(
+            memory.read_width(0x8040, 8).expect("the pre-index element"),
+            u64::from_le_bytes(pattern[..8].try_into().expect("eight bytes")),
+            "and the pre-index form wrote at base + 64"
+        );
+    }
+
+    #[test]
     fn the_lowered_data_cache_zero_clears_one_line_and_no_more() {
         // `dc zva, x0` at 0x8000: the whole line goes and the byte after it
         // stays. The line is the size the guest is told by CTR_EL0 and
