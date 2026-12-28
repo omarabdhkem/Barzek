@@ -426,6 +426,35 @@ mod tests {
         assert_eq!(context.fault, 0, "the chain finished without a fault");
     }
 
+    #[test]
+    fn the_stack_pointer_is_where_the_logical_immediate_form_writes_it() {
+        // `and sp, x0, #imm; ret`, the stack-alignment instruction a real
+        // `_start` runs at entry: the result lands in the guest's sp, not in a
+        // register slot, and x0 is untouched.
+        let word = 0x927c_ec1fu32;
+        let immediate = match crate::arm64::decode(word, 0).expect("decodes") {
+            crate::arm64::Arm64Instruction::AndImmediate { immediate, .. } => immediate,
+            other => panic!("expected AndImmediate, got {other:?}"),
+        };
+        let runtime = TranslationRuntime::new(map_of(0x1000, &[word, 0xd65f_03c0]));
+        let mut memory = GuestMemory::new().expect("guest memory");
+        let mut context = context(&mut memory);
+        context.registers[0] = 0x1234_5678_9abc_def5;
+        let entry_sp = context.sp;
+
+        runtime.call(0x1000, &mut context);
+        assert_eq!(
+            context.sp,
+            0x1234_5678_9abc_def5u64 & immediate,
+            "the masked value is the guest's stack pointer"
+        );
+        assert_ne!(context.sp, entry_sp, "the stack pointer actually moved");
+        assert_eq!(
+            context.registers[0], 0x1234_5678_9abc_def5,
+            "x0 is the source, not the destination"
+        );
+    }
+
     /// `stp; bl +0xfc (-> 0x1100); ldp; ret`
     const CALLER: [u32; 4] = [0xa9bf_7bfd, 0x9400_003f, 0xa8c1_7bfd, 0xd65f_03c0];
 
