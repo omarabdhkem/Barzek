@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 24;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 25;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -1200,7 +1200,10 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::LoadStorePair { .. }
             | Arm64Instruction::ReadSystemRegister { .. }
             | Arm64Instruction::VectorDuplicate { .. }
-            | Arm64Instruction::VectorLoadStore { width: 1, .. }
+            | Arm64Instruction::VectorLoadStore {
+                width: 1 | 2 | 4 | 8,
+                ..
+            }
             | Arm64Instruction::VectorThreeSame {
                 op: arm64::VectorOperation::Eor
                     | arm64::VectorOperation::Orr
@@ -3044,7 +3047,10 @@ impl Encoder {
     /// forms stay refused by `is_supported` until each has its own test, because
     /// a width mistake here moves the wrong number of bytes with no fault.
     fn lower_vector_load_store(&mut self, rt: u8, rn: u8, offset: i64, load: bool, width: u8) {
-        debug_assert_eq!(width, 1, "only the byte form is lowered");
+        debug_assert!(
+            matches!(width, 1 | 2 | 4 | 8),
+            "the 128-bit form needs a bridge that carries sixteen bytes"
+        );
         let base_disp = if rn == 31 {
             SP_OFFSET
         } else {
@@ -3057,10 +3063,15 @@ impl Encoder {
         self.store_frame(HELPER_ADDRESS_SLOT, R11);
         if !load {
             self.vector_address_into(R10, rt);
-            self.code.extend_from_slice(&[0x41, 0x0f, 0xb6, 0x02]); // movzx eax, byte [r10]
+            match width {
+                1 => self.code.extend_from_slice(&[0x41, 0x0f, 0xb6, 0x02]), // movzx eax, byte [r10]
+                2 => self.code.extend_from_slice(&[0x41, 0x0f, 0xb7, 0x02]), // movzx eax, word [r10]
+                4 => self.code.extend_from_slice(&[0x41, 0x8b, 0x02]),       // mov eax, [r10]
+                _ => self.code.extend_from_slice(&[0x49, 0x8b, 0x02]),       // mov rax, [r10]
+            }
             self.store_frame(HELPER_VALUE_SLOT, RAX);
         }
-        self.call_memory_helper(load, 1);
+        self.call_memory_helper(load, u64::from(width));
         if load {
             self.store_frame(TEMP_SLOT, RAX);
             self.vector_address_into(R10, rt);
@@ -3068,7 +3079,12 @@ impl Encoder {
             self.code
                 .extend_from_slice(&[0x49, 0xc7, 0x42, 0x08, 0, 0, 0, 0]); // mov qword [r10+8], 0
             self.load_frame(RAX, TEMP_SLOT);
-            self.code.extend_from_slice(&[0x41, 0x88, 0x02]); // mov [r10], al
+            match width {
+                1 => self.code.extend_from_slice(&[0x41, 0x88, 0x02]), // mov [r10], al
+                2 => self.code.extend_from_slice(&[0x66, 0x41, 0x89, 0x02]), // mov [r10], ax
+                4 => self.code.extend_from_slice(&[0x41, 0x89, 0x02]), // mov [r10], eax
+                _ => self.code.extend_from_slice(&[0x49, 0x89, 0x02]), // mov [r10], rax
+            }
         }
     }
 

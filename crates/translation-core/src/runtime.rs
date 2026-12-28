@@ -797,6 +797,67 @@ mod tests {
     }
 
     #[test]
+    fn the_lowered_vector_loads_and_stores_agree_with_the_interpreter_at_every_width() {
+        // The same one-lane round trip at the halfword, word and doubleword
+        // widths. The scalar load zeroes the rest of the register at every
+        // width, which is the part a wrong `movzx` would break silently.
+        // The width comes from `(size, opc)`, not from size alone: the wide
+        // opc pair at a given size is the narrower of the two widths there.
+        for (store, width) in [
+            (0x3d80_0820u32, 1usize), // str b0, [x1, #2]
+            (0x7d80_0820, 2),         // str h0, [x1, #2]
+            (0x3d00_0820, 4),         // str s0, [x1, #2]
+            (0x7d00_0820, 8),         // str d0, [x1, #2]
+        ] {
+            let words: [u32; 3] = [
+                store,
+                store | 0x0040_0001, // the load, into the next register, same width and offset
+                0xd65f_03c0,
+            ];
+            let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+            let mut value = [0u8; 16];
+            for (index, byte) in value.iter_mut().enumerate() {
+                *byte = 0x30u8.wrapping_add(index as u8);
+            }
+
+            let mut memory = GuestMemory::new().expect("memory");
+            memory.map_region(0x8000, vec![0; 64]).expect("scratch");
+            memory.set_vector_register(0, value);
+            let function =
+                crate::interpreter::ReferenceInterpreter::compile_at(&bytes, 0x1000).expect("body");
+            function
+                .execute_with_state([0, 0x8000, 0, 0, 0, 0], &mut memory, 100)
+                .expect("the interpreter runs");
+            let expected = memory.vector_register(1);
+
+            let mut memory = GuestMemory::new().expect("memory");
+            memory.map_region(0x8000, vec![0; 64]).expect("scratch");
+            memory.set_vector_register(0, value);
+            let runtime = TranslationRuntime::new(map_of(0x1000, &words));
+            let make_context = context;
+            let mut context = make_context(&mut memory);
+            context.registers[1] = 0x8000;
+            runtime.call(0x1000, &mut context);
+            assert_eq!(context.fault, 0, "the {width}-byte block did not fault");
+            assert_eq!(
+                memory.vector_register(1),
+                expected,
+                "the {width}-byte round trip matches the interpreter"
+            );
+            assert_eq!(
+                memory.vector_register(1)[..width],
+                value[..width],
+                "the {width}-byte lane the guest stored"
+            );
+            assert_eq!(
+                memory.vector_register(1)[width..],
+                vec![0u8; 16 - width],
+                "the scalar load zeroed the rest"
+            );
+        }
+    }
+
+    #[test]
     fn the_lowered_three_same_operations_agree_with_the_interpreter() {
         // DUP to seed v0, then eor, orr, and, add, sub, cmeq, sqadd and uqadd,
         // each reading v0 and v2 and writing v3, so every one of them sees a
