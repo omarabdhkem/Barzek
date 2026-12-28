@@ -1816,6 +1816,14 @@ struct Encoder {
     indirect: std::collections::BTreeMap<usize, u64>,
 }
 
+/// The width and sign of one guest memory access, carried together so a
+/// lowering function's argument list stays readable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct MemoryAccess {
+    width: u8,
+    signed: bool,
+}
+
 impl Encoder {
     fn new(guest_address: u64) -> Self {
         Self {
@@ -2529,7 +2537,16 @@ impl Encoder {
                 offset,
                 load,
                 mode,
-            } => self.lower_indexed_memory(rt, rn, offset, load, mode),
+                width,
+                signed,
+            } => self.lower_indexed_memory(
+                rt,
+                rn,
+                offset,
+                load,
+                mode,
+                MemoryAccess { width, signed },
+            ),
             Arm64Instruction::CompareRegister { rn, rm } => {
                 self.load_frame(RAX, register_offset(rn as usize));
                 if rm == 31 {
@@ -2872,7 +2889,9 @@ impl Encoder {
         offset: i64,
         load: bool,
         mode: arm64::AddressMode,
+        access: MemoryAccess,
     ) {
+        let MemoryAccess { width, signed } = access;
         let base_disp = if rn == 31 {
             SP_OFFSET
         } else {
@@ -2900,7 +2919,17 @@ impl Encoder {
             self.store_frame(HELPER_VALUE_SLOT, RAX);
         }
 
-        self.call_memory_helper(load, 8);
+        self.call_memory_helper(load, u64::from(width));
+
+        if load && signed {
+            // The helper returns the bytes zero-extended in RAX; the signed
+            // forms put the sign of the loaded width into the whole register.
+            let bits = u32::from(width) * 8;
+            if bits < 64 {
+                self.shift_immediate(RAX, arm64::Shift::Lsl, (64 - bits) as u8);
+                self.shift_immediate(RAX, arm64::Shift::Asr, (64 - bits) as u8);
+            }
+        }
 
         if load && rt != 31 {
             self.store_frame(register_offset(rt as usize), RAX);
