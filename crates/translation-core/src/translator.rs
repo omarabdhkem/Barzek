@@ -3011,6 +3011,11 @@ impl Encoder {
                     rt, rn, rm, width, extend, scale, load, signed, post_index,
                 );
             }
+            // Refused by `is_supported` before lowering is reached; the arm
+            // exists so the match stays exhaustive when the lowering lands.
+            Arm64Instruction::VectorLoadStorePair { .. } => {
+                panic!("the vector pair is refused before lowering")
+            }
             Arm64Instruction::VectorDuplicate {
                 rd,
                 rn,

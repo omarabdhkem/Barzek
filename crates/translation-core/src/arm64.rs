@@ -803,6 +803,27 @@ pub enum Arm64Instruction {
         /// load to the destination register's width.
         signed: bool,
     },
+    /// `LDP`/`STP` of a pair of vector registers.
+    ///
+    /// The width comes from `opc`: `00` is the 32-bit S form, `01` the 64-bit D
+    /// form and `10` the 128-bit Q form. `opc` `11` is unallocated, and the
+    /// census's class - bits 31..21 all `10101101000` - is the Q one.
+    VectorLoadStorePair {
+        /// First vector register (`Rt`).
+        rt: u8,
+        /// Second vector register (`Rt2`).
+        rt2: u8,
+        /// Base address register (`Xn` or `SP`).
+        rn: u8,
+        /// Signed byte offset from the base, already scaled by the width.
+        offset: i64,
+        /// `true` for a load, `false` for a store.
+        load: bool,
+        /// Addressing mode (offset, pre-index, or post-index).
+        mode: AddressMode,
+        /// Access width in bytes for each register: 4, 8 or 16.
+        width: u8,
+    },
     /// `LDP`/`STP` pair load/store with offset or indexing.
     LoadStorePair {
         /// First data register (`Rt`).
@@ -1855,6 +1876,45 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         });
     }
 
+    // STP/LDP of a vector register pair: `opc 101 1 0 mode L imm7 Rt2 Rn Rt`.
+    //
+    // This is the group the census calls "loads and stores" and the one the
+    // image stops on at 0x264ba4. Its `opc` names the element width the way the
+    // scalar pair's `size` does, except that `opc` `11` is unallocated rather
+    // than a third width.
+    if word & 0x3e00_0000 == 0x2c00_0000 {
+        let opc = (word >> 30) & 0x3;
+        let width: u8 = match opc {
+            0b00 => 4,
+            0b01 => 8,
+            0b10 => 16,
+            _ => return Err(TranslationError::UnsupportedInstruction { word, offset }),
+        };
+        let mode = match (word >> 23) & 0x3 {
+            0b00 => AddressMode::Offset, // LDNP/STNP: no writeback
+            0b01 => AddressMode::PostIndex,
+            0b10 => AddressMode::Offset,
+            0b11 => AddressMode::PreIndex,
+            _ => return Err(TranslationError::UnsupportedInstruction { word, offset }),
+        };
+        let rt2 = ((word >> 10) & 0x1f) as u8;
+        let rn = ((word >> 5) & 0x1f) as u8;
+        let rt = (word & 0x1f) as u8;
+        // A vector register field is five bits and all thirty-two exist, so
+        // there is nothing to refuse; the base may be SP, as for every load.
+        check_gpr_or_sp(rn, offset)?;
+        let scaled = sign_extend(u64::from((word >> 15) & 0x7f), 7) * i64::from(width);
+        return Ok(Arm64Instruction::VectorLoadStorePair {
+            rt,
+            rt2,
+            rn,
+            offset: scaled,
+            load: (word >> 22) & 1 != 0,
+            mode,
+            width,
+        });
+    }
+
     // STP/LDP 64-bit integer pair with offset, pre-index, or post-index.
     if word & 0x3e00_0000 == 0x2800_0000 && (word >> 30) & 0x3 == 0b10 {
         let mode = match (word >> 23) & 0x3 {
@@ -2463,6 +2523,198 @@ mod tests {
                 ),
                 "0x{word:08x} should decode at {size}-byte elements, got {decoded:?}"
             );
+        }
+    }
+
+    #[test]
+    fn every_word_in_the_vector_pair_class_decodes_to_the_pair_it_encodes() {
+        // Every distinct word in the image whose bits 31..21 are 10101101000 -
+        // the class the engine stops on at 0x264ba4, taken from the census of
+        // the real 5.1 MB binary rather than from the one word that stopped the
+        // run. Each must decode, and the fields must come back the way the word
+        // encodes them, so a wrong bit position cannot pass on a single sample.
+        const CLASS: [u32; 151] = [
+            0xad000660u32,
+            0xad0007e0u32,
+            0xad0107e0u32,
+            0xad000400u32,
+            0xad000121u32,
+            0xad000100u32,
+            0xad000241u32,
+            0xad0003e0u32,
+            0xad000440u32,
+            0xad000580u32,
+            0xad0009a0u32,
+            0xad000a60u32,
+            0xad0103e0u32,
+            0xad0203e0u32,
+            0xad0283e0u32,
+            0xad0303e0u32,
+            0xad0383e0u32,
+            0xad000101u32,
+            0xad000162u32,
+            0xad000460u32,
+            0xad000520u32,
+            0xad000640u32,
+            0xad000923u32,
+            0xad0183e0u32,
+            0xad030be0u32,
+            0xad0317e6u32,
+            0xad000001u32,
+            0xad000181u32,
+            0xad0001c1u32,
+            0xad0001e1u32,
+            0xad000341u32,
+            0xad0003e1u32,
+            0xad000500u32,
+            0xad000540u32,
+            0xad0005c0u32,
+            0xad000600u32,
+            0xad0087e0u32,
+            0xad010060u32,
+            0xad010182u32,
+            0xad0103e1u32,
+            0xad010a60u32,
+            0xad0186a0u32,
+            0xad019ff0u32,
+            0xad020981u32,
+            0xad030181u32,
+            0xad0483e0u32,
+            0xad0807e0u32,
+            0xad1807e0u32,
+            0xad000041u32,
+            0xad000120u32,
+            0xad000201u32,
+            0xad000221u32,
+            0xad000222u32,
+            0xad000280u32,
+            0xad000321u32,
+            0xad0004a0u32,
+            0xad0004c0u32,
+            0xad000542u32,
+            0xad000620u32,
+            0xad000960u32,
+            0xad000a80u32,
+            0xad0047f2u32,
+            0xad006f3au32,
+            0xad008be1u32,
+            0xad010000u32,
+            0xad010100u32,
+            0xad010101u32,
+            0xad010120u32,
+            0xad010161u32,
+            0xad0101c2u32,
+            0xad010280u32,
+            0xad010460u32,
+            0xad0104a0u32,
+            0xad0105e0u32,
+            0xad010662u32,
+            0xad010680u32,
+            0xad010800u32,
+            0xad010be3u32,
+            0xad01773cu32,
+            0xad018500u32,
+            0xad0187e0u32,
+            0xad018e60u32,
+            0xad020100u32,
+            0xad020120u32,
+            0xad020261u32,
+            0xad020280u32,
+            0xad020281u32,
+            0xad0203e2u32,
+            0xad020660u32,
+            0xad0207e0u32,
+            0xad020920u32,
+            0xad020961u32,
+            0xad020be0u32,
+            0xad020be1u32,
+            0xad020fe1u32,
+            0xad027f3eu32,
+            0xad0283e1u32,
+            0xad030100u32,
+            0xad030161u32,
+            0xad030263u32,
+            0xad030280u32,
+            0xad032728u32,
+            0xad038340u32,
+            0xad040261u32,
+            0xad0402e0u32,
+            0xad0403e0u32,
+            0xad042f2au32,
+            0xad0483e1u32,
+            0xad050262u32,
+            0xad0502e0u32,
+            0xad05372cu32,
+            0xad0583e1u32,
+            0xad0602e0u32,
+            0xad063f2eu32,
+            0xad0683e1u32,
+            0xad0702e0u32,
+            0xad070321u32,
+            0xad070be1u32,
+            0xad0802e0u32,
+            0xad0902e0u32,
+            0xad0903e2u32,
+            0xad0907e0u32,
+            0xad0a02e0u32,
+            0xad0a07e0u32,
+            0xad0a83e1u32,
+            0xad0b02e0u32,
+            0xad0b07e0u32,
+            0xad0c02e0u32,
+            0xad0c0540u32,
+            0xad0c07e0u32,
+            0xad0c0fe0u32,
+            0xad0d02e0u32,
+            0xad0d07e0u32,
+            0xad0e02e0u32,
+            0xad0e07e0u32,
+            0xad0f02e0u32,
+            0xad0f07e0u32,
+            0xad1007e0u32,
+            0xad1107e0u32,
+            0xad118700u32,
+            0xad1207e0u32,
+            0xad1387e0u32,
+            0xad1487e0u32,
+            0xad1507e0u32,
+            0xad1587e0u32,
+            0xad168be1u32,
+            0xad1707e0u32,
+            0xad1903e2u32,
+            0xad1907e0u32,
+            0xad190be1u32,
+            0xad1a07e0u32,
+        ];
+        for word in CLASS {
+            let decoded =
+                decode(word, 0).unwrap_or_else(|error| panic!("{word:#010x} refused: {error}"));
+            let Arm64Instruction::VectorLoadStorePair {
+                rt,
+                rt2,
+                rn,
+                offset,
+                load,
+                mode,
+                width,
+            } = decoded
+            else {
+                panic!("{word:#010x} decoded as {decoded:?}, not a vector pair")
+            };
+            assert_eq!(width, 16, "{word:#010x} is the 128-bit form");
+            assert_eq!(u32::from(rt), word & 0x1f, "{word:#010x} Rt");
+            assert_eq!(u32::from(rt2), (word >> 10) & 0x1f, "{word:#010x} Rt2");
+            assert_eq!(u32::from(rn), (word >> 5) & 0x1f, "{word:#010x} Rn");
+            assert_eq!(load, (word >> 22) & 1 == 1, "{word:#010x} L");
+            let expected_mode = match (word >> 23) & 0x3 {
+                0b00 | 0b10 => AddressMode::Offset,
+                0b01 => AddressMode::PostIndex,
+                _ => AddressMode::PreIndex,
+            };
+            assert_eq!(mode, expected_mode, "{word:#010x} mode");
+            let raw = i64::from((word >> 15) & 0x7f);
+            let signed = if raw & 0x40 != 0 { raw - 0x80 } else { raw };
+            assert_eq!(offset, signed * 16, "{word:#010x} offset scaled by 16");
         }
     }
 

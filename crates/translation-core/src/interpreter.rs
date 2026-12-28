@@ -394,6 +394,16 @@ impl ReferenceInterpreter {
                     }
                     next_pc
                 }
+                // The reference interpreter does not run the vector pair: it
+                // exists here so the decoder's class can be checked against the
+                // whole image, and the translator refuses it until it is
+                // lowered.
+                I::VectorLoadStorePair { .. } => {
+                    return Err(TranslationError::UnsupportedInstruction {
+                        word: 0,
+                        offset: pc * 4,
+                    });
+                }
                 I::VectorDuplicate {
                     rd,
                     rn,
