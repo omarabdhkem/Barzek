@@ -1673,8 +1673,12 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
     // ADD/SUB (shifted register), including the documented LSL/LSR/ASR
     // operand shifts. Flag-setting variants are only accepted for CMP.
     if sf == 1 && set_flags == 0 && arithmetic_group == 0b0_1011 && shift_bits <= 2 && bit_21 == 0 {
-        // A field of 31 is the zero register in all three positions here. The
-        // stack pointer has no encoding in the shifted-register variant at all;
+        // A field of 31 is the zero register in all three positions here.
+        // ARM Architecture Reference Manual, "SUB (shifted register)" and its
+        // alias "NEG <Xd>, <Xm>" = "SUB <Xd>, XZR, <Xm>": this form may not name
+        // the stack pointer as an operand or a destination, and register 31 is
+        // ZR in every position. "ADD (extended register)" is where SP lives.
+        // The stack pointer has no encoding in the shifted-register variant at all;
         // `add sp, sp, x0` is the extended variant with option UXTX (0x8b2063ff,
         // bit 21 set), and it decodes in its own arm. Reading 31 as the stack
         // pointer in this form turned every `neg xd, xm` - `sub xd, xzr, xm` -

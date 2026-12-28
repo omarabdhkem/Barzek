@@ -1,5 +1,11 @@
 //! A field of 31 in the shifted-register add/sub variant is the zero register.
 //!
+//! ARM Architecture Reference Manual, "ADD (shifted register)" and "SUB
+//! (shifted register)": register 31 is ZR in Rn, Rm and Rd, and the stack
+//! pointer may not be named in this form at all. The alias "NEG <Xd>, <Xm>" is
+//! defined as "SUB <Xd>, XZR, <Xm>", so `neg` is entirely this rule. The SP
+//! forms are "ADD (extended register)" and "SUB (extended register)".
+//!
 //! `neg xd, xm` is `sub xd, xzr, xm`, so the whole of `neg` rides on this rule.
 //! It read 31 as the stack pointer, which made every negation `sp - xm`: in the
 //! run, memrchr_aligned's backward scan lost its lower bound, walked 156 bytes
