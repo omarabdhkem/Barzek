@@ -465,6 +465,65 @@ mod tests {
     }
 
     #[test]
+    fn a_caller_set_entry_stack_pointer_is_what_both_backends_start_from() {
+        // `mov x0, sp; ret`. The caller places its own frame and says where the
+        // stack starts; the guest has to see that value, not the default.
+        let body: Vec<u8> = [0x9100_03e0u32, 0xd65f_03c0]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect();
+        let mut interpreter_memory = GuestMemory::new().expect("memory");
+        let entry = interpreter_memory.stack_pointer() - 0x200;
+        interpreter_memory
+            .set_stack_pointer(entry)
+            .expect("aligned and inside the stack");
+        let function = crate::interpreter::ReferenceInterpreter::compile(&body).expect("body");
+        let interpreted = function
+            .execute_with_state([0; 6], &mut interpreter_memory, 100)
+            .expect("the interpreter runs");
+        assert_eq!(
+            interpreted.result, entry,
+            "the interpreter starts from the caller's SP"
+        );
+        assert_eq!(
+            interpreted.sp, entry,
+            "and leaves it there, since the body does not move it"
+        );
+
+        let mut map = crate::CodeMap::new();
+        map.insert(0, body).expect("body");
+        let runtime = TranslationRuntime::new(map);
+        let mut memory = GuestMemory::new().expect("memory");
+        let default_entry = memory.stack_pointer();
+        memory
+            .set_stack_pointer(entry)
+            .expect("aligned and inside the stack");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        runtime.call(0, &mut context);
+        assert_eq!(context.fault, 0, "the block did not fault");
+        assert_eq!(
+            context.registers[0], entry,
+            "the translated block reads the caller's SP"
+        );
+        assert_ne!(
+            context.registers[0], default_entry,
+            "and not the default it replaced"
+        );
+
+        // A caller that sets nothing still gets the default.
+        let mut untouched = GuestMemory::new().expect("memory");
+        let default = untouched.stack_pointer();
+        let mut untouched_context = make_context(&mut untouched);
+        let runtime = TranslationRuntime::new(map_of(0x1000, &[0x9100_03e0, 0xd65f_03c0]));
+        runtime.call(0x1000, &mut untouched_context);
+        assert_eq!(
+            untouched_context.registers[0], default,
+            "no setter call leaves the default SP in place"
+        );
+    }
+
+    #[test]
     fn the_translator_and_the_interpreter_agree_on_the_extended_register_add() {
         // One body per option, run through both backends with the same inputs:
         // the engine's translation has to agree with the reference model on the

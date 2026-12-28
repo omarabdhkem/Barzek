@@ -126,6 +126,14 @@ pub enum TranslationError {
         /// Region size in bytes.
         size: usize,
     },
+    /// A caller-supplied stack pointer cannot be used for guest entry.
+    #[error("invalid guest stack pointer 0x{address:x}: {reason}")]
+    InvalidStackPointer {
+        /// Guest virtual address the caller asked for.
+        address: u64,
+        /// Why the address cannot be used as the entry stack pointer.
+        reason: &'static str,
+    },
     /// Two guest virtual-memory regions overlap.
     #[error("guest memory regions overlap at 0x{address:x}")]
     OverlappingMemoryRegion {
