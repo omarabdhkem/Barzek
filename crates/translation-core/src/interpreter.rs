@@ -313,7 +313,7 @@ impl ReferenceInterpreter {
     ) -> Result<ExecutionState, TranslationError> {
         let mut registers = [0u64; 31];
         registers[..6].copy_from_slice(&arguments);
-        let mut sp = memory.stack_pointer();
+        let sp = memory.stack_pointer();
         let state = GuestState {
             registers,
             sp,
@@ -1347,10 +1347,8 @@ impl ReferenceInterpreter {
                             value = if narrow {
                                 // A write to a W register: sign-extend within
                                 // 32 bits and zero the upper half.
-                                u64::from(
-                                    ((value as u32) << (32 - bits) as u32 >> (32 - bits) as u32)
-                                        as i32 as u32,
-                                )
+                                let shifted = (value as u32) << (32 - bits);
+                                u64::from((shifted as i32 >> (32 - bits)) as u32)
                             } else {
                                 (((value << (64 - bits)) as i64) >> (64 - bits)) as u64
                             };
