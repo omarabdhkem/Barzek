@@ -989,6 +989,21 @@ pub enum Arm64Instruction {
         /// `true` for the 64-bit form.
         wide: bool,
     },
+    /// `SWP <Ws>, <Wt>, [<Xn|SP>]`: atomically swap a register with memory.
+    ///
+    /// The value in `Rs` is stored and the old memory value is returned in `Rt`.
+    /// The acquire and release bits are hints at one thread - there is no other
+    /// thread to order against - so they change nothing here.
+    Swap {
+        /// The value written to memory (`Rs`).
+        rs: u8,
+        /// The register that receives the old memory value (`Rt`).
+        rt: u8,
+        /// The address (`Xn` or `SP`).
+        rn: u8,
+        /// Width in bytes: 1, 2, 4 or 8.
+        width: u8,
+    },
     /// `SBFM`/`BFM`/`UBFM`: the bitfield family.
     ///
     /// One encoding, three operations: the field is the source rotated right by
@@ -2437,6 +2452,31 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         check_gpr_or_zero(rt, offset)?;
         check_gpr_or_sp(rn, offset)?;
         return Ok(Arm64Instruction::CompareAndSwap { rs, rt, rn, wide });
+    }
+
+    // `SWP`: the atomic memory operations group, `size 111000 A R 1 Rs o3 opc 00
+    // Rn Rt`. `o3` (bit 15) set with `opc` 000 is the swap; the same `opc` with
+    // `o3` clear is the `LDADD` family, so that one bit is what separates them
+    // and it is in the mask rather than checked afterwards.
+    //
+    // `A` and `R` are the acquire and release bits. They are hints at one
+    // thread - there is nothing to order against - which is the reasoning the
+    // CAS arm above records, so all four orderings lower the same way and the
+    // mask ignores both bits.
+    if word & 0x3f20_fc00 == 0x3820_8000 {
+        let size = (word >> 30) & 0x3;
+        let rs = ((word >> 16) & 0x1f) as u8;
+        let rn = ((word >> 5) & 0x1f) as u8;
+        let rt = (word & 0x1f) as u8;
+        check_gpr_or_zero(rs, offset)?;
+        check_gpr_or_zero(rt, offset)?;
+        check_gpr_or_sp(rn, offset)?;
+        return Ok(Arm64Instruction::Swap {
+            rs,
+            rt,
+            rn,
+            width: 1 << size,
+        });
     }
 
     // `SBFM`/`BFM`/`UBFM`: `sf opc 100110 N immr imms Rn Rd`.

@@ -544,6 +544,24 @@ impl ReferenceInterpreter {
                     write_register(&mut registers, rs, status);
                     next_pc
                 }
+                I::Swap { rs, rt, rn, width } => {
+                    // One thread, so the ordering bits change nothing: the swap
+                    // is a read and a write. The old value goes to `Rt` and the
+                    // register's value goes to memory, and doing either without
+                    // the other is a swap that silently loses half its work.
+                    let base = read_sp_register(&registers, sp, rn);
+                    let width = u64::from(width);
+                    let loaded = memory.read_width(base, width)?;
+                    let value = read_register(&registers, rs);
+                    let value = if width == 8 {
+                        value
+                    } else {
+                        value & ((1u64 << (width * 8)) - 1)
+                    };
+                    memory.write_width(base, width, value)?;
+                    write_register(&mut registers, rt, loaded);
+                    next_pc
+                }
                 I::CompareAndSwap { rs, rt, rn, wide } => {
                     // The reference interpreter computes what the translator
                     // must: compare, store on a match, write the load back on a
