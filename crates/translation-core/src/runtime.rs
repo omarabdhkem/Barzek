@@ -723,6 +723,53 @@ mod tests {
     }
 
     #[test]
+    fn the_lowered_byte_vector_load_and_store_agree_with_the_interpreter() {
+        // `str b0, [x1, #2]` then `ldr b1, [x1, #2]`: one byte out and back, with
+        // the rest of the destination register zeroed by the load.
+        let words: [u32; 3] = [0x3d80_0820, 0x3dc0_0821, 0xd65f_03c0];
+        let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let mut value = [0u8; 16];
+        for (index, byte) in value.iter_mut().enumerate() {
+            *byte = 0x40u8.wrapping_add(index as u8);
+        }
+
+        let mut memory = GuestMemory::new().expect("memory");
+        memory.map_region(0x8000, vec![0; 16]).expect("scratch");
+        memory.set_vector_register(0, value);
+        let function =
+            crate::interpreter::ReferenceInterpreter::compile_at(&bytes, 0x1000).expect("body");
+        function
+            .execute_with_state([0, 0x8000, 0, 0, 0, 0], &mut memory, 100)
+            .expect("the interpreter runs");
+        let expected = memory.vector_register(1);
+
+        let mut memory = GuestMemory::new().expect("memory");
+        memory.map_region(0x8000, vec![0; 16]).expect("scratch");
+        memory.set_vector_register(0, value);
+        let runtime = TranslationRuntime::new(map_of(0x1000, &words));
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        context.registers[1] = 0x8000;
+        runtime.call(0x1000, &mut context);
+        assert_eq!(context.fault, 0, "the block did not fault");
+        assert_eq!(
+            memory.vector_register(1),
+            expected,
+            "the byte moved and the rest of the register is zeroed"
+        );
+        assert_eq!(
+            memory.vector_register(1)[0],
+            0x40,
+            "the byte the guest stored"
+        );
+        assert_eq!(
+            memory.vector_register(1)[1..],
+            [0u8; 15],
+            "the scalar load zeroed the rest"
+        );
+    }
+
+    #[test]
     fn the_lowered_three_same_operations_agree_with_the_interpreter() {
         // DUP to seed v0, then eor, orr, and, add, sub, cmeq, sqadd and uqadd,
         // each reading v0 and v2 and writing v3, so every one of them sees a
