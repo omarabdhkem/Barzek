@@ -53,7 +53,12 @@ jobs:
 
   validate:
     name: Validate Rust workspace
-    needs: paper
+    # No `needs: paper`. The paper job runs only on pushes to main now, and a
+    # skipped job takes its dependents with it: with the dependency in place a
+    # pull request ran neither job, reported "7/7" because a skipped check does
+    # not block, and merged with cargo build, clippy, both test runs, the
+    # benchmark build, the coverage script and the docs-index check never having
+    # executed. The Rust gate does not depend on a document build either way.
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
