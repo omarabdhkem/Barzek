@@ -1886,6 +1886,7 @@ mod tests {
             sp: memory.stack_pointer(),
             flags: 0,
             thread_pointer: 0,
+            exception: 0,
             fault: 0,
             steps: translation_core::MAX_EXECUTION_STEPS as u64,
             memory: &mut memory,

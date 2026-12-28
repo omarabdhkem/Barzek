@@ -322,6 +322,12 @@ impl ReferenceInterpreter {
             pc = match instruction {
                 // Hints and BTI landing pads retire without changing state.
                 I::Hint { .. } => next_pc,
+                // The engine surfaces the exception rather than answering it:
+                // the interpreter stops where the translated block stops, with
+                // the same kind and the same immediate.
+                I::Exception { kind, immediate } => {
+                    return Err(TranslationError::GuestException { kind, immediate });
+                }
                 I::Adrp { rd, immediate } => {
                     let address = self.guest_address.wrapping_add((pc as u64) * 4);
                     let page = address & !0xfff;
@@ -1262,6 +1268,27 @@ mod tests {
     fn plan(words: &[u32]) -> ReferenceInterpreter {
         let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
         ReferenceInterpreter::compile(&bytes).unwrap()
+    }
+
+    #[test]
+    fn a_supervisor_call_surfaces_with_its_immediate() {
+        // The interpreter stops where the translated block stops: same kind,
+        // same immediate, and the guest's registers as they stood.
+        let function = plan(&[
+            0xd280_0020, // movz x0, #1
+            0xd400_0801, // svc #64
+            0xd65f_03c0, // ret
+        ]);
+        let error = function
+            .execute([0; 6], &mut GuestMemory::new().unwrap(), 100)
+            .expect_err("the call surfaces as an error, not a value");
+        match error {
+            TranslationError::GuestException { kind, immediate } => {
+                assert_eq!(kind, crate::arm64::ExceptionKind::SupervisorCall);
+                assert_eq!(immediate, 64, "the immediate the encoding carries");
+            }
+            other => panic!("expected GuestException, got {other:?}"),
+        }
     }
 
     #[test]

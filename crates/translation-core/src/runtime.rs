@@ -273,6 +273,7 @@ impl TranslationRuntime {
 mod tests {
     use super::*;
     use crate::memory::GuestMemory;
+    use crate::translator::{BREAKPOINT_FAULT, EXCEPTION_FAULT, HALT_FAULT};
 
     const CALLEE: [u32; 2] = [0xd280_0f60, 0xd65f_03c0]; // movz x0, #123; ret
 
@@ -289,9 +290,76 @@ mod tests {
             sp: memory.stack_pointer(),
             flags: 0,
             thread_pointer: 0,
+            exception: 0,
             fault: 0,
             steps: crate::MAX_EXECUTION_STEPS as u64,
             memory,
+        }
+    }
+
+    /// `svc #0; ret`.
+    const SUPERVISOR_CALL: [u32; 2] = [0xd400_0001, 0xd65f_03c0];
+
+    #[test]
+    fn a_supervisor_call_ends_the_block_with_its_immediate_and_leaves_the_guest_whole() {
+        let runtime = TranslationRuntime::new(map_of(0x1000, &SUPERVISOR_CALL));
+        let mut memory = GuestMemory::new().expect("guest memory");
+        let mut context = context(&mut memory);
+        context.registers[0] = 0xfeed;
+        context.registers[7] = 42;
+        let budget = context.steps;
+
+        assert_eq!(
+            runtime.call(0x1000, &mut context),
+            0,
+            "a block that left on a fault returns zero; the guest state is in the context"
+        );
+        assert_eq!(
+            context.registers[0], 0xfeed,
+            "the guest's x0 comes back as it stood: the engine answered nothing"
+        );
+        assert_eq!(
+            context.fault, EXCEPTION_FAULT,
+            "a supervisor call is its own fault code, not a memory fault"
+        );
+        assert_eq!(
+            context.exception, 0,
+            "the immediate is the instruction's own"
+        );
+        assert_eq!(
+            context.registers[7], 42,
+            "the register file is as the guest left it"
+        );
+        assert!(
+            context.steps < budget,
+            "the step the exception cost was charged"
+        );
+    }
+
+    #[test]
+    fn the_exception_immediate_travels_with_the_fault() {
+        // `svc #64; ret`: the immediate is not always zero, and a code path that
+        // hardcodes zero would pass the test above.
+        let runtime = TranslationRuntime::new(map_of(0x1000, &[0xd400_0801, 0xd65f_03c0]));
+        let mut memory = GuestMemory::new().expect("guest memory");
+        let mut context = context(&mut memory);
+        runtime.call(0x1000, &mut context);
+        assert_eq!(context.fault, EXCEPTION_FAULT);
+        assert_eq!(context.exception, 64, "the immediate the encoding carries");
+    }
+
+    #[test]
+    fn a_breakpoint_and_a_halt_are_distinguishable_from_a_supervisor_call() {
+        for (word, code, name) in [
+            (0xd420_0000u32, BREAKPOINT_FAULT, "brk #0"),
+            (0xd440_0000, HALT_FAULT, "hlt #0"),
+        ] {
+            let runtime = TranslationRuntime::new(map_of(0x1000, &[word, 0xd65f_03c0]));
+            let mut memory = GuestMemory::new().expect("guest memory");
+            let mut context = context(&mut memory);
+            runtime.call(0x1000, &mut context);
+            assert_eq!(context.fault, code, "{name} has its own fault code");
+            assert_ne!(context.fault, EXCEPTION_FAULT, "{name} is not an svc");
         }
     }
 
@@ -409,10 +477,11 @@ mod tests {
 
     #[test]
     fn a_caller_whose_callee_cannot_lower_still_lowers_and_refuses_at_execution() {
-        // `svc #0` is outside the supported subset, so the callee cannot be
-        // translated. The caller must not inherit that: it lowers, and the
-        // refusal arrives when the call executes, naming the address.
-        let unsupported: [u32; 2] = [0xd400_0001, 0xd65f_03c0];
+        // `sxtw x2, w20` is outside the supported subset, so the callee cannot
+        // be translated. The caller must not inherit that: it lowers, and the
+        // refusal arrives when the call executes, naming the address. `svc` used
+        // to stand here and no longer refuses: #221 decodes it.
+        let unsupported: [u32; 2] = [0x9340_7e82, 0xd65f_03c0];
         let runtime = TranslationRuntime::new(two_regions(&unsupported));
         let mut memory = GuestMemory::new().expect("guest memory");
         let mut context = context(&mut memory);
