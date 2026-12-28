@@ -317,16 +317,29 @@ fn decoded_registers_are_within_supported_range() {
 }
 
 #[test]
-fn rejects_register_31_where_it_is_not_an_operand() {
-    // ADD X31, X0, X1: X31 means the stack pointer only in the encodings that
-    // document it, so a shifted-register ADD must still reject it.
+fn reads_register_31_as_the_operand_the_encoding_documents() {
+    // A field of 31 is the stack pointer only in the encodings that document
+    // it, and the zero register everywhere else. In the shifted-register
+    // ADD/SUB with `S` clear, `Rn` is the stack pointer and `Rd` is the zero
+    // register - so `add xzr, x0, x1` discards its sum rather than being
+    // refused. This test used to require a refusal; the image's own
+    // `subs xzr, xzr, x3, lsr #32` is the word that showed the premise was
+    // wrong.
     assert!(matches!(
         decode(0x8b01_001f, 0),
-        Err(TranslationError::UnsupportedRegister { register: 31, .. })
+        Ok(Arm64Instruction::Add {
+            rd: 31,
+            rn: 0,
+            rm: 1
+        })
     ));
     assert!(matches!(
         decode(0xcb02_001f, 0),
-        Err(TranslationError::UnsupportedRegister { register: 31, .. })
+        Ok(Arm64Instruction::Sub {
+            rd: 31,
+            rn: 0,
+            rm: 2
+        })
     ));
 }
 

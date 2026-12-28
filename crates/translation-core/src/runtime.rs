@@ -1227,6 +1227,131 @@ mod tests {
     }
 
     #[test]
+    fn an_add_or_subtract_reads_a_field_of_31_as_the_zero_register() {
+        // With `S` set a field of 31 is the zero register in all three
+        // positions, so a compare whose first operand is zero is an ordinary
+        // compare - `subs xzr, xzr, x3, lsr #32`, the word the image stopped on.
+        struct Case {
+            word: u32,
+            label: &'static str,
+            setup: &'static [(usize, u64)],
+            flags_in: u64,
+            flags_out: u64,
+            check: Option<(usize, u64)>,
+        }
+        let cases: &[Case] = &[
+            Case {
+                word: 0xeb41_83ff, // subs xzr, xzr, x3, lsr #32
+                label: "subs xzr, xzr, x3, lsr #32",
+                setup: &[(1, 0x0000_0002_0000_0000)],
+                flags_in: 0b1111,
+                // 0 - 2 borrows: N set, Z clear, C clear, V clear.
+                flags_out: 0b1000,
+                check: None,
+            },
+            Case {
+                word: 0xeb03_03ff, // cmp xzr, x3
+                label: "cmp xzr, x3",
+                setup: &[(3, 0)],
+                flags_in: 0b1000,
+                // 0 - 0 is zero, and nothing borrows.
+                flags_out: 0b0110,
+                check: None,
+            },
+            Case {
+                word: 0xab03_03ff, // cmn xzr, x3
+                label: "cmn xzr, x3",
+                setup: &[(3, 0xffff_ffff_ffff_ffff)],
+                flags_in: 0b0000,
+                // 0 + -1 is -1: N set, no carry out, no overflow.
+                flags_out: 0b1000,
+                check: None,
+            },
+            Case {
+                word: 0x8b02_003f, // add xzr, x1, x2
+                label: "add xzr, x1, x2 discards the sum",
+                setup: &[(1, 0x11), (2, 0x22)],
+                flags_in: 0b0111,
+                flags_out: 0b0111,
+                check: Some((0, 0x1234)),
+            },
+            Case {
+                word: 0x6b41_001f, // cmp w0, w1, lsr #0
+                label: "cmp w0, w1 at 32-bit width",
+                setup: &[(0, 5), (1, 7)],
+                flags_in: 0b0000,
+                // 5 - 7 borrows: N set, C clear.
+                flags_out: 0b1000,
+                check: None,
+            },
+        ];
+        for case in cases {
+            let mut memory = GuestMemory::new().expect("memory");
+            let mut context = context(&mut memory);
+            for &(register, value) in case.setup {
+                context.registers[register] = value;
+            }
+            context.registers[0] = if case.check.is_some() {
+                0x1234
+            } else {
+                context.registers[0]
+            };
+            context.flags = case.flags_in;
+            let runtime = TranslationRuntime::new(map_of(0x8300, &[case.word, 0xd65f_03c0]));
+            runtime.call(0x8300, &mut context);
+            assert_eq!(context.fault, 0, "{}: it ran", case.label);
+            assert_eq!(
+                context.flags & 0xf,
+                case.flags_out,
+                "{}: N Z C V, translated",
+                case.label
+            );
+            if let Some((register, value)) = case.check {
+                assert_eq!(
+                    context.registers[register], value,
+                    "{}: register, whole 64 bits",
+                    case.label
+                );
+            }
+
+            let interpreter = ReferenceInterpreter::compile_at(&case.word.to_le_bytes(), 0x8300)
+                .expect("compile");
+            let mut interpreted_memory = GuestMemory::new().expect("memory");
+            let mut registers = [0u64; 31];
+            for &(register, value) in case.setup {
+                registers[register] = value;
+            }
+            if case.check.is_some() {
+                registers[0] = 0x1234;
+            }
+            let state = interpreter
+                .execute_stepwise(
+                    &GuestState {
+                        registers,
+                        sp: interpreted_memory.stack_pointer(),
+                        flags: Nzcv {
+                            n: case.flags_in & 0b1000 != 0,
+                            z: case.flags_in & 0b0100 != 0,
+                            c: case.flags_in & 0b0010 != 0,
+                            v: case.flags_in & 0b0001 != 0,
+                        },
+                    },
+                    &mut interpreted_memory,
+                    1,
+                )
+                .expect("one step");
+            let state = match state {
+                ExecutionStop::Returned(state) | ExecutionStop::BudgetExhausted(state) => state,
+            };
+            let flags = u64::from(state.flags.n) << 3
+                | u64::from(state.flags.z) << 2
+                | u64::from(state.flags.c) << 1
+                | u64::from(state.flags.v);
+            assert_eq!(flags, case.flags_out, "{}: interpreter flags", case.label);
+        }
+    }
+
+    #[test]
     fn a_conditional_compare_takes_the_flags_it_names_or_the_ones_it_carries() {
         // The five conditional-compare words the census found in the image, with
         // the flags a reference computation gives them. Every one of them is the

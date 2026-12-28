@@ -1508,7 +1508,10 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         && imm6 == 0
         && rd == 31
     {
-        check_gpr(rn, offset)?;
+        // `S` is set here, so a field of 31 is the zero register in both
+        // operand positions: `cmp xzr, x3` is a compare against zero, and the
+        // shifted forms land in the `Subs` arm below.
+        check_gpr_or_zero(rn, offset)?;
         check_gpr_or_zero(rm, offset)?;
         return Ok(Arm64Instruction::CompareRegister { rn, rm });
     }
@@ -1567,7 +1570,8 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         // arm has `S` clear, and with `S` set the same field is the zero
         // register instead. `Rd` and `Rm` are ordinary registers, where 31 is
         // XZR and the lowerer already handles it.
-        check_registers(&[rd, rm], offset)?;
+        check_gpr_or_zero(rd, offset)?;
+        check_gpr_or_zero(rm, offset)?;
         let shift = decode_shift(shift_bits);
         return Ok(if op == 0 && shift == Shift::Lsl && imm6 == 0 {
             Arm64Instruction::Add { rd, rn, rm }
@@ -1596,10 +1600,12 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
     // XZR-destination CMP form is decoded above; CMN and shifted CMP stay
     // unsupported rather than being guessed at.
     if sf == 1 && set_flags == 1 && arithmetic_group == 0b0_1011 && shift_bits <= 2 && bit_21 == 0 {
-        if rd == 31 {
-            return Err(TranslationError::UnsupportedInstruction { word, offset });
-        }
-        check_registers(&[rd, rn, rm], offset)?;
+        // With `S` set, a field of 31 is the zero register in all three
+        // positions: `subs xzr, xzr, x3, lsr #32` is a compare whose first
+        // operand is zero, and `cmn`/shifted `cmp` land here too.
+        check_gpr_or_zero(rd, offset)?;
+        check_gpr_or_zero(rn, offset)?;
+        check_gpr_or_zero(rm, offset)?;
         let shift = decode_shift(shift_bits);
         return Ok(if op == 0 {
             Arm64Instruction::Adds {
@@ -3123,12 +3129,19 @@ mod tests {
             }
         );
         // With `S` set the same field is the zero register, not the stack
-        // pointer, and this engine accepts flag-setting ADD/SUB only as CMP -
-        // so the word is refused rather than read as a stack-pointer read. That
-        // is the case a blanket "allow 31 in Rn" would have got wrong.
-        assert!(
-            decode(0xeb01_03e1, 0).is_err(),
-            "`subs x1, sp, x1` must not decode as a stack-pointer read"
+        // pointer. The encoding is `subs x1, xzr, x1`: a compare-and-store
+        // against zero, and reading it as a stack-pointer read is what a
+        // blanket "allow 31 in Rn" would have got wrong.
+        assert_eq!(
+            decode(0xeb01_03e1, 0).expect("a flag-setting shifted subtraction"),
+            Arm64Instruction::Subs {
+                rd: 1,
+                rn: 31,
+                rm: 1,
+                shift: Shift::Lsl,
+                amount: 0,
+            },
+            "with S set, Rn 31 is the zero register and not the stack pointer"
         );
     }
 
@@ -4235,13 +4248,17 @@ mod tests {
     }
 
     #[test]
-    fn rejects_registers_outside_the_subset() {
-        // ADD X31, X0, X1 (zero register is unsupported as a destination).
+    fn a_field_of_31_is_the_zero_register_rather_than_an_error() {
+        // `add xzr, x0, x1`: the sum is discarded and the operands are read.
+        // This test used to assert the word was refused, on the premise that a
+        // zero-register destination was outside the subset; the image's own
+        // `subs xzr, xzr, x3, lsr #32` is the case that made the premise wrong.
         assert_eq!(
             decode(0x8b01_001f, 0),
-            Err(TranslationError::UnsupportedRegister {
-                register: 31,
-                offset: 0
+            Ok(Arm64Instruction::Add {
+                rd: 31,
+                rn: 0,
+                rm: 1
             })
         );
     }
