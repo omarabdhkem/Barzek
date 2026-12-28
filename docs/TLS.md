@@ -44,7 +44,16 @@ What would settle it, in the order they were tried:
    carries no `.symtab`, no `.gnu_debugdata` and no `__libc_setup_tls` string, so the
    function cannot be identified in it by name.
 3. The debug file Debian publishes for the same version, `libc6-dbg`, matched by build-id
-   before a single instruction is read out of it. Not yet fetched.
+   before a single instruction is read out of it. **Fetched and closed, 28 December 2026.**
+   `scripts/corpus.lock` pins these objects from `dists/trixie/main/binary-arm64`, and that
+   index still serves exactly the pinned `libc6`: `2.41-12+deb13u5`, SHA-256
+   `0966fc3d...`, the same value the lock records, so the corpus has not drifted from the
+   suite. `libc6-dbg` for the same suite and version was taken by its stanza's `Filename`
+   and its SHA-256 verified against the index (`20256aff...`). Its 273 debug files all
+   carry readable build-ids and none of them is the pinned libc's
+   `de434b6a...`; the package carries no file named `libc.so.6` at all. So the debug
+   package does not cover libc itself in this suite and version, and this route is closed
+   rather than untried.
 
 Until one of those is done, the claim this page makes is the one in bold above and no
 stronger.
