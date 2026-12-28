@@ -1015,6 +1015,49 @@ mod tests {
     }
 
     #[test]
+    fn straight_line_code_continues_at_the_next_body_when_the_map_has_one() {
+        // A body may end without a branch, and a map may cut it wherever it
+        // needs to. When the next address is a body, the chain continues there
+        // instead of faulting; when it is not, `falling_off_the_end_of_a_body_
+        // reports_the_site_it_ran_off` pins the fault it still is.
+        let mut map = CodeMap::new();
+        map.insert(
+            0x7800,
+            [0xd280_0020u32] // mov x0, #1, and no branch
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("the first body");
+        map.insert(
+            0x7804,
+            [
+                0xd280_0040u32, // mov x0, #2
+                0xd65f_03c0,    // ret
+            ]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect(),
+        )
+        .expect("the second body");
+        let runtime = TranslationRuntime::new(map);
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        runtime.call(0x7800, &mut context);
+        assert_eq!(
+            context.fault,
+            0,
+            "the chain continued into the next body: {:?}",
+            runtime.refusal()
+        );
+        assert_eq!(
+            context.registers[0], 2,
+            "and the second body's write is the one that stood"
+        );
+    }
+
+    #[test]
     fn a_post_index_pair_access_against_a_register_base_uses_the_base_itself() {
         // The post-index writeback used to be emitted before the accesses, so a
         // post-index access read from base plus offset instead of base. A base of

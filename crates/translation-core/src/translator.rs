@@ -915,16 +915,31 @@ fn translate_unit_inner(
                 encoder.lower(*instruction, index * 4, &mut fixups);
             }
         }
-        // Falling off the end of any body is a branch-target fault, exactly as
-        // it is for a single body. The fault names the body it happened in: a
-        // body identity the encoder knows at emission time, not a guest-supplied
-        // address, and the `valid` flag is what lets a reader tell the two apart.
-        encoder.store_fault_site(*base);
-        let guard = encoder.jmp_rel32();
-        fixups.push(Fixup {
-            rel32_offset: guard,
-            target: FixupTarget::Invalid,
-        });
+        // Straight-line code that runs past the end of its body continues at the
+        // next address when the map holds a body there: a map may cut a body
+        // wherever it needs to, and the address after the last instruction is
+        // where the next one starts. When it does not, this is the branch-target
+        // fault it always was, unchanged - same body base, same fault code. The
+        // distinction is worth keeping: the fault says the translator cut a
+        // block where it should not have, and a dispatch refusal would say the
+        // guest branched somewhere that is not code.
+        //
+        // The single-body path in `translate` has no map to consult, so a
+        // fall-through there is still a fault, and that is correct: a caller
+        // using it has taken responsibility for the body's boundary.
+        let continues = on_demand
+            .as_ref()
+            .is_some_and(|(_, map)| map.body_at(end).is_some());
+        if continues {
+            encoder.emit_dispatched_call(end);
+        } else {
+            encoder.store_fault_site(*base);
+            let guard = encoder.jmp_rel32();
+            fixups.push(Fixup {
+                rel32_offset: guard,
+                target: FixupTarget::Invalid,
+            });
+        }
     }
 
     // The addresses a `ret` may legitimately return to: the instruction after
