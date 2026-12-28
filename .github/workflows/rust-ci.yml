@@ -13,11 +13,17 @@ permissions:
 
 jobs:
   paper:
-    # Branch protection cannot be edited from an agent session: the settings form discards the
-    # save. So the required job waits on this one instead. A failed paper leaves the required
-    # check skipped, and a skipped required check blocks a merge - the gate lives in the CI
-    # config rather than in a setting nobody can verify.
+    # This job installs TeX Live from apt, which took 26 minutes on a recent run and held the
+    # Rust job behind it, so it now runs only on pushes to main. What that no longer gates: a
+    # pull request can merge with a paper that would overflow its column or fail to build; the
+    # build runs on main immediately after the merge, so a broken paper surfaces there instead
+    # of blocking the pull request. What still gates every pull request is the claims register
+    # (`.github/workflows/paper-claims.yml`), which checks that every number is signed, present
+    # in the document it cites, and not typed by hand - the part a code change can actually
+    # invalidate. Branch protection cannot be edited from an agent session: the settings form
+    # discards the save, so the Rust job is what a pull request is gated on.
     name: paper
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -47,7 +53,12 @@ jobs:
 
   validate:
     name: Validate Rust workspace
-    needs: paper
+    # No `needs: paper`. The paper job runs only on pushes to main now, and a
+    # skipped job takes its dependents with it: with the dependency in place a
+    # pull request ran neither job, reported "7/7" because a skipped check does
+    # not block, and merged with cargo build, clippy, both test runs, the
+    # benchmark build, the coverage script and the docs-index check never having
+    # executed. The Rust gate does not depend on a document build either way.
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository

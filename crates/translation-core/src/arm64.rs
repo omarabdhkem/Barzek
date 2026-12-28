@@ -209,6 +209,32 @@ pub enum Arm64Instruction {
         /// Shift amount in bits.
         amount: u8,
     },
+    /// `ADDS Wd, Wn, Wm, shift #amount` (32-bit, shifted register, sets flags).
+    Adds32 {
+        /// Destination register (`Wd`).
+        rd: u8,
+        /// First source register (`Wn`).
+        rn: u8,
+        /// Second source register (`Wm`).
+        rm: u8,
+        /// Shift applied to `Wm`.
+        shift: Shift,
+        /// Shift amount in bits.
+        amount: u8,
+    },
+    /// `SUBS Wd, Wn, Wm, shift #amount` (32-bit, shifted register, sets flags).
+    Subs32 {
+        /// Destination register (`Wd`).
+        rd: u8,
+        /// First source register (`Wn`).
+        rn: u8,
+        /// Second source register (`Wm`).
+        rm: u8,
+        /// Shift applied to `Wm`.
+        shift: Shift,
+        /// Shift amount in bits.
+        amount: u8,
+    },
     /// `ADDS Xd, Xn, Xm, shift #amount` (64-bit, shifted register, sets flags).
     Adds {
         /// Destination register (`Xd`).
@@ -1914,6 +1940,42 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
             }
         } else {
             Arm64Instruction::SubShifted32 {
+                rd,
+                rn,
+                rm,
+                shift,
+                amount: imm6 as u8,
+            }
+        });
+    }
+
+    // ADDS/SUBS (shifted register), 32-bit, with a real destination. The
+    // WZR-destination form is the compare decoded below; without this arm a
+    // 32-bit SUBS that writes a register matches neither the ADD/SUB arm above
+    // (which requires `S` clear) nor the compare arm (which requires `Rd` 31),
+    // and falls out as unsupported.
+    if sf == 0
+        && set_flags == 1
+        && arithmetic_group == 0b0_1011
+        && shift_bits <= 2
+        && bit_21 == 0
+        && rd != 31
+        && imm6 < 32
+    {
+        check_gpr_or_zero(rd, offset)?;
+        check_gpr_or_zero(rn, offset)?;
+        check_gpr_or_zero(rm, offset)?;
+        let shift = decode_shift(shift_bits);
+        return Ok(if op == 0 {
+            Arm64Instruction::Adds32 {
+                rd,
+                rn,
+                rm,
+                shift,
+                amount: imm6 as u8,
+            }
+        } else {
+            Arm64Instruction::Subs32 {
                 rd,
                 rn,
                 rm,
