@@ -1015,6 +1015,49 @@ mod tests {
     }
 
     #[test]
+    fn movi_builds_the_pattern_the_encoding_names() {
+        // The image's word at the vector wall: `movi v0.2d, #0`, the zeroing
+        // move every Rust binary opens a vector with. The other two are the two
+        // halves of the cmode table that are easiest to get wrong: the
+        // bit-to-byte expansion, and the byte that repeats through the register.
+        let runtime = TranslationRuntime::new(map_of(
+            0x7c00,
+            &[
+                0x6f00_e400u32, // movi v0.2d, #0
+                0x6f02_e741,    // movi v1.2d, #0x00ff00ff00ff00ff
+                0x4f02_e742,    // movi v2.16b, #0x5a
+                0xd65f_03c0,    // ret
+            ],
+        ));
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        runtime.call(0x7c00, &mut context);
+        assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
+        assert_eq!(memory.vector_register(0), [0u8; 16], "the zeroing move");
+        // 0x5a has bits 1, 3, 4 and 6 set, and each becomes a byte of 0xff.
+        let bit_to_byte = [
+            0x00, 0xff, 0x00, 0xff, 0xff, 0x00, 0xff, 0x00, 0x00, 0xff, 0x00, 0xff, 0xff, 0x00,
+            0xff, 0x00,
+        ];
+        assert_eq!(
+            memory.vector_register(1),
+            bit_to_byte,
+            "the bit-to-byte expansion, both halves"
+        );
+        assert_eq!(
+            memory.vector_register(2),
+            [
+                0x5a5a_5a5a_5a5a_5a5au64.to_le_bytes(),
+                0x5a5a_5a5a_5a5a_5a5au64.to_le_bytes()
+            ]
+            .concat()
+            .as_slice(),
+            "the byte repeated through the register"
+        );
+    }
+
+    #[test]
     fn a_register_offset_load_extends_the_index_by_its_own_option() {
         // `ldrsh w20, [x0, w19, sxtw #1]` is the image's word at 0x25dfb8. The
         // index register is read as a 32-bit value and sign-extended, then

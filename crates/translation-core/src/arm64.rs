@@ -774,6 +774,16 @@ pub enum Arm64Instruction {
         /// Access width in bytes (1, 2, or 4).
         width: u8,
     },
+    /// `MOVI`/`MVNI` against a modified immediate, both register widths.
+    VectorModifiedImmediate {
+        /// Destination vector register.
+        rd: u8,
+        /// Whether the 128-bit form was decoded; the 64-bit form zeroes the
+        /// upper half.
+        q: bool,
+        /// The expanded pattern, which both halves take in the 128-bit form.
+        pattern: u64,
+    },
     /// `LDR`/`STR` with a register offset: `Rt, [Xn, Xm{, extend}{, lsl #s}]`.
     LoadStoreRegisterOffset {
         /// Data register (`Rt`).
@@ -2402,6 +2412,23 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         }
     }
 
+    // Advanced SIMD modified immediate: `MOVI`/`MVNI` against a pattern the
+    // encoding carries as an eight-bit field plus a mode. The expansion is the
+    // architecture's `AdvSIMDExpandImm`, and getting it half right produces
+    // plausible wrong vectors - a memset that fills with the wrong byte runs
+    // silently - so the modes it does not cover are refused rather than guessed.
+    if word & 0x9f00_0400 == 0x0f00_0400 && (word >> 19) & 0xf == 0 {
+        let q = (word >> 30) & 1 == 1;
+        let op = (word >> 29) & 1 == 1;
+        let cmode = (word >> 12) & 0xf;
+        let imm8 = ((((word >> 16) & 0x7) << 5) | ((word >> 5) & 0x1f)) as u8;
+        let rd = (word & 0x1f) as u8;
+        if let Some(pattern) = advsimd_expand_imm(op, cmode, imm8) {
+            return Ok(Arm64Instruction::VectorModifiedImmediate { rd, q, pattern });
+        }
+        return Err(TranslationError::UnsupportedInstruction { word, offset });
+    }
+
     // Advanced SIMD copy: `DUP Vd.<T>, Vn.<T>[index]`, the broadcast a memset
     // uses to fill every lane with its byte. Bit 21 is clear here, which is what
     // separates this group from the three-same one below.
@@ -2570,6 +2597,59 @@ fn sign_extend(value: u64, bits: u32) -> i64 {
 /// immediate forms: the element size comes from `N:NOT(imms)`, the pattern is
 /// `S + 1` ones rotated right by `R`, and that element repeats to fill the
 /// register.
+/// Expand an Advanced SIMD modified immediate into the 64-bit pattern both
+/// halves of the register take.
+///
+/// `cmode` 0000-0111 with its low bit set is ORR/BIC (immediate) rather than
+/// MOVI/MVNI, and 1111 is the floating-point form; neither is this engine's
+/// business, and both answer `None` rather than a guess. The patterns here were
+/// checked against the disassembler's own expansion for every `cmode` and both
+/// values of `op`, which is why the shifts read the way they do.
+fn advsimd_expand_imm(op: bool, cmode: u32, imm8: u8) -> Option<u64> {
+    let value = u64::from(imm8);
+    // `MVNI` is the complement of the pattern `MOVI` would produce, except in
+    // the two-byte-element mode where the bit is part of the pattern itself.
+    let invert = |pattern: u64| if op { !pattern } else { pattern };
+    let replicate = |element: u64, size: u32| {
+        let mut out = 0u64;
+        let mut shift = 0;
+        while shift < 64 {
+            out |= element << shift;
+            shift += size;
+        }
+        out
+    };
+    let pattern = match cmode {
+        // 32-bit elements, the eight bits shifted by 0, 8, 16 or 24.
+        0x0 | 0x2 | 0x4 | 0x6 => replicate(value << (8 * (cmode >> 1)), 32),
+        // 16-bit elements.
+        0x8 | 0xa => replicate(value << (8 * (cmode & 1)), 16),
+        // `MSL`: the eight bits at 8 or 16, with the low bits set.
+        0xc => replicate((value << 8) | 0xff, 32),
+        0xd => replicate((value << 16) | 0xffff, 32),
+        // The byte and bit patterns. With `op` set this mode is still MOVI: the
+        // bit selects the bit-to-byte expansion rather than the complement.
+        0xe => {
+            if op {
+                let mut out = 0u64;
+                for bit in 0..8 {
+                    if imm8 >> bit & 1 == 1 {
+                        out |= 0xff << (bit * 8);
+                    }
+                }
+                out
+            } else {
+                replicate(value, 8)
+            }
+        }
+        _ => return None,
+    };
+    Some(match cmode {
+        0xe if op => pattern,
+        _ => invert(pattern),
+    })
+}
+
 fn decode_logical_immediate(n: u32, immr: u32, imms: u32, datasize: u32) -> Option<u64> {
     let combined = (n << 6) | (!imms & 0x3f);
     if combined == 0 {

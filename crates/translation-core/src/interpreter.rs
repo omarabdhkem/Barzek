@@ -532,6 +532,15 @@ impl ReferenceInterpreter {
                         offset: pc * 4,
                     });
                 }
+                I::VectorModifiedImmediate { rd, q, pattern } => {
+                    let mut out = [0u8; 16];
+                    out[..8].copy_from_slice(&pattern.to_le_bytes());
+                    if q {
+                        out[8..].copy_from_slice(&pattern.to_le_bytes());
+                    }
+                    memory.vector_registers[rd as usize] = out;
+                    next_pc
+                }
                 I::VectorDuplicate {
                     rd,
                     rn,

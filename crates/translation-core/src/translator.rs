@@ -1108,6 +1108,7 @@ fn discover_unit_blocks(
                 }
             }
             Arm64Instruction::VectorThreeSame { .. }
+            | Arm64Instruction::VectorModifiedImmediate { .. }
             | Arm64Instruction::VectorDuplicate { .. }
             | Arm64Instruction::VectorLoadStore { .. } => {
                 if index + 1 < len {
@@ -1360,6 +1361,7 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
                 op: arm64::BitfieldOperation::Signed | arm64::BitfieldOperation::Unsigned,
                 ..
             }
+            | Arm64Instruction::VectorModifiedImmediate { .. }
             | Arm64Instruction::VectorDuplicate { .. }
             | Arm64Instruction::DataCacheZero { .. }
             | Arm64Instruction::ConditionalCompare { negate: true, .. }
@@ -1606,6 +1608,7 @@ fn discover_basic_blocks(
                 }
             }
             Arm64Instruction::VectorThreeSame { .. }
+            | Arm64Instruction::VectorModifiedImmediate { .. }
             | Arm64Instruction::VectorDuplicate { .. }
             | Arm64Instruction::VectorLoadStore { .. } => {
                 if index + 1 < len {
@@ -3444,6 +3447,9 @@ impl Encoder {
                 width,
                 mode,
             } => self.lower_vector_load_store_pair(rt, rt2, rn, offset, load, width, mode),
+            Arm64Instruction::VectorModifiedImmediate { rd, q, pattern } => {
+                self.lower_vector_modified_immediate(rd, q, pattern);
+            }
             Arm64Instruction::VectorDuplicate {
                 rd,
                 rn,
@@ -4132,6 +4138,26 @@ impl Encoder {
     }
 
     /// Write a vector register back, sixteen bytes or the low eight.
+    /// `MOVI`/`MVNI`: the pattern is a constant the decoder already expanded, so
+    /// this builds it in a host vector register and stores it.
+    fn lower_vector_modified_immediate(&mut self, rd: u8, q: bool, pattern: u64) {
+        self.mov_imm64(RAX, pattern);
+        self.code.extend_from_slice(&[0x66, 0x48, 0x0f, 0x6e, 0xc0]); // movq xmm0, rax
+        if q {
+            self.mov_imm64(R11, pattern);
+            self.code
+                .extend_from_slice(&[0x66, 0x49, 0x0f, 0x3a, 0x22, 0xc3, 0x01]); // pinsrq xmm0, r11, 1
+        }
+        self.vector_store(rd, 0, true);
+        if !q {
+            // The 64-bit form zeroes the upper half, and the store above wrote
+            // the whole register.
+            self.vector_address(rd);
+            self.mov_imm64(RAX, 0);
+            self.code.extend_from_slice(&[0x48, 0x89, 0x40, 0x08]); // mov [rax+8], rax
+        }
+    }
+
     fn vector_store(&mut self, index: u8, xmm: u8, q: bool) {
         self.vector_address(index);
         if q {
