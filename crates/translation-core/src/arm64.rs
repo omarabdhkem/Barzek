@@ -817,7 +817,25 @@ pub enum Arm64Instruction {
         /// Which conditional select this is.
         op: SelectOp,
     },
+    /// `SVC #imm`, `BRK #imm` or `HLT #imm`: an exception the guest raises.
+    Exception {
+        /// Which of the three this is.
+        kind: ExceptionKind,
+        /// The 16-bit immediate the encoding carries.
+        immediate: u16,
+    },
 }
+/// An exception the guest raises with an instruction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExceptionKind {
+    /// `SVC #imm`: a supervisor call, the guest's request to the host.
+    SupervisorCall,
+    /// `BRK #imm`: a breakpoint.
+    Breakpoint,
+    /// `HLT #imm`: a halt.
+    Halt,
+}
+
 /// System registers the reference subset models with a defined value.
 ///
 /// Each register listed here is read-only in the architecture or
@@ -975,6 +993,28 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
     let rd = (word & 0x1f) as u8;
     let rn = ((word >> 5) & 0x1f) as u8;
     let rm = ((word >> 16) & 0x1f) as u8;
+
+    // SVC, BRK and HLT: an exception the guest raises. Decoded so the engine
+    // can surface it rather than refuse the instruction; the immediate is the
+    // only operand the encoding carries.
+    if word & 0xffe0_001f == 0xd400_0001 {
+        return Ok(Arm64Instruction::Exception {
+            kind: ExceptionKind::SupervisorCall,
+            immediate: ((word >> 5) & 0xffff) as u16,
+        });
+    }
+    if word & 0xffe0_001f == 0xd420_0000 {
+        return Ok(Arm64Instruction::Exception {
+            kind: ExceptionKind::Breakpoint,
+            immediate: ((word >> 5) & 0xffff) as u16,
+        });
+    }
+    if word & 0xffe0_001f == 0xd440_0000 {
+        return Ok(Arm64Instruction::Exception {
+            kind: ExceptionKind::Halt,
+            immediate: ((word >> 5) & 0xffff) as u16,
+        });
+    }
 
     // BR and BLR: branch to an address the instruction does not carry. Both are
     // decoded so the interpreter can execute them and so a refusal can name the

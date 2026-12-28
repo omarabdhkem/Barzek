@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 21;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 23;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -128,6 +128,19 @@ pub const STEP_BUDGET_FAULT: u64 = 2;
 /// [`crate::CALL_TARGET_FAULT`] is 3.
 pub const GUEST_MEMORY_FAULT: u64 = 1;
 
+/// Fault code for an exception the guest raised with an instruction.
+///
+/// The block does not answer the request; it surfaces it and leaves, with the
+/// immediate in [`GuestContext::exception`] and the register file as it stood.
+/// The engine's caller decides what the request means.
+pub const EXCEPTION_FAULT: u64 = 4;
+
+/// Fault code for `BRK #imm`, a breakpoint the guest raised.
+pub const BREAKPOINT_FAULT: u64 = 5;
+
+/// Fault code for `HLT #imm`, a halt the guest raised.
+pub const HALT_FAULT: u64 = 6;
+
 /// Guest state the translated block reads on entry and writes on return.
 ///
 /// The layout is part of the block ABI: the entry sequence takes the guest
@@ -155,6 +168,19 @@ pub struct GuestContext {
     /// what makes a recursion which returns but never ends terminate, and it is
     /// the only bound on such a chain besides the guest stack guard.
     pub steps: u64,
+    /// This guest thread's thread pointer, as `TPIDR_EL0` reads it.
+    ///
+    /// One value per guest thread, held here rather than in a host register, so
+    /// two threads with two contexts have two pointers and a call boundary
+    /// cannot lose it. The engine sets it when it starts a guest thread; guest
+    /// code reads it and cannot move it. `R_AARCH64_TLS_TPREL64` is computed
+    /// against this same value, so a fixture that reads the register and a
+    /// relocation that writes an offset agree by construction.
+    pub thread_pointer: u64,
+    /// The immediate of the exception instruction that ended the block, when
+    /// [`EXCEPTION_FAULT`], [`BREAKPOINT_FAULT`] or [`HALT_FAULT`] is set.
+    /// Zero otherwise.
+    pub exception: u64,
 }
 
 /// Translate one function into an x86_64 block.
@@ -1017,6 +1043,7 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
     matches!(
         instruction,
         Arm64Instruction::Hint { .. }
+            | Arm64Instruction::Exception { .. }
             | Arm64Instruction::Add { .. }
             | Arm64Instruction::Sub { .. }
             | Arm64Instruction::AddImmediate { .. }
@@ -2304,8 +2331,43 @@ impl Encoder {
                 self.lower_logical_immediate(0x33, rd, rn, u64::from(immediate), false);
             }
 
+            Arm64Instruction::Exception { kind, immediate } => {
+                // The engine surfaces the request rather than answering it: the
+                // code says which exception ended the block, the immediate
+                // travels beside it, and the epilogue still writes the register
+                // file back, so the caller sees the guest as it stood.
+                let code = match kind {
+                    arm64::ExceptionKind::SupervisorCall => EXCEPTION_FAULT,
+                    arm64::ExceptionKind::Breakpoint => BREAKPOINT_FAULT,
+                    arm64::ExceptionKind::Halt => HALT_FAULT,
+                };
+                self.load_frame(R11, CONTEXT_SLOT);
+                self.mov_imm64(RAX, code);
+                self.store_base(R11, std::mem::offset_of!(GuestContext, fault) as i32, RAX);
+                self.mov_imm64(RAX, u64::from(immediate));
+                self.store_base(
+                    R11,
+                    std::mem::offset_of!(GuestContext, exception) as i32,
+                    RAX,
+                );
+                self.leave();
+            }
             Arm64Instruction::ReadSystemRegister { rd, register } => {
-                self.mov_imm64(RAX, register.value());
+                match register {
+                    // The thread pointer is guest state, not a constant: it is
+                    // read from the context so that two threads differ and a
+                    // call boundary cannot change it.
+                    arm64::SystemRegister::ThreadPointerEl0 => {
+                        self.load_frame(R11, CONTEXT_SLOT);
+                        self.mem_op(
+                            0x8b,
+                            RAX,
+                            R11,
+                            std::mem::offset_of!(GuestContext, thread_pointer) as i32,
+                        );
+                    }
+                    _ => self.mov_imm64(RAX, register.value()),
+                }
                 if rd != 31 {
                     self.store_frame(register_offset(rd as usize), RAX);
                 }
@@ -3505,6 +3567,8 @@ mod tests {
             registers: [0; GUEST_REGISTERS],
             sp: memory.stack_pointer(),
             flags: 0,
+            thread_pointer: 0,
+            exception: 0,
             fault: 0,
             steps: crate::MAX_EXECUTION_STEPS as u64,
             memory: &mut memory,
@@ -3678,6 +3742,8 @@ mod tests {
             registers: [0; GUEST_REGISTERS],
             sp: memory.stack_pointer(),
             flags: 0,
+            thread_pointer: 0,
+            exception: 0,
             fault: 0,
             steps: crate::MAX_EXECUTION_STEPS as u64,
             memory: &mut memory,
@@ -3768,6 +3834,8 @@ mod tests {
             registers: [0; GUEST_REGISTERS],
             sp: memory.stack_pointer(),
             flags: 0,
+            thread_pointer: 0,
+            exception: 0,
             fault: 0,
             steps: crate::MAX_EXECUTION_STEPS as u64,
             memory: &mut memory,
@@ -3984,6 +4052,8 @@ mod tests {
             registers: [0; GUEST_REGISTERS],
             sp: memory.stack_pointer(),
             flags: 0,
+            thread_pointer: 0,
+            exception: 0,
             fault: 0,
             steps: crate::MAX_EXECUTION_STEPS as u64,
             memory: &mut memory,
@@ -4017,6 +4087,8 @@ mod tests {
             registers: [0; GUEST_REGISTERS],
             sp: memory.stack_pointer(),
             flags: 0,
+            thread_pointer: 0,
+            exception: 0,
             fault: 0,
             steps: crate::MAX_EXECUTION_STEPS as u64,
             memory: &mut memory,

@@ -5,6 +5,18 @@ use thiserror::Error;
 /// Errors produced while translating or executing ARM64 code.
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
 pub enum TranslationError {
+    /// The guest raised an exception with an instruction.
+    ///
+    /// The engine does not answer the request; it surfaces it, so the caller
+    /// decides what a supervisor call means. The kind and the immediate are the
+    /// instruction's own operands.
+    #[error("guest raised {kind:?} #{immediate}")]
+    GuestException {
+        /// Which exception instruction was executed.
+        kind: crate::arm64::ExceptionKind,
+        /// The 16-bit immediate the instruction carried.
+        immediate: u16,
+    },
     /// The input contained an ARM64 instruction outside the documented
     /// supported subset.
     #[error("unsupported ARM64 instruction 0x{word:08x} at code offset {offset}")]

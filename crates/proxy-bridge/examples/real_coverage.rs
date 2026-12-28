@@ -61,7 +61,11 @@ use translation_core::{
 /// `RET`, used as the second word of a one-instruction body.
 const RET: u32 = 0xd65f_03c0;
 
-const CAUSE_SYSTEM_CALL: &str = "system call (SVC)";
+/// A word the decoder still refuses, named by family and form: `sxtw x2, w20`.
+///
+/// It stands where `svc #0` stood in the synthetic fixtures until #221 decoded
+/// `svc`, so the cause machinery keeps a sole cause to exercise.
+const CAUSE_BITFIELD: &str = "decoder refuses: data processing immediate / bitfield";
 const CAUSE_INDIRECT: &str = "indirect branch or call (BR/BLR)";
 const CAUSE_THREAD_POINTER: &str = "thread pointer access (MRS TPIDR_EL0)";
 const CAUSE_REGISTER: &str = "refused register outside the supported subset";
@@ -1310,12 +1314,10 @@ fn variant_name(instruction: &Arm64Instruction) -> String {
 
 /// Name a word the decoder itself refuses, by encoding family and form.
 fn decoder_cause(word: u32) -> String {
-    // The three causes worth naming on their own, because each is a feature
-    // rather than an encoding corner: a system call, an indirect call, and the
-    // rest fall back to family and form.
-    if word == 0xd400_0001 {
-        return CAUSE_SYSTEM_CALL.to_owned();
-    }
+    // Two causes are worth naming on their own, because each is a feature rather
+    // than an encoding corner: an indirect call, and a system call - which used
+    // to be the first entry here and no longer is, because #221 decodes `svc` and
+    // the engine surfaces it. Everything else falls back to family and form.
     if word & 0xffff_fc1f == 0xd63f_0000 || word & 0xffff_fc1f == 0xd61f_0000 {
         return CAUSE_INDIRECT.to_owned();
     }
@@ -1807,11 +1809,11 @@ fn percent(part: usize, whole: usize) -> f64 {
 fn synthetic() -> LibraryImage {
     let mut bytes = Vec::new();
     let mut functions = Vec::new();
-    // cbz x0, +8; svc #0; br x0 — both blockers reachable, neither behind the
-    // other, which is what a two-blocker function looks like in real code.
-    let two_blockers: [u32; 3] = [0xb400_0040, 0xd400_0001, 0xd61f_0000];
-    // add x0, x1, x2; svc #0; ret
-    let one_blocker: [u32; 3] = [0x8b02_0020, 0xd400_0001, RET];
+    // cbz x0, +8; sxtw x2, w20; br x0 — both blockers reachable, neither behind
+    // the other, which is what a two-blocker function looks like in real code.
+    let two_blockers: [u32; 3] = [0xb400_0040, 0x9340_7e82, 0xd61f_0000];
+    // add x0, x1, x2; sxtw x2, w20; ret
+    let one_blocker: [u32; 3] = [0x8b02_0020, 0x9340_7e82, RET];
     // add x0, x1, x2; ret
     let lowers: [u32; 2] = [0x8b02_0020, RET];
     for (name, words) in [
@@ -1884,7 +1886,7 @@ fn self_test() {
     );
     assert_eq!(report.total_functions, 3, "three synthetic functions");
     assert_eq!(report.total_lowered, 1, "one of them lowers");
-    let svc = &report.causes[CAUSE_SYSTEM_CALL];
+    let svc = &report.causes[CAUSE_BITFIELD];
     assert_eq!(svc.affected, 2, "the system call appears in two functions");
     assert_eq!(
         svc.sole, 1,
@@ -1896,7 +1898,7 @@ fn self_test() {
         indirect.sole, 0,
         "the indirect branch is behind a system call, so it unlocks nothing alone"
     );
-    assert_eq!(report.steps[0].causes, vec![CAUSE_SYSTEM_CALL.to_owned()]);
+    assert_eq!(report.steps[0].causes, vec![CAUSE_BITFIELD.to_owned()]);
     assert_eq!(report.steps[0].added, 1);
 
     // The call fixture: the caller is refused on its own and lowers with the
@@ -1933,6 +1935,7 @@ mod tests {
             &[synthetic()],
             10,
             false,
+            true,
             None,
             translation_core::Options::default(),
         );
@@ -1966,6 +1969,7 @@ mod tests {
             &[synthetic()],
             10,
             false,
+            true,
             None,
             translation_core::Options::default(),
         );
@@ -1989,6 +1993,7 @@ mod tests {
             &reduce(
                 &[synthetic()],
                 false,
+                true,
                 None,
                 translation_core::Options::default(),
             ),
@@ -2025,13 +2030,14 @@ mod tests {
             &[synthetic()],
             10,
             false,
+            true,
             None,
             translation_core::Options::default(),
         );
         assert_eq!(report.total_functions, 3);
         assert_eq!(report.total_lowered, 1);
-        assert_eq!(report.causes[CAUSE_SYSTEM_CALL].sole, 1);
-        assert_eq!(report.causes[CAUSE_SYSTEM_CALL].affected, 2);
+        assert_eq!(report.causes[CAUSE_BITFIELD].sole, 1);
+        assert_eq!(report.causes[CAUSE_BITFIELD].affected, 2);
         assert_eq!(report.causes[CAUSE_INDIRECT].sole, 0);
         assert_eq!(report.causes[CAUSE_INDIRECT].affected, 1);
         assert!(
@@ -2067,6 +2073,7 @@ mod tests {
             &[caller_and_callee()],
             10,
             false,
+            true,
             None,
             translation_core::Options::default(),
         );
@@ -2090,11 +2097,12 @@ mod tests {
             &[synthetic()],
             10,
             false,
+            true,
             None,
             translation_core::Options::default(),
         );
         assert_eq!(report.steps.len(), 2);
-        assert_eq!(report.steps[0].causes, vec![CAUSE_SYSTEM_CALL.to_owned()]);
+        assert_eq!(report.steps[0].causes, vec![CAUSE_BITFIELD.to_owned()]);
         assert_eq!(report.steps[0].added, 1);
         assert_eq!(report.steps[1].causes, vec![CAUSE_INDIRECT.to_owned()]);
         assert_eq!(report.steps[1].added, 1);
