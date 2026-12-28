@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 48;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 49;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -1373,7 +1373,7 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::VectorModifiedImmediate { .. }
             | Arm64Instruction::VectorDuplicate { .. }
             | Arm64Instruction::DataCacheZero { .. }
-            | Arm64Instruction::ConditionalCompare { negate: true, .. }
+            | Arm64Instruction::ConditionalCompare { .. }
             | Arm64Instruction::VectorLoadStore {
                 width: 1 | 2 | 4 | 8 | 16,
                 ..
@@ -3550,9 +3550,10 @@ impl Encoder {
                 rm,
                 cond,
                 nzcv,
+                subtract,
                 immediate,
-                ..
-            } => self.lower_conditional_compare(rn, rm, cond, nzcv, immediate),
+                wide,
+            } => self.lower_conditional_compare(rn, rm, cond, nzcv, immediate, subtract, wide),
             Arm64Instruction::VectorLoadStorePair {
                 rt,
                 rt2,
@@ -4115,6 +4116,7 @@ impl Encoder {
     /// loaded - loading both into `RAX` leaves the sum of one operand and
     /// whatever `RCX` happened to hold, which is a wrong answer that still
     /// looks like a flag computation.
+    #[allow(clippy::too_many_arguments)] // one parameter per decoded field
     fn lower_conditional_compare(
         &mut self,
         rn: u8,
@@ -4122,29 +4124,55 @@ impl Encoder {
         cond: arm64::Condition,
         nzcv: u8,
         immediate: bool,
+        subtract: bool,
+        wide: bool,
     ) {
         self.emit_condition(cond);
         self.test_register(RAX, RAX);
         let holds = self.jcc_rel32(0x5); // jne: the condition holds
+        // The condition does not hold: the flags are the immediate in the
+        // instruction, exactly and only those four bits.
         self.mov_imm64(RAX, u64::from(nzcv));
+        self.store_byte_frame(NZCV_OFFSET, RAX);
         let done = self.jmp_rel32();
-        let taken = self.code.len();
-        self.patch_rel32(holds, taken);
-        if immediate {
-            self.load_guest_value(rn);
-            self.code.extend_from_slice(&[0x89, 0xc0]); // mov eax, eax: the 32-bit value
-            self.code.extend_from_slice(&[0x83, 0xc0, rm]); // add eax, imm8
+        let compare = self.code.len();
+        self.patch_rel32(holds, compare);
+        if wide {
+            self.load_operand(RAX, rn);
+            if immediate {
+                self.mov_imm64(R11, u64::from(rm));
+            } else {
+                self.load_operand(R11, rm);
+            }
         } else {
-            self.load_guest_value(rm);
-            self.code.extend_from_slice(&[0x89, 0xc1]); // mov ecx, eax
-            self.load_guest_value(rn);
-            self.code.extend_from_slice(&[0x89, 0xc0]); // mov eax, eax
-            self.code.extend_from_slice(&[0x01, 0xc8]); // add eax, ecx
+            self.load_operand32(RAX, rn);
+            if immediate {
+                self.mov_imm32(R11, u32::from(rm));
+            } else {
+                self.load_operand32(R11, rm);
+            }
         }
-        self.pack_nzcv_add();
+        // `CCMP` subtracts and `CCMN` adds, and the carry means the opposite
+        // thing in the two: after a subtract guest C is "no borrow", which is
+        // the host's carry clear.
+        if subtract {
+            if wide {
+                self.code.extend_from_slice(&[0x4c, 0x29, 0xd8]); // sub rax, r11
+            } else {
+                self.code.extend_from_slice(&[0x44, 0x29, 0xd8]); // sub eax, r11d
+            }
+            self.pack_nzcv_sub();
+        } else {
+            if wide {
+                self.code.extend_from_slice(&[0x4c, 0x01, 0xd8]); // add rax, r11
+            } else {
+                self.code.extend_from_slice(&[0x44, 0x01, 0xd8]); // add eax, r11d
+            }
+            self.pack_nzcv_add();
+        }
+        self.store_byte_frame(NZCV_OFFSET, RAX);
         let end = self.code.len();
         self.patch_rel32(done, end);
-        self.store_byte_frame(NZCV_OFFSET, RAX);
     }
 
     /// `LDP`/`STP` of two vector registers through the sixteen-byte bridge.
@@ -4904,6 +4932,21 @@ impl Encoder {
         self.code.extend_from_slice(&[0x0f, 0x98, 0xc0]); // sets al (N)
         self.code.extend_from_slice(&[0x0f, 0x94, 0xc1]); // setz cl (Z)
         self.code.extend_from_slice(&[0x0f, 0x92, 0xc2]); // setb dl (C)
+        self.code.extend_from_slice(&[0x41, 0x0f, 0x90, 0xc3]); // seto r11b (V)
+        self.code.extend_from_slice(&[0xc0, 0xe0, 0x03]); // shl al, 3
+        self.code.extend_from_slice(&[0xc0, 0xe1, 0x02]); // shl cl, 2
+        self.code.extend_from_slice(&[0xc0, 0xe2, 0x01]); // shl dl, 1
+        self.code.extend_from_slice(&[0x08, 0xc8]); // or al, cl
+        self.code.extend_from_slice(&[0x08, 0xd0]); // or al, dl
+        self.code.extend_from_slice(&[0x44, 0x08, 0xd8]); // or al, r11b
+    }
+
+    /// The packing half of [`Self::materialize_nzcv`]: the flags a subtract
+    /// leaves, with guest `C` read from the host carry clear.
+    fn pack_nzcv_sub(&mut self) {
+        self.code.extend_from_slice(&[0x0f, 0x98, 0xc0]); // sets al (N)
+        self.code.extend_from_slice(&[0x0f, 0x94, 0xc1]); // setz cl (Z)
+        self.code.extend_from_slice(&[0x0f, 0x93, 0xc2]); // setae dl (C)
         self.code.extend_from_slice(&[0x41, 0x0f, 0x90, 0xc3]); // seto r11b (V)
         self.code.extend_from_slice(&[0xc0, 0xe0, 0x03]); // shl al, 3
         self.code.extend_from_slice(&[0xc0, 0xe1, 0x02]); // shl cl, 2

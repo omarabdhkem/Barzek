@@ -1227,6 +1227,166 @@ mod tests {
     }
 
     #[test]
+    fn a_conditional_compare_takes_the_flags_it_names_or_the_ones_it_carries() {
+        // The five conditional-compare words the census found in the image, with
+        // the flags a reference computation gives them. Every one of them is the
+        // immediate form, and four are `CCMN`, which adds - the operation the
+        // engine refused to decode and would have lowered wrongly.
+        struct Case {
+            word: u32,
+            label: &'static str,
+            setup: &'static [(usize, u64)],
+            flags_in: u64,
+            flags_out: u64,
+            check: Option<(usize, u64)>,
+        }
+        let cases: &[Case] = &[
+            Case {
+                word: 0xba41_0800, // ccmn x0, #1, #0, eq
+                label: "ccmn x0, #1, #0, eq with the condition holding",
+                setup: &[(0, 0x7fff_ffff_ffff_ffff)],
+                flags_in: 0b0100,
+                // 0x7fff.. + 1 overflows to the sign bit and nothing carries.
+                flags_out: 0b1001,
+                check: None,
+            },
+            Case {
+                word: 0xba41_0800, // ccmn x0, #1, #0, eq
+                label: "ccmn x0, #1, #0, eq with the condition failing",
+                setup: &[(0, 0x7fff_ffff_ffff_ffff)],
+                flags_in: 0b0000,
+                // The flags are the instruction's own four bits, and only those.
+                flags_out: 0b0000,
+                check: Some((0, 0x7fff_ffff_ffff_ffff)),
+            },
+            Case {
+                word: 0xba41_0804, // ccmn x0, #1, #4, eq
+                label: "ccmn x0, #1, #4, eq with the condition failing",
+                setup: &[(0, 1)],
+                flags_in: 0b0000,
+                flags_out: 0b0100,
+                check: None,
+            },
+            Case {
+                word: 0xba5f_0800, // ccmn x0, #0x1f, #0, eq
+                label: "ccmn x0, #0x1f - the immediate is 31, not the zero register",
+                setup: &[(0, 0)],
+                flags_in: 0b0100,
+                // 0 + 31 is not zero. Read as the zero register it would be.
+                flags_out: 0b0000,
+                check: None,
+            },
+            Case {
+                word: 0xba44_9902, // ccmn x8, #4, #2, ls
+                label: "ccmn x8, #4, #2, ls with the condition holding",
+                setup: &[(8, 0xffff_ffff_ffff_fffd)],
+                flags_in: 0b0100, // Z set, so `ls` holds
+                // 0xffff..fd + 4 wraps to 1 and carries out.
+                flags_out: 0b0010,
+                check: None,
+            },
+            Case {
+                word: 0xba44_9902, // ccmn x8, #4, #2, ls
+                label: "ccmn x8, #4, #2, ls with the condition failing",
+                setup: &[(8, 0)],
+                flags_in: 0b0010, // C set and Z clear, so `ls` does not hold
+                flags_out: 0b0010,
+                check: None,
+            },
+            Case {
+                word: 0xfa41_0800, // ccmp x0, #1, #0, eq
+                label: "ccmp x0, #1, #0, eq - the subtract form",
+                setup: &[(0, 0)],
+                flags_in: 0b0100,
+                // 0 - 1 borrows: N set, Z clear, C clear, V clear.
+                flags_out: 0b1000,
+                check: None,
+            },
+            Case {
+                word: 0x7a5f_0800, // ccmp w0, #0x1f, #0, eq
+                label: "ccmp w0, #0x1f, #0, eq at 32-bit width",
+                setup: &[(0, 0xffff_ffff_0000_0000)],
+                flags_in: 0b0100,
+                // The low word is zero, so 0 - 31 borrows and sets N.
+                flags_out: 0b1000,
+                check: Some((0, 0xffff_ffff_0000_0000)),
+            },
+            Case {
+                word: 0x9a83_0441, // csinc x1, x2, x3, eq
+                label: "csinc x1, x2, x3, eq leaves the flags alone",
+                setup: &[(2, 0x11), (3, 0x22)],
+                flags_in: 0b0111,
+                flags_out: 0b0111,
+                check: Some((1, 0x11)),
+            },
+            Case {
+                word: 0x1a83_0041, // csel w1, w2, w3, eq
+                label: "csel w1, w2, w3, eq leaves the flags alone",
+                setup: &[(2, 0x11), (3, 0x22)],
+                flags_in: 0b0111,
+                flags_out: 0b0111,
+                check: Some((1, 0x11)),
+            },
+        ];
+        for case in cases {
+            let mut memory = GuestMemory::new().expect("memory");
+            let mut context = context(&mut memory);
+            for &(register, value) in case.setup {
+                context.registers[register] = value;
+            }
+            context.flags = case.flags_in;
+            let runtime = TranslationRuntime::new(map_of(0x8300, &[case.word, 0xd65f_03c0]));
+            runtime.call(0x8300, &mut context);
+            assert_eq!(context.fault, 0, "{}: it ran", case.label);
+            assert_eq!(
+                context.flags & 0xf,
+                case.flags_out,
+                "{}: N Z C V, translated",
+                case.label
+            );
+            if let Some((register, value)) = case.check {
+                assert_eq!(
+                    context.registers[register], value,
+                    "{}: register, whole 64 bits",
+                    case.label
+                );
+            }
+
+            let interpreter = ReferenceInterpreter::compile_at(&case.word.to_le_bytes(), 0x8300)
+                .expect("compile");
+            let mut interpreted_memory = GuestMemory::new().expect("memory");
+            let mut registers = [0u64; 31];
+            for &(register, value) in case.setup {
+                registers[register] = value;
+            }
+            let state = interpreter
+                .execute_stepwise(
+                    &GuestState {
+                        registers,
+                        sp: interpreted_memory.stack_pointer(),
+                        flags: Nzcv {
+                            n: case.flags_in & 0b1000 != 0,
+                            z: case.flags_in & 0b0100 != 0,
+                            c: case.flags_in & 0b0010 != 0,
+                            v: case.flags_in & 0b0001 != 0,
+                        },
+                    },
+                    &mut interpreted_memory,
+                    1,
+                )
+                .expect("one step");
+            let state = match state {
+                ExecutionStop::Returned(state) | ExecutionStop::BudgetExhausted(state) => state,
+            };
+            let flags = u64::from(state.flags.n) << 3
+                | u64::from(state.flags.z) << 2
+                | u64::from(state.flags.c) << 1
+                | u64::from(state.flags.v);
+            assert_eq!(flags, case.flags_out, "{}: interpreter flags", case.label);
+        }
+    }
+
+    #[test]
     fn ands_against_a_shifted_register_sets_the_carry_the_shifter_names() {
         // The flag-setting quarter of the logical shifted-register group. The
         // carry is the part that goes wrong quietly: `lsl #n` carries out bit
@@ -4518,17 +4678,26 @@ mod tests {
     }
 
     #[test]
-    fn the_lowered_conditional_compare_sets_the_flags_from_the_sum_only_when_it_holds() {
-        // `ccmn` writes the flags either way. Three cases: the condition holds
-        // and the sum carries out of 32 bits, the condition does not hold so the
-        // immediate lands unchanged, and the immediate operand form.
+    fn a_conditional_compare_writes_the_flags_either_way() {
+        // The condition selects which flags land: the comparison's when it
+        // holds, the instruction's own four bits when it does not.
+        //
+        // This test used to read `0x7a410804` as `ccmn w0, w1, #4, eq`, the
+        // register form adding two registers, and expected the flags of a sum.
+        // It is the immediate form - bits 11..10 are `10` - and bit 30 set makes
+        // it `ccmp w0, #1, #4, eq`, which subtracts. The expectations below are
+        // the architectural ones, and the change is a fix to the decode and the
+        // lowering rather than a relaxation of the test.
         let cases: [(u32, [u64; 2], u64, u64); 3] = [
-            // ccmn w0, w1, #4, eq with Z set: 0xffffffff + 1 = 0 with carry.
-            (0x7a41_0804, [0xffff_ffff, 1], 0b0100, 0b0110),
-            // The same word with Z clear: eq does not hold, flags take the 4.
+            // ccmp w0, #1, #4, eq with Z set: 0xffffffff - 1 = 0xfffffffe, which
+            // borrows nothing, so C stays set and N is set.
+            (0x7a41_0804, [0xffff_ffff, 1], 0b0100, 0b1010),
+            // The same word with Z clear: eq does not hold, so the flags take the
+            // instruction's own 4.
             (0x7a41_0804, [0xffff_ffff, 1], 0b0000, 0b0100),
-            // ccmn w0, #1, #2, eq with Z set: 0 + 1 = 1, no carry.
-            (0x7a41_0002, [0, 0], 0b0100, 0b0000),
+            // ccmn w0, w1, #2, eq - the register form - with Z set and both
+            // operands zero: 0 + 0 is zero, so Z stays set and nothing carries.
+            (0x3a41_0002, [0, 0], 0b0100, 0b0100),
         ];
         for (word, operands, flags_in, expected) in cases {
             let words = [word, 0xd65f_03c0];

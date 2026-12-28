@@ -592,11 +592,53 @@ impl ReferenceInterpreter {
                         offset: pc * 4,
                     });
                 }
-                I::ConditionalCompare { .. } => {
-                    return Err(TranslationError::UnsupportedInstruction {
-                        word: 0,
-                        offset: pc * 4,
-                    });
+                I::ConditionalCompare {
+                    rn,
+                    rm,
+                    cond,
+                    nzcv: taken_when_false,
+                    subtract,
+                    immediate,
+                    wide,
+                } => {
+                    if condition_holds(nzcv, cond) {
+                        let bits = if wide { 64u32 } else { 32 };
+                        let mask = if wide { u64::MAX } else { u64::from(u32::MAX) };
+                        let left = read_zero_register(&registers, rn) & mask;
+                        // In the immediate form the field is the five-bit
+                        // unsigned immediate, so 31 compares against 31.
+                        let right = if immediate {
+                            u64::from(rm)
+                        } else {
+                            read_zero_register(&registers, rm) & mask
+                        };
+                        let sign = 1u64 << (bits - 1);
+                        let (result, carry, overflow) = if subtract {
+                            let result = left.wrapping_sub(right) & mask;
+                            // Guest C after a subtract is "no borrow".
+                            let overflow = ((left ^ right) & (left ^ result) & sign) != 0;
+                            (result, left >= right, overflow)
+                        } else {
+                            let result = left.wrapping_add(right) & mask;
+                            let carry = u128::from(left) + u128::from(right) > u128::from(mask);
+                            let overflow = (!(left ^ right) & (left ^ result) & sign) != 0;
+                            (result, carry, overflow)
+                        };
+                        nzcv = Nzcv {
+                            n: result & sign != 0,
+                            z: result == 0,
+                            c: carry,
+                            v: overflow,
+                        };
+                    } else {
+                        nzcv = Nzcv {
+                            n: taken_when_false & 0b1000 != 0,
+                            z: taken_when_false & 0b0100 != 0,
+                            c: taken_when_false & 0b0010 != 0,
+                            v: taken_when_false & 0b0001 != 0,
+                        };
+                    }
+                    next_pc
                 }
                 I::VectorLoadStorePair { .. } => {
                     return Err(TranslationError::UnsupportedInstruction {
