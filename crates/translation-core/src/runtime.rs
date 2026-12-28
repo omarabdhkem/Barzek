@@ -80,6 +80,13 @@ pub struct TranslationRuntime {
     refusal: Mutex<Option<TranslationError>>,
     /// The emission shape every block this runtime produces is translated with.
     options: crate::translator::Options,
+    /// The bodies this run entered, newest last, when a host asked for them.
+    ///
+    /// Off by default, because a normal run should not pay for it: the field is
+    /// `None` and recording is one branch on a null check per entry. A host that
+    /// wants to bisect a fault turns it on, runs, and reads [`Self::trace`] -
+    /// nothing is printed, and nothing changes about the run itself.
+    trace: Mutex<Option<std::collections::VecDeque<u64>>>,
 }
 
 impl TranslationRuntime {
@@ -91,6 +98,7 @@ impl TranslationRuntime {
             translations: AtomicUsize::new(0),
             refusal: Mutex::new(None),
             options: crate::translator::Options::default(),
+            trace: Mutex::new(None),
         }
     }
 
@@ -242,6 +250,39 @@ impl TranslationRuntime {
         result
     }
 
+    fn record_entry(&self, target: u64) {
+        let mut trace = self.trace.lock().expect("trace lock");
+        if let Some(trace) = trace.as_mut() {
+            if trace.len() == trace.capacity() {
+                trace.pop_front();
+            }
+            trace.push_back(target);
+        }
+    }
+
+    /// Record the bodies this runtime enters, keeping the last `capacity`.
+    ///
+    /// A host that has a fault with no address can dump the trace and see the
+    /// path the guest took to get there. Nothing is recorded until this is
+    /// called, and calling it again replaces the trace.
+    pub fn enable_trace(&self, capacity: usize) {
+        let mut trace = self.trace.lock().expect("trace lock");
+        *trace = Some(std::collections::VecDeque::with_capacity(capacity));
+        if let Some(trace) = trace.as_mut() {
+            trace.reserve(capacity);
+        }
+    }
+
+    /// The bodies entered since [`Self::enable_trace`], oldest first.
+    pub fn trace(&self) -> Vec<u64> {
+        self.trace
+            .lock()
+            .expect("trace lock")
+            .as_ref()
+            .map(|trace| trace.iter().copied().collect())
+            .unwrap_or_default()
+    }
+
     /// The dispatcher: one host frame for the whole chain.
     ///
     /// Each iteration enters one block and reads the address it handed back. A
@@ -255,6 +296,7 @@ impl TranslationRuntime {
     /// the fault the same return reports today.
     fn run_chain(&self, mut target: u64, context: &mut GuestContext) -> u64 {
         loop {
+            self.record_entry(target);
             let entry = match self.block_for(target) {
                 Ok(entry) => entry,
                 Err(error) => {
@@ -461,6 +503,69 @@ mod tests {
         assert_eq!(
             context.fault_address_valid, 1,
             "the site is a valid address"
+        );
+    }
+
+    #[test]
+    fn the_trace_records_the_bodies_a_run_entered_and_keeps_the_last_ones() {
+        // Off by default, so a normal run pays one null check per entry; on, it
+        // keeps the last N so a host can dump the path to a fault. The chain here
+        // enters the caller, then the callee, then returns through the caller.
+        let mut map = CodeMap::new();
+        map.insert(
+            0x1000,
+            [0x9400_0004u32] // bl +0x10 -> 0x1010
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("the call");
+        map.insert(
+            0x1004,
+            [0xd280_001eu32, 0xd65f_03c0] // mov x30, #0; ret
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("the return");
+        map.insert(
+            0x1010,
+            [0xd280_0f60u32, 0xd65f_03c0] // mov x0, #123; ret
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("the callee");
+        let runtime = TranslationRuntime::new(map);
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+
+        let mut quiet = make_context(&mut memory);
+        runtime.call(0x1000, &mut quiet);
+        assert!(
+            runtime.trace().is_empty(),
+            "nothing is recorded until a host asks for it"
+        );
+
+        runtime.enable_trace(2);
+        let mut context = make_context(&mut memory);
+        runtime.call(0x1000, &mut context);
+        assert_eq!(context.fault, 0, "the chain ran: {:?}", runtime.refusal());
+        // The closure carries the callee and the return address inside one
+        // unit, so the dispatcher enters once; a second call enters once more.
+        assert_eq!(
+            runtime.trace(),
+            vec![0x1000],
+            "one entry per body the dispatcher entered"
+        );
+        let mut again = make_context(&mut memory);
+        runtime.call(0x1000, &mut again);
+        let mut third = make_context(&mut memory);
+        runtime.call(0x1000, &mut third);
+        assert_eq!(
+            runtime.trace(),
+            vec![0x1000, 0x1000],
+            "and the trace keeps the last two entries, oldest first"
         );
     }
 
