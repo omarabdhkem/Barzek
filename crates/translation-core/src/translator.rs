@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 46;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 47;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -3984,7 +3984,14 @@ impl Encoder {
         wide: bool,
     ) {
         let bits = if wide { 64u32 } else { 32 };
-        let width = u32::from(imms) + 1;
+        // The field starts at `immr`, so when it does not wrap its width is
+        // `imms - immr + 1`. Masking `imms + 1` bits keeps the bits the rotation
+        // brought in from the top and turns `lsr w0, w0, #27` into a rotate.
+        let width = if imms >= immr {
+            u32::from(imms - immr) + 1
+        } else {
+            u32::from(imms) + 1
+        };
         let mask: u64 = if width >= 64 {
             u64::MAX
         } else {
@@ -4009,7 +4016,9 @@ impl Encoder {
         match op {
             arm64::BitfieldOperation::Unsigned => {}
             arm64::BitfieldOperation::Signed => {
-                let shift = 63 - u32::from(imms).min(bits - 1);
+                // Sign-extend from the field's own top bit, which is `width - 1`
+                // after the mask rather than `imms` of the source.
+                let shift = 64 - width.min(bits);
                 if shift != 0 {
                     self.code.push(0x48);
                     self.code.push(0xc1);

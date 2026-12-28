@@ -1227,6 +1227,144 @@ mod tests {
     }
 
     #[test]
+    fn the_bitfield_family_shifts_by_the_width_it_names_at_both_widths() {
+        // A rotate and a shift agree whenever the bits rotated out are zero,
+        // which is why this family survived a real image: a small size or a low
+        // pointer agrees, and only a value with a non-zero top bit disagrees.
+        // Every case asserts the whole 64-bit destination, so a W-register
+        // write that leaves the upper half alone fails here.
+        let cases: &[(u32, u64, u64, &str)] = &[
+            (0x531b_7c00, 0x1, 0x0, "lsr w0, w0, #27 of 1"),
+            (
+                0x531b_7c00,
+                0x8000_0000,
+                0x10,
+                "lsr w0, w0, #27 of the top bit",
+            ),
+            (
+                0x531b_7c00,
+                0x5f31_481b,
+                0xb,
+                "lsr w0, w0, #27 of the de Bruijn product the image faults on",
+            ),
+            (
+                0x531b_7c00,
+                0xffff_ffff,
+                0x1f,
+                "lsr w0, w0, #27 of all ones",
+            ),
+            (
+                0x5300_7c00,
+                0x5f31_481b,
+                0x5f31_481b,
+                "lsr w0, w0, #0 leaves the word alone",
+            ),
+            (
+                0xd35b_fc00,
+                0x8000_0000_0000_0000,
+                0x10_0000_0000,
+                "lsr x0, x0, #27 at 64-bit width",
+            ),
+            (
+                0xd340_fc00,
+                0x8000_0000_0000_0000,
+                0x8000_0000_0000_0000,
+                "lsr x0, x0, #0 leaves the word alone",
+            ),
+            (0x1380_6c00, 0x1, 0x20, "ror w0, w0, #27 stays a rotate"),
+            (
+                0x1380_6c00,
+                0x5f31_481b,
+                0xe629_036b,
+                "ror w0, w0, #27 of the de Bruijn product",
+            ),
+            (
+                0x131b_7c00,
+                0x8000_0000,
+                0xffff_ffff_ffff_fff0,
+                "asr w0, w0, #27 of a negative word",
+            ),
+        ];
+        // BFM is decoded and executed by the interpreter, and refused by the
+        // translator: that gap is recorded here rather than left to be found by
+        // a run. The interpreter's answer is the architectural one.
+        {
+            let word = 0x331b_7c00u32; // bfxil w0, w0, #27, #5
+            let interpreter =
+                ReferenceInterpreter::compile_at(&word.to_le_bytes(), 0x8300).expect("compile");
+            let mut memory = GuestMemory::new().expect("memory");
+            let mut registers = [0u64; 31];
+            registers[0] = 0x5f31_481b;
+            let state = interpreter
+                .execute_stepwise(
+                    &GuestState {
+                        registers,
+                        sp: memory.stack_pointer(),
+                        flags: Nzcv {
+                            n: false,
+                            z: false,
+                            c: false,
+                            v: false,
+                        },
+                    },
+                    &mut memory,
+                    1,
+                )
+                .expect("one step");
+            let state = match state {
+                ExecutionStop::Returned(state) | ExecutionStop::BudgetExhausted(state) => state,
+            };
+            assert_eq!(
+                state.registers[0], 0x5f31_480b,
+                "bfxil keeps the bits it does not cover"
+            );
+            let mut context = context(&mut memory);
+            context.registers[0] = 0x5f31_481b;
+            let runtime = TranslationRuntime::new(map_of(0x8300, &[word, 0xd65f_03c0]));
+            runtime.call(0x8300, &mut context);
+            assert_eq!(
+                context.fault, CALL_TARGET_FAULT,
+                "the translator still refuses the insert form, by name"
+            );
+        }
+        for &(word, input, expected, label) in cases {
+            let mut memory = GuestMemory::new().expect("memory");
+            let mut context = context(&mut memory);
+            context.registers[0] = input;
+            let runtime = TranslationRuntime::new(map_of(0x8300, &[word, 0xd65f_03c0]));
+            runtime.call(0x8300, &mut context);
+            assert_eq!(context.fault, 0, "{label}: it ran");
+            assert_eq!(context.registers[0], expected, "{label}: translated");
+
+            let interpreter =
+                ReferenceInterpreter::compile_at(&word.to_le_bytes(), 0x8300).expect("compile");
+            let mut interpreted_memory = GuestMemory::new().expect("memory");
+            let mut registers = [0u64; 31];
+            registers[0] = input;
+            let state = interpreter
+                .execute_stepwise(
+                    &GuestState {
+                        registers,
+                        sp: interpreted_memory.stack_pointer(),
+                        flags: Nzcv {
+                            n: false,
+                            z: false,
+                            c: false,
+                            v: false,
+                        },
+                    },
+                    &mut interpreted_memory,
+                    1,
+                )
+                .expect("one step");
+            let state = match state {
+                ExecutionStop::Returned(state) | ExecutionStop::BudgetExhausted(state) => state,
+            };
+            assert_eq!(state.registers[0], expected, "{label}: interpreter");
+        }
+    }
+
+    #[test]
     fn the_replay_reports_where_the_two_paths_part_company() {
         // The instrument: a body that agrees reports nothing, and a body the
         // interpreter reads differently reports the instruction that differs.
