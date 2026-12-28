@@ -1018,6 +1018,60 @@ mod tests {
     }
 
     #[test]
+    fn a_store_exclusive_reports_whether_the_monitor_was_held() {
+        // A store-exclusive that reports success without the monitor is the same
+        // class of silent wrong as a compare and swap that loses the observed
+        // value: every lock the guest builds on it would be broken. Three cases
+        // per width: the monitor taken by this thread, never taken, and cleared
+        // by an intervening store.
+        let run = |words: &[u32], wide: bool, in_memory: u64| {
+            let mut memory = GuestMemory::new().expect("memory");
+            memory.map_region(0x8000, vec![0u8; 16]).expect("scratch");
+            let width = if wide { 8 } else { 4 };
+            memory
+                .write_width(0x8000, width, in_memory)
+                .expect("the word");
+            let runtime = TranslationRuntime::new(map_of(0x8100, words));
+            let make_context = context;
+            let mut context = make_context(&mut memory);
+            context.registers[1] = 0xfeed;
+            context.registers[2] = 0x8000;
+            context.registers[3] = 0xbeef;
+            runtime.call(0x8100, &mut context);
+            assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
+            (
+                context.registers[0],
+                memory.read_width(0x8000, width).expect("the word"),
+            )
+        };
+
+        for (load, store, wide, desired) in [
+            (0x885f_7c41u32, 0x8800_7c43u32, false, 0xbeefu64),
+            (0xc85f_7c41, 0xc800_7c43, true, 0xbeef),
+        ] {
+            let label = if wide { "64-bit" } else { "32-bit" };
+            // Held: the load takes the monitor, the store lands and reports 0.
+            assert_eq!(
+                run(&[load, store, 0xd65f_03c0], wide, 0x1122),
+                (0, desired),
+                "{label}: the monitor was held, so the store lands and reports success"
+            );
+            // Never taken: the store reports 1 and writes nothing.
+            assert_eq!(
+                run(&[store, 0xd65f_03c0], wide, 0x1122),
+                (1, 0x1122),
+                "{label}: no monitor, so the store reports failure and writes nothing"
+            );
+            // Cleared by an intervening store: the monitor is gone.
+            assert_eq!(
+                run(&[load, 0xf900_0043, store, 0xd65f_03c0], wide, 0x1122),
+                (1, 0xbeef),
+                "{label}: an intervening store clears the monitor, so the store fails"
+            );
+        }
+    }
+
+    #[test]
     fn the_acquire_compare_and_swap_runs_like_the_plain_one() {
         // The image's word at 0x26c5dc: `casa w0, w1, [x2]`, the acquire form
         // inside `__aarch64_cas4_acq`. The ordering is a hint at one thread, so
