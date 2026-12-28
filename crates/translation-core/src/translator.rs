@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 54;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 55;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -1367,6 +1367,7 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::ReadSystemRegister { .. }
             | Arm64Instruction::WriteSystemRegister { .. }
             | Arm64Instruction::CompareAndSwap { .. }
+            | Arm64Instruction::Swap { .. }
             | Arm64Instruction::MultiplyLong { .. }
             | Arm64Instruction::LoadExclusive { .. }
             | Arm64Instruction::StoreExclusive { .. }
@@ -3539,6 +3540,7 @@ impl Encoder {
             Arm64Instruction::CompareAndSwap { rs, rt, rn, wide } => {
                 self.lower_compare_and_swap(rs, rt, rn, wide)
             }
+            Arm64Instruction::Swap { rs, rt, rn, width } => self.lower_swap(rs, rt, rn, width),
             Arm64Instruction::MultiplyLong {
                 rd,
                 rn,
@@ -3938,6 +3940,45 @@ impl Encoder {
     /// One thread cannot contend, so the acquire-release bits are hints; what
     /// matters is that a mismatched compare leaves memory untouched and updates
     /// the expected register with what it read.
+    /// `SWP <Ws>, <Wt>, [<Xn|SP>]`: the old memory value into `Rt`, `Rs` into
+    /// memory.
+    ///
+    /// The acquire and release bits are hints at one thread, which is the
+    /// reasoning the CAS lowering below records: there is nothing to order
+    /// against, so every ordering lowers the same way.
+    ///
+    /// Both halves are here and neither can be dropped. A lowering that loads
+    /// and forgets the store leaves the lock word unchanged, so a guest waiting
+    /// on it spins forever; one that stores before loading returns the value it
+    /// just wrote and tells the caller it won a lock it never took.
+    fn lower_swap(&mut self, rs: u8, rt: u8, rn: u8, width: u8) {
+        let base_disp = if rn == 31 {
+            SP_OFFSET
+        } else {
+            register_offset(rn as usize)
+        };
+        self.load_frame(R11, base_disp);
+        self.store_frame(HELPER_ADDRESS_SLOT, R11);
+        self.call_memory_helper(true, u64::from(width));
+        // The old value has to survive the store path's own helper call.
+        self.store_frame(TEMP_SLOT, RAX);
+        if rs == 31 {
+            self.code.extend_from_slice(&[0x45, 0x31, 0xdb]); // xor r11d, r11d
+        } else {
+            self.load_frame(R11, register_offset(rs as usize));
+        }
+        match width {
+            1 => self.code.extend_from_slice(&[0x45, 0x0f, 0xb6, 0xdb]), // movzx r11d, r11b
+            2 => self.code.extend_from_slice(&[0x45, 0x0f, 0xb7, 0xdb]), // movzx r11d, r11w
+            4 => self.code.extend_from_slice(&[0x45, 0x89, 0xdb]),       // mov r11d, r11d
+            _ => {}
+        }
+        self.store_frame(HELPER_VALUE_SLOT, R11);
+        self.call_memory_helper(false, u64::from(width));
+        self.load_frame(RAX, TEMP_SLOT);
+        self.store_register_or_discard(rt, RAX);
+    }
+
     fn lower_compare_and_swap(&mut self, rs: u8, rt: u8, rn: u8, wide: bool) {
         let width = if wide { 8u64 } else { 4 };
         let base_disp = if rn == 31 {
