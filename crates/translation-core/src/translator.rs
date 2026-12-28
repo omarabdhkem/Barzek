@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 49;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 50;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -1080,7 +1080,12 @@ fn discover_unit_blocks(
         }
         reachable[index] = true;
         match instructions[index] {
-            Arm64Instruction::Hint { .. } => {
+            // A barrier retires, so control continues at the next instruction -
+            // the same walk a hint takes. Emitting nothing is not the same as
+            // ending the block: without this the instructions after a barrier
+            // are never reached and the block hands back an address that is not
+            // a body start.
+            Arm64Instruction::Barrier { .. } | Arm64Instruction::Hint { .. } => {
                 if index + 1 < len {
                     worklist.push(index + 1);
                 }
@@ -1286,6 +1291,7 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
     matches!(
         instruction,
         Arm64Instruction::Hint { .. }
+            | Arm64Instruction::Barrier { .. }
             | Arm64Instruction::Exception { .. }
             | Arm64Instruction::Add { .. }
             | Arm64Instruction::Sub { .. }
@@ -2614,6 +2620,11 @@ impl Encoder {
         self.current_pc = self.guest_address.wrapping_add(offset as u64);
         match instruction {
             Arm64Instruction::Hint { .. } => {}
+            // A barrier on one guest thread: `DMB` and `DSB` order accesses
+            // between observers and there is one, and `ISB` discards fetched
+            // instructions while none is fetched across a body boundary here.
+            // An `mfence` would buy nothing and serialise every path.
+            Arm64Instruction::Barrier { .. } => {}
             Arm64Instruction::ConditionalSelect {
                 rd,
                 rn,

@@ -1227,6 +1227,75 @@ mod tests {
     }
 
     #[test]
+    fn a_barrier_retires_without_changing_the_guest_state() {
+        // `dmb ish` at the head of `nontrivial_free`, the word the run stopped
+        // on. One guest thread, and the translator rebuilds state per body, so
+        // the three barriers ask for nothing this engine does not already give.
+        for (word, label) in [
+            (0xd503_3bbfu32, "dmb ish"),
+            (0xd503_3f9f, "dsb sy"),
+            (0xd503_3fdf, "isb"),
+        ] {
+            let words = [word, 0x9100_0400, 0xd65f_03c0]; // barrier; add x0, x0, #1; ret
+            let runtime = TranslationRuntime::new(map_of(0x8300, &words));
+            let mut memory = GuestMemory::new().expect("memory");
+            let mut context = context(&mut memory);
+            context.registers[0] = 7;
+            context.flags = 0b0101;
+            let result = runtime.call(0x8300, &mut context);
+            assert_eq!(
+                context.fault,
+                0,
+                "{label}: it ran, refusal {:?}",
+                runtime.refusal()
+            );
+            assert_eq!(result, 8, "{label}: the instruction after it ran");
+            assert_eq!(
+                context.flags & 0xf,
+                0b0101,
+                "{label}: the flags did not move"
+            );
+
+            let interpreter = ReferenceInterpreter::compile_at(
+                &words
+                    .iter()
+                    .flat_map(|word| word.to_le_bytes())
+                    .collect::<Vec<u8>>(),
+                0x8300,
+            )
+            .expect("compile");
+            let mut interpreted_memory = GuestMemory::new().expect("memory");
+            let mut registers = [0u64; 31];
+            registers[0] = 7;
+            let state = interpreter
+                .execute_stepwise(
+                    &GuestState {
+                        registers,
+                        sp: interpreted_memory.stack_pointer(),
+                        flags: Nzcv {
+                            n: false,
+                            z: true,
+                            c: false,
+                            v: true,
+                        },
+                    },
+                    &mut interpreted_memory,
+                    3,
+                )
+                .expect("three steps");
+            let state = match state {
+                ExecutionStop::Returned(state) | ExecutionStop::BudgetExhausted(state) => state,
+            };
+            assert_eq!(state.registers[0], 8, "{label}: the interpreter agrees");
+            assert_eq!(
+                (state.flags.n, state.flags.z, state.flags.c, state.flags.v),
+                (false, true, false, true),
+                "{label}: the interpreter's flags did not move"
+            );
+        }
+    }
+
+    #[test]
     fn an_add_or_subtract_reads_a_field_of_31_as_the_zero_register() {
         // With `S` set a field of 31 is the zero register in all three
         // positions, so a compare whose first operand is zero is an ordinary
