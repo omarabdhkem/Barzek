@@ -749,6 +749,157 @@ mod tests {
     }
 
     #[test]
+    fn the_exclusive_loop_the_image_runs_is_a_load_a_store_and_a_monitor() {
+        // The image's own two words: `ldxr x0, [x2]` at 0x26d0d0 and
+        // `stxr w17, x1, [x2]` at 0x26d0dc. One thread cannot contend, so what
+        // the pair means here is the monitor: the load takes it on the address,
+        // the store lands while it is still held there and reports zero, and
+        // reports one when it is not.
+        // The two words are what they say they are, not compare-and-swaps: the
+        // CAS mask used to swallow the exclusive group, which is how `Rs` = 31
+        // reached the frame's stack pointer slot.
+        assert!(matches!(
+            crate::arm64::decode(0xc85f_7c40, 0),
+            Ok(crate::arm64::Arm64Instruction::LoadExclusive { width: 8, .. })
+        ));
+        assert!(matches!(
+            crate::arm64::decode(0xc811_7c41, 0),
+            Ok(crate::arm64::Arm64Instruction::StoreExclusive {
+                rs: 17,
+                width: 8,
+                ..
+            })
+        ));
+
+        let mut memory = GuestMemory::new().expect("memory");
+        memory.map_region(0x8000, vec![0; 16]).expect("scratch");
+        let make_context = context;
+
+        // The loop: load, then store, and the store reports success.
+        memory
+            .write_width(0x8000, 8, 0x1122_3344_5566_7788)
+            .expect("the word");
+        let runtime =
+            TranslationRuntime::new(map_of(0x7000, &[0xc85f_7c40, 0xc811_7c41, 0xd65f_03c0]));
+        let mut context = make_context(&mut memory);
+        context.registers[1] = 0xdead_beef_cafe_babe;
+        context.registers[2] = 0x8000;
+        runtime.call(0x7000, &mut context);
+        assert_eq!(context.fault, 0, "the loop ran: {:?}", runtime.refusal());
+        assert_eq!(
+            context.registers[0], 0x1122_3344_5566_7788,
+            "the load-exclusive took the word"
+        );
+        assert_eq!(
+            context.registers[17], 0,
+            "and the store-exclusive succeeded"
+        );
+        assert_eq!(
+            memory.read_width(0x8000, 8).expect("the word"),
+            0xdead_beef_cafe_babe,
+            "because the store landed"
+        );
+
+        // No load-exclusive before it: the store has no monitor and fails.
+        let mut memory = GuestMemory::new().expect("memory");
+        memory.map_region(0x8000, vec![0; 16]).expect("scratch");
+        memory
+            .write_width(0x8000, 8, 0x1122_3344_5566_7788)
+            .expect("the word");
+        let runtime = TranslationRuntime::new(map_of(0x7010, &[0xc811_7c41, 0xd65f_03c0]));
+        let mut context = make_context(&mut memory);
+        context.registers[1] = 0xdead_beef_cafe_babe;
+        context.registers[2] = 0x8000;
+        runtime.call(0x7010, &mut context);
+        assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
+        assert_eq!(
+            context.registers[17], 1,
+            "a store-exclusive with no monitor fails and says so"
+        );
+        assert_eq!(
+            memory.read_width(0x8000, 8).expect("the word"),
+            0x1122_3344_5566_7788,
+            "and writes nothing"
+        );
+
+        // A plain store between the two ends the window.
+        let mut memory = GuestMemory::new().expect("memory");
+        memory.map_region(0x8000, vec![0; 16]).expect("scratch");
+        memory
+            .write_width(0x8000, 8, 0x1122_3344_5566_7788)
+            .expect("the word");
+        let runtime = TranslationRuntime::new(map_of(
+            0x7020,
+            &[0xc85f_7c40, 0xf900_0041, 0xc811_7c41, 0xd65f_03c0],
+        ));
+        let mut context = make_context(&mut memory);
+        context.registers[1] = 0xdead_beef_cafe_babe;
+        context.registers[2] = 0x8000;
+        runtime.call(0x7020, &mut context);
+        assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
+        assert_eq!(
+            context.registers[17], 1,
+            "a store in between ends the exclusive window"
+        );
+
+        // The reference interpreter agrees with all three, and the byte width
+        // works too.
+        let cases: [(u32, u32, u64, u64, u64); 2] = [
+            (
+                0xc85f_7c40,
+                0xc811_7c41,
+                8,
+                0x1122_3344_5566_7788,
+                0xdead_beef_cafe_babe,
+            ),
+            (0x085f_7c40, 0x0811_7c41, 1, 0x88, 0x77),
+        ];
+        for (load, store, width, in_memory, value) in cases {
+            let words = [load, store, 0xd65f_03c0];
+            let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+            let mut reference_memory = GuestMemory::new().expect("memory");
+            reference_memory
+                .map_region(0x8000, vec![0; 16])
+                .expect("scratch");
+            reference_memory
+                .write_width(0x8000, width, in_memory)
+                .expect("the word");
+            let function = crate::interpreter::ReferenceInterpreter::compile_at(&bytes, 0x1000)
+                .expect("the reference interpreter takes it");
+            let state = function
+                .execute_with_state([0, value, 0x8000, 0, 0, 0], &mut reference_memory, 10)
+                .expect("the interpreter runs");
+
+            let mut memory = GuestMemory::new().expect("memory");
+            memory.map_region(0x8000, vec![0; 16]).expect("scratch");
+            memory
+                .write_width(0x8000, width, in_memory)
+                .expect("the word");
+            let runtime = TranslationRuntime::new(map_of(0x7030, &words));
+            let mut context = make_context(&mut memory);
+            context.registers[1] = value;
+            context.registers[2] = 0x8000;
+            runtime.call(0x7030, &mut context);
+            assert_eq!(context.fault, 0, "the loop ran: {:?}", runtime.refusal());
+            assert_eq!(
+                context.registers[0], state.registers[0],
+                "{load:#010x} agrees on the load"
+            );
+            assert_eq!(
+                context.registers[17], state.registers[17],
+                "{load:#010x} agrees on the status"
+            );
+            assert_eq!(
+                memory.read_width(0x8000, width).expect("the word"),
+                reference_memory
+                    .read_width(0x8000, width)
+                    .expect("the word"),
+                "{load:#010x} agrees on the store"
+            );
+        }
+    }
+
+    #[test]
     fn the_acquire_and_release_words_are_the_plain_loads_and_stores() {
         // A guest here runs on one thread, so the ordering an acquire or a
         // release asks for has no second observer to order against. Each word

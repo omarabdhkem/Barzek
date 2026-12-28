@@ -398,6 +398,19 @@ impl ReferenceInterpreter {
                 // exists here so the decoder's class can be checked against the
                 // whole image, and the translator refuses it until it is
                 // lowered.
+                I::LoadExclusive { rt, rn, width } => {
+                    let address = effective_address(&registers, sp, rn, 0)?;
+                    let value = memory.read_exclusive(address, u64::from(width))?;
+                    write_register(&mut registers, rt, value);
+                    next_pc
+                }
+                I::StoreExclusive { rs, rt, rn, width } => {
+                    let address = effective_address(&registers, sp, rn, 0)?;
+                    let value = read_zero_register(&registers, rt);
+                    let status = memory.write_exclusive(address, u64::from(width), value)?;
+                    write_register(&mut registers, rs, status);
+                    next_pc
+                }
                 I::CompareAndSwap { rs, rt, rn, wide } => {
                     // The reference interpreter computes what the translator
                     // must: compare, store on a match, write the load back on a

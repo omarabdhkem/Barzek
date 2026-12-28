@@ -803,6 +803,28 @@ pub enum Arm64Instruction {
         /// load to the destination register's width.
         signed: bool,
     },
+    /// `LDXR` and `LDAXR`: the load that takes the guest's exclusive monitor.
+    LoadExclusive {
+        /// Destination register (`Rt`).
+        rt: u8,
+        /// Base address register (`Xn`).
+        rn: u8,
+        /// Access width in bytes: 1, 2, 4 or 8.
+        width: u8,
+    },
+    /// `STXR` and `STLXR`: the store that lands only while the monitor is held
+    /// on its address, and reports in `Rs` whether it did.
+    StoreExclusive {
+        /// Status register (`Rs`): zero when the store landed, one when it did
+        /// not.
+        rs: u8,
+        /// Value register (`Rt`).
+        rt: u8,
+        /// Base address register (`Xn`).
+        rn: u8,
+        /// Access width in bytes: 1, 2, 4 or 8.
+        width: u8,
+    },
     /// `CAS`: compare and swap, the 64-bit atomic musl's lazy init uses.
     ///
     /// One thread cannot contend, so the ordering bits are hints that change
@@ -2032,11 +2054,41 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         });
     }
 
+    // The exclusive load and store: `sz 001000 o2 L o1 Rs o0 Rt`. One thread
+    // cannot contend, so the acquire and release spellings (`LDAXR`, `STLXR`)
+    // mean exactly what the plain ones mean here; what is modelled is the
+    // monitor. `o2` and `o0` are fixed at zero for the single-register forms,
+    // which is what leaves the pair forms (`LDXP`, `STXP`) refused rather than
+    // run as something they are not.
+    if word & 0x3f80_7c00 == 0x0800_7c00 {
+        let size = (word >> 30) & 0x3;
+        let load = (word >> 22) & 1 == 1;
+        let rs = ((word >> 16) & 0x1f) as u8;
+        let rn = ((word >> 5) & 0x1f) as u8;
+        let rt = (word & 0x1f) as u8;
+        let width = 1u8 << size;
+        return Ok(if load {
+            check_gpr_or_zero(rt, offset)?;
+            check_gpr_or_sp(rn, offset)?;
+            Arm64Instruction::LoadExclusive { rt, rn, width }
+        } else {
+            check_gpr_or_zero(rs, offset)?;
+            check_gpr_or_zero(rt, offset)?;
+            check_gpr_or_sp(rn, offset)?;
+            Arm64Instruction::StoreExclusive { rs, rt, rn, width }
+        });
+    }
+
     // `CAS`: `sz 001000 L 1 Rs o0 Rn Rt`. The ordering bits are hints at one
     // thread, so only the shape and the registers matter here.
     // The mask covers bits 23:21 as well: without them the load-exclusive group
     // (`LDXR`, `0x085f7c00`) matches, and it decodes as a CAS whose `Rs` is 31.
-    if word & 0x3f00_fc00 == 0x0800_7c00 {
+    // The mask covers bits 23:21, because without them the load-exclusive group
+    // matches: `LDXR`'s `0x085f7c00` and `STXR`'s `0x08107c00` both carry
+    // `001000` at 29:24 and `111111` at 15:10, so a mask that stops there takes
+    // them for a CAS whose `Rs` is whatever those words hold - 31 in the image's
+    // `ldxr x0, [x2]`, which is the stack pointer's slot in the frame.
+    if word & 0x3fe0_fc00 == 0x08a0_7c00 {
         let wide = (word >> 30) & 0x3 == 0b11;
         let rs = ((word >> 16) & 0x1f) as u8;
         let rn = ((word >> 5) & 0x1f) as u8;

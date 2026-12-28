@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 42;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 43;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -1235,6 +1235,8 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::ReadSystemRegister { .. }
             | Arm64Instruction::WriteSystemRegister { .. }
             | Arm64Instruction::CompareAndSwap { .. }
+            | Arm64Instruction::LoadExclusive { .. }
+            | Arm64Instruction::StoreExclusive { .. }
             // The extend forms only: the insert form needs the destination's
             // other bits kept, and its lowering disagrees with the reference
             // interpreter today, so it stays refused rather than shipping a
@@ -1635,6 +1637,14 @@ unsafe extern "C" {
     fn translation_core_write_memory_bridge8();
     fn translation_core_write_memory_bridge16();
     fn translation_core_write_memory_bridge32();
+    fn translation_core_read_memory_exclusive();
+    fn translation_core_write_memory_exclusive();
+}
+pub(crate) fn exclusive_bridge_addresses() -> (usize, usize) {
+    (
+        translation_core_read_memory_exclusive as *const () as usize,
+        translation_core_write_memory_exclusive as *const () as usize,
+    )
 }
 pub(crate) fn sized_memory_bridge_addresses() -> ([usize; 3], [usize; 3]) {
     (
@@ -1761,6 +1771,33 @@ translation_core_write_memory_bridge32:
     add rsp, 8
     ret
     .size translation_core_write_memory_bridge32, .-translation_core_write_memory_bridge32
+
+    .global translation_core_read_memory_exclusive
+    .type translation_core_read_memory_exclusive,@function
+translation_core_read_memory_exclusive:
+    push rax
+    mov rdi, [rsp]
+    mov rsi, [rsp + {memory_slot}]
+    mov rdx, [rsp + {address_slot}]
+    mov rcx, [rsp + {width_slot}]
+    call {read_exclusive_helper}
+    add rsp, 8
+    ret
+    .size translation_core_read_memory_exclusive, .-translation_core_read_memory_exclusive
+
+    .global translation_core_write_memory_exclusive
+    .type translation_core_write_memory_exclusive,@function
+translation_core_write_memory_exclusive:
+    push rax
+    mov rdi, [rsp]
+    mov rsi, [rsp + {memory_slot}]
+    mov rdx, [rsp + {address_slot}]
+    mov rcx, [rsp + {value_slot}]
+    mov r8, [rsp + {width_slot}]
+    call {write_exclusive_helper}
+    add rsp, 8
+    ret
+    .size translation_core_write_memory_exclusive, .-translation_core_write_memory_exclusive
     "#,
     memory_slot = const HELPER_MEMORY_SLOT + 16,
     address_slot = const HELPER_ADDRESS_SLOT + 16,
@@ -1773,6 +1810,9 @@ translation_core_write_memory_bridge32:
     write_helper16 = sym write_memory_helper16,
     read_helper32 = sym read_memory_helper32,
     write_helper32 = sym write_memory_helper32,
+    width_slot = const TEMP_SLOT + 16,
+    read_exclusive_helper = sym read_exclusive_helper,
+    write_exclusive_helper = sym write_exclusive_helper,
 );
 
 // The sixteen-byte pair: the value is not in a register, so the bridge passes
@@ -1903,6 +1943,51 @@ extern "C" fn write_memory_helper8(
             (*context).fault_address = address;
             (*context).fault_address_valid = 1;
         };
+    }
+}
+
+/// A load-exclusive: the load, then the monitor taken on the address.
+extern "C" fn read_exclusive_helper(
+    context: *mut GuestContext,
+    memory: *mut GuestMemory,
+    address: u64,
+    width: u64,
+) -> u64 {
+    // SAFETY: the translated block receives these pointers from its live context.
+    match unsafe { &mut *memory }.read_exclusive(address, width) {
+        Ok(value) => value,
+        Err(_) => {
+            // SAFETY: the same context pointer was supplied to the translated block.
+            unsafe {
+                (*context).fault = 1;
+                (*context).fault_address = address;
+                (*context).fault_address_valid = 1;
+            };
+            0
+        }
+    }
+}
+
+/// A store-exclusive: zero when the monitor was still held, one when it was not.
+extern "C" fn write_exclusive_helper(
+    context: *mut GuestContext,
+    memory: *mut GuestMemory,
+    address: u64,
+    value: u64,
+    width: u64,
+) -> u64 {
+    // SAFETY: the translated block receives these pointers from its live context.
+    match unsafe { &mut *memory }.write_exclusive(address, width, value) {
+        Ok(status) => status,
+        Err(_) => {
+            // SAFETY: the same context pointer was supplied to the translated block.
+            unsafe {
+                (*context).fault = 1;
+                (*context).fault_address = address;
+                (*context).fault_address_valid = 1;
+            };
+            1
+        }
     }
 }
 
@@ -3047,6 +3132,12 @@ impl Encoder {
             Arm64Instruction::CompareAndSwap { rs, rt, rn, wide } => {
                 self.lower_compare_and_swap(rs, rt, rn, wide)
             }
+            Arm64Instruction::LoadExclusive { rt, rn, width } => {
+                self.lower_load_exclusive(rt, rn, width)
+            }
+            Arm64Instruction::StoreExclusive { rs, rt, rn, width } => {
+                self.lower_store_exclusive(rs, rt, rn, width)
+            }
             Arm64Instruction::Bitfield {
                 rd,
                 rn,
@@ -3378,6 +3469,67 @@ impl Encoder {
         }
         let end = self.code.len();
         self.patch_rel32(done, end);
+    }
+
+    /// `LDXR`/`LDAXR`: the load, then the monitor on the address.
+    fn lower_load_exclusive(&mut self, rt: u8, rn: u8, width: u8) {
+        let base_disp = if rn == 31 {
+            SP_OFFSET
+        } else {
+            register_offset(rn as usize)
+        };
+        self.load_frame(R11, base_disp);
+        self.store_frame(HELPER_ADDRESS_SLOT, R11);
+        self.mov_imm64(R11, u64::from(width));
+        self.store_frame(TEMP_SLOT, R11);
+        self.call_exclusive_helper(true);
+        if rt != 31 {
+            self.store_frame(register_offset(rt as usize), RAX);
+        }
+    }
+
+    /// `STXR`/`STLXR`: store if the monitor is held, and report in `Rs`.
+    fn lower_store_exclusive(&mut self, rs: u8, rt: u8, rn: u8, width: u8) {
+        let base_disp = if rn == 31 {
+            SP_OFFSET
+        } else {
+            register_offset(rn as usize)
+        };
+        self.load_frame(R11, base_disp);
+        self.store_frame(HELPER_ADDRESS_SLOT, R11);
+        if rt == 31 {
+            self.code.extend_from_slice(&[0x31, 0xc0]); // xor eax, eax
+        } else {
+            self.load_frame(RAX, register_offset(rt as usize));
+        }
+        self.store_frame(HELPER_VALUE_SLOT, RAX);
+        self.mov_imm64(R11, u64::from(width));
+        self.store_frame(TEMP_SLOT, R11);
+        self.call_exclusive_helper(false);
+        if rs != 31 {
+            self.store_frame(register_offset(rs as usize), RAX);
+        }
+    }
+
+    /// The exclusive helper call: the width travels in the frame, because the
+    /// monitor is about the address rather than the width.
+    fn call_exclusive_helper(&mut self, load: bool) {
+        self.load_frame(RAX, CONTEXT_SLOT);
+        self.mem_op(
+            0x8b,
+            R11,
+            RAX,
+            std::mem::offset_of!(GuestContext, memory) as i32,
+        );
+        self.store_frame(HELPER_MEMORY_SLOT, R11);
+        let helper_offset = if load {
+            std::mem::offset_of!(GuestMemory, read_exclusive_bridge)
+        } else {
+            std::mem::offset_of!(GuestMemory, write_exclusive_bridge)
+        };
+        self.mem_op(0x8b, R11, R11, helper_offset as i32);
+        self.code.extend_from_slice(&[0x41, 0xff, 0xd3]); // call r11
+        self.leave_on_fault();
     }
 
     /// `SBFM`/`BFM`/`UBFM`: rotate, mask, then extend or insert.
