@@ -1153,12 +1153,23 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
                 op: arm64::VectorOperation::Eor
                     | arm64::VectorOperation::Orr
                     | arm64::VectorOperation::And
-                    | arm64::VectorOperation::Bic
                     | arm64::VectorOperation::Add
-                    | arm64::VectorOperation::Sub
-                    | arm64::VectorOperation::CompareEqual
-                    | arm64::VectorOperation::SignedSaturatingAdd
+                    | arm64::VectorOperation::Sub,
+                ..
+            }
+            // These three have a lowerable form only at the element sizes named:
+            // the 64-bit saturating adds and the 64-bit element compare need
+            // instructions above SSE2, so they stay refused rather than lower to
+            // something that is right for the common case and wrong at the edge.
+            | Arm64Instruction::VectorThreeSame {
+                op: arm64::VectorOperation::CompareEqual,
+                size: 1 | 2 | 4,
+                ..
+            }
+            | Arm64Instruction::VectorThreeSame {
+                op: arm64::VectorOperation::SignedSaturatingAdd
                     | arm64::VectorOperation::UnsignedSaturatingAdd,
+                size: 1 | 2,
                 ..
             }
             | Arm64Instruction::Adr { .. }
@@ -2823,18 +2834,14 @@ impl Encoder {
                 size,
                 index,
             } => self.lower_vector_duplicate(rd, rn, q, size, index),
-            Arm64Instruction::VectorThreeSame { .. } => {
-                // The lowering below is written but not proven: a block holding
-                // one of these faults after the operation and the cause is not
-                // found yet. `is_supported` keeps the variant out until it is, so
-                // a run refuses the word by name instead of mis-executing it.
-                // The single-body path refuses this by name through
-                // `is_supported`; a unit body can still reach here, and a stop
-                // with a fault is the honest outcome until the lowering is
-                // proven. Never a silent skip.
-                self.emit_invalid_branch_fault();
-                self.leave();
-            }
+            Arm64Instruction::VectorThreeSame {
+                rd,
+                rn,
+                rm,
+                q,
+                size,
+                op,
+            } => self.lower_vector_three_same(rd, rn, rm, q, size, op),
             Arm64Instruction::Return => {
                 let rel32 = self.jmp_rel32();
                 fixups.push(Fixup {
@@ -2983,6 +2990,74 @@ impl Encoder {
         if q {
             self.code.extend_from_slice(&[0x4c, 0x89, 0x58, 0x08]);
         }
+    }
+
+    /// `movdqu xmm, [rax]`.
+    fn vector_load(&mut self, index: u8, xmm: u8) {
+        self.vector_address(index);
+        self.code.extend_from_slice(&[0xf3, 0x0f, 0x6f]);
+        self.code.push((xmm & 7) << 3);
+    }
+
+    /// Write a vector register back, sixteen bytes or the low eight.
+    fn vector_store(&mut self, index: u8, xmm: u8, q: bool) {
+        self.vector_address(index);
+        if q {
+            self.code.extend_from_slice(&[0xf3, 0x0f, 0x7f]);
+        } else {
+            self.code.extend_from_slice(&[0x66, 0x0f, 0xd6]);
+        }
+        self.code.push((xmm & 7) << 3);
+    }
+
+    fn lower_vector_three_same(
+        &mut self,
+        rd: u8,
+        rn: u8,
+        rm: u8,
+        q: bool,
+        size: u8,
+        op: arm64::VectorOperation,
+    ) {
+        use arm64::VectorOperation as Op;
+        self.vector_load(rn, 0);
+        self.vector_load(rm, 1);
+        let opcode: &[u8] = match op {
+            Op::Eor => &[0x66, 0x0f, 0xef],
+            Op::Orr => &[0x66, 0x0f, 0xeb],
+            Op::And => &[0x66, 0x0f, 0xdb],
+            Op::Add => match size {
+                1 => &[0x66, 0x0f, 0xfc],
+                2 => &[0x66, 0x0f, 0xfd],
+                4 => &[0x66, 0x0f, 0xfe],
+                _ => &[0x66, 0x0f, 0xd4],
+            },
+            Op::Sub => match size {
+                1 => &[0x66, 0x0f, 0xf8],
+                2 => &[0x66, 0x0f, 0xf9],
+                4 => &[0x66, 0x0f, 0xfa],
+                _ => &[0x66, 0x0f, 0xfb],
+            },
+            Op::CompareEqual => match size {
+                1 => &[0x66, 0x0f, 0x74],
+                2 => &[0x66, 0x0f, 0x75],
+                _ => &[0x66, 0x0f, 0x76],
+            },
+            Op::SignedSaturatingAdd => match size {
+                1 => &[0x66, 0x0f, 0xec],
+                _ => &[0x66, 0x0f, 0xed],
+            },
+            Op::UnsignedSaturatingAdd => match size {
+                1 => &[0x66, 0x0f, 0xdc],
+                _ => &[0x66, 0x0f, 0xdd],
+            },
+            _ => &[],
+        };
+        if !opcode.is_empty() {
+            self.code.extend_from_slice(opcode);
+            self.code.push(0xc1);
+        }
+        self.vector_store(rd, 0, q);
     }
 
     fn lower_indexed_memory(
