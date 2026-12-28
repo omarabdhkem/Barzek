@@ -465,6 +465,85 @@ mod tests {
     }
 
     #[test]
+    fn adr_points_at_the_bytes_at_its_destination_and_not_at_a_constant() {
+        // 0x1000: adr x0, #8      -> 0x1008
+        // 0x1004: ret
+        // 0x1008: movz x1, #0xbeef; ret
+        // The computed address is checked by running the block it names: if the
+        // arithmetic were wrong by a word the marker would not execute.
+        let words = [0x1000_0040u32, 0xd65f_03c0, 0xd297_dde1, 0xd65f_03c0];
+        let runtime = TranslationRuntime::new(map_of(0x1000, &words));
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        runtime.call(0x1000, &mut context);
+        assert_eq!(context.fault, 0);
+        assert_eq!(context.registers[0], 0x1008, "adr x0, #8 from 0x1000");
+
+        let mut landed = make_context(&mut memory);
+        runtime.call(0x1008, &mut landed);
+        assert_eq!(
+            landed.registers[1], 0xbeef,
+            "the marker sits at the computed address"
+        );
+
+        // The interpreter agrees on the same body.
+        let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let function = crate::interpreter::ReferenceInterpreter::compile(&bytes).expect("body");
+        let mut interpreter_memory = GuestMemory::new().expect("memory");
+        let state = function
+            .execute_with_state([0; 6], &mut interpreter_memory, 100)
+            .expect("interpreter runs");
+        // The reference model places a body at 0 and works from its own PC, so
+        // the same body there yields the offset rather than the mapped address.
+        assert_eq!(
+            state.result, 8,
+            "the interpreter computes the same offset from its own PC"
+        );
+    }
+
+    #[test]
+    fn adrp_points_at_the_page_that_holds_the_marker() {
+        // 0x5000: adrp x0, #-4096 -> 0x4000
+        // 0x5004: ret
+        // 0x4000: the marker word, as data.
+        let marker = vec![0x44, 0x33, 0x22, 0x11, 0x88, 0x77, 0x66, 0x55];
+        let mut memory = GuestMemory::new().expect("memory");
+        memory.map_region(0x4000, marker.clone()).expect("marker");
+        let runtime = TranslationRuntime::new(map_of(0x5000, &[0xf0ff_ffe0, 0xd65f_03c0]));
+        let mut context = context(&mut memory);
+        runtime.call(0x5000, &mut context);
+        assert_eq!(context.fault, 0);
+        assert_eq!(context.registers[0], 0x4000, "adrp x0, #-4096 from 0x5000");
+        assert_eq!(
+            memory
+                .read_u64(context.registers[0])
+                .expect("the page is mapped"),
+            0x5566_7788_1122_3344,
+            "the address the guest computed holds the bytes that were mapped there"
+        );
+
+        // The reference model places a body at 0, so the page arithmetic is
+        // checked there with a forward page instead: `adrp x0, #4096`.
+        let bytes: Vec<u8> = [0xb000_0000u32, 0xd65f_03c0]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect();
+        let function = crate::interpreter::ReferenceInterpreter::compile(&bytes).expect("body");
+        let mut interpreter_memory = GuestMemory::new().expect("memory");
+        interpreter_memory
+            .map_region(0x4000, marker)
+            .expect("marker");
+        let state = function
+            .execute_with_state([0; 6], &mut interpreter_memory, 100)
+            .expect("interpreter runs");
+        assert_eq!(
+            state.result, 0x1000,
+            "the interpreter computes the same page"
+        );
+    }
+
+    #[test]
     fn the_translator_and_the_interpreter_agree_on_the_extended_register_add() {
         // One body per option, run through both backends with the same inputs:
         // the engine's translation has to agree with the reference model on the

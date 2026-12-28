@@ -352,6 +352,11 @@ impl ReferenceInterpreter {
                 I::Exception { kind, immediate } => {
                     return Err(TranslationError::GuestException { kind, immediate });
                 }
+                I::Adr { rd, immediate } => {
+                    let address = self.guest_address.wrapping_add((pc as u64) * 4);
+                    write_register(&mut registers, rd, address.wrapping_add(immediate as u64));
+                    next_pc
+                }
                 I::Adrp { rd, immediate } => {
                     let address = self.guest_address.wrapping_add((pc as u64) * 4);
                     let page = address & !0xfff;
