@@ -352,6 +352,93 @@ impl ReferenceInterpreter {
                 I::Exception { kind, immediate } => {
                     return Err(TranslationError::GuestException { kind, immediate });
                 }
+                I::VectorDuplicate {
+                    rd,
+                    rn,
+                    q,
+                    size,
+                    index,
+                } => {
+                    let source = memory.vector_register(rn as usize);
+                    let start = index as usize * size as usize;
+                    let lane = &source[start..start + size as usize];
+                    let mut out = [0u8; 16];
+                    let lanes = if q { 16 / size } else { 8 / size };
+                    for lane_index in 0..lanes {
+                        let at = lane_index as usize * size as usize;
+                        out[at..at + size as usize].copy_from_slice(lane);
+                    }
+                    if !q {
+                        let previous = memory.vector_register(rd as usize);
+                        out[8..].copy_from_slice(&previous[8..]);
+                    }
+                    memory.set_vector_register(rd as usize, out);
+                    next_pc
+                }
+                I::VectorThreeSame {
+                    rd,
+                    rn,
+                    rm,
+                    q,
+                    size,
+                    op,
+                } => {
+                    let lanes = if q { 16 / size } else { 8 / size };
+                    let left = memory.vector_register(rn as usize);
+                    let right = memory.vector_register(rm as usize);
+                    let mut out = [0u8; 16];
+                    for lane in 0..lanes {
+                        let start = (lane * size) as usize;
+                        let end = start + size as usize;
+                        let a = read_lane(&left[start..end]);
+                        let b = read_lane(&right[start..end]);
+                        let value = match op {
+                            crate::arm64::VectorOperation::Eor => a ^ b,
+                            crate::arm64::VectorOperation::Orr => a | b,
+                            crate::arm64::VectorOperation::And => a & b,
+                            crate::arm64::VectorOperation::Bic => a & !b,
+                            crate::arm64::VectorOperation::Add => a.wrapping_add(b),
+                            crate::arm64::VectorOperation::Sub => a.wrapping_sub(b),
+                            crate::arm64::VectorOperation::CompareEqual => {
+                                if a == b {
+                                    u64::MAX
+                                } else {
+                                    0
+                                }
+                            }
+                            crate::arm64::VectorOperation::CompareGreaterEqualUnsigned => {
+                                if a >= b { u64::MAX } else { 0 }
+                            }
+                            crate::arm64::VectorOperation::CompareGreaterUnsigned => {
+                                if a > b {
+                                    u64::MAX
+                                } else {
+                                    0
+                                }
+                            }
+                            crate::arm64::VectorOperation::UnsignedMax => a.max(b),
+                            crate::arm64::VectorOperation::UnsignedMin => a.min(b),
+                            crate::arm64::VectorOperation::SignedSaturatingAdd => {
+                                saturating_add(a, b, size, true)
+                            }
+                            crate::arm64::VectorOperation::UnsignedSaturatingAdd => {
+                                saturating_add(a, b, size, false)
+                            }
+                            crate::arm64::VectorOperation::SignedShiftLeft => {
+                                shift_lane(a, b, size)
+                            }
+                        };
+                        write_lane(&mut out[start..end], value);
+                    }
+                    if !q {
+                        // The 64-bit form leaves the upper half of the register
+                        // as it was.
+                        let previous = memory.vector_register(rd as usize);
+                        out[8..].copy_from_slice(&previous[8..]);
+                    }
+                    memory.set_vector_register(rd as usize, out);
+                    next_pc
+                }
                 I::Adr { rd, immediate } => {
                     let address = self.guest_address.wrapping_add((pc as u64) * 4);
                     write_register(&mut registers, rd, address.wrapping_add(immediate as u64));
@@ -1111,6 +1198,65 @@ fn read_zero_register(registers: &[u64; 31], register: u8) -> u64 {
     }
 }
 
+/// One lane of a vector register as an unsigned value.
+fn read_lane(bytes: &[u8]) -> u64 {
+    let mut value = 0u64;
+    for (index, byte) in bytes.iter().enumerate() {
+        value |= u64::from(*byte) << (8 * index);
+    }
+    value
+}
+
+/// Write one lane back, low byte first.
+fn write_lane(bytes: &mut [u8], value: u64) {
+    for (index, byte) in bytes.iter_mut().enumerate() {
+        *byte = (value >> (8 * index)) as u8;
+    }
+}
+
+/// Element-wise saturating addition at `size` bytes, signed or unsigned.
+fn saturating_add(a: u64, b: u64, size: u8, signed: bool) -> u64 {
+    let bits = u32::from(size) * 8;
+    if signed {
+        let shift = 64 - bits;
+        let a = ((a << shift) as i64) >> shift;
+        let b = ((b << shift) as i64) >> shift;
+        let max = (1i64 << (bits - 1)) - 1;
+        let min = -(1i64 << (bits - 1));
+        a.saturating_add(b).clamp(min, max) as u64
+    } else {
+        let max = if bits == 64 {
+            u64::MAX
+        } else {
+            (1u64 << bits) - 1
+        };
+        a.saturating_add(b).min(max)
+    }
+}
+
+/// `SSHL`: shift each element left by the low byte of the other, right when
+/// that byte is negative.
+fn shift_lane(a: u64, b: u64, size: u8) -> u64 {
+    let bits = u32::from(size) * 8;
+    let shift = (b as i8) as i32;
+    let mask = if bits == 64 {
+        u64::MAX
+    } else {
+        (1u64 << bits) - 1
+    };
+    if shift >= 0 {
+        let shift = shift as u32;
+        if shift >= bits {
+            0
+        } else {
+            (a << shift) & mask
+        }
+    } else {
+        let shift = (-shift) as u32;
+        if shift >= bits { 0 } else { a >> shift }
+    }
+}
+
 fn read_sp_register(registers: &[u64; 31], sp: u64, register: u8) -> u64 {
     if register == 31 {
         sp
@@ -1309,6 +1455,32 @@ fn extend_operand(value: u64, option: crate::arm64::Extend, amount: u8) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_interpreter_broadcasts_and_combines_vector_registers() {
+        // `dup v0.16b, w1` then `eor v2.16b, v0.16b, v1.16b`, the pair a memset
+        // uses to fill a vector with one byte and to test it.
+        let words: [u32; 3] = [0x4e01_0c20, 0x4e21_1c22, 0xd65f_03c0];
+        let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let function = ReferenceInterpreter::compile_at(&bytes, 0x1000).expect("body");
+        let mut memory = GuestMemory::new().expect("memory");
+        let mut source = [0u8; 16];
+        source[0] = 0xab;
+        memory.set_vector_register(1, source);
+        function
+            .execute_with_state([0; 6], &mut memory, 100)
+            .expect("the interpreter runs");
+        assert_eq!(
+            memory.vector_register(0),
+            [0xab; 16],
+            "dup filled every lane with the byte in lane 0"
+        );
+        assert_eq!(
+            memory.vector_register(2),
+            [0u8; 16],
+            "eor of a register with itself is zero, lane by lane"
+        );
+    }
 
     #[test]
     fn a_unit_branch_names_its_target_as_a_guest_address() {
