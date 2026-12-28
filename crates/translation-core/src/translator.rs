@@ -190,6 +190,26 @@ pub struct GuestContext {
     /// nobody sees.
     pub fault_address: u64,
     /// 1 when the fault that ended the block recorded an address.
+    ///
+    /// Which faults record one, and why the rest cannot:
+    ///
+    /// - a guest memory access reports the address it touched, and the memory
+    ///   helpers record it before they report the fault, so it is the address
+    ///   the guest used rather than one reconstructed afterwards;
+    /// - the dispatcher reports the address a block handed back when that
+    ///   address is outside every mapped region or inside one but at no body
+    ///   start: a call, a tail call, a resolved indirect branch and a return all
+    ///   arrive here, and the address is the one the guest branched to;
+    /// - the entry guard does not, and neither does the fault stub a body falls
+    ///   into when it runs off its end. Nothing has executed that names an
+    ///   address in the first case, and in the second the guest ran off the end
+    ///   of its own body rather than branching anywhere. An address here would
+    ///   be one the engine made up, which is worse than none.
+    ///
+    /// A `br` or `blr` to a register nothing resolved never reaches the run
+    /// time at all: the body is refused at translation and the refusal names the
+    /// register and the offset. That is why the address-less cases are guards
+    /// and not the branches a reader is most likely to be chasing.
     pub fault_address_valid: u64,
 }
 
