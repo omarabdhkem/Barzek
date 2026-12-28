@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 37;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 38;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -1231,6 +1231,14 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::LoadStorePair { .. }
             | Arm64Instruction::ReadSystemRegister { .. }
             | Arm64Instruction::WriteSystemRegister { .. }
+            // The extend forms only: the insert form needs the destination's
+            // other bits kept, and its lowering disagrees with the reference
+            // interpreter today, so it stays refused rather than shipping a
+            // wrong answer.
+            | Arm64Instruction::Bitfield {
+                op: arm64::BitfieldOperation::Signed | arm64::BitfieldOperation::Unsigned,
+                ..
+            }
             | Arm64Instruction::VectorDuplicate { .. }
             | Arm64Instruction::DataCacheZero { .. }
             | Arm64Instruction::ConditionalCompare { negate: true, .. }
@@ -3029,6 +3037,14 @@ impl Encoder {
             // Refused by `is_supported` until the lowering lands; the arm keeps
             // the match exhaustive.
             Arm64Instruction::DataCacheZero { rt } => self.lower_data_cache_zero(rt),
+            Arm64Instruction::Bitfield {
+                rd,
+                rn,
+                immr,
+                imms,
+                op,
+                wide,
+            } => self.lower_bitfield(rd, rn, immr, imms, op, wide),
             Arm64Instruction::WriteSystemRegister { rt, register } => {
                 self.lower_write_system_register(rt, register)
             }
@@ -3273,6 +3289,73 @@ impl Encoder {
                 _ => self.code.extend_from_slice(&[0x49, 0x89, 0x02]), // mov [r10], rax
             }
         }
+    }
+
+    /// `SBFM`/`BFM`/`UBFM`: rotate, mask, then extend or insert.
+    ///
+    /// The field is the source rotated right by `immr` and masked to
+    /// `imms + 1` bits. `immr == 0` skips the rotate; `imms == 63` makes the
+    /// mask all ones; and when `imms < immr` the rotation is what wraps the
+    /// field round, which is the case a shift-then-mask gets wrong.
+    fn lower_bitfield(
+        &mut self,
+        rd: u8,
+        rn: u8,
+        immr: u8,
+        imms: u8,
+        op: arm64::BitfieldOperation,
+        wide: bool,
+    ) {
+        let bits = if wide { 64u32 } else { 32 };
+        let width = u32::from(imms) + 1;
+        let mask: u64 = if width >= 64 {
+            u64::MAX
+        } else {
+            (1u64 << width) - 1
+        };
+
+        self.load_frame(RAX, register_offset(rn as usize));
+        if !wide {
+            self.code.extend_from_slice(&[0x89, 0xc0]); // mov eax, eax
+        }
+        if immr != 0 {
+            if wide {
+                self.code.extend_from_slice(&[0x48, 0xc1, 0xc8, immr]); // ror rax, imm8
+            } else {
+                self.code.extend_from_slice(&[0xc1, 0xc8, immr % 32]); // ror eax, imm8
+            }
+        }
+        if mask != u64::MAX {
+            self.mov_imm64(R11, mask);
+            self.code.extend_from_slice(&[0x4c, 0x21, 0xd8]); // and rax, r11 (REX.R for the r11 source)
+        }
+        match op {
+            arm64::BitfieldOperation::Unsigned => {}
+            arm64::BitfieldOperation::Signed => {
+                let shift = 63 - u32::from(imms).min(bits - 1);
+                if shift != 0 {
+                    self.code.push(0x48);
+                    self.code.push(0xc1);
+                    self.code.push(0xe0);
+                    self.code.push(shift as u8); // shl rax, shift
+                    self.code.push(0x48);
+                    self.code.push(0xc1);
+                    self.code.push(0xf8);
+                    self.code.push(shift as u8); // sar rax, shift
+                }
+            }
+            arm64::BitfieldOperation::Insert => {
+                // The destination keeps every bit the field does not cover, and
+                // the field is inserted under it.
+                self.load_frame(R11, register_offset(rd as usize));
+                if mask != u64::MAX {
+                    self.mov_imm64(RCX, !mask);
+                    self.code.extend_from_slice(&[0x49, 0x21, 0xcb]); // and r11, rcx
+                }
+                self.code.extend_from_slice(&[0x49, 0x09, 0xc3]); // or rax, r11
+            }
+        }
+        self.store_frame(register_offset(rd as usize), RAX);
     }
 
     /// `MSR TPIDR_EL0, Xt`: the guest sets its own thread pointer.

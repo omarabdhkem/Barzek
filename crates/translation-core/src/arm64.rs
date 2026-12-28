@@ -803,6 +803,26 @@ pub enum Arm64Instruction {
         /// load to the destination register's width.
         signed: bool,
     },
+    /// `SBFM`/`BFM`/`UBFM`: the bitfield family.
+    ///
+    /// One encoding, three operations: the field is the source rotated right by
+    /// `immr` and masked to `imms + 1` bits, and the operation decides what
+    /// happens to it - sign-extended into the destination, zero-extended into
+    /// it, or inserted into the destination's low bits keeping the rest.
+    Bitfield {
+        /// Destination register (`Rd`).
+        rd: u8,
+        /// Source register (`Rn`).
+        rn: u8,
+        /// Right rotation applied before the field is taken.
+        immr: u8,
+        /// Highest bit of the field.
+        imms: u8,
+        /// Which of the three operations this is.
+        op: BitfieldOperation,
+        /// `true` for the 64-bit form (`sf`), `false` for the 32-bit one.
+        wide: bool,
+    },
     /// `MSR <system register>, Xt`: write a guest-visible system register.
     ///
     /// Only the thread pointers are writable here, because they are the guest's
@@ -1042,6 +1062,17 @@ pub enum ExceptionKind {
     Breakpoint,
     /// `HLT #imm`: a halt.
     Halt,
+}
+
+/// Which bitfield operation an `SBFM`/`BFM`/`UBFM` word encodes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BitfieldOperation {
+    /// `SBFM`: sign-extend the field into the destination.
+    Signed,
+    /// `BFM`: insert the field into the destination's low bits.
+    Insert,
+    /// `UBFM`: zero-extend the field into the destination.
+    Unsigned,
 }
 
 /// The guest's cache line, in bytes.
@@ -1928,6 +1959,38 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
             mode,
             width: 1 << size,
             signed: opc >= 0b10,
+        });
+    }
+
+    // `SBFM`/`BFM`/`UBFM`: `sf opc 100110 N immr imms Rn Rd`.
+    //
+    // `N` must equal `sf`, and `opc` picks the operation. `sxtw x2, w0` - the
+    // first bitfield word main executes - is the signed form with a field that
+    // spans the whole 32-bit source.
+    if word & 0x1f80_0000 == 0x1300_0000 {
+        let wide = (word >> 31) & 1 == 1;
+        if ((word >> 22) & 1 == 1) != wide {
+            return Err(TranslationError::UnsupportedInstruction { word, offset });
+        }
+        let op = match (word >> 29) & 0x3 {
+            0b00 => BitfieldOperation::Signed,
+            0b01 => BitfieldOperation::Insert,
+            0b10 => BitfieldOperation::Unsigned,
+            _ => return Err(TranslationError::UnsupportedInstruction { word, offset }),
+        };
+        let rd = (word & 0x1f) as u8;
+        let rn = ((word >> 5) & 0x1f) as u8;
+        let immr = ((word >> 16) & 0x3f) as u8;
+        let imms = ((word >> 10) & 0x3f) as u8;
+        check_gpr_or_zero(rd, offset)?;
+        check_gpr_or_zero(rn, offset)?;
+        return Ok(Arm64Instruction::Bitfield {
+            rd,
+            rn,
+            immr,
+            imms,
+            op,
+            wide,
         });
     }
 

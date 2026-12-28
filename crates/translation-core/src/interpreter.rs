@@ -398,6 +398,50 @@ impl ReferenceInterpreter {
                 // exists here so the decoder's class can be checked against the
                 // whole image, and the translator refuses it until it is
                 // lowered.
+                I::Bitfield {
+                    rd,
+                    rn,
+                    immr,
+                    imms,
+                    op,
+                    wide,
+                } => {
+                    // The reference interpreter is where the translator's answer
+                    // is checked, so it computes the same three operations the
+                    // same way: rotate, mask, then extend or insert.
+                    let bits = if wide { 64u32 } else { 32 };
+                    let source = read_register(&registers, rn);
+                    let source = if wide {
+                        source
+                    } else {
+                        source & u64::from(u32::MAX)
+                    };
+                    let rotated = if immr == 0 {
+                        source
+                    } else {
+                        source.rotate_right(u32::from(immr) % bits)
+                    };
+                    let width = u32::from(imms) + 1;
+                    let mask = if width >= 64 {
+                        u64::MAX
+                    } else {
+                        (1u64 << width) - 1
+                    };
+                    let field = rotated & mask;
+                    let value = match op {
+                        crate::arm64::BitfieldOperation::Unsigned => field,
+                        crate::arm64::BitfieldOperation::Signed => {
+                            let shift = 64 - width;
+                            (((field << shift) as i64) >> shift) as u64
+                        }
+                        crate::arm64::BitfieldOperation::Insert => {
+                            let destination = read_register(&registers, rd);
+                            (destination & !mask) | field
+                        }
+                    };
+                    write_register(&mut registers, rd, value);
+                    next_pc
+                }
                 I::WriteSystemRegister { .. } => {
                     return Err(TranslationError::UnsupportedInstruction {
                         word: 0,

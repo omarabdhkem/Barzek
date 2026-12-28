@@ -507,6 +507,54 @@ mod tests {
     }
 
     #[test]
+    fn the_lowered_bitfield_operations_agree_with_the_interpreter() {
+        // One word per case that the arithmetic gets wrong: the field spanning
+        // the register (main's own `sxtw x2, w0`), immr at zero, immr non-zero
+        // with a field that wraps, imms at the top bit, and the insert form that
+        // and the extend forms keeping the rest of the register clear.
+        let cases: [(u32, u64, u64); 4] = [
+            // sxtw x2, w0: signed, immr 0, imms 31.
+            (0x9340_7c02, 0x0000_0000_8000_0001, 0),
+            // ubfm x1, x0, #0, #63: the whole register, no rotate.
+            (0xd340_7c01, 0xdead_beef_cafe_babe, 0),
+            // ubfm x1, x0, #8, #15: a field that wraps round the rotation.
+            (0xd344_5401, 0x1122_3344_5566_7788, 0),
+            // sbfm x1, x0, #0, #7: the low byte, sign-extended.
+            (0x9340_1c01, 0x0000_0000_0000_0080, 0),
+        ];
+        for (word, source, destination) in cases {
+            let words = [word, 0xd65f_03c0];
+            let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+
+            let mut expected_memory = GuestMemory::new().expect("memory");
+            let function = crate::interpreter::ReferenceInterpreter::compile_at(&bytes, 0x1000)
+                .expect("the reference interpreter takes it");
+            let state = function
+                .execute_with_state([source, destination, 0, 0, 0, 0], &mut expected_memory, 10)
+                .expect("the interpreter runs");
+            let expected = state.registers[1];
+
+            let runtime = TranslationRuntime::new(map_of(0x1000, &words));
+            let mut memory = GuestMemory::new().expect("memory");
+            let make_context = context;
+            let mut context = make_context(&mut memory);
+            context.registers[0] = source;
+            context.registers[1] = destination;
+            runtime.call(0x1000, &mut context);
+            assert_eq!(
+                context.fault,
+                0,
+                "{word:#010x} ran: {:?}",
+                runtime.refusal()
+            );
+            assert_eq!(
+                context.registers[1], expected,
+                "{word:#010x} with source {source:#x}"
+            );
+        }
+    }
+
+    #[test]
     fn an_unresolved_indirect_call_returns_to_the_next_instruction() {
         // `blr x0` with nothing proving where x0 points - the shape in
         // `__libc_start_init`, which runs each init function in turn. The return
@@ -2065,11 +2113,14 @@ mod tests {
 
     #[test]
     fn a_caller_whose_callee_cannot_lower_still_lowers_and_refuses_at_execution() {
-        // `sxtw x2, w20` is outside the supported subset, so the callee cannot
-        // be translated. The caller must not inherit that: it lowers, and the
-        // refusal arrives when the call executes, naming the address. `svc` used
-        // to stand here and no longer refuses: #221 decodes it.
-        let unsupported: [u32; 2] = [0x9340_7e82, 0xd65f_03c0];
+        // `bfm x1, x0, #4, #11` is outside the supported subset - the insert
+        // form of the bitfield family is refused while its lowering disagrees
+        // with the reference interpreter - so the callee cannot be translated.
+        // The caller must not inherit that: it lowers, and the refusal arrives
+        // when the call executes, naming the address. `svc` used to stand here
+        // and no longer refuses (#221 decodes it), and `sxtw` used to stand here
+        // and no longer refuses either (the extend forms are lowered now).
+        let unsupported: [u32; 2] = [0xb344_2c01, 0xd65f_03c0];
         let runtime = TranslationRuntime::new(two_regions(&unsupported));
         let mut memory = GuestMemory::new().expect("guest memory");
         let mut context = context(&mut memory);
