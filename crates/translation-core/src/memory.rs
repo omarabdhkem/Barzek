@@ -13,6 +13,13 @@ struct Region {
     bytes: Vec<u8>,
 }
 
+impl Region {
+    /// One past the last address the region covers.
+    fn end(&self) -> u64 {
+        self.base + self.bytes.len() as u64
+    }
+}
+
 /// A set of guest-addressed byte regions. Guest addresses are integer offsets;
 /// no guest value is converted into or dereferenced as a host pointer.
 /// How many stack-pointer writes the ring keeps.
@@ -201,6 +208,68 @@ impl GuestMemory {
             }
         }
         self.regions.push(Region { base, bytes });
+        self.regions.sort_unstable_by_key(|region| region.base);
+        Ok(())
+    }
+
+    /// Remove a range from the guest's address space.
+    ///
+    /// The range becomes a hole rather than a copy of zeros: a later access to
+    /// it faults, which is the whole point. A guest that frees a buffer and
+    /// keeps using it has to fail here the way it would fail on a kernel, or
+    /// the engine hides exactly the class of bug `munmap` exists to expose.
+    ///
+    /// A partial unmap leaves the rest of the mapping in place: the region is
+    /// split around the hole, not shortened. The range must be fully mapped -
+    /// the syscall's own rule is that a range containing an unmapped page fails
+    /// rather than succeeding halfway - so a gap inside the range is refused.
+    pub fn unmap(&mut self, base: u64, size: usize) -> Result<(), TranslationError> {
+        let invalid = TranslationError::InvalidMemoryRegion { base, size };
+        if size == 0 {
+            return Err(invalid);
+        }
+        let end = base
+            .checked_add(size as u64)
+            .ok_or(TranslationError::InvalidMemoryRegion { base, size })?;
+        // Every byte of the range has to belong to a region, and the regions
+        // have to cover it without a hole of their own.
+        let mut cursor = base;
+        while cursor < end {
+            let Some(region) = self
+                .regions
+                .iter()
+                .find(|region| region.base <= cursor && cursor < region.end())
+            else {
+                return Err(invalid);
+            };
+            cursor = region.end().min(end);
+        }
+        let mut rebuilt: Vec<Region> = Vec::with_capacity(self.regions.len() + 1);
+        for region in std::mem::take(&mut self.regions) {
+            let region_end = region.end();
+            if region_end <= base || region.base >= end {
+                rebuilt.push(region);
+                continue;
+            }
+            if region.base < base {
+                let head = (base - region.base) as usize;
+                rebuilt.push(Region {
+                    base: region.base,
+                    bytes: region.bytes[..head].to_vec(),
+                });
+            }
+            if region_end > end {
+                let tail = (end - region.base) as usize;
+                rebuilt.push(Region {
+                    base: end,
+                    bytes: region.bytes[tail..].to_vec(),
+                });
+            }
+        }
+        if rebuilt.len() > MAX_REGION_COUNT {
+            return Err(invalid);
+        }
+        self.regions = rebuilt;
         self.regions.sort_unstable_by_key(|region| region.base);
         Ok(())
     }
@@ -487,6 +556,77 @@ mod tests {
             memory.read_u64(0x1001),
             Err(TranslationError::MemoryOutOfBounds { .. })
         ));
+    }
+
+    #[test]
+    fn an_unmapped_range_becomes_a_hole_and_the_rest_stays_mapped() {
+        // The point of an unmap is that the removed range faults and the kept
+        // range does not: a model that zeroes the range instead would let a
+        // guest read a freed buffer and see nothing wrong.
+        let mut memory = GuestMemory::new().expect("memory");
+        memory.map_zeroed(0x4000, 0x100).expect("a region");
+        memory
+            .write_u64(0x4000, 0x1111_2222_3333_4444)
+            .expect("write the head");
+        memory
+            .write_u64(0x4080, 0x5555_6666_7777_8888)
+            .expect("write the tail");
+        memory.unmap(0x4040, 0x40).expect("unmap the middle");
+        assert_eq!(
+            memory.read_u64(0x4000).expect("the head is still mapped"),
+            0x1111_2222_3333_4444
+        );
+        assert_eq!(
+            memory.read_u64(0x4080).expect("the tail is still mapped"),
+            0x5555_6666_7777_8888
+        );
+        assert!(
+            memory.read_u64(0x4040).is_err(),
+            "the removed range must fault on a read"
+        );
+        assert!(
+            memory.write_u64(0x4040, 1).is_err(),
+            "the removed range must fault on a write"
+        );
+        // The last byte of the hole and the first byte after it, so the
+        // boundary is the one the caller asked for and not one byte off.
+        assert!(
+            memory.read_u64(0x4078).is_err(),
+            "the last byte of the hole"
+        );
+        assert!(memory.read_u64(0x4080).is_ok(), "the first byte after it");
+    }
+
+    #[test]
+    fn an_unmap_can_span_two_adjacent_regions_and_a_gap_is_refused() {
+        let mut memory = GuestMemory::new().expect("memory");
+        memory.map_zeroed(0x4000, 0x40).expect("the first region");
+        memory.map_zeroed(0x4040, 0x40).expect("the second region");
+        memory
+            .unmap(0x4020, 0x40)
+            .expect("a range covering both regions' shared edge");
+        assert!(memory.read_u64(0x4010).is_ok(), "the first region's head");
+        assert!(memory.read_u64(0x4030).is_err(), "the hole");
+        assert!(memory.read_u64(0x4060).is_ok(), "the second region's tail");
+
+        // A range with an unmapped page inside it fails rather than removing
+        // the half it can: the syscall answers the same way.
+        let mut memory = GuestMemory::new().expect("memory");
+        memory.map_zeroed(0x4000, 0x40).expect("the first region");
+        memory.map_zeroed(0x4080, 0x40).expect("the second region");
+        assert!(
+            memory.unmap(0x4000, 0x80).is_err(),
+            "a gap inside the range is refused"
+        );
+        assert!(
+            memory.read_u64(0x4000).is_ok(),
+            "a refused unmap leaves the memory as it was"
+        );
+        assert!(memory.unmap(0x4000, 0).is_err(), "a zero length is refused");
+        assert!(
+            memory.unmap(0x8000, 8).is_err(),
+            "a range outside every region is refused"
+        );
     }
 
     #[test]
