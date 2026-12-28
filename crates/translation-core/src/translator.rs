@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 55;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 56;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -2656,24 +2656,21 @@ impl Encoder {
                     self.store_register_or_discard(rd, RAX);
                 }
             }
-            // `add`/`sub` register: the first operand and the destination may
-            // be the stack pointer (`sub x1, sp, x1` is the image's own word at
-            // 0x25e6b0), so both go through the accessor that knows 31 means SP.
+            // `add`/`sub` register, shifted-register variant: a field of 31 is
+            // the zero register in all three positions, never the stack
+            // pointer. `neg xd, xm` is `sub xd, xzr, xm` and lands here, so
+            // reading 31 as SP made every negation subtract from the stack
+            // pointer instead of from zero. The SP forms are the extended
+            // variant, which has its own arm.
             Arm64Instruction::Add { rd, rn, rm } => {
-                self.load_frame(RAX, sp_or_register_offset(rn as usize));
+                self.load_operand(RAX, rn);
                 self.alu_operand(0x03, RAX, rm);
-                self.store_frame(sp_or_register_offset(rd as usize), RAX);
-                if rd == 31 {
-                    self.record_stack_pointer();
-                }
+                self.store_register_or_discard(rd, RAX);
             }
             Arm64Instruction::Sub { rd, rn, rm } => {
-                self.load_frame(RAX, sp_or_register_offset(rn as usize));
+                self.load_operand(RAX, rn);
                 self.alu_operand(0x2b, RAX, rm);
-                self.store_frame(sp_or_register_offset(rd as usize), RAX);
-                if rd == 31 {
-                    self.record_stack_pointer();
-                }
+                self.store_register_or_discard(rd, RAX);
             }
             Arm64Instruction::AddShifted {
                 rd,
@@ -6258,9 +6255,12 @@ mod tests {
         //   helper, which is the guard;
         // - `register_offset(rs as usize)` once: a store-exclusive's status
         //   register, written under an `rs != 31` test;
-        // - `sp_or_register_offset(rd as usize)` four times: add and sub
+        // - `sp_or_register_offset(rd as usize)` twice: add and sub
         //   immediate, where the ISA says 31 is SP, and each is followed by the
-        //   stack-pointer record;
+        //   stack-pointer record. The shifted-register add and sub used to be
+        //   here too, and they were wrong: 31 in that variant is the zero
+        //   register in all three positions, so `neg` subtracted from the stack
+        //   pointer instead of from zero;
         // - `disp` once: inside the writeback helper, which decides what 31
         //   means before it gets there. The vector writebacks call it rather
         //   than storing the slot themselves, so a base of SP moves SP.
@@ -6285,8 +6285,6 @@ mod tests {
             "register_offset(index)",
             "register_offset(index)",
             "register_offset(rs as usize)",
-            "sp_or_register_offset(rd as usize)",
-            "sp_or_register_offset(rd as usize)",
             "sp_or_register_offset(rd as usize)",
             "sp_or_register_offset(rd as usize)",
         ];

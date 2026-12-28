@@ -4993,16 +4993,19 @@ mod tests {
     }
 
     #[test]
-    fn the_lowered_subtraction_reads_the_stack_pointer_from_rn_31() {
-        // The image's word at 0x25e6b0: `sub x1, sp, x1`. Rn = 31 in this form
-        // is the stack pointer, and the frame keeps it where the register file's
-        // thirty-first slot would be, so the read has to land on it.
-        let words: [u32; 2] = [0xcb01_03e1, 0xd65f_03c0]; // sub x1, sp, x1; ret
+    fn the_lowered_shifted_subtraction_reads_rn_31_as_the_zero_register() {
+        // The image's word at 0x25e6b0: 0xcb01_03e1, which is `neg x1, x1` -
+        // `sub x1, xzr, x1` in the shifted-register variant, where a field of 31
+        // is the zero register in every position. Reading 31 as the stack
+        // pointer here made it `sp - x1`, and the stack pointer is deliberately
+        // not zero in this context, so the two readings cannot agree.
+        let words: [u32; 2] = [0xcb01_03e1, 0xd65f_03c0]; // neg x1, x1; ret
         let runtime = TranslationRuntime::new(map_of(0x1000, &words));
         let mut memory = GuestMemory::new().expect("memory");
         let make_context = context;
         let mut context = make_context(&mut memory);
         let sp = context.sp;
+        assert_ne!(sp, 0, "the fixture must not be able to pass on a zero SP");
         context.registers[1] = 0x10;
         runtime.call(0x1000, &mut context);
         assert_eq!(
@@ -5013,8 +5016,12 @@ mod tests {
         );
         assert_eq!(
             context.registers[1],
-            sp - 0x10,
-            "the result is the stack pointer minus x1"
+            0u64.wrapping_sub(0x10),
+            "the result is zero minus x1, not the stack pointer minus x1"
+        );
+        assert_eq!(
+            context.sp, sp,
+            "the subtraction leaves the stack pointer alone"
         );
     }
 
