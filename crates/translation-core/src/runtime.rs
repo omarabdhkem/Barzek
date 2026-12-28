@@ -984,18 +984,13 @@ mod tests {
     }
 
     #[test]
-    #[test]
-    #[ignore = "reproduction: with two pair stores in one callee, guest memory at the \
-                first store's address is zero and the second store's address holds the \
-                values - so the first store either never ran or wrote where the second \
-                one did"]
     fn two_pair_stores_in_a_callee_land_at_their_own_addresses() {
         let mut map = CodeMap::new();
         map.insert(
             0x9700,
             [
                 0xd101_03ffu32, // sub sp, sp, #64
-                0x9400_0010,    // bl 0x9740
+                0x9400_000f,    // bl 0x9740
                 0x9101_03ff,    // add sp, sp, #64
                 0xaa13_03e0,    // mov x0, x19
                 0xaa14_03e1,    // mov x1, x20
@@ -1073,9 +1068,7 @@ mod tests {
         assert_eq!(context.registers[3], 0x2222_2222_2222_2222, "x22 from #32");
     }
 
-    #[ignore = "reproduction: with one pair saved the caller reads both registers back, \
-                and with a second pair saved at another offset it reads x19 back and x20 \
-                as zero; the same sequence as one body and inside a unit passes either way"]
+    #[test]
     fn a_callee_that_saves_and_restores_a_pair_returns_the_callers_values() {
         // The shape left in the live run: a callee saves x19 and x20, uses
         // them, restores them from the same slot, and returns. If a restore
@@ -1084,7 +1077,7 @@ mod tests {
             // (sp offset, save word, extra save word, restore word)
             (16, 0xa901_53f3, 0xa902_53f3, 0xa941_53f3), // one pair at #16
             (32, 0xa902_53f3, 0xa901_53f3, 0xa942_53f3), // one pair at #32
-            (16, 0xa901_53f3, 0xa901_03f3, 0xa941_53f3), // and a lower pair too
+            (16, 0xa901_53f3, 0xa903_57f5, 0xa941_53f3), // and a pair above it too
         ];
         for (offset, save, extra_save, restore) in cases {
             let mut map = CodeMap::new();
