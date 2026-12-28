@@ -1133,6 +1133,42 @@ mod tests {
     }
 
     #[test]
+    fn the_lowered_conditional_compare_sets_the_flags_from_the_sum_only_when_it_holds() {
+        // `ccmn` writes the flags either way. Three cases: the condition holds
+        // and the sum carries out of 32 bits, the condition does not hold so the
+        // immediate lands unchanged, and the immediate operand form.
+        let cases: [(u32, [u64; 2], u64, u64); 3] = [
+            // ccmn w0, w1, #4, eq with Z set: 0xffffffff + 1 = 0 with carry.
+            (0x7a41_0804, [0xffff_ffff, 1], 0b0100, 0b0110),
+            // The same word with Z clear: eq does not hold, flags take the 4.
+            (0x7a41_0804, [0xffff_ffff, 1], 0b0000, 0b0100),
+            // ccmn w0, #1, #2, eq with Z set: 0 + 1 = 1, no carry.
+            (0x7a41_0002, [0, 0], 0b0100, 0b0000),
+        ];
+        for (word, operands, flags_in, expected) in cases {
+            let words = [word, 0xd65f_03c0];
+            let runtime = TranslationRuntime::new(map_of(0x1000, &words));
+            let mut memory = GuestMemory::new().expect("memory");
+            let make_context = context;
+            let mut context = make_context(&mut memory);
+            context.registers[0] = operands[0];
+            context.registers[1] = operands[1];
+            context.flags = flags_in;
+            runtime.call(0x1000, &mut context);
+            assert_eq!(
+                context.fault,
+                0,
+                "{word:#010x} ran: {:?}",
+                runtime.refusal()
+            );
+            assert_eq!(
+                context.flags, expected,
+                "{word:#010x} with flags in {flags_in:#06b}"
+            );
+        }
+    }
+
+    #[test]
     fn the_lowered_vector_pair_moves_sixteen_bytes_per_register_from_a_misaligned_address() {
         // `stp q0, q1, [x1]` then `ldp q2, q3, [x1]`, with x1 one byte past the
         // region's start: the element is deliberately misaligned, so an aligned

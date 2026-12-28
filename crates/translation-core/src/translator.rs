@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 28;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 29;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -1226,6 +1226,7 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::LoadStorePair { .. }
             | Arm64Instruction::ReadSystemRegister { .. }
             | Arm64Instruction::VectorDuplicate { .. }
+            | Arm64Instruction::ConditionalCompare { negate: true, .. }
             | Arm64Instruction::VectorLoadStore {
                 width: 1 | 2 | 4 | 8 | 16,
                 ..
@@ -3021,9 +3022,14 @@ impl Encoder {
             }
             // Refused by `is_supported` until the lowering lands; the arm keeps
             // the match exhaustive.
-            Arm64Instruction::ConditionalCompare { .. } => {
-                panic!("the conditional compare is refused before lowering")
-            }
+            Arm64Instruction::ConditionalCompare {
+                rn,
+                rm,
+                cond,
+                nzcv,
+                immediate,
+                ..
+            } => self.lower_conditional_compare(rn, rm, cond, nzcv, immediate),
             Arm64Instruction::VectorLoadStorePair {
                 rt,
                 rt2,
@@ -3257,6 +3263,47 @@ impl Encoder {
                 _ => self.code.extend_from_slice(&[0x49, 0x89, 0x02]), // mov [r10], rax
             }
         }
+    }
+
+    /// `CCMN Wn, <Wm|#imm5>, #nzcv, cond`.
+    ///
+    /// The flags are written either way, from one store: the condition picks
+    /// which value is stored, not where it goes. Both operands are the 32-bit
+    /// forms, so the sum is taken in 32 bits. `load_guest_value` always answers
+    /// in `RAX`, so the second operand is moved to `RCX` before the first is
+    /// loaded - loading both into `RAX` leaves the sum of one operand and
+    /// whatever `RCX` happened to hold, which is a wrong answer that still
+    /// looks like a flag computation.
+    fn lower_conditional_compare(
+        &mut self,
+        rn: u8,
+        rm: u8,
+        cond: arm64::Condition,
+        nzcv: u8,
+        immediate: bool,
+    ) {
+        self.emit_condition(cond);
+        self.test_register(RAX, RAX);
+        let holds = self.jcc_rel32(0x5); // jne: the condition holds
+        self.mov_imm64(RAX, u64::from(nzcv));
+        let done = self.jmp_rel32();
+        let taken = self.code.len();
+        self.patch_rel32(holds, taken);
+        if immediate {
+            self.load_guest_value(rn);
+            self.code.extend_from_slice(&[0x89, 0xc0]); // mov eax, eax: the 32-bit value
+            self.code.extend_from_slice(&[0x83, 0xc0, rm]); // add eax, imm8
+        } else {
+            self.load_guest_value(rm);
+            self.code.extend_from_slice(&[0x89, 0xc1]); // mov ecx, eax
+            self.load_guest_value(rn);
+            self.code.extend_from_slice(&[0x89, 0xc0]); // mov eax, eax
+            self.code.extend_from_slice(&[0x01, 0xc8]); // add eax, ecx
+        }
+        self.pack_nzcv_add();
+        let end = self.code.len();
+        self.patch_rel32(done, end);
+        self.store_byte_frame(NZCV_OFFSET, RAX);
     }
 
     /// `LDP`/`STP` of two vector registers through the sixteen-byte bridge.
@@ -3752,6 +3799,13 @@ impl Encoder {
     /// carry flag is the guest carry itself, while the subtraction form has to
     /// read it inverted (guest `C` is "no borrow").
     fn materialize_nzcv_add(&mut self) {
+        self.pack_nzcv_add();
+        self.store_byte_frame(NZCV_OFFSET, RAX);
+    }
+
+    /// The packing half of [`Self::materialize_nzcv_add`], leaving the byte in
+    /// `al` so a caller with more than one path can store it once.
+    fn pack_nzcv_add(&mut self) {
         self.code.extend_from_slice(&[0x0f, 0x98, 0xc0]); // sets al (N)
         self.code.extend_from_slice(&[0x0f, 0x94, 0xc1]); // setz cl (Z)
         self.code.extend_from_slice(&[0x0f, 0x92, 0xc2]); // setb dl (C)
@@ -3762,7 +3816,6 @@ impl Encoder {
         self.code.extend_from_slice(&[0x08, 0xc8]); // or al, cl
         self.code.extend_from_slice(&[0x08, 0xd0]); // or al, dl
         self.code.extend_from_slice(&[0x44, 0x08, 0xd8]); // or al, r11b
-        self.store_byte_frame(NZCV_OFFSET, RAX);
     }
 
     /// Evaluate one guest condition from the NZCV byte into `rax` (0 or 1).
