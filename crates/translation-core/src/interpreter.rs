@@ -584,17 +584,22 @@ impl ReferenceInterpreter {
                     // The reference interpreter is where the translator's answer
                     // is checked, so it computes the same three operations the
                     // same way: rotate, mask, then extend or insert.
-                    let bits = if wide { 64u32 } else { 32 };
                     let source = read_register(&registers, rn);
                     let source = if wide {
                         source
                     } else {
                         source & u64::from(u32::MAX)
                     };
+                    // The rotate is within the width: a 32-bit form that
+                    // rotated the 64-bit register would bring the field's bits
+                    // down by the wrong amount, and for `BFI` with a high `immr`
+                    // it puts the field outside the mask entirely.
                     let rotated = if immr == 0 {
                         source
+                    } else if wide {
+                        source.rotate_right(u32::from(immr) % 64)
                     } else {
-                        source.rotate_right(u32::from(immr) % bits)
+                        u64::from((source as u32).rotate_right(u32::from(immr) % 32))
                     };
                     // The field's width is not always `imms + 1`. When the field
                     // does not wrap (`imms >= immr`) it starts at `immr`, so it
@@ -607,10 +612,32 @@ impl ReferenceInterpreter {
                     } else {
                         u32::from(imms) + 1
                     };
-                    let mask = if width >= 64 {
+                    let ones = if width >= 64 {
                         u64::MAX
                     } else {
                         (1u64 << width) - 1
+                    };
+                    // The extend forms put the field at the bottom of the result,
+                    // so the mask is the field's own ones. The insert form puts
+                    // the field back where it came from, which is those ones
+                    // rotated right by `immr` and, when the field wraps, round
+                    // the top with it: `bfi x0, x1, #51, #1` writes bit 51, not
+                    // bit 0, and that difference is a plausible wrong answer
+                    // rather than a fault.
+                    // `BFM` is two aliases and the alias decides where the
+                    // field lands: `imms >= immr` is `BFXIL`, whose field goes
+                    // to bit 0 and whose mask is the field's own ones;
+                    // `imms < immr` is `BFI`, whose field goes to bit
+                    // `datasize - immr` and whose mask is the ones rotated right
+                    // by `immr`. The rotation of the source above serves both.
+                    let mask = if op == crate::arm64::BitfieldOperation::Insert && imms < immr {
+                        if wide {
+                            ones.rotate_right(u32::from(immr) % 64)
+                        } else {
+                            u64::from((ones as u32).rotate_right(u32::from(immr) % 32))
+                        }
+                    } else {
+                        ones
                     };
                     let field = rotated & mask;
                     let value = match op {
@@ -622,7 +649,14 @@ impl ReferenceInterpreter {
                             (((field << shift) as i64) >> shift) as u64
                         }
                         crate::arm64::BitfieldOperation::Insert => {
-                            let destination = read_register(&registers, rd);
+                            // A 32-bit form keeps only the destination's low
+                            // word, because the write that follows clears the
+                            // upper half.
+                            let destination = if wide {
+                                read_register(&registers, rd)
+                            } else {
+                                read_register(&registers, rd) & u64::from(u32::MAX)
+                            };
                             (destination & !mask) | field
                         }
                     };

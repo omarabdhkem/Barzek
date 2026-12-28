@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 52;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 53;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -1368,14 +1368,7 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::MultiplyLong { .. }
             | Arm64Instruction::LoadExclusive { .. }
             | Arm64Instruction::StoreExclusive { .. }
-            // The extend forms only: the insert form needs the destination's
-            // other bits kept, and its lowering disagrees with the reference
-            // interpreter today, so it stays refused rather than shipping a
-            // wrong answer.
-            | Arm64Instruction::Bitfield {
-                op: arm64::BitfieldOperation::Signed | arm64::BitfieldOperation::Unsigned,
-                ..
-            }
+            | Arm64Instruction::Bitfield { .. }
             | Arm64Instruction::VectorModifiedImmediate { .. }
             | Arm64Instruction::VectorDuplicate { .. }
             | Arm64Instruction::DataCacheZero { .. }
@@ -4088,10 +4081,27 @@ impl Encoder {
         } else {
             u32::from(imms) + 1
         };
-        let mask: u64 = if width >= 64 {
+        let ones: u64 = if width >= 64 {
             u64::MAX
         } else {
             (1u64 << width) - 1
+        };
+        // `BFM` is two aliases and the alias decides where the field lands.
+        // `imms >= immr` is `BFXIL`: it takes `width` bits of the source from
+        // `immr` and puts them at bit 0, so the mask is the field's own ones.
+        // `imms < immr` is `BFI`: it puts the source's low `width` bits at bit
+        // `datasize - immr`, so the mask is the ones rotated right by `immr`.
+        // The rotation of the source below serves both: it brings a `BFXIL`
+        // field down to bit 0 and a `BFI` field up to its place. Only the mask
+        // differs, and getting it wrong is a plausible number, not a fault.
+        let mask: u64 = if op == arm64::BitfieldOperation::Insert && imms < immr {
+            if wide {
+                ones.rotate_right(u32::from(immr) % 64)
+            } else {
+                u64::from((ones as u32).rotate_right(u32::from(immr) % 32))
+            }
+        } else {
+            ones
         };
 
         self.load_operand(RAX, rn);
@@ -4127,14 +4137,25 @@ impl Encoder {
                 }
             }
             arm64::BitfieldOperation::Insert => {
-                // The destination keeps every bit the field does not cover, and
-                // the field is inserted under it.
+                // The destination keeps every bit the field does not cover. A
+                // 32-bit form writes `Wd`, so only its low word survives and the
+                // upper half is cleared by the write rather than kept.
                 self.load_frame(R11, register_offset(rd as usize));
-                if mask != u64::MAX {
+                if !wide {
+                    // mov r11d, r11d
+                    self.emit_rex(false, R11, 0, R11);
+                    self.code
+                        .extend_from_slice(&[0x89, 0xc0 | ((R11 & 7) << 3) | (R11 & 7)]);
+                }
+                if mask == u64::MAX {
+                    // The field covers every bit, so the destination contributes
+                    // nothing.
+                    self.code.extend_from_slice(&[0x45, 0x31, 0xdb]); // xor r11d, r11d
+                } else {
                     self.mov_imm64(RCX, !mask);
                     self.code.extend_from_slice(&[0x49, 0x21, 0xcb]); // and r11, rcx
                 }
-                self.code.extend_from_slice(&[0x49, 0x09, 0xc3]); // or rax, r11
+                self.code.extend_from_slice(&[0x49, 0x0b, 0xc3]); // or rax, r11
             }
         }
         self.store_register_or_discard(rd, RAX);
