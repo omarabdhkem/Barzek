@@ -800,6 +800,93 @@ mod tests {
     }
 
     #[test]
+    fn every_register_survives_a_supervisor_call_and_the_resume_after_it() {
+        // A distinct constant in each of X0..X30, so a slot offset that
+        // disagrees by one shows up as a shift in the whole set rather than as
+        // one wrong value among three checked ones. The block does nothing but
+        // raise the exception, so anything that changes is the boundary.
+        let words = [
+            0xd400_0001, // 0x9000: svc #0
+            0xd280_001e, // 0x9004: mov x30, #0
+            0xd65f_03c0, // 0x9008: ret
+        ];
+        let runtime = TranslationRuntime::new(map_of(0x9000, &words));
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        let expected: Vec<u64> = (0..31u64)
+            .map(|index| 0x1000_0000_0000_0000 + index)
+            .collect();
+        for (index, value) in expected.iter().enumerate() {
+            context.registers[index] = *value;
+        }
+
+        runtime.call(0x9000, &mut context);
+        assert_ne!(context.fault, 0, "the supervisor call ends the block");
+        // X30 is the one register a call root owns: it clears it because a root
+        // has no return address, which is `call`'s documented behaviour and not
+        // part of this question. Everything the guest set is X0..X29 here.
+        assert_eq!(
+            &context.registers[..30],
+            &expected[..30],
+            "the block that raised the exception hands every register back"
+        );
+
+        // Dirty every host register the block uses before the resume, so a
+        // block that trusted a carried-over mapping would be caught rather than
+        // lucky.
+        let mut other = make_context(&mut memory);
+        for (index, value) in (0..31u64).enumerate() {
+            other.registers[index] = 0x2000_0000_0000_0000 + value;
+        }
+        runtime.call(0x9000, &mut other);
+
+        runtime.resume(0x9004, &mut context);
+        assert_eq!(context.fault, 0, "the resume ran: {:?}", runtime.refusal());
+        assert_eq!(
+            &context.registers[..30],
+            &expected[..30],
+            "and the resumed block reloads every one of them from the frame"
+        );
+
+        // The same question for a unit: a caller whose callee raises the
+        // exception, so the block that faults is carried inside another body's
+        // translation and its epilogue is the unit's, not a single body's.
+        let mut map = CodeMap::new();
+        map.insert(
+            0xa000,
+            [0x9400_0004u32, 0xd280_001e, 0xd65f_03c0] // bl 0xa010; mov x30, #0; ret
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("the caller");
+        map.insert(
+            0xa010,
+            [0xd400_0001u32, 0xd280_001e, 0xd65f_03c0] // svc #0; mov x30, #0; ret
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("the callee that raises the exception");
+        let runtime = TranslationRuntime::new(map);
+        let mut context = make_context(&mut memory);
+        for (index, value) in expected.iter().enumerate() {
+            context.registers[index] = *value;
+        }
+        runtime.call(0xa000, &mut context);
+        assert_ne!(
+            context.fault, 0,
+            "the callee's supervisor call ends the chain"
+        );
+        assert_eq!(
+            &context.registers[..30],
+            &expected[..30],
+            "and a callee inside a unit hands every register back too"
+        );
+    }
+
+    #[test]
     fn a_resume_after_a_supervisor_call_sees_every_register_the_call_left() {
         // The harness hands back the context it took at the call, so the values
         // are right at the boundary. What this asks is whether the resumed block
