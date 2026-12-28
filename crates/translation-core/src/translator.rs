@@ -2787,8 +2787,11 @@ impl Encoder {
                 scale,
                 load,
                 signed,
+                post_index,
             } => {
-                self.lower_register_offset_memory(rt, rn, rm, width, extend, scale, load, signed);
+                self.lower_register_offset_memory(
+                    rt, rn, rm, width, extend, scale, load, signed, post_index,
+                );
             }
             Arm64Instruction::Return => {
                 let rel32 = self.jmp_rel32();
@@ -2841,6 +2844,7 @@ impl Encoder {
         scale: bool,
         load: bool,
         signed: bool,
+        post_index: bool,
     ) {
         let base_offset = if rn == 31 {
             SP_OFFSET
@@ -2861,8 +2865,16 @@ impl Encoder {
         if scale {
             self.shift_immediate(RAX, arm64::Shift::Lsl, width.trailing_zeros() as u8);
         }
-        self.alu_register(0x03, R11, RAX); // add r11, rax
-        self.store_frame(HELPER_ADDRESS_SLOT, R11);
+        if post_index {
+            // The access happens at the base; the base then moves to the
+            // indexed address, which is kept for the write-back below.
+            self.store_frame(HELPER_ADDRESS_SLOT, R11);
+            self.alu_register(0x03, R11, RAX); // add r11, rax
+            self.store_frame(TEMP_SLOT, R11);
+        } else {
+            self.alu_register(0x03, R11, RAX); // add r11, rax
+            self.store_frame(HELPER_ADDRESS_SLOT, R11);
+        }
         if !load {
             if rt == 31 {
                 self.code.extend_from_slice(&[0x31, 0xc0]);
@@ -2879,6 +2891,10 @@ impl Encoder {
                 self.shift_immediate(RAX, arm64::Shift::Asr, 64 - bits);
             }
             self.store_frame(register_offset(rt as usize), RAX);
+        }
+        if post_index {
+            self.load_frame(R11, TEMP_SLOT);
+            self.store_stack_or_register(rn, R11);
         }
     }
 

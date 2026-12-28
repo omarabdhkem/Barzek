@@ -640,6 +640,49 @@ mod tests {
     }
 
     #[test]
+    fn a_post_index_register_offset_load_moves_the_base_and_the_offset_one_does_not() {
+        // `ldrb w1, [x0], x2` then `ldrb w2, [x0, x3]`, with x2 = 1 and x3 = 1:
+        // the first reads the byte at the base and advances it, the second reads
+        // the byte after it and leaves the base where it is.
+        let words = [0x3862_6401u32, 0x3863_6802, 0xd65f_03c0];
+        let mut memory = GuestMemory::new().expect("memory");
+        memory
+            .map_region(0x20_0000, vec![0x11, 0x22, 0x33])
+            .expect("data");
+        let runtime = TranslationRuntime::new(map_of(0x1000, &words));
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        context.registers[0] = 0x20_0000;
+        context.registers[2] = 1;
+        context.registers[3] = 1;
+        runtime.call(0x1000, &mut context);
+        assert_eq!(context.fault, 0, "the block did not fault");
+        assert_eq!(
+            context.registers[1], 0x11,
+            "the post-index load read the base"
+        );
+        assert_eq!(context.registers[0], 0x20_0001, "and moved the base by one");
+        assert_eq!(
+            context.registers[2], 0x33,
+            "the offset load read one past the moved base"
+        );
+
+        let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let function =
+            crate::interpreter::ReferenceInterpreter::compile_at(&bytes, 0x1000).expect("body");
+        let mut interpreter_memory = GuestMemory::new().expect("memory");
+        interpreter_memory
+            .map_region(0x20_0000, vec![0x11, 0x22, 0x33])
+            .expect("data");
+        let state = function
+            .execute_with_state([0x20_0000, 0, 1, 1, 0, 0], &mut interpreter_memory, 100)
+            .expect("the interpreter runs");
+        assert_eq!(state.registers[1], 0x11);
+        assert_eq!(state.registers[0], 0x20_0001);
+        assert_eq!(state.registers[2], 0x33);
+    }
+
+    #[test]
     fn the_unscaled_byte_accesses_agree_across_both_backends() {
         // `ldurb w1, [x0, #-1]` over a mapped byte, `ldursb x2, [x0, #-1]` of a
         // byte with the top bit set, and `sturb w3, [x0], #1` which moves the
