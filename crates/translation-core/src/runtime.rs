@@ -1227,6 +1227,149 @@ mod tests {
     }
 
     #[test]
+    fn ands_against_a_shifted_register_sets_the_carry_the_shifter_names() {
+        // The flag-setting quarter of the logical shifted-register group. The
+        // carry is the part that goes wrong quietly: `lsl #n` carries out bit
+        // `bits - n`, `lsr #n` carries out bit `n - 1`, `asr #n` carries out
+        // the sign bit, and a shift of zero leaves the carry unchanged rather
+        // than clearing it - which is why the first case sets C on the way in
+        // and expects it back.
+        struct Case {
+            word: u32,
+            label: &'static str,
+            setup: &'static [(usize, u64)],
+            check: (usize, u64),
+            flags_in: u64,
+            flags_out: u64,
+        }
+        let cases: &[Case] = &[
+            Case {
+                word: 0x6a01_0042, // ands w2, w2, w1
+                label: "ands w2, w2, w1",
+                setup: &[(2, 0xffff_ffff_ff00_00ff), (1, 0x0f0f_0f0f)],
+                check: (2, 0x0f00_000f),
+                flags_in: 0b0010,
+                flags_out: 0b0010,
+            },
+            Case {
+                word: 0x6a08_013f, // tst w9, w8 - the Rd=31 form
+                label: "tst w9, w8",
+                setup: &[(0, 0x1234_5678), (9, 0x8000_0000), (8, 0x8000_0000)],
+                check: (0, 0x1234_5678),
+                flags_in: 0,
+                flags_out: 0b1000,
+            },
+            Case {
+                word: 0xea00_02bf, // tst x21, x0 - the 64-bit form
+                label: "tst x21, x0",
+                setup: &[(21, 0), (0, 5)],
+                check: (21, 0),
+                flags_in: 0,
+                flags_out: 0b0100,
+            },
+            Case {
+                word: 0x6a5b_7d9f, // tst w12, w27, lsr #31
+                label: "tst w12, w27, lsr #31",
+                setup: &[(12, 0xffff_ffff), (27, 0x8000_0000)],
+                check: (12, 0xffff_ffff),
+                flags_in: 0,
+                flags_out: 0b0000,
+            },
+            Case {
+                word: 0x6a21_0042, // bics w2, w2, w1
+                label: "bics w2, w2, w1",
+                setup: &[(2, 0xffff_ffff), (1, 0x0000_00ff)],
+                check: (2, 0x0000_0000_ffff_ff00),
+                flags_in: 0b0010,
+                flags_out: 0b1010,
+            },
+            Case {
+                word: 0x6a01_1042, // ands w2, w2, w1, lsl #4
+                label: "ands w2, w2, w1, lsl #4",
+                setup: &[(2, 0xffff_ffff), (1, 0x1800_0000)],
+                check: (2, 0x8000_0000),
+                flags_in: 0,
+                flags_out: 0b1010,
+            },
+            Case {
+                word: 0x6a41_1042, // ands w2, w2, w1, lsr #4
+                label: "ands w2, w2, w1, lsr #4",
+                setup: &[(2, 0xffff_ffff), (1, 0x8)],
+                check: (2, 0),
+                flags_in: 0,
+                flags_out: 0b0110,
+            },
+            Case {
+                word: 0x6a81_1042, // ands w2, w2, w1, asr #4
+                label: "ands w2, w2, w1, asr #4",
+                setup: &[(2, 0xffff_ffff), (1, 0x8000_0000)],
+                check: (2, 0xf800_0000),
+                flags_in: 0,
+                flags_out: 0b1010,
+            },
+        ];
+        for case in cases {
+            let mut memory = GuestMemory::new().expect("memory");
+            let mut context = context(&mut memory);
+            for &(register, value) in case.setup {
+                context.registers[register] = value;
+            }
+            context.flags = case.flags_in;
+            let runtime = TranslationRuntime::new(map_of(0x8300, &[case.word, 0xd65f_03c0]));
+            runtime.call(0x8300, &mut context);
+            assert_eq!(context.fault, 0, "{}: it ran", case.label);
+            assert_eq!(
+                context.registers[case.check.0], case.check.1,
+                "{}: destination, whole 64 bits",
+                case.label
+            );
+            assert_eq!(
+                context.flags & 0xf,
+                case.flags_out,
+                "{}: N Z C V, translated",
+                case.label
+            );
+
+            let interpreter = ReferenceInterpreter::compile_at(&case.word.to_le_bytes(), 0x8300)
+                .expect("compile");
+            let mut interpreted_memory = GuestMemory::new().expect("memory");
+            let mut registers = [0u64; 31];
+            for &(register, value) in case.setup {
+                registers[register] = value;
+            }
+            let state = interpreter
+                .execute_stepwise(
+                    &GuestState {
+                        registers,
+                        sp: interpreted_memory.stack_pointer(),
+                        flags: Nzcv {
+                            n: case.flags_in & 0b1000 != 0,
+                            z: case.flags_in & 0b0100 != 0,
+                            c: case.flags_in & 0b0010 != 0,
+                            v: case.flags_in & 0b0001 != 0,
+                        },
+                    },
+                    &mut interpreted_memory,
+                    1,
+                )
+                .expect("one step");
+            let state = match state {
+                ExecutionStop::Returned(state) | ExecutionStop::BudgetExhausted(state) => state,
+            };
+            assert_eq!(
+                state.registers[case.check.0], case.check.1,
+                "{}: interpreter destination",
+                case.label
+            );
+            let flags = u64::from(state.flags.n) << 3
+                | u64::from(state.flags.z) << 2
+                | u64::from(state.flags.c) << 1
+                | u64::from(state.flags.v);
+            assert_eq!(flags, case.flags_out, "{}: interpreter flags", case.label);
+        }
+    }
+
+    #[test]
     fn the_bitfield_family_shifts_by_the_width_it_names_at_both_widths() {
         // A rotate and a shift agree whenever the bits rotated out are zero,
         // which is why this family survived a real image: a small size or a low

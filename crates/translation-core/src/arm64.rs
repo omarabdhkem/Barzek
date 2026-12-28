@@ -243,6 +243,24 @@ pub enum Arm64Instruction {
         /// Whether the 64-bit form was decoded.
         wide: bool,
     },
+    /// `ANDS`/`BICS` against a shifted register, the flag-setting quarter of the
+    /// logical shifted-register group. Both widths.
+    AndsShifted {
+        /// Destination, discarded when 31 - the `TST` and `BICS`-twin forms.
+        rd: u8,
+        /// Left operand, the zero register when 31.
+        rn: u8,
+        /// The source of the shifted operand, the zero register when 31.
+        rm: u8,
+        /// How the right operand is shifted before the operation.
+        shift: Shift,
+        /// Shift amount.
+        amount: u8,
+        /// `BICS` when set: the shifted operand is inverted before the AND.
+        invert: bool,
+        /// Whether the 64-bit form was decoded.
+        wide: bool,
+    },
     /// `ORR Xd, Xn, #immediate` (64-bit logical immediate, no flags).
     OrrImmediate {
         /// Destination register (`Xd`).
@@ -1341,13 +1359,15 @@ enum LogicalOp {
     And,
     Orr,
     Eor,
+    /// `ANDS`, the flag-setting row: `TST` and the `BICS` twin live here too.
+    Ands,
 }
 
 const LOGICAL_OP_ROWS: [Option<LogicalOp>; 4] = [
     Some(LogicalOp::And),
     Some(LogicalOp::Orr),
     Some(LogicalOp::Eor),
-    None,
+    Some(LogicalOp::Ands),
 ];
 
 /// Decode one 32-bit A64 instruction word.
@@ -1734,9 +1754,25 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
             check_registers(&[rd, rm], offset)?;
             return Ok(Arm64Instruction::MovRegister { rd, rm });
         }
-        check_registers(&[rd, rm], offset)?;
+        // ANDS never writes SP: in this form a field of 31 is the zero register
+        // in both widths, so the destination may be 31 and is discarded.
+        if opc == 3 {
+            check_gpr_or_zero(rd, offset)?;
+            check_gpr_or_zero(rm, offset)?;
+        } else {
+            check_registers(&[rd, rm], offset)?;
+        }
         check_gpr_or_zero(rn, offset)?;
         return match LOGICAL_OP_ROWS[opc as usize] {
+            Some(LogicalOp::Ands) => Ok(Arm64Instruction::AndsShifted {
+                rd,
+                rn,
+                rm,
+                shift,
+                amount: imm6 as u8,
+                invert: bit_21 == 1,
+                wide: true,
+            }),
             Some(LogicalOp::And) => Ok(Arm64Instruction::And {
                 rd,
                 rn,
@@ -1826,6 +1862,15 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         }
         check_gpr_or_zero(rn, offset)?;
         return match LOGICAL_OP_ROWS[opc as usize] {
+            Some(LogicalOp::Ands) => Ok(Arm64Instruction::AndsShifted {
+                rd,
+                rn,
+                rm,
+                shift,
+                amount: imm6 as u8,
+                invert: bit_21 == 1,
+                wide: false,
+            }),
             Some(LogicalOp::And) => Ok(Arm64Instruction::And32 {
                 rd,
                 rn,
