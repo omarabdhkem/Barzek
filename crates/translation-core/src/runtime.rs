@@ -443,6 +443,28 @@ mod tests {
     }
 
     #[test]
+    fn falling_off_the_end_of_a_body_reports_the_site_it_ran_off() {
+        // A body with no terminator: the guard fires, and the address recorded is
+        // the address the body was trying to continue at - the site, which is a
+        // translation-time constant rather than anything the guest named.
+        let words: [u32; 2] = [0xd280_0020, 0xd280_0040]; // mov x0, #1; mov x0, #2
+        let runtime = TranslationRuntime::new(map_of(0x1000, &words));
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        runtime.call(0x1000, &mut context);
+        assert_ne!(context.fault, 0, "running off the end faults");
+        assert_eq!(
+            context.fault_address, 0x1008,
+            "and the fault names the address the body ran off towards"
+        );
+        assert_eq!(
+            context.fault_address_valid, 1,
+            "the site is a valid address"
+        );
+    }
+
+    #[test]
     fn a_return_to_an_unmapped_address_reports_that_address() {
         // A `ret` to an address no region holds: the dispatcher refuses it, and
         // the address the guest returned to is the one thing the caller needs.
@@ -1802,10 +1824,11 @@ mod tests {
     }
 
     #[test]
-    fn the_guard_that_runs_before_any_body_stays_address_less() {
-        // Falling off the end of a body is a guard, not a branch the guest
-        // took: nothing has named an address, so the fault reports none rather
-        // than an address it made up.
+    fn the_guard_reports_the_site_the_body_ran_off() {
+        // Falling off the end of a body is a guard, not a branch the guest took:
+        // nothing has named an address, so the fault reports the site - the
+        // address the body was trying to continue at, which is a
+        // translation-time constant - rather than an address it made up.
         let runtime = TranslationRuntime::new(map_of(0x1000, &[0xd280_0000]));
         let mut memory = GuestMemory::new().expect("guest memory");
         let mut context = context(&mut memory);
@@ -1816,8 +1839,12 @@ mod tests {
             "the guard faulted"
         );
         assert_eq!(
-            context.fault_address_valid, 0,
-            "and it carries no address, which is not the same as address zero"
+            context.fault_address, 0x1004,
+            "and it carries the address the body ran off towards"
+        );
+        assert_eq!(
+            context.fault_address_valid, 1,
+            "which is a site, not an address the guest named"
         );
     }
 

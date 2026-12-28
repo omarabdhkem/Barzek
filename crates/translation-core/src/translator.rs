@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 34;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 35;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -864,6 +864,22 @@ fn translate_unit_inner(
         }
         // Falling off the end of any body is a branch-target fault, exactly as
         // it is for a single body.
+        // The address recorded is the site: the address the body was trying to
+        // continue at, a translation-time constant. It is not a guest-supplied
+        // address - nothing named it - and the two are different things to read.
+        encoder.load_frame(R11, CONTEXT_SLOT);
+        encoder.mov_imm64(RAX, base.saturating_add(instructions.len() as u64 * 4));
+        encoder.store_base(
+            R11,
+            std::mem::offset_of!(GuestContext, fault_address) as i32,
+            RAX,
+        );
+        encoder.mov_imm64(RAX, 1);
+        encoder.store_base(
+            R11,
+            std::mem::offset_of!(GuestContext, fault_address_valid) as i32,
+            RAX,
+        );
         let guard = encoder.jmp_rel32();
         fixups.push(Fixup {
             rel32_offset: guard,
