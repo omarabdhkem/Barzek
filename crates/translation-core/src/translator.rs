@@ -949,7 +949,9 @@ fn discover_unit_blocks(
                     worklist.push(index + 1);
                 }
             }
-            Arm64Instruction::VectorThreeSame { .. } | Arm64Instruction::VectorDuplicate { .. } => {
+            Arm64Instruction::VectorThreeSame { .. }
+            | Arm64Instruction::VectorDuplicate { .. }
+            | Arm64Instruction::VectorLoadStore { .. } => {
                 if index + 1 < len {
                     worklist.push(index + 1);
                 }
@@ -1383,7 +1385,9 @@ fn discover_basic_blocks(
                     worklist.push(index + 1);
                 }
             }
-            Arm64Instruction::VectorThreeSame { .. } | Arm64Instruction::VectorDuplicate { .. } => {
+            Arm64Instruction::VectorThreeSame { .. }
+            | Arm64Instruction::VectorDuplicate { .. }
+            | Arm64Instruction::VectorLoadStore { .. } => {
                 if index + 1 < len {
                     worklist.push(index + 1);
                 }
@@ -2834,6 +2838,11 @@ impl Encoder {
                 size,
                 index,
             } => self.lower_vector_duplicate(rd, rn, q, size, index),
+            Arm64Instruction::VectorLoadStore { .. } => {
+                // Not lowered yet; `is_supported` keeps it out, so this arm is
+                // unreachable in a translated block and a run refuses the word.
+                unreachable!("the decoder refuses SIMD load/store before lowering")
+            }
             Arm64Instruction::VectorThreeSame {
                 rd,
                 rn,

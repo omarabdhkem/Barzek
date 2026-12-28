@@ -820,6 +820,20 @@ pub enum Arm64Instruction {
     },
     /// `RET X30`.
     Return,
+    /// `LDR <T>t, [Xn, #offset]` / `STR <T>t, [Xn, #offset]`: a vector register
+    /// moved to or from guest memory at an unsigned offset.
+    VectorLoadStore {
+        /// The vector register.
+        rt: u8,
+        /// Base address register (`Xn`).
+        rn: u8,
+        /// Unsigned byte offset from the base.
+        offset: i64,
+        /// `true` for a load, `false` for a store.
+        load: bool,
+        /// Access width in bytes: 1 (B), 2 (H), 4 (S), 8 (D) or 16 (Q).
+        width: u8,
+    },
     /// `DUP Vd.<T>, Vn.<T>[index]`: broadcast one element of a vector register
     /// into every lane of the destination. This is how a memset gets its fill
     /// byte into all sixteen lanes.
@@ -1898,6 +1912,42 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         });
     }
 
+    // Advanced SIMD LDR/STR, unsigned offset: `size 111 V 01 opc imm12 Rn Rt`.
+    //
+    // The size field alone does not name the width: `opc` splits each size into
+    // a wide pair and a narrow pair. Size 00 with opc 00/01 is the 32-bit S
+    // form, size 00 with opc 10/11 is the single-byte B form, size 01 with
+    // 00/01 is the 64-bit D form and with 10/11 the halfword H form, and size
+    // 10 with 00/01 is the 128-bit Q form. Reading size alone as "16 bytes"
+    // would move sixteen bytes where the guest asked for one.
+    if word & 0x3f20_0000 == 0x3d00_0000 {
+        let size = (word >> 30) & 0x3;
+        let opc = (word >> 22) & 0x3;
+        let wide = opc >= 0b10;
+        let load = opc & 1 == 1;
+        let width: Option<u8> = match (size, wide) {
+            (0, false) => Some(4),
+            (0, true) => Some(1),
+            (1, false) => Some(8),
+            (1, true) => Some(2),
+            (2, false) => Some(16),
+            // Size 10 with opc 10 or 11, and size 11 entirely, are unallocated.
+            _ => None,
+        };
+        if let Some(width) = width {
+            let rn = ((word >> 5) & 0x1f) as u8;
+            let rt = (word & 0x1f) as u8;
+            check_gpr_or_sp(rn, offset)?;
+            return Ok(Arm64Instruction::VectorLoadStore {
+                rt,
+                rn,
+                offset: i64::from((word >> 10) & 0xfff) * i64::from(width),
+                load,
+                width,
+            });
+        }
+    }
+
     // Advanced SIMD copy: `DUP Vd.<T>, Vn.<T>[index]`, the broadcast a memset
     // uses to fill every lane with its byte. Bit 21 is clear here, which is what
     // separates this group from the three-same one below.
@@ -2298,6 +2348,68 @@ mod tests {
         // Size 3 with opc 2 or 3 is PRFM/PRFUM, not a load.
         assert!(decode(0xf89f_f000, 0).is_err(), "PRFM must be refused");
         assert!(decode(0xf89f_f800, 0).is_err(), "PRFUM must be refused");
+    }
+
+    #[test]
+    fn the_vector_load_and_store_decode_at_every_width() {
+        // The size field does not name the width on its own: opc splits each
+        // size into a wide pair and a narrow pair, so size 00 with opc 00 is the
+        // 32-bit S store while size 00 with opc 10 is a single byte. Reading the
+        // size alone as "sixteen bytes" is how a byte access becomes a
+        // sixteen-byte one.
+        let cases: [(u32, u8, bool, i64, &str); 10] = [
+            (0x3d00_0020, 4, false, 0, "str s0, [x1]"),
+            (0x3d40_0020, 4, true, 0, "ldr s0, [x1]"),
+            (0x3d80_0020, 1, false, 0, "str b0, [x1]"),
+            (0x3dc0_0020, 1, true, 0, "ldr b0, [x1]"),
+            (0x7d00_0020, 8, false, 0, "str d0, [x1]"),
+            (0x7d40_0020, 8, true, 0, "ldr d0, [x1]"),
+            (0x7d80_0020, 2, false, 0, "str h0, [x1]"),
+            (0x7dc0_0020, 2, true, 0, "ldr h0, [x1]"),
+            (0xbd00_0020, 16, false, 0, "str q0, [x1]"),
+            (0xbd40_0020, 16, true, 0, "ldr q0, [x1]"),
+        ];
+        for (word, width, load, offset, name) in cases {
+            let decoded = decode(word, 0).unwrap_or_else(|error| panic!("{name}: {error}"));
+            assert_eq!(
+                decoded,
+                Arm64Instruction::VectorLoadStore {
+                    rt: 0,
+                    rn: 1,
+                    offset,
+                    load,
+                    width,
+                },
+                "{name}"
+            );
+        }
+        // The offset scales with the access width: `ldr b0, [x1, #16]` has
+        // imm12 = 16 and `ldr q0, [x1, #16]` has imm12 = 1.
+        assert!(
+            matches!(
+                decode(0x3dc0_4020, 0).expect("byte form decodes"),
+                Arm64Instruction::VectorLoadStore {
+                    offset: 16,
+                    width: 1,
+                    ..
+                }
+            ),
+            "the byte form scales by one"
+        );
+        assert!(
+            matches!(
+                decode(0xbd40_0420, 0).expect("vector form decodes"),
+                Arm64Instruction::VectorLoadStore {
+                    offset: 16,
+                    width: 16,
+                    ..
+                }
+            ),
+            "the 128-bit form scales by sixteen"
+        );
+        // Size 10 with opc 10/11 and size 11 are unallocated: refused.
+        assert!(decode(0xbd80_0020, 0).is_err());
+        assert!(decode(0xfdc0_0020, 0).is_err());
     }
 
     #[test]
