@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 44;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 45;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -46,17 +46,33 @@ pub struct Options {
     pub shared_epilogue: bool,
 }
 
+/// Offset of the guest stack pointer inside the frame.
+const SP_OFFSET: usize = GUEST_REGISTERS * 8;
+
 /// Offset of guest `Xn` inside the frame.
+///
+/// A decoded register field is 31 for the zero register or for SP, and `31 * 8`
+/// is exactly [`SP_OFFSET`]: passing 31 here writes the guest's stack pointer
+/// through a register index. Every lowering decides what 31 means before it
+/// gets here - [`sp_or_register_offset`] when it means SP, and a guard when it
+/// means the zero register - and the assertion is what makes a new lowering
+/// that forgets fail in the tests rather than in the guest.
 const fn register_offset(index: usize) -> usize {
-    // A decoded register field is 31 for the zero register or SP, and
-    // `31 * 8` is exactly `SP_OFFSET`: passing 31 here writes the guest's stack
-    // pointer through a register index. Every caller decides what 31 means
-    // before it gets here.
+    debug_assert!(
+        index < GUEST_REGISTERS,
+        "register 31 is the zero register or the stack pointer, not a frame slot"
+    );
     index * 8
 }
 
-/// Offset of the guest stack pointer inside the frame.
-const SP_OFFSET: usize = GUEST_REGISTERS * 8;
+/// The frame offset of a decoded base register, where 31 means SP.
+const fn sp_or_register_offset(index: usize) -> usize {
+    if index == GUEST_REGISTERS {
+        SP_OFFSET
+    } else {
+        register_offset(index)
+    }
+}
 
 /// Dedicated frame byte holding guest `NZCV`.
 const NZCV_OFFSET: usize = SP_OFFSET + 8;
@@ -2420,15 +2436,18 @@ impl Encoder {
                     self.store_frame(register_offset(rd as usize), RAX);
                 }
             }
+            // `add`/`sub` register: the first operand and the destination may
+            // be the stack pointer (`sub x1, sp, x1` is the image's own word at
+            // 0x25e6b0), so both go through the accessor that knows 31 means SP.
             Arm64Instruction::Add { rd, rn, rm } => {
-                self.load_frame(RAX, register_offset(rn as usize));
+                self.load_frame(RAX, sp_or_register_offset(rn as usize));
                 self.alu_frame(0x03, RAX, register_offset(rm as usize));
-                self.store_frame(register_offset(rd as usize), RAX);
+                self.store_frame(sp_or_register_offset(rd as usize), RAX);
             }
             Arm64Instruction::Sub { rd, rn, rm } => {
-                self.load_frame(RAX, register_offset(rn as usize));
+                self.load_frame(RAX, sp_or_register_offset(rn as usize));
                 self.alu_frame(0x2b, RAX, register_offset(rm as usize));
-                self.store_frame(register_offset(rd as usize), RAX);
+                self.store_frame(sp_or_register_offset(rd as usize), RAX);
             }
             Arm64Instruction::AddShifted {
                 rd,
@@ -2578,11 +2597,15 @@ impl Encoder {
                 self.store_frame(register_offset(rd as usize), RAX);
             }
             Arm64Instruction::AddImmediate { rd, rn, immediate } => {
-                self.load_frame(RAX, register_offset(rn as usize));
+                // The 64-bit add/sub immediate forms are where the guest moves
+                // its stack pointer: `add sp, sp, #16` and `mov x2, sp` are
+                // both this instruction with a field of 31, and 31 there means
+                // SP rather than a register slot.
+                self.load_frame(RAX, sp_or_register_offset(rn as usize));
                 if immediate != 0 {
                     self.add_immediate(RAX, immediate as i32);
                 }
-                self.store_frame(register_offset(rd as usize), RAX);
+                self.store_frame(sp_or_register_offset(rd as usize), RAX);
             }
             Arm64Instruction::AddsImmediate32 { rd, rn, immediate } => {
                 if rn == 31 {
@@ -2635,11 +2658,11 @@ impl Encoder {
                 }
             }
             Arm64Instruction::SubImmediate { rd, rn, immediate } => {
-                self.load_frame(RAX, register_offset(rn as usize));
+                self.load_frame(RAX, sp_or_register_offset(rn as usize));
                 if immediate != 0 {
                     self.alu_immediate(5, RAX, immediate as i32);
                 }
-                self.store_frame(register_offset(rd as usize), RAX);
+                self.store_frame(sp_or_register_offset(rd as usize), RAX);
             }
             Arm64Instruction::And {
                 rd,
@@ -4835,6 +4858,32 @@ fn branch_target(offset: usize, displacement: i64) -> usize {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_stack_pointer_accessor_is_the_only_way_to_register_31() {
+        // 31 is the zero register in most forms and the stack pointer in the
+        // ones that move it, so the frame offset has to be asked for by name.
+        assert_eq!(
+            sp_or_register_offset(31),
+            SP_OFFSET,
+            "31 through the accessor is the stack pointer"
+        );
+        assert_eq!(
+            sp_or_register_offset(30),
+            30 * 8,
+            "and every other register is still its own slot"
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "register 31 is the zero register or the stack pointer")]
+    fn a_register_index_of_31_cannot_reach_a_frame_slot() {
+        // This is what a lowering that never decided what 31 means would do:
+        // `31 * 8` is `SP_OFFSET`, so the frame would hand out the guest's
+        // stack pointer as if it were X31. The assertion is the whole point of
+        // the split, and this test is the proof that it fires.
+        let _ = register_offset(31);
+    }
     use super::*;
     use crate::exec_mem::ExecutableCode;
 
