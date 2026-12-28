@@ -3019,6 +3019,11 @@ impl Encoder {
                     rt, rn, rm, width, extend, scale, load, signed, post_index,
                 );
             }
+            // Refused by `is_supported` until the lowering lands; the arm keeps
+            // the match exhaustive.
+            Arm64Instruction::ConditionalCompare { .. } => {
+                panic!("the conditional compare is refused before lowering")
+            }
             Arm64Instruction::VectorLoadStorePair {
                 rt,
                 rt2,

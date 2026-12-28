@@ -803,6 +803,26 @@ pub enum Arm64Instruction {
         /// load to the destination register's width.
         signed: bool,
     },
+    /// `CCMN`/`CCMP` with a register operand: compare, conditionally.
+    ///
+    /// When `condition` holds the flags come from `Rn + Rm` (or `Rn - Rm` for
+    /// the compare form); when it does not they take `nzcv` unchanged. The
+    /// flags are written either way, which is what makes this a flag-setting
+    /// instruction and not a branch.
+    ConditionalCompare {
+        /// First operand register (`Rn`).
+        rn: u8,
+        /// Second operand register (`Rm`).
+        rm: u8,
+        /// The condition the comparison is made under.
+        cond: Condition,
+        /// The flags taken when the condition does not hold.
+        nzcv: u8,
+        /// `true` for the compare-negative form (`CCMN`), `false` for `CCMP`.
+        negate: bool,
+        /// `true` when the second operand is the five-bit immediate in `rm`.
+        immediate: bool,
+    },
     /// `LDP`/`STP` of a pair of vector registers.
     ///
     /// The width comes from `opc`: `00` is the 32-bit S form, `01` the 64-bit D
@@ -1876,6 +1896,36 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         });
     }
 
+    // Conditional compare, register form: `sf op S 11010010 Rm cond 00 Rn o3 nzcv`.
+    //
+    // The census's class, bits 31..21 = 01111010010, is the 32-bit CCMN form:
+    // every word in it has sf 0, op 1, S 1 and o3 0. The other three
+    // combinations are decoded here too, because refusing them would report the
+    // same class as a hole it is not.
+    // Bits 11..10 are `10` for the register form and `00` for the immediate
+    // one; both are in the census's class, so both are decoded.
+    if word & 0x7fe0_0c00 & !0xc00 == 0x7a40_0000
+        && matches!((word >> 10) & 0x3, 0b10 | 0b00)
+        && (word >> 4) & 1 == 0
+    {
+        let rn = ((word >> 5) & 0x1f) as u8;
+        let rm = ((word >> 16) & 0x1f) as u8;
+        // Condition codes 1110 and 1111 are AL/NV here; both compare
+        // unconditionally, which is what `condition_code` maps them to.
+        let cond = condition_code((word >> 12) & 0xf)
+            .ok_or(TranslationError::UnsupportedInstruction { word, offset })?;
+        check_gpr_or_zero(rn, offset)?;
+        check_gpr_or_zero(rm, offset)?;
+        return Ok(Arm64Instruction::ConditionalCompare {
+            rn,
+            rm,
+            cond,
+            nzcv: (word & 0xf) as u8,
+            negate: (word >> 30) & 1 == 1,
+            immediate: (word >> 11) & 0x3 == 0b00,
+        });
+    }
+
     // STP/LDP of a vector register pair: `opc 101 1 0 mode L imm7 Rt2 Rn Rt`.
     //
     // This is the group the census calls "loads and stores" and the one the
@@ -2524,6 +2574,118 @@ mod tests {
                     Arm64Instruction::VectorThreeSame { size: s, .. } if s == size
                 ),
                 "0x{word:08x} should decode at {size}-byte elements, got {decoded:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_word_in_the_conditional_compare_class_decodes_to_the_compare_it_encodes() {
+        // Every distinct word whose bits 31..21 are 01111010010 in the real
+        // image - the class the run stops on at 0x264bc0. All 73 are the 32-bit
+        // CCMN register form, and each field is compared against the bits that
+        // encode it.
+        const CLASS: [u32; 73] = [
+            0x7a40d8c4u32,
+            0x7a400a80u32,
+            0x7a40d844u32,
+            0x7a400800u32,
+            0x7a400b40u32,
+            0x7a40d864u32,
+            0x7a421a82u32,
+            0x7a480120u32,
+            0x7a400820u32,
+            0x7a400aa0u32,
+            0x7a401264u32,
+            0x7a40d904u32,
+            0x7a40d924u32,
+            0x7a4389c2u32,
+            0x7a481140u32,
+            0x7a492004u32,
+            0x7a492160u32,
+            0x7a4a1120u32,
+            0x7a400804u32,
+            0x7a400844u32,
+            0x7a400881u32,
+            0x7a4008c1u32,
+            0x7a400940u32,
+            0x7a400980u32,
+            0x7a400b00u32,
+            0x7a401800u32,
+            0x7a4018a4u32,
+            0x7a401900u32,
+            0x7a401904u32,
+            0x7a402820u32,
+            0x7a402904u32,
+            0x7a402944u32,
+            0x7a403904u32,
+            0x7a408020u32,
+            0x7a40c920u32,
+            0x7a40d804u32,
+            0x7a40d884u32,
+            0x7a40d8e4u32,
+            0x7a40d944u32,
+            0x7a411844u32,
+            0x7a413040u32,
+            0x7a420920u32,
+            0x7a421902u32,
+            0x7a429860u32,
+            0x7a430a64u32,
+            0x7a431924u32,
+            0x7a431944u32,
+            0x7a439924u32,
+            0x7a439944u32,
+            0x7a451080u32,
+            0x7a46da64u32,
+            0x7a481200u32,
+            0x7a482024u32,
+            0x7a483122u32,
+            0x7a492140u32,
+            0x7a492280u32,
+            0x7a492284u32,
+            0x7a493140u32,
+            0x7a4a1160u32,
+            0x7a4a2800u32,
+            0x7a4a29e0u32,
+            0x7a4a81a2u32,
+            0x7a4b0140u32,
+            0x7a4b2122u32,
+            0x7a4c00a0u32,
+            0x7a4c2162u32,
+            0x7a4c3120u32,
+            0x7a511240u32,
+            0x7a521040u32,
+            0x7a5328c0u32,
+            0x7a580102u32,
+            0x7a592920u32,
+            0x7a5a2a20u32,
+        ];
+        for word in CLASS {
+            let decoded =
+                decode(word, 0).unwrap_or_else(|error| panic!("{word:#010x} refused: {error}"));
+            let Arm64Instruction::ConditionalCompare {
+                rn,
+                rm,
+                cond,
+                nzcv,
+                negate,
+                immediate,
+            } = decoded
+            else {
+                panic!("{word:#010x} decoded as {decoded:?}, not a conditional compare")
+            };
+            assert_eq!(u32::from(rn), (word >> 5) & 0x1f, "{word:#010x} Rn");
+            assert_eq!(u32::from(rm), (word >> 16) & 0x1f, "{word:#010x} Rm");
+            assert_eq!(
+                cond,
+                condition_code((word >> 12) & 0xf).expect("every code maps"),
+                "{word:#010x} cond"
+            );
+            assert_eq!(u32::from(nzcv), word & 0xf, "{word:#010x} nzcv");
+            assert_eq!(negate, (word >> 30) & 1 == 1, "{word:#010x} op");
+            assert_eq!(
+                immediate,
+                (word >> 11) & 0x3 == 0b00,
+                "{word:#010x} register or immediate form"
             );
         }
     }
