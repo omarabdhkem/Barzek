@@ -352,6 +352,30 @@ impl ReferenceInterpreter {
                 I::Exception { kind, immediate } => {
                     return Err(TranslationError::GuestException { kind, immediate });
                 }
+                I::VectorLoadStore {
+                    rt,
+                    rn,
+                    offset,
+                    load,
+                } => {
+                    let base = read_sp_register(&registers, sp, rn);
+                    let address = add_signed(base, offset)?;
+                    if load {
+                        let low = memory.read_width(address, 8)?;
+                        let high = memory.read_width(address + 8, 8)?;
+                        let mut value = [0u8; 16];
+                        value[..8].copy_from_slice(&low.to_le_bytes());
+                        value[8..].copy_from_slice(&high.to_le_bytes());
+                        memory.set_vector_register(rt as usize, value);
+                    } else {
+                        let value = memory.vector_register(rt as usize);
+                        let low = u64::from_le_bytes(value[..8].try_into().expect("eight bytes"));
+                        let high = u64::from_le_bytes(value[8..].try_into().expect("eight bytes"));
+                        memory.write_width(address, 8, low)?;
+                        memory.write_width(address + 8, 8, high)?;
+                    }
+                    next_pc
+                }
                 I::VectorDuplicate {
                     rd,
                     rn,
@@ -1455,6 +1479,29 @@ fn extend_operand(value: u64, option: crate::arm64::Extend, amount: u8) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_interpreter_moves_a_whole_vector_register_through_memory() {
+        // `str q0, [x1]` then `ldr q1, [x1]`: sixteen bytes out and back.
+        let words: [u32; 3] = [0x3d80_0020, 0x3dc0_0021, 0xd65f_03c0];
+        let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let function = ReferenceInterpreter::compile_at(&bytes, 0x1000).expect("body");
+        let mut memory = GuestMemory::new().expect("memory");
+        memory.map_region(0x8000, vec![0; 32]).expect("scratch");
+        let mut value = [0u8; 16];
+        for (index, byte) in value.iter_mut().enumerate() {
+            *byte = 0xa0u8.wrapping_add(index as u8);
+        }
+        memory.set_vector_register(0, value);
+        function
+            .execute_with_state([0, 0x8000, 0, 0, 0, 0], &mut memory, 100)
+            .expect("the interpreter runs");
+        assert_eq!(
+            memory.vector_register(1),
+            value,
+            "the sixteen bytes came back unchanged"
+        );
+    }
 
     #[test]
     fn the_interpreter_broadcasts_and_combines_vector_registers() {

@@ -820,6 +820,18 @@ pub enum Arm64Instruction {
     },
     /// `RET X30`.
     Return,
+    /// `LDR Qd, [Xn, #offset]` / `STR Qd, [Xn, #offset]`: a whole 128-bit
+    /// vector register moved to or from guest memory at an unsigned offset.
+    VectorLoadStore {
+        /// The vector register.
+        rt: u8,
+        /// Base address register (`Xn`).
+        rn: u8,
+        /// Unsigned byte offset from the base.
+        offset: i64,
+        /// `true` for a load, `false` for a store.
+        load: bool,
+    },
     /// `DUP Vd.<T>, Vn.<T>[index]`: broadcast one element of a vector register
     /// into every lane of the destination. This is how a memset gets its fill
     /// byte into all sixteen lanes.
@@ -1898,6 +1910,24 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         });
     }
 
+    // Advanced SIMD 128-bit LDR/STR, unsigned offset: size 00, V = 1, the
+    // unsigned-offset form in bits 25-24, and opc 10 for a store or 11 for a
+    // load. This is how a memcpy moves a whole vector register.
+    if word & 0xbf20_0000 == 0x3d00_0000 {
+        let opc = (word >> 22) & 0x3;
+        if opc == 0b10 || opc == 0b11 {
+            let rn = ((word >> 5) & 0x1f) as u8;
+            let rt = (word & 0x1f) as u8;
+            check_gpr_or_sp(rn, offset)?;
+            return Ok(Arm64Instruction::VectorLoadStore {
+                rt,
+                rn,
+                offset: i64::from((word >> 10) & 0xfff) * 16,
+                load: opc == 0b11,
+            });
+        }
+    }
+
     // Advanced SIMD copy: `DUP Vd.<T>, Vn.<T>[index]`, the broadcast a memset
     // uses to fill every lane with its byte. Bit 21 is clear here, which is what
     // separates this group from the three-same one below.
@@ -2298,6 +2328,40 @@ mod tests {
         // Size 3 with opc 2 or 3 is PRFM/PRFUM, not a load.
         assert!(decode(0xf89f_f000, 0).is_err(), "PRFM must be refused");
         assert!(decode(0xf89f_f800, 0).is_err(), "PRFUM must be refused");
+    }
+
+    #[test]
+    fn the_vector_load_and_store_decode_with_their_unsigned_offset() {
+        // `ldr q0, [x1, #16]` and `str q0, [x1, #16]`: the same word but for the
+        // opc field, and the offset is the imm12 scaled by the access size.
+        assert_eq!(
+            decode(0x3dc0_0420, 0).expect("ldr q decodes"),
+            Arm64Instruction::VectorLoadStore {
+                rt: 0,
+                rn: 1,
+                offset: 16,
+                load: true,
+            }
+        );
+        assert_eq!(
+            decode(0x3d80_0420, 0).expect("str q decodes"),
+            Arm64Instruction::VectorLoadStore {
+                rt: 0,
+                rn: 1,
+                offset: 16,
+                load: false,
+            }
+        );
+        // The S and D forms are not this class: they are refused for now rather
+        // than decoded at the wrong width.
+        assert!(
+            decode(0x3d40_0420, 0).is_err(),
+            "the D form must be refused"
+        );
+        assert!(
+            decode(0x3d00_0420, 0).is_err(),
+            "the S form must be refused"
+        );
     }
 
     #[test]
