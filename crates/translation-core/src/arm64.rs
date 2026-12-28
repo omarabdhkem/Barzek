@@ -803,6 +803,18 @@ pub enum Arm64Instruction {
         /// load to the destination register's width.
         signed: bool,
     },
+    /// `MSR <system register>, Xt`: write a guest-visible system register.
+    ///
+    /// Only the thread pointers are writable here, because they are the guest's
+    /// own state: musl sets one in `__set_thread_area` before anything touches
+    /// thread-local storage, and a guest whose write were dropped would work
+    /// until the first access that read the engine's copy instead.
+    WriteSystemRegister {
+        /// The register whose value is written.
+        rt: u8,
+        /// The system register written.
+        register: SystemRegister,
+    },
     /// `DC ZVA, Xt`: zero the cache line that holds `Xt`'s address.
     ///
     /// `memset` uses it to zero a block, so what it clears has to be the line
@@ -1917,6 +1929,27 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
             width: 1 << size,
             signed: opc >= 0b10,
         });
+    }
+
+    // `MSR TPIDR_EL0, Xt` and its second thread pointer: the system group with
+    // `L` clear and a register this engine models as writable guest state.
+    if word & 0xffc0_0000 == 0xd500_0000 && (word >> 21) & 1 == 0 {
+        let op0 = (word >> 19) & 0x3;
+        let op1 = (word >> 16) & 0x7;
+        let crn = (word >> 12) & 0xf;
+        let crm = (word >> 8) & 0xf;
+        let op2 = (word >> 5) & 0x7;
+        let register = match (op0, op1, crn, crm, op2) {
+            (3, 3, 13, 0, 2) => Some(SystemRegister::ThreadPointerEl0),
+            // TPIDR2_EL0 has no field in the context, so a write to it is
+            // refused rather than silently dropped.
+            _ => None,
+        };
+        if let Some(register) = register {
+            let rt = (word & 0x1f) as u8;
+            check_gpr_or_zero(rt, offset)?;
+            return Ok(Arm64Instruction::WriteSystemRegister { rt, register });
+        }
     }
 
     // `DC ZVA, Xt` in the system group: `1101 0101 00 0 01 011 0111 0100 001 Rt`.

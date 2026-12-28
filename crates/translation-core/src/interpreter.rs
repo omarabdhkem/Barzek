@@ -398,6 +398,12 @@ impl ReferenceInterpreter {
                 // exists here so the decoder's class can be checked against the
                 // whole image, and the translator refuses it until it is
                 // lowered.
+                I::WriteSystemRegister { .. } => {
+                    return Err(TranslationError::UnsupportedInstruction {
+                        word: 0,
+                        offset: pc * 4,
+                    });
+                }
                 I::DataCacheZero { .. } => {
                     return Err(TranslationError::UnsupportedInstruction {
                         word: 0,

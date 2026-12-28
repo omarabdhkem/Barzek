@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 31;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 32;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -1225,6 +1225,7 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::BranchLink { .. }
             | Arm64Instruction::LoadStorePair { .. }
             | Arm64Instruction::ReadSystemRegister { .. }
+            | Arm64Instruction::WriteSystemRegister { .. }
             | Arm64Instruction::VectorDuplicate { .. }
             | Arm64Instruction::DataCacheZero { .. }
             | Arm64Instruction::ConditionalCompare { negate: true, .. }
@@ -3020,6 +3021,9 @@ impl Encoder {
             // Refused by `is_supported` until the lowering lands; the arm keeps
             // the match exhaustive.
             Arm64Instruction::DataCacheZero { rt } => self.lower_data_cache_zero(rt),
+            Arm64Instruction::WriteSystemRegister { rt, register } => {
+                self.lower_write_system_register(rt, register)
+            }
             Arm64Instruction::ConditionalCompare {
                 rn,
                 rm,
@@ -3261,6 +3265,23 @@ impl Encoder {
                 _ => self.code.extend_from_slice(&[0x49, 0x89, 0x02]), // mov [r10], rax
             }
         }
+    }
+
+    /// `MSR TPIDR_EL0, Xt`: the guest sets its own thread pointer.
+    ///
+    /// It lands in the context field the read form already reads, so the guest's
+    /// write and the engine's read cannot disagree: there is one copy, and the
+    /// engine's TLS accesses go through the same field.
+    fn lower_write_system_register(&mut self, rt: u8, register: arm64::SystemRegister) {
+        let field = match register {
+            arm64::SystemRegister::ThreadPointerEl0 => {
+                std::mem::offset_of!(GuestContext, thread_pointer)
+            }
+            _ => unreachable!("only TPIDR_EL0 decodes as writable"),
+        };
+        self.load_frame(RAX, register_offset(rt as usize));
+        self.load_frame(R11, CONTEXT_SLOT);
+        self.mem_op(0x89, RAX, R11, field as i32);
     }
 
     /// `DC ZVA, Xt`: zero the line at the address in `Xt`.

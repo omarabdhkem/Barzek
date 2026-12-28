@@ -443,6 +443,35 @@ mod tests {
     }
 
     #[test]
+    fn the_guest_writes_its_thread_pointer_and_reads_back_what_it_wrote() {
+        // `msr tpidr_el0, x0` then `mrs x1, tpidr_el0`: the image's
+        // `__set_thread_area` at 0x265270 writes the guest's own thread pointer,
+        // and the read form must answer with it rather than with the value the
+        // emulator put in the context at entry.
+        let words: [u32; 3] = [
+            0xd51b_d040, // msr tpidr_el0, x0
+            0xd53b_d041, // mrs x1, tpidr_el0
+            0xd65f_03c0, // ret
+        ];
+        let runtime = TranslationRuntime::new(map_of(0x1000, &words));
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        context.thread_pointer = 0x1111_2222_3333_4444;
+        context.registers[0] = 0xaaaa_bbbb_cccc_dddd;
+        runtime.call(0x1000, &mut context);
+        assert_eq!(context.fault, 0, "the pair ran: {:?}", runtime.refusal());
+        assert_eq!(
+            context.thread_pointer, 0xaaaa_bbbb_cccc_dddd,
+            "the guest's write landed in the one copy the engine reads"
+        );
+        assert_eq!(
+            context.registers[1], 0xaaaa_bbbb_cccc_dddd,
+            "and the read form answers with the guest's value"
+        );
+    }
+
+    #[test]
     fn the_thread_pointer_survives_a_call_boundary() {
         // The map splits the caller at its call site, as the loader does: the
         // call at 0x1000, its continuation at 0x1004, and a callee at 0x2000
