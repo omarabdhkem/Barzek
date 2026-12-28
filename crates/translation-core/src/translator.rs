@@ -4137,6 +4137,12 @@ impl Encoder {
             self.load_frame(R11, TEMP_SLOT);
             self.store_stack_or_register(rn, R11);
         }
+        if rn == 31 {
+            // Every prologue and epilogue in the image is a pair access that
+            // writes back to SP. The record goes here, after both accesses and
+            // the writeback, so nothing the lowering still needs is live.
+            self.record_stack_pointer();
+        }
     }
 
     fn lower_pair_access(&mut self, load: bool, rt: u8) {

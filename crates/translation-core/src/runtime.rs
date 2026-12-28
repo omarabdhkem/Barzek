@@ -836,6 +836,22 @@ mod tests {
             "moving SP into a register leaves the ring alone"
         );
 
+        // The image's prologues and epilogues are writeback pairs, so those are
+        // the moves that matter most: `stp x29, x30, [sp, #-16]!` takes the
+        // frame and `ldp x29, x30, [sp], #16` gives it back.
+        let mut memory = GuestMemory::new().expect("memory");
+        let runtime =
+            TranslationRuntime::new(map_of(0x7200, &[0xa9bf_7bfd, 0xa8c1_7bfd, 0xd65f_03c0]));
+        let mut context = make_context(&mut memory);
+        let entry = context.sp;
+        runtime.call(0x7200, &mut context);
+        assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
+        assert_eq!(
+            memory.stack_pointer_history(),
+            vec![(0x7200, entry - 16), (0x7204, entry)],
+            "the writeback pair that takes the frame and the one that gives it back"
+        );
+
         // The ring keeps the last thirty-two writes, not the first.
         let mut words = vec![0xd100_43ffu32; 40]; // sub sp, sp, #16, forty times
         words.push(0xd65f_03c0);

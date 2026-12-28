@@ -20,7 +20,7 @@ pub(crate) const SP_WRITE_RING: usize = 32;
 
 /// The guest's memory, its vector register file, and the state a block reads
 /// through the context: the exclusive monitor and the stack-pointer ring.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct GuestMemory {
     regions: Vec<Region>,
     stack_pointer: u64,
@@ -76,6 +76,24 @@ pub struct GuestMemory {
     /// is still held there.
     monitor: Option<u64>,
 }
+
+/// Two sandboxes are equal when their guest state is equal.
+///
+/// The stack-pointer ring is deliberately not part of this: it is a diagnostic
+/// the lowering writes and the interpreter does not, so comparing it would
+/// compare instrumentation rather than what the guest can observe. Everything a
+/// guest can read - the regions, the stack pointer, the vector file and the
+/// exclusive monitor - is compared.
+impl PartialEq for GuestMemory {
+    fn eq(&self, other: &Self) -> bool {
+        self.regions == other.regions
+            && self.stack_pointer == other.stack_pointer
+            && self.vector_registers == other.vector_registers
+            && self.monitor == other.monitor
+    }
+}
+
+impl Eq for GuestMemory {}
 
 impl GuestMemory {
     /// Create a sandbox with a zeroed 64 KiB stack.
