@@ -2641,7 +2641,7 @@ impl Encoder {
             // 0x25e6b0), so both go through the accessor that knows 31 means SP.
             Arm64Instruction::Add { rd, rn, rm } => {
                 self.load_frame(RAX, sp_or_register_offset(rn as usize));
-                self.alu_frame(0x03, RAX, register_offset(rm as usize));
+                self.alu_operand(0x03, RAX, rm);
                 self.store_frame(sp_or_register_offset(rd as usize), RAX);
                 if rd == 31 {
                     self.record_stack_pointer();
@@ -2649,7 +2649,7 @@ impl Encoder {
             }
             Arm64Instruction::Sub { rd, rn, rm } => {
                 self.load_frame(RAX, sp_or_register_offset(rn as usize));
-                self.alu_frame(0x2b, RAX, register_offset(rm as usize));
+                self.alu_operand(0x2b, RAX, rm);
                 self.store_frame(sp_or_register_offset(rd as usize), RAX);
                 if rd == 31 {
                     self.record_stack_pointer();
@@ -2662,8 +2662,8 @@ impl Encoder {
                 shift,
                 amount,
             } => {
-                self.load_frame(RAX, register_offset(rn as usize));
-                self.load_frame(R11, register_offset(rm as usize));
+                self.load_operand(RAX, rn);
+                self.load_operand(R11, rm);
                 self.shift_immediate(R11, shift, amount);
                 self.alu_register(0x03, RAX, R11);
                 self.store_register_or_discard(rd, RAX);
@@ -2675,8 +2675,8 @@ impl Encoder {
                 shift,
                 amount,
             } => {
-                self.load_frame(RAX, register_offset(rn as usize));
-                self.load_frame(R11, register_offset(rm as usize));
+                self.load_operand(RAX, rn);
+                self.load_operand(R11, rm);
                 self.shift_immediate(R11, shift, amount);
                 self.alu_register(0x2b, RAX, R11);
                 self.store_register_or_discard(rd, RAX);
@@ -2701,9 +2701,9 @@ impl Encoder {
                 if rn == 31 {
                     self.load_frame(RAX, SP_OFFSET);
                 } else {
-                    self.load_frame(RAX, register_offset(rn as usize));
+                    self.load_operand(RAX, rn);
                 }
-                self.load_frame(R11, register_offset(rm as usize));
+                self.load_operand(R11, rm);
                 self.extend_operand(option, amount);
                 let opcode = if matches!(instruction, Arm64Instruction::AddExtended { .. }) {
                     0x03
@@ -2727,8 +2727,8 @@ impl Encoder {
                 shift,
                 amount,
             } => {
-                self.load_frame(RAX, register_offset(rn as usize));
-                self.load_frame(R11, register_offset(rm as usize));
+                self.load_operand(RAX, rn);
+                self.load_operand(R11, rm);
                 self.shift_immediate(R11, shift, amount);
                 self.alu_register(0x03, RAX, R11);
                 // The result is stored before the flags are packed: packing
@@ -2743,15 +2743,15 @@ impl Encoder {
                 shift,
                 amount,
             } => {
-                self.load_frame(RAX, register_offset(rn as usize));
-                self.load_frame(R11, register_offset(rm as usize));
+                self.load_operand(RAX, rn);
+                self.load_operand(R11, rm);
                 self.shift_immediate(R11, shift, amount);
                 self.alu_register(0x2b, RAX, R11);
                 self.store_register_or_discard(rd, RAX);
                 self.materialize_nzcv();
             }
             Arm64Instruction::AddsImmediate { rd, rn, immediate } => {
-                self.load_frame(RAX, register_offset(rn as usize));
+                self.load_operand(RAX, rn);
                 // The operation runs even for a zero immediate: the flags
                 // are the point of this form, and skipping it would leave
                 // the previous instruction's flags in place.
@@ -2760,7 +2760,7 @@ impl Encoder {
                 self.materialize_nzcv_add();
             }
             Arm64Instruction::SubsImmediate { rd, rn, immediate } => {
-                self.load_frame(RAX, register_offset(rn as usize));
+                self.load_operand(RAX, rn);
                 self.alu_immediate(5, RAX, immediate as i32);
                 self.store_register_or_discard(rd, RAX);
                 self.materialize_nzcv();
@@ -2785,20 +2785,20 @@ impl Encoder {
                 // `mul` reads RAX and leaves the high half in RDX. Both
                 // are scratch between guest instructions, so the guest
                 // register file in the frame is untouched.
-                self.load_frame(RAX, register_offset(rn as usize));
-                self.load_frame(R11, register_offset(rm as usize));
+                self.load_operand(RAX, rn);
+                self.load_operand(R11, rm);
                 self.mul_register(R11);
                 self.store_register_or_discard(rd, RDX);
             }
             Arm64Instruction::Extract { rd, rn, rm, lsb } => {
-                self.load_frame(RAX, register_offset(rn as usize));
-                self.load_frame(R11, register_offset(rm as usize));
+                self.load_operand(RAX, rn);
+                self.load_operand(R11, rm);
                 self.shrd_immediate(true, RAX, R11, lsb);
                 self.store_register_or_discard(rd, RAX);
             }
             Arm64Instruction::Extract32 { rd, rn, rm, lsb } => {
-                self.load_frame32(RAX, register_offset(rn as usize));
-                self.load_frame32(R11, register_offset(rm as usize));
+                self.load_operand32(RAX, rn);
+                self.load_operand32(R11, rm);
                 self.shrd_immediate(false, RAX, R11, lsb);
                 self.store_register_or_discard(rd, RAX);
             }
@@ -2820,7 +2820,7 @@ impl Encoder {
                 if rn == 31 {
                     self.mov_imm32(RAX, 0);
                 } else {
-                    self.load_frame32(RAX, register_offset(rn as usize));
+                    self.load_operand32(RAX, rn);
                 }
                 // The operation runs even for a zero immediate: the flags are
                 // the point of this form, and skipping it would leave the
@@ -2833,7 +2833,7 @@ impl Encoder {
                 if rn == 31 {
                     self.mov_imm32(RAX, 0);
                 } else {
-                    self.load_frame32(RAX, register_offset(rn as usize));
+                    self.load_operand32(RAX, rn);
                 }
                 self.alu_immediate32(5, RAX, immediate as i32);
                 self.store_register_or_discard(rd, RAX);
@@ -2844,7 +2844,7 @@ impl Encoder {
                 if rn == 31 {
                     self.mov_imm32(RAX, 0);
                 } else {
-                    self.load_frame32(RAX, register_offset(rn as usize));
+                    self.load_operand32(RAX, rn);
                 }
                 if immediate != 0 {
                     self.alu_immediate32(0, RAX, immediate as i32);
@@ -2857,7 +2857,7 @@ impl Encoder {
                 if rn == 31 {
                     self.mov_imm32(RAX, 0);
                 } else {
-                    self.load_frame32(RAX, register_offset(rn as usize));
+                    self.load_operand32(RAX, rn);
                 }
                 if immediate != 0 {
                     self.alu_immediate32(5, RAX, immediate as i32);
@@ -2936,7 +2936,7 @@ impl Encoder {
                 if rm == 31 {
                     self.mov_imm32(RAX, 0);
                 } else {
-                    self.load_frame32(RAX, register_offset(rm as usize));
+                    self.load_operand32(RAX, rm);
                 }
                 if rd != 31 {
                     self.store_register_or_discard(rd, RAX);
@@ -2951,24 +2951,24 @@ impl Encoder {
                 if rn == 31 {
                     self.mov_imm32(RAX, 0);
                 } else {
-                    self.load_frame32(RAX, register_offset(rn as usize));
+                    self.load_operand32(RAX, rn);
                 }
                 if rm == 31 {
                     self.mov_imm32(R11, 0);
                 } else {
-                    self.load_frame32(R11, register_offset(rm as usize));
+                    self.load_operand32(R11, rm);
                 }
                 self.shift_immediate32(R11, shift, amount);
                 self.alu_register32(0x3b, RAX, R11); // cmp eax, r11d
                 self.materialize_nzcv();
             }
             Arm64Instruction::Lsl { rd, rn, amount } => {
-                self.load_frame(RAX, register_offset(rn as usize));
+                self.load_operand(RAX, rn);
                 self.shift_immediate(RAX, arm64::Shift::Lsl, amount);
                 self.store_register_or_discard(rd, RAX);
             }
             Arm64Instruction::Lsr { rd, rn, amount } => {
-                self.load_frame(RAX, register_offset(rn as usize));
+                self.load_operand(RAX, rn);
                 self.shift_immediate(RAX, arm64::Shift::Lsr, amount);
                 self.store_register_or_discard(rd, RAX);
             }
@@ -2980,12 +2980,12 @@ impl Encoder {
                 wide,
             } => self.lower_variable_shift(rd, rn, rm, op, wide),
             Arm64Instruction::Asr { rd, rn, amount } => {
-                self.load_frame(RAX, register_offset(rn as usize));
+                self.load_operand(RAX, rn);
                 self.shift_immediate(RAX, arm64::Shift::Asr, amount);
                 self.store_register_or_discard(rd, RAX);
             }
             Arm64Instruction::MovRegister { rd, rm } => {
-                self.load_frame(RAX, register_offset(rm as usize));
+                self.load_operand(RAX, rm);
                 self.store_register_or_discard(rd, RAX);
             }
             Arm64Instruction::AndImmediate { rd, rn, immediate } => {
@@ -3112,11 +3112,11 @@ impl Encoder {
                 MemoryAccess { width, signed },
             ),
             Arm64Instruction::CompareRegister { rn, rm } => {
-                self.load_frame(RAX, register_offset(rn as usize));
+                self.load_operand(RAX, rn);
                 if rm == 31 {
                     self.mov_imm64(R11, 0);
                 } else {
-                    self.load_frame(R11, register_offset(rm as usize));
+                    self.load_operand(R11, rm);
                 }
                 self.alu_register(0x3b, RAX, R11); // cmp rax, r11
                 self.materialize_nzcv();
@@ -3126,7 +3126,7 @@ impl Encoder {
                 immediate,
                 operation,
             } => {
-                self.load_frame(RAX, register_offset(rn as usize));
+                self.load_operand(RAX, rn);
                 self.mov_imm64(R11, immediate);
                 match operation {
                     arm64::CompareOperation::Subtract => {
@@ -3144,7 +3144,7 @@ impl Encoder {
                 immediate,
                 operation,
             } => {
-                self.load_frame32(RAX, register_offset(rn as usize));
+                self.load_operand32(RAX, rn);
                 self.mov_imm32(R11, immediate as u32);
                 match operation {
                     arm64::CompareOperation::Subtract => {
@@ -3197,7 +3197,7 @@ impl Encoder {
                 // dispatcher, exactly as a computed call target is handed over.
                 // The dispatcher enters a body start and faults on anything
                 // else, so the entry rule still decides where control may go.
-                self.load_frame(RAX, register_offset(rn as usize));
+                self.load_operand(RAX, rn);
                 self.store_frame(NEXT_SLOT, RAX);
                 self.leave();
             }
@@ -3225,7 +3225,7 @@ impl Encoder {
                 // register's value is handed to the dispatcher, which validates
                 // the target. That is what the architecture does, and it is the
                 // same exit a `BR` uses with one extra store.
-                self.load_frame(RAX, register_offset(rn as usize));
+                self.load_operand(RAX, rn);
                 self.store_frame(NEXT_SLOT, RAX);
                 self.leave();
             }
@@ -3521,7 +3521,7 @@ impl Encoder {
         if rm == 31 {
             self.code.extend_from_slice(&[0x31, 0xc0]); // xor eax, eax
         } else {
-            self.load_frame(RAX, register_offset(rm as usize));
+            self.load_operand(RAX, rm);
         }
         match extend {
             arm64::IndexExtend::Uxtw => self.code.extend_from_slice(&[0x89, 0xc0]), // mov eax, eax
@@ -3669,7 +3669,7 @@ impl Encoder {
     /// does: five bits at 32, six at 64. No explicit mask is needed, and a count
     /// of zero leaves the value untouched at both widths.
     fn lower_variable_shift(&mut self, rd: u8, rn: u8, rm: u8, op: arm64::Shift, wide: bool) {
-        self.load_frame(RAX, register_offset(rn as usize));
+        self.load_operand(RAX, rn);
         self.load_frame(RCX, register_offset(rm as usize));
         if !wide {
             self.code.extend_from_slice(&[0x89, 0xc0]); // mov eax, eax
@@ -3753,8 +3753,8 @@ impl Encoder {
         subtract: bool,
         signed: bool,
     ) {
-        self.load_frame(RAX, register_offset(rn as usize));
-        self.load_frame(R11, register_offset(rm as usize));
+        self.load_operand(RAX, rn);
+        self.load_operand(R11, rm);
         if signed {
             self.code.extend_from_slice(&[0x48, 0x63, 0xc0]); // movsxd rax, eax
             self.code.extend_from_slice(&[0x4d, 0x63, 0xdb]); // movsxd r11, r11d
@@ -3867,7 +3867,7 @@ impl Encoder {
             (1u64 << width) - 1
         };
 
-        self.load_frame(RAX, register_offset(rn as usize));
+        self.load_operand(RAX, rn);
         if !wide {
             self.code.extend_from_slice(&[0x89, 0xc0]); // mov eax, eax
         }
@@ -4400,6 +4400,40 @@ impl Encoder {
     /// 31 is the zero register in every form that reaches this helper, and
     /// `register_offset(31)` is the frame's stack pointer slot: a `mov xzr, #73`
     /// would otherwise write 73 into the guest's SP.
+    /// Load a decoded operand register, where 31 is the zero register.
+    ///
+    /// `register_offset(31)` is the frame's stack-pointer slot and the
+    /// assertion there is a real one, so a data-processing instruction whose
+    /// operand field is 31 - `add x0, xzr, x1`, `orr x2, x3, xzr` - has to say
+    /// what 31 means before it reaches it. In these forms it means zero, and a
+    /// zero operand is a constant, not a slot.
+    fn load_operand(&mut self, destination: u8, index: u8) {
+        if index == 31 {
+            self.mov_imm64(destination, 0);
+        } else {
+            self.load_frame(destination, register_offset(index as usize));
+        }
+    }
+
+    /// The same for a 32-bit operand, where the zero is written as a 32-bit
+    /// immediate so the upper half of the host register is cleared too.
+    fn load_operand32(&mut self, destination: u8, index: u8) {
+        if index == 31 {
+            self.mov_imm32(destination, 0);
+        } else {
+            self.load_frame32(destination, register_offset(index as usize));
+        }
+    }
+
+    /// Apply an ALU operation whose second operand is a register, or zero.
+    fn alu_operand(&mut self, opcode: u8, destination: u8, index: u8) {
+        if index == 31 {
+            self.alu_immediate(opcode, destination, 0);
+        } else {
+            self.alu_frame(opcode, destination, register_offset(index as usize));
+        }
+    }
+
     fn store_register_or_discard(&mut self, index: u8, source: u8) {
         if index != 31 {
             self.store_frame(register_offset(index as usize), source);
@@ -4433,9 +4467,9 @@ impl Encoder {
         if rn == 31 {
             self.code.extend_from_slice(&[0x31, 0xc0]); // xor eax, eax
         } else {
-            self.load_frame(RAX, register_offset(rn as usize));
+            self.load_operand(RAX, rn);
         }
-        self.load_frame(R11, register_offset(rm as usize));
+        self.load_operand(R11, rm);
         self.shift_immediate(R11, shift, amount);
         self.alu_register(opcode, RAX, R11);
         self.store_register_or_discard(rd, RAX);
@@ -4455,12 +4489,12 @@ impl Encoder {
         if rn == 31 {
             self.mov_imm32(RAX, 0);
         } else {
-            self.load_frame32(RAX, register_offset(rn as usize));
+            self.load_operand32(RAX, rn);
         }
         if rm == 31 {
             self.mov_imm32(R11, 0);
         } else {
-            self.load_frame32(R11, register_offset(rm as usize));
+            self.load_operand32(R11, rm);
         }
         self.shift_immediate32(R11, shift, amount);
         self.alu_register32(opcode, RAX, R11);
@@ -4489,7 +4523,7 @@ impl Encoder {
             if rn == 31 {
                 self.mov_imm32(RAX, 0);
             } else {
-                self.load_frame32(RAX, register_offset(rn as usize));
+                self.load_operand32(RAX, rn);
             }
             self.mov_imm32(R11, immediate as u32);
             self.alu_register32(opcode, RAX, R11);
@@ -4867,9 +4901,9 @@ impl Encoder {
             self.load_frame32(RAX, register_offset(ra as usize));
         }
         if wide {
-            self.load_frame(R11, register_offset(rn as usize));
+            self.load_operand(R11, rn);
         } else {
-            self.load_frame32(R11, register_offset(rn as usize));
+            self.load_operand32(R11, rn);
         }
         if wide {
             self.load_frame(RCX, register_offset(rm as usize));
