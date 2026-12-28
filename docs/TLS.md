@@ -21,6 +21,43 @@ with `mrs ..., tpidr_el0`. That makes three things the milestone has to build: a
 pointer that means something, a block of guest memory per thread holding each object's
 `.tdata` and `.tbss`, and a way for a `TLSDESC` descriptor to answer with an offset.
 
+## Where the placement stands, as of 28 December 2026
+
+The loader places each object's thread-local block and applies `R_AARCH64_TLS_TPREL64`
+as that block's offset plus the entry's addend. **The placement is self-consistent and
+the bias is unverified.** Self-consistent means the fixups and the block agree with each
+other: the offset the loader writes and the offset it says the block starts at are the
+same number, so a reader of the loader cannot find them disagreeing. It does not mean the
+number is the one a real AArch64 thread would use, because the sign and the origin of the
+offset relative to the thread pointer are a property of the C library's own setup, not of
+this loader, and nothing in this tree establishes them.
+
+What that costs if it is wrong: every thread-local access lands in the wrong slot, with no
+fault and no visible symptom until a value read back is wrong. That is why the piece does
+not land on `main` alone.
+
+What would settle it, in the order they were tried:
+
+1. A real initial-exec access compiled by an aarch64 toolchain and disassembled. No
+   toolchain on this machine.
+2. The placement read out of the pinned libc's own `__libc_setup_tls`. The pinned object
+   carries no `.symtab`, no `.gnu_debugdata` and no `__libc_setup_tls` string, so the
+   function cannot be identified in it by name.
+3. The debug file Debian publishes for the same version, `libc6-dbg`, matched by build-id
+   before a single instruction is read out of it. **Fetched and closed, 28 December 2026.**
+   `scripts/corpus.lock` pins these objects from `dists/trixie/main/binary-arm64`, and that
+   index still serves exactly the pinned `libc6`: `2.41-12+deb13u5`, SHA-256
+   `0966fc3d...`, the same value the lock records, so the corpus has not drifted from the
+   suite. `libc6-dbg` for the same suite and version was taken by its stanza's `Filename`
+   and its SHA-256 verified against the index (`20256aff...`). Its 273 debug files all
+   carry readable build-ids and none of them is the pinned libc's
+   `de434b6a...`; the package carries no file named `libc.so.6` at all. So the debug
+   package does not cover libc itself in this suite and version, and this route is closed
+   rather than untried.
+
+Until one of those is done, the claim this page makes is the one in bold above and no
+stronger.
+
 ## What the corpus carries
 
 The five objects `scripts/corpus.lock` pins, extracted from their `.deb`, in one directory
