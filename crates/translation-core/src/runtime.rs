@@ -1015,6 +1015,44 @@ mod tests {
     }
 
     #[test]
+    fn a_vector_pair_whose_base_is_the_stack_pointer_moves_it() {
+        // `ldp q0, q1, [sp], #32` and `stp q0, q0, [sp, #-32]!` are ordinary
+        // instructions, and both move SP. The lowering used to decline the
+        // writeback when the base was SP, which runs plausible code with a wrong
+        // register; the writeback now goes through the stack-pointer path.
+        let runtime = TranslationRuntime::new(map_of(
+            0x7500,
+            &[
+                0xacc1_07e0u32, // ldp q0, q1, [sp], #32
+                0xd65f_03c0,    // ret
+            ],
+        ));
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        context.sp -= 256;
+        let entry = context.sp;
+        runtime.call(0x7500, &mut context);
+        assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
+        assert_eq!(context.sp, entry + 32, "the post-index load moved SP up");
+
+        let runtime = TranslationRuntime::new(map_of(
+            0x7510,
+            &[
+                0xadbf_03e0u32, // stp q0, q0, [sp, #-32]!
+                0xd65f_03c0,    // ret
+            ],
+        ));
+        let mut memory = GuestMemory::new().expect("memory");
+        let mut context = make_context(&mut memory);
+        context.sp -= 256;
+        let entry = context.sp;
+        runtime.call(0x7510, &mut context);
+        assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
+        assert_eq!(context.sp, entry - 32, "the pre-index store moved SP down");
+    }
+
+    #[test]
     fn the_exception_names_the_instruction_that_trapped_not_just_its_immediate() {
         // Two `svc #0` sites in one body, and the second one runs. The immediate
         // is the same at both, which is exactly why a host could not tell them

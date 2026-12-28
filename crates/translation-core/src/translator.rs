@@ -3939,11 +3939,6 @@ impl Encoder {
         } else {
             0
         };
-        if mode == arm64::AddressMode::PostIndex && rn != 31 {
-            self.load_frame(R11, base_disp);
-            self.add_immediate(R11, offset as i32);
-            self.store_frame(base_disp, R11);
-        }
         for (index, register) in [rt, rt2].into_iter().enumerate() {
             self.load_frame(R11, base_disp);
             let element = element_base + (index as i64) * i64::from(width);
@@ -3969,10 +3964,19 @@ impl Encoder {
                 }
             }
         }
-        if mode == arm64::AddressMode::PreIndex && rn != 31 {
+        // The writeback goes through the stack-pointer path, and it goes after
+        // the accesses for both modes: post-index moves the base once the
+        // elements are read, and writing the slot first would have the accesses
+        // read from base + offset. A base of SP is legal here - `ldp q0, q1,
+        // [sp], #32` is an ordinary instruction - so declining to move SP, as
+        // this used to, runs plausible code with a wrong register.
+        if matches!(
+            mode,
+            arm64::AddressMode::PreIndex | arm64::AddressMode::PostIndex
+        ) {
             self.load_frame(R11, base_disp);
             self.add_immediate(R11, offset as i32);
-            self.store_frame(base_disp, R11);
+            self.store_stack_or_register(rn, R11);
         }
     }
 
@@ -5514,9 +5518,9 @@ mod tests {
         // - `sp_or_register_offset(rd as usize)` four times: add and sub
         //   immediate, where the ISA says 31 is SP, and each is followed by the
         //   stack-pointer record;
-        // - `disp` once and `base_disp` twice: inside the writeback helper and
-        //   the vector writebacks, which decide what 31 means before they get
-        //   there and are called under an `rn != 31` test.
+        // - `disp` once: inside the writeback helper, which decides what 31
+        //   means before it gets there. The vector writebacks call it rather
+        //   than storing the slot themselves, so a base of SP moves SP.
         let source = include_str!("translator.rs");
         let mut found: Vec<String> = Vec::new();
         for line in source.lines() {
@@ -5531,8 +5535,6 @@ mod tests {
         }
         found.sort();
         let expected = vec![
-            "base_disp",
-            "base_disp",
             "disp",
             "register_offset(30)",
             "register_offset(30)",
