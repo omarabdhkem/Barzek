@@ -803,6 +803,15 @@ pub enum Arm64Instruction {
         /// load to the destination register's width.
         signed: bool,
     },
+    /// `DC ZVA, Xt`: zero the cache line that holds `Xt`'s address.
+    ///
+    /// `memset` uses it to zero a block, so what it clears has to be the line
+    /// size the guest was told by `CTR_EL0` and `DCZID_EL0` - see
+    /// [`CACHE_LINE_BYTES`].
+    DataCacheZero {
+        /// The register holding the address whose line is zeroed.
+        rt: u8,
+    },
     /// `CCMN`/`CCMP` with a register operand: compare, conditionally.
     ///
     /// When `condition` holds the flags come from `Rn + Rm` (or `Rn - Rm` for
@@ -1023,6 +1032,15 @@ pub enum ExceptionKind {
     Halt,
 }
 
+/// The guest's cache line, in bytes.
+///
+/// One number, used three ways: `CTR_EL0` reports it as `DminLine`,
+/// `DCZID_EL0` reports it as the `DC ZVA` block size, and the lowering of
+/// `DC ZVA` zeroes exactly this many bytes. Those agreeing by construction is
+/// the point - a guest that reads the line size and then zeroes a line must get
+/// the same answer from both.
+pub const CACHE_LINE_BYTES: usize = 64;
+
 /// System registers the reference subset models with a defined value.
 ///
 /// Each register listed here is read-only in the architecture or
@@ -1052,18 +1070,19 @@ impl SystemRegister {
     /// The value this register reads as.
     ///
     /// The thread pointers are software-defined and nothing in the subset
-    /// writes them, so they read as zero. `CTR_EL0` reports 64-byte minimum
-    /// cache lines with PIPT instruction caching, which is what cache-sizing
-    /// code in the guest expects. `DCZID_EL0` sets `DZ`, telling the guest
-    /// that `DC ZVA` is prohibited: the subset does not implement it, and a
-    /// guest told otherwise would zero cache lines we cannot model. The
+    /// writes them, so they read as zero. `CTR_EL0` reports the line size in
+    /// [`CACHE_LINE_BYTES`] with PIPT instruction caching, which is what
+    /// cache-sizing code in the guest expects. `DCZID_EL0` clears `DZ`, so the
+    /// guest is told `DC ZVA` is allowed, and reports the same block size - the
+    /// two must agree, because a guest reads one and executes the other. The
     /// floating-point registers read as zero because no floating-point
     /// instruction is in the subset.
     pub const fn value(self) -> u64 {
         match self {
             Self::ThreadPointerEl0 | Self::ThreadPointer2El0 => 0,
             Self::CacheTypeEl0 => 0x8444_c004,
-            Self::DataCacheZeroIdEl0 => 0x10,
+            // DZ clear, and BS = log2 of the block size in words.
+            Self::DataCacheZeroIdEl0 => ((CACHE_LINE_BYTES / 4) as u64).trailing_zeros() as u64,
             Self::FloatingPointControl | Self::FloatingPointStatus => 0,
         }
     }
@@ -1894,6 +1913,13 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
             width: 1 << size,
             signed: opc >= 0b10,
         });
+    }
+
+    // `DC ZVA, Xt` in the system group: `1101 0101 00 0 01 011 0111 0100 001 Rt`.
+    if word & 0xffff_fc1f == 0xd50b_7400 {
+        let rt = (word & 0x1f) as u8;
+        check_gpr_or_zero(rt, offset)?;
+        return Ok(Arm64Instruction::DataCacheZero { rt });
     }
 
     // Conditional compare, register form: `sf op S 11010010 Rm cond 00 Rn o3 nzcv`.

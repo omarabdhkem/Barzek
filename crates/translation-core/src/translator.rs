@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 29;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 30;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -1226,6 +1226,7 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::LoadStorePair { .. }
             | Arm64Instruction::ReadSystemRegister { .. }
             | Arm64Instruction::VectorDuplicate { .. }
+            | Arm64Instruction::DataCacheZero { .. }
             | Arm64Instruction::ConditionalCompare { negate: true, .. }
             | Arm64Instruction::VectorLoadStore {
                 width: 1 | 2 | 4 | 8 | 16,
@@ -3022,6 +3023,7 @@ impl Encoder {
             }
             // Refused by `is_supported` until the lowering lands; the arm keeps
             // the match exhaustive.
+            Arm64Instruction::DataCacheZero { rt } => self.lower_data_cache_zero(rt),
             Arm64Instruction::ConditionalCompare {
                 rn,
                 rm,
@@ -3261,6 +3263,31 @@ impl Encoder {
                 2 => self.code.extend_from_slice(&[0x66, 0x41, 0x89, 0x02]), // mov [r10], ax
                 4 => self.code.extend_from_slice(&[0x41, 0x89, 0x02]), // mov [r10], eax
                 _ => self.code.extend_from_slice(&[0x49, 0x89, 0x02]), // mov [r10], rax
+            }
+        }
+    }
+
+    /// `DC ZVA, Xt`: zero the line at the address in `Xt`.
+    ///
+    /// Four sixteen-byte calls through the bridge that carries an element,
+    /// because [`arm64::CACHE_LINE_BYTES`] is four of them. The scratch is
+    /// zeroed once, so every call writes zeros, and the address is stored for
+    /// each call rather than kept in a register across it: the bridge reads the
+    /// address from its frame slot. The address itself is read straight from the
+    /// guest register frame - `load_guest_value` does not answer in `RAX`, and
+    /// storing `RAX` after it was storing whatever it happened to hold.
+    fn lower_data_cache_zero(&mut self, rt: u8) {
+        self.code.extend_from_slice(&[0x31, 0xc0]); // xor eax, eax
+        for half in 0..2usize {
+            self.store_frame(SCRATCH_SLOT + half * 8, RAX);
+        }
+        self.load_frame(R11, register_offset(rt as usize));
+        for element in 0..(arm64::CACHE_LINE_BYTES / 16) {
+            self.store_frame(HELPER_ADDRESS_SLOT, R11);
+            self.call_memory_helper16b(false);
+            if element + 1 != arm64::CACHE_LINE_BYTES / 16 {
+                self.load_frame(R11, HELPER_ADDRESS_SLOT);
+                self.add_immediate(R11, 16);
             }
         }
     }

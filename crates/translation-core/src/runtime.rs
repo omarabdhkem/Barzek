@@ -1133,6 +1133,43 @@ mod tests {
     }
 
     #[test]
+    fn the_lowered_data_cache_zero_clears_one_line_and_no_more() {
+        // `dc zva, x0` at 0x8000: the whole line goes and the byte after it
+        // stays. The line is the size the guest is told by CTR_EL0 and
+        // DCZID_EL0, which is the same constant the lowering uses.
+        let words: [u32; 2] = [0xd50b_7420, 0xd65f_03c0]; // dc zva, x0; ret
+        let mut memory = GuestMemory::new().expect("memory");
+        memory
+            .map_region(0x8000, vec![0xff; crate::arm64::CACHE_LINE_BYTES + 1])
+            .expect("scratch");
+        let runtime = TranslationRuntime::new(map_of(0x1000, &words));
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        context.registers[0] = 0x8000;
+        runtime.call(0x1000, &mut context);
+        assert_eq!(context.fault, 0, "the zeroing ran: {:?}", runtime.refusal());
+        assert_eq!(
+            memory.read_width(0x8000, 8).expect("the line"),
+            0,
+            "the first eight bytes of the line are zero"
+        );
+        assert_eq!(
+            memory
+                .read_width(0x8000 + crate::arm64::CACHE_LINE_BYTES as u64 - 8, 8)
+                .expect("the end of the line"),
+            0,
+            "and so is the last eight"
+        );
+        assert_eq!(
+            memory
+                .read_width(0x8000 + crate::arm64::CACHE_LINE_BYTES as u64, 1)
+                .expect("past the line"),
+            0xff,
+            "the byte past the line is untouched"
+        );
+    }
+
+    #[test]
     fn the_lowered_conditional_compare_sets_the_flags_from_the_sum_only_when_it_holds() {
         // `ccmn` writes the flags either way. Three cases: the condition holds
         // and the sum carries out of 32 bits, the condition does not hold so the
