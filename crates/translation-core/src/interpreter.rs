@@ -386,28 +386,74 @@ impl ReferenceInterpreter {
                 // A barrier orders accesses between observers, and the
                 // reference interpreter has one observer: nothing to emit.
                 I::Barrier { .. } => next_pc,
-                I::AddExtended {
+                I::ExtendedArithmetic {
                     rd,
                     rn,
                     rm,
                     option,
                     amount,
-                }
-                | I::SubExtended {
-                    rd,
-                    rn,
-                    rm,
-                    option,
-                    amount,
+                    subtract,
+                    set_flags,
+                    wide,
                 } => {
-                    let extended = extend_operand(read_register(&registers, rm), option, amount);
-                    let left = read_register(&registers, rn);
-                    let value = if matches!(instruction, I::AddExtended { .. }) {
-                        left.wrapping_add(extended)
+                    // With `S` set every field of 31 is the zero register; with
+                    // `S` clear the 64-bit form reads and writes the stack
+                    // pointer through `Rn` and `Rd`.
+                    let from_sp = !set_flags && wide;
+                    let left = if from_sp && rn == 31 {
+                        sp
+                    } else if wide {
+                        read_zero_register(&registers, rn)
                     } else {
-                        left.wrapping_sub(extended)
+                        u64::from(read_zero_register(&registers, rn) as u32)
                     };
-                    write_register(&mut registers, rd, value);
+                    let right = if wide {
+                        read_zero_register(&registers, rm)
+                    } else {
+                        u64::from(read_zero_register(&registers, rm) as u32)
+                    };
+                    let extended = extend_operand(right, option, amount);
+                    let extended = if wide {
+                        extended
+                    } else {
+                        u64::from(extended as u32)
+                    };
+                    let (value, carry, overflow) = if subtract {
+                        let value = if wide {
+                            left.wrapping_sub(extended)
+                        } else {
+                            u64::from((left as u32).wrapping_sub(extended as u32))
+                        };
+                        let mask = if wide { u64::MAX } else { u64::from(u32::MAX) };
+                        let sign = if wide { 1u64 << 63 } else { 1u64 << 31 };
+                        let overflow = ((left ^ extended) & (left ^ value) & sign) != 0;
+                        (value & mask, left >= extended, overflow)
+                    } else {
+                        let value = if wide {
+                            left.wrapping_add(extended)
+                        } else {
+                            u64::from((left as u32).wrapping_add(extended as u32))
+                        };
+                        let mask = if wide { u64::MAX } else { u64::from(u32::MAX) };
+                        let sign = if wide { 1u64 << 63 } else { 1u64 << 31 };
+                        let carry = u128::from(left) + u128::from(extended) > u128::from(mask);
+                        let overflow = (!(left ^ extended) & (left ^ value) & sign) != 0;
+                        (value & mask, carry, overflow)
+                    };
+                    if from_sp && rd == 31 {
+                        sp = value;
+                    } else {
+                        write_register(&mut registers, rd, value);
+                    }
+                    if set_flags {
+                        let sign = if wide { 1u64 << 63 } else { 1u64 << 31 };
+                        nzcv = Nzcv {
+                            n: value & sign != 0,
+                            z: value == 0,
+                            c: carry,
+                            v: overflow,
+                        };
+                    }
                     next_pc
                 }
                 // The engine surfaces the exception rather than answering it:

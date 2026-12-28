@@ -1227,6 +1227,223 @@ mod tests {
     }
 
     #[test]
+    fn the_extended_register_forms_add_and_compare_at_both_widths() {
+        // The family the image needs at `alloc_slot`: `subs xzr, x2, w0, sxtw`
+        // is a compare against a sign-extended word, and the unflagged and
+        // 32-bit shapes share the encoding.
+        struct Case {
+            word: u32,
+            label: &'static str,
+            setup: &'static [(usize, u64)],
+            flags_in: u64,
+            flags_out: u64,
+            check: (usize, u64),
+        }
+        let cases: &[Case] = &[
+            Case {
+                word: 0xeb20_c05f, // subs xzr, x2, w0, sxtw
+                label: "subs xzr, x2, w0, sxtw against a positive word",
+                setup: &[(2, 10), (0, 3)],
+                flags_in: 0b1111,
+                // 10 - 3 does not borrow: C set, nothing else.
+                flags_out: 0b0010,
+                check: (2, 10),
+            },
+            Case {
+                word: 0xeb20_c05f, // subs xzr, x2, w0, sxtw
+                label: "subs xzr, x2, w0, sxtw against a negative word",
+                setup: &[(2, 10), (0, 0xffff_ffff_ffff_fffe)],
+                flags_in: 0b0000,
+                // The low word is -2 and sxtw widens it to 64 bits, so the
+                // comparison subtracts 0xfffffffffffffffe as an unsigned
+                // value: the signed result is 12, but 10 is below that operand,
+                // so the subtraction borrows and C is clear.
+                flags_out: 0b0000,
+                check: (2, 10),
+            },
+            Case {
+                word: 0xab21_cc42, // adds x2, x2, w1, sxtw #3
+                label: "adds x2, x2, w1, sxtw #3",
+                setup: &[(2, 1), (1, 0xffff_ffff_ffff_fffd)],
+                flags_in: 0b0000,
+                // -3 shifted left by 3 is -24; 1 + -24 is negative, no carry.
+                flags_out: 0b1000,
+                check: (2, 0xffff_ffff_ffff_ffe9),
+            },
+            Case {
+                word: 0x0b21_cc42, // add w2, w2, w1, sxtw #3
+                label: "add w2, w2, w1, sxtw #3 zero-extends into the destination",
+                setup: &[(2, 0xffff_ffff_0000_0001), (1, 0xffff_ffff_ffff_fffd)],
+                flags_in: 0b1010,
+                flags_out: 0b1010, // the unflagged form leaves the flags alone
+                check: (2, 0x0000_0000_ffff_ffe9),
+            },
+            Case {
+                word: 0x8b23_0442, // add x2, x2, w3, uxtb #1
+                label: "add x2, x2, w3, uxtb #1 widens the low byte and shifts it",
+                setup: &[(2, 0x1_0000_0000), (3, 0xffff_ffff_ffff_ffff)],
+                flags_in: 0b0101,
+                flags_out: 0b0101, // the unflagged form leaves the flags alone
+                check: (2, 0x1_0000_01fe),
+            },
+        ];
+        for case in cases {
+            let mut memory = GuestMemory::new().expect("memory");
+            let mut state = context(&mut memory);
+            for &(register, value) in case.setup {
+                state.registers[register] = value;
+            }
+            state.flags = case.flags_in;
+            let runtime = TranslationRuntime::new(map_of(0x8300, &[case.word, 0xd65f_03c0]));
+            runtime.call(0x8300, &mut state);
+            assert_eq!(
+                state.fault,
+                0,
+                "{}: it ran, refusal {:?}",
+                case.label,
+                runtime.refusal()
+            );
+            assert_eq!(
+                state.flags & 0xf,
+                case.flags_out,
+                "{}: N Z C V, translated",
+                case.label
+            );
+            assert_eq!(
+                state.registers[case.check.0], case.check.1,
+                "{}: register, whole 64 bits",
+                case.label
+            );
+
+            let interpreter = ReferenceInterpreter::compile_at(&case.word.to_le_bytes(), 0x8300)
+                .expect("compile");
+            let mut interpreted_memory = GuestMemory::new().expect("memory");
+            let mut registers = [0u64; 31];
+            for &(register, value) in case.setup {
+                registers[register] = value;
+            }
+            let stepped = interpreter
+                .execute_stepwise(
+                    &GuestState {
+                        registers,
+                        sp: interpreted_memory.stack_pointer(),
+                        flags: Nzcv {
+                            n: case.flags_in & 0b1000 != 0,
+                            z: case.flags_in & 0b0100 != 0,
+                            c: case.flags_in & 0b0010 != 0,
+                            v: case.flags_in & 0b0001 != 0,
+                        },
+                    },
+                    &mut interpreted_memory,
+                    1,
+                )
+                .expect("one step");
+            let stepped = match stepped {
+                ExecutionStop::Returned(state) | ExecutionStop::BudgetExhausted(state) => state,
+            };
+            assert_eq!(
+                stepped.registers[case.check.0], case.check.1,
+                "{}: interpreter destination",
+                case.label
+            );
+            let flags = u64::from(stepped.flags.n) << 3
+                | u64::from(stepped.flags.z) << 2
+                | u64::from(stepped.flags.c) << 1
+                | u64::from(stepped.flags.v);
+            assert_eq!(flags, case.flags_out, "{}: interpreter flags", case.label);
+        }
+    }
+
+    #[test]
+    fn every_extend_option_is_separated_by_a_source_with_its_high_bits_set() {
+        // The option table has pairs that agree whenever the high bits of the
+        // source are zero: UXTW and SXTW differ only when bit 31 is set, UXTB
+        // and SXTB only when bit 7 is, UXTH and SXTH only when bit 15 is, and
+        // at 64-bit width UXTX and SXTX are both no-ops. A swapped table would
+        // pass every test whose inputs are small, so each option is given a
+        // source with those bits set.
+        //
+        // `add x2, x2, w1, <option>` with shift 0, so the extension is the only
+        // thing the result depends on.
+        let cases: &[(u32, &'static str, u64, u64)] = &[
+            (0x8b210042, "uxtb", 0xffff_ffff_ffff_ff80, 0x80),
+            (0x8b212042, "uxth", 0xffff_ffff_ffff_8000, 0x8000),
+            (0x8b214042, "uxtw", 0xffff_ffff_8000_0000, 0x8000_0000),
+            (
+                0x8b216042,
+                "uxtx",
+                0xffff_ffff_ffff_ffff,
+                0xffff_ffff_ffff_ffff,
+            ),
+            (
+                0x8b218042,
+                "sxtb",
+                0xffff_ffff_ffff_ff80,
+                0xffff_ffff_ffff_ff80,
+            ),
+            (
+                0x8b21a042,
+                "sxth",
+                0xffff_ffff_ffff_8000,
+                0xffff_ffff_ffff_8000,
+            ),
+            (
+                0x8b21c042,
+                "sxtw",
+                0xffff_ffff_8000_0000,
+                0xffff_ffff_8000_0000,
+            ),
+            (
+                0x8b21e042,
+                "sxtx",
+                0xffff_ffff_ffff_ffff,
+                0xffff_ffff_ffff_ffff,
+            ),
+        ];
+        for &(word, option, source, extended) in cases {
+            let mut memory = GuestMemory::new().expect("memory");
+            let mut state = context(&mut memory);
+            state.registers[1] = source;
+            let runtime = TranslationRuntime::new(map_of(0x8300, &[word, 0xd65f_03c0]));
+            runtime.call(0x8300, &mut state);
+            assert_eq!(state.fault, 0, "{option}: it ran");
+            assert_eq!(
+                state.registers[2], extended,
+                "{option}: the extended operand, whole 64 bits"
+            );
+
+            let interpreter =
+                ReferenceInterpreter::compile_at(&word.to_le_bytes(), 0x8300).expect("compile");
+            let mut interpreted_memory = GuestMemory::new().expect("memory");
+            let mut registers = [0u64; 31];
+            registers[1] = source;
+            let stepped = interpreter
+                .execute_stepwise(
+                    &GuestState {
+                        registers,
+                        sp: interpreted_memory.stack_pointer(),
+                        flags: Nzcv {
+                            n: false,
+                            z: false,
+                            c: false,
+                            v: false,
+                        },
+                    },
+                    &mut interpreted_memory,
+                    1,
+                )
+                .expect("one step");
+            let stepped = match stepped {
+                ExecutionStop::Returned(state) | ExecutionStop::BudgetExhausted(state) => state,
+            };
+            assert_eq!(
+                stepped.registers[2], extended,
+                "{option}: interpreter agrees"
+            );
+        }
+    }
+
+    #[test]
     fn a_barrier_retires_without_changing_the_guest_state() {
         // `dmb ish` at the head of `nontrivial_free`, the word the run stopped
         // on. One guest thread, and the translator rebuilds state per body, so
