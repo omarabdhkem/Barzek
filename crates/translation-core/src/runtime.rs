@@ -984,9 +984,9 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "reproduction: the caller reads x19 back and x20 as zero, while the same \
-                sequence as one body and inside a unit passes; the difference is the \
-                caller's own frame around the call"]
+    #[ignore = "reproduction: with one pair saved the caller reads both registers back, \
+                and with a second pair saved at another offset it reads x19 back and x20 \
+                as zero; the same sequence as one body and inside a unit passes either way"]
     fn a_callee_that_saves_and_restores_a_pair_returns_the_callers_values() {
         // The shape left in the live run: a callee saves x19 and x20, uses
         // them, restores them from the same slot, and returns. If a restore
@@ -1019,7 +1019,7 @@ mod tests {
                 0x9420,
                 [
                     save,        // stp x19, x20, [sp, #offset]
-                    extra_save,  // a second pair, so the frame is not one slot
+                    extra_save,  // a second pair at another offset
                     0xd295_5553, // mov x19, #0xaaaa
                     0xd297_7774, // mov x20, #0xbbbb
                     restore,     // ldp x19, x20, [sp, #offset]
