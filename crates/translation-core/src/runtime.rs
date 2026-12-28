@@ -1015,6 +1015,72 @@ mod tests {
     }
 
     #[test]
+    fn a_test_bit_branch_to_a_body_the_unit_did_not_carry_dispatches_when_taken() {
+        // Seventeen `tbnz` sites, each naming its own body, with the closure
+        // bound at sixteen: the last two targets are not carried, and the
+        // seventeenth is the one taken. Without the dispatch the fixup has no
+        // label and the whole unit fails, which is what the image hit.
+        let bodies = 17usize;
+        let mut map = CodeMap::new();
+        let entry = 0x35000u64;
+        let mut words: Vec<u32> = Vec::new();
+        for index in 0..bodies {
+            let target = 0x35200 + (index as u64) * 8;
+            let displacement = (target - (entry + (index as u64) * 4)) / 4;
+            words.push(0x3700_0000 | ((index as u32) << 19) | ((displacement as u32) << 5));
+        }
+        words.push(0xd280_0c60); // mov x0, #99, the fall-through
+        words.push(0xd65f_03c0); // ret
+        map.insert(
+            entry,
+            words.iter().flat_map(|word| word.to_le_bytes()).collect(),
+        )
+        .expect("the entry");
+        for index in 0..bodies {
+            map.insert(
+                0x35200 + (index as u64) * 8,
+                [
+                    0xd280_0000u32 | (((index as u32) + 1) << 5), // mov x0, #index+1
+                    0xd65f_03c0,                                  // ret
+                ]
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+            )
+            .expect("a target");
+        }
+
+        // Taken: bit 16 is set, so only the seventeenth branch is taken.
+        let runtime = TranslationRuntime::new(map.clone());
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        context.registers[0] = 1 << 16;
+        runtime.call(entry, &mut context);
+        assert_eq!(
+            context.fault,
+            0,
+            "the taken branch dispatched: {:?}",
+            runtime.refusal()
+        );
+        assert_eq!(context.registers[0], 17, "and the seventeenth body ran");
+
+        // Not taken: the same branch with the bit clear falls through.
+        let runtime = TranslationRuntime::new(map);
+        let mut memory = GuestMemory::new().expect("memory");
+        let mut context = make_context(&mut memory);
+        context.registers[0] = 0;
+        runtime.call(entry, &mut context);
+        assert_eq!(
+            context.fault,
+            0,
+            "the untaken branch fell through: {:?}",
+            runtime.refusal()
+        );
+        assert_eq!(context.registers[0], 99, "and the fall-through stood");
+    }
+
+    #[test]
     fn straight_line_code_continues_at_the_next_body_when_the_map_has_one() {
         // A body may end without a branch, and a map may cut it wherever it
         // needs to. When the next address is a body, the chain continues there

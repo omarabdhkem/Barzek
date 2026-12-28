@@ -3300,6 +3300,12 @@ impl Encoder {
                 // test eax, eax - only the low word decides the branch.
                 self.code.extend_from_slice(&[0x85, 0xc0]);
                 let condition = if nonzero { 0x05 } else { 0x04 }; // jne / je
+                if let FixupTarget::Guest(target) = self.branch_fixup_target(offset, displacement)
+                    && self.leaves_body(target)
+                {
+                    self.emit_conditional_dispatch(condition, target);
+                    return;
+                }
                 let rel32 = self.jcc_rel32(condition);
                 fixups.push(Fixup {
                     rel32_offset: rel32,
@@ -3315,6 +3321,18 @@ impl Encoder {
                 self.load_guest_value(rt);
                 self.bit_test(RAX, bit);
                 let condition = if nonzero { 0x2 } else { 0x3 }; // jc / jnc
+                // A test-bit branch is a conditional branch like any other, and
+                // its target leaves the carried bodies as often as not: the
+                // image's own `tbz` and `tbnz` named addresses the unit did not
+                // carry, and without this the fixup had no label and failed the
+                // whole unit. It goes to the dispatcher instead, taken only when
+                // the bit says so.
+                if let FixupTarget::Guest(target) = self.branch_fixup_target(offset, displacement)
+                    && self.leaves_body(target)
+                {
+                    self.emit_conditional_dispatch(condition, target);
+                    return;
+                }
                 let rel32 = self.jcc_rel32(condition);
                 fixups.push(Fixup {
                     rel32_offset: rel32,
