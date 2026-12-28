@@ -800,6 +800,66 @@ mod tests {
     }
 
     #[test]
+    fn a_resume_after_a_supervisor_call_sees_every_register_the_call_left() {
+        // The harness hands back the context it took at the call, so the values
+        // are right at the boundary. What this asks is whether the resumed block
+        // reloads them from the frame: a block that assumed a register mapping
+        // carried over from the block that made the call would run with host
+        // registers whose contents have nothing to do with the guest.
+        let words = [
+            0xd282_4693, // 0x8000: mov x19, #0x1234
+            0xd28a_cf05, // 0x8004: mov x5, #0x5678
+            0xd400_0001, // 0x8008: svc #0
+            0xaa13_03e0, // 0x800c: mov x0, x19
+            0xaa05_03e1, // 0x8010: mov x1, x5
+            0xd280_001e, // 0x8014: mov x30, #0
+            0xd65f_03c0, // 0x8018: ret
+        ];
+        let mut map = map_of(0x8000, &words);
+        // A second body that touches the same registers, so the host registers
+        // hold something else entirely when the resume runs.
+        map.insert(
+            0x8100,
+            [0xd282_4693u32, 0xd28a_cf05, 0xd65f_03c0] // mov x19, #0x1234; mov x5, #0x5678; ret
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("the body that dirties the host registers");
+        let runtime = TranslationRuntime::new(map);
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        runtime.call(0x8000, &mut context);
+        assert_ne!(context.fault, 0, "the supervisor call ends the block");
+        assert_eq!(
+            context.exception, 0,
+            "and names itself as a supervisor call"
+        );
+        assert_eq!(
+            context.registers[19], 0x1234,
+            "the call left x19 in the context it handed back"
+        );
+        assert_eq!(context.registers[5], 0x5678, "and x5");
+
+        // Dirty every host register a block uses before the resume, so a block
+        // that trusted a carried-over mapping would be caught rather than
+        // lucky.
+        let mut other = make_context(&mut memory);
+        other.registers[5] = 0x9999_9999_9999_9999;
+        other.registers[19] = 0x8888_8888_8888_8888;
+        runtime.call(0x8100, &mut other);
+
+        runtime.resume(0x800c, &mut context);
+        assert_eq!(context.fault, 0, "the resume ran: {:?}", runtime.refusal());
+        assert_eq!(
+            context.registers[0], 0x1234,
+            "the resumed block read x19 back from the frame"
+        );
+        assert_eq!(context.registers[1], 0x5678, "and x5");
+    }
+
+    #[test]
     fn the_stack_pointer_ring_names_the_instruction_that_moved_it() {
         // A body that takes a frame, gives it back, and then faults on an
         // unmapped address. The ring keeps the last writes to SP with the
