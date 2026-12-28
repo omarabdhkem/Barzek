@@ -1718,6 +1718,7 @@ impl ReferenceInterpreter {
                     offset,
                     load,
                     mode,
+                    width,
                 } => {
                     let original_base = read_sp_register(&registers, sp, rn);
                     let indexed = add_signed(original_base, offset)?;
@@ -1730,19 +1731,22 @@ impl ReferenceInterpreter {
                         AddressMode::PostIndex => original_base,
                     };
                     let second_address = address
-                        .checked_add(8)
+                        .checked_add(u64::from(width))
                         .ok_or(TranslationError::MemoryOutOfBounds { address, width: 16 })?;
                     if load {
-                        let first = memory.read_u64(address)?;
-                        let second = memory.read_u64(second_address)?;
+                        let first = memory.read_width(address, u64::from(width))?;
+                        let second = memory.read_width(second_address, u64::from(width))?;
                         write_register(&mut registers, rt, first);
                         write_register(&mut registers, rt2, second);
                     } else {
                         let first = read_zero_register(&registers, rt);
                         let second = read_zero_register(&registers, rt2);
-                        memory.read_u64(second_address)?;
-                        memory.write_u64(address, first)?;
-                        memory.write_u64(second_address, second)?;
+                        // Both accesses are bounds-checked before either is
+                        // written, so a pair that straddles the end of a region
+                        // leaves memory untouched rather than half written.
+                        memory.read_width(second_address, u64::from(width))?;
+                        memory.write_width(address, u64::from(width), first)?;
+                        memory.write_width(second_address, u64::from(width), second)?;
                     }
                     if mode == AddressMode::PostIndex {
                         write_sp_register(&mut registers, &mut sp, rn, indexed);
