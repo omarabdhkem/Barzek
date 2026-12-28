@@ -944,6 +944,8 @@ impl ReferenceInterpreter {
                     offset,
                     load,
                     mode,
+                    width,
+                    signed,
                 } => {
                     let base = read_sp_register(&registers, sp, rn);
                     let indexed = add_signed(base, offset)?;
@@ -956,10 +958,18 @@ impl ReferenceInterpreter {
                         AddressMode::PostIndex => base,
                     };
                     if load {
-                        let value = memory.read_u64(address)?;
+                        let mut value = memory.read_width(address, u64::from(width))?;
+                        if signed {
+                            let bits = u32::from(width) * 8;
+                            value = ((value << (64 - bits)) as i64 >> (64 - bits)) as u64;
+                        }
                         write_register(&mut registers, rt, value);
                     } else {
-                        memory.write_u64(address, read_zero_register(&registers, rt))?;
+                        memory.write_width(
+                            address,
+                            u64::from(width),
+                            read_zero_register(&registers, rt),
+                        )?;
                     }
                     if mode == AddressMode::PostIndex {
                         write_sp_register(&mut registers, &mut sp, rn, indexed);

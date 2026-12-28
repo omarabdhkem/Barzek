@@ -756,6 +756,11 @@ pub enum Arm64Instruction {
         load: bool,
         /// Addressing mode (offset, pre-index, or post-index).
         mode: AddressMode,
+        /// Access width in bytes: 1, 2, 4 or 8.
+        width: u8,
+        /// `true` for `LDURSB`/`LDURSH`/`LDURSW`, which sign-extend what they
+        /// load to the destination register's width.
+        signed: bool,
     },
     /// `LDP`/`STP` pair load/store with offset or indexing.
     LoadStorePair {
@@ -1727,13 +1732,26 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         });
     }
 
-    // Signed unscaled immediate LDR/STR, including pre/post-index forms.
-    let unscaled_opcode = word & 0xffe0_0000;
-    if unscaled_opcode == 0xf840_0000 || unscaled_opcode == 0xf800_0000 {
+    // Load/store register: the unscaled immediate family, which is every size
+    // with an imm9 offset, in the plain, pre-index and post-index forms, and the
+    // sign-extending loads. The signed variants are the ones a byte-at-a-time
+    // string scan uses, so refusing them stops a real image at its first
+    // character comparison.
+    if word & 0x3b20_0000 == 0x3800_0000 {
+        let size = (word >> 30) & 0x3;
+        let opc = (word >> 22) & 0x3;
+        // Size 3 with opc 2 or 3 is PRFM/PRFUM, a prefetch hint this engine has
+        // no memory of and no need for. Refused by name rather than executed as
+        // a load.
+        if size == 0b11 && opc >= 0b10 {
+            return Err(TranslationError::UnsupportedInstruction { word, offset });
+        }
         let mode = match (word >> 10) & 0x3 {
             0 => AddressMode::Offset,
             1 => AddressMode::PostIndex,
             3 => AddressMode::PreIndex,
+            // 0b10 is the unprivileged LDTR/STTR family, which a user-mode guest
+            // never needs; refused rather than silently run as its unscaled twin.
             _ => return Err(TranslationError::UnsupportedInstruction { word, offset }),
         };
         check_gpr_or_zero(rd, offset)?;
@@ -1742,8 +1760,12 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
             rt: rd,
             rn,
             offset: sign_extend(u64::from((word >> 12) & 0x1ff), 9),
-            load: (word >> 22) & 1 != 0,
+            // opc 00 stores; 01 loads zero-extended; 10 and 11 load and
+            // sign-extend.
+            load: opc != 0,
             mode,
+            width: 1 << size,
+            signed: opc >= 0b10,
         });
     }
 
@@ -2004,6 +2026,110 @@ mod tests {
             crate::arm64::decode(0x927c_ec1f, 0).is_ok(),
             "the stack-alignment instruction a real _start uses must decode"
         );
+    }
+
+    #[test]
+    fn the_unscaled_immediate_family_decodes_at_every_size_and_form() {
+        // `ldurb w1, [x0, #-1]`, the word the real image holds at 0x25e2c0.
+        assert_eq!(
+            decode(0x385f_f001, 0).expect("ldurb decodes"),
+            Arm64Instruction::LoadStoreIndexed {
+                rt: 1,
+                rn: 0,
+                offset: -1,
+                load: true,
+                mode: AddressMode::Offset,
+                width: 1,
+                signed: false,
+            }
+        );
+        // The same byte access as a store, and at halfword and word widths.
+        assert_eq!(
+            decode(0x381f_f001, 0).expect("sturb decodes"),
+            Arm64Instruction::LoadStoreIndexed {
+                rt: 1,
+                rn: 0,
+                offset: -1,
+                load: false,
+                mode: AddressMode::Offset,
+                width: 1,
+                signed: false,
+            }
+        );
+        for (word, width) in [(0x785f_f001u32, 2u8), (0xb85f_f001, 4), (0xf85f_f001, 8)] {
+            let decoded = decode(word, 0).expect("the width decodes");
+            assert!(
+                matches!(
+                    decoded,
+                    Arm64Instruction::LoadStoreIndexed {
+                        width: w,
+                        signed: false,
+                        load: true,
+                        ..
+                    } if w == width
+                ),
+                "0x{word:08x} should be a {width}-byte unsigned load, got {decoded:?}"
+            );
+        }
+        // The sign-extending loads, which the byte-at-a-time scan relies on.
+        assert_eq!(
+            decode(0x389f_f001, 0).expect("ldursb decodes"),
+            Arm64Instruction::LoadStoreIndexed {
+                rt: 1,
+                rn: 0,
+                offset: -1,
+                load: true,
+                mode: AddressMode::Offset,
+                width: 1,
+                signed: true,
+            }
+        );
+        assert!(
+            matches!(
+                decode(0xb89f_f001, 0).expect("ldursw decodes"),
+                Arm64Instruction::LoadStoreIndexed {
+                    width: 4,
+                    signed: true,
+                    ..
+                }
+            ),
+            "ldursw is a signed word load"
+        );
+        // Pre-index and post-index, which the same encoding carries.
+        assert!(
+            matches!(
+                decode(0x3840_1401, 0).expect("post-index decodes"),
+                Arm64Instruction::LoadStoreIndexed {
+                    mode: AddressMode::PostIndex,
+                    offset: 1,
+                    ..
+                }
+            ),
+            "post-index byte load"
+        );
+        assert!(
+            matches!(
+                decode(0x3840_1c01, 0).expect("pre-index decodes"),
+                Arm64Instruction::LoadStoreIndexed {
+                    mode: AddressMode::PreIndex,
+                    offset: 1,
+                    ..
+                }
+            ),
+            "pre-index byte load"
+        );
+    }
+
+    #[test]
+    fn the_unscaled_family_still_refuses_what_it_does_not_implement() {
+        // Bits 11-10 = 10 is the unprivileged LDTR/STTR family.
+        assert!(
+            decode(0x3840_1801, 0).is_err(),
+            "unprivileged load must be refused"
+        );
+        // Size 3 with opc 2 or 3 is PRFM/PRFUM, not a load.
+        assert!(decode(0xf89f_f000, 0).is_err(), "PRFM must be refused");
+        assert!(decode(0xf89f_f800, 0).is_err(), "PRFUM must be refused");
     }
 
     #[test]

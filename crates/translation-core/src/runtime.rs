@@ -640,6 +640,64 @@ mod tests {
     }
 
     #[test]
+    fn the_unscaled_byte_accesses_agree_across_both_backends() {
+        // `ldurb w1, [x0, #-1]` over a mapped byte, `ldursb x2, [x0, #-1]` of a
+        // byte with the top bit set, and `sturb w3, [x0], #1` which moves the
+        // base. The three are what a byte-at-a-time string scan is made of.
+        let words = [0x385f_f001u32, 0x389f_f002, 0x3800_1403, 0xd65f_03c0];
+        let mut memory = GuestMemory::new().expect("memory");
+        memory
+            .map_region(0x20_0000, vec![0xff, 0x00, 0x00])
+            .expect("data");
+        let runtime = TranslationRuntime::new(map_of(0x1000, &words));
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        context.registers[0] = 0x20_0001;
+        context.registers[3] = 0xab;
+        runtime.call(0x1000, &mut context);
+        assert_eq!(context.fault, 0, "the block did not fault");
+        assert_eq!(
+            context.registers[1], 0xff,
+            "the unsigned byte load zero-extends"
+        );
+        assert_eq!(
+            context.registers[2],
+            u64::MAX,
+            "the signed byte load sign-extends 0xff to all ones"
+        );
+        assert_eq!(
+            context.registers[0], 0x20_0002,
+            "post-index moved the base by one"
+        );
+        assert_eq!(
+            memory.read_width(0x20_0001, 1).expect("the store landed"),
+            0xab,
+            "a post-index store writes at the base and then moves it"
+        );
+
+        let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let function =
+            crate::interpreter::ReferenceInterpreter::compile_at(&bytes, 0x1000).expect("body");
+        let mut interpreter_memory = GuestMemory::new().expect("memory");
+        interpreter_memory
+            .map_region(0x20_0000, vec![0xff, 0x00, 0x00])
+            .expect("data");
+        let state = function
+            .execute_with_state([0x20_0001, 0, 0, 0xab, 0, 0], &mut interpreter_memory, 100)
+            .expect("the interpreter runs");
+        assert_eq!(state.registers[1], 0xff);
+        assert_eq!(state.registers[2], u64::MAX);
+        assert_eq!(state.registers[0], 0x20_0002);
+        assert_eq!(
+            interpreter_memory
+                .read_width(0x20_0001, 1)
+                .expect("the store landed"),
+            0xab,
+            "a post-index store writes at the base and then moves it"
+        );
+    }
+
+    #[test]
     fn a_faulting_load_reports_the_address_it_faulted_at() {
         // `ldr x0, [x1]; ret` with x1 in no mapped region: the address the guest
         // touched is in the context, so a caller does not have to replay the run
