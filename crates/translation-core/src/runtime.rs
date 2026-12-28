@@ -800,6 +800,113 @@ mod tests {
     }
 
     #[test]
+    fn a_move_immediate_lands_in_its_own_destination_and_not_one_slot_low() {
+        // The poll wrapper's four words, with the register dump beside them:
+        // `mov x5, #8` left 8 in x4. One slot low is eight bytes, so the test
+        // puts a distinct value in every register, runs the four moves, and
+        // checks each destination and its neighbour.
+        let words = [
+            0xd280_0006, // 0x9300: mov x6, #0
+            0xd280_0105, // 0x9304: mov x5, #8
+            0xd280_0004, // 0x9308: mov x4, #0
+            0xd280_0920, // 0x930c: mov x0, #73
+            0xd65f_03c0, // 0x9310: ret
+        ];
+        let runtime = TranslationRuntime::new(map_of(0x9300, &words));
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        let mut before = [0u64; 31];
+        for (index, value) in before.iter_mut().enumerate() {
+            *value = 0x5000_0000_0000_0000 + index as u64;
+            context.registers[index] = *value;
+        }
+        runtime.call(0x9300, &mut context);
+        assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
+        assert_eq!(context.registers[6], 0, "mov x6, #0 wrote x6");
+        assert_eq!(context.registers[5], 8, "mov x5, #8 wrote x5");
+        assert_eq!(context.registers[4], 0, "mov x4, #0 wrote x4");
+        assert_eq!(context.registers[0], 73, "mov x0, #73 wrote x0");
+        for index in 0..30 {
+            if matches!(index, 0 | 4 | 5 | 6) {
+                continue;
+            }
+            assert_eq!(
+                context.registers[index], before[index],
+                "x{index} was not a destination and must be untouched"
+            );
+        }
+
+        // And inside a callee a unit carries, which is where the image runs it.
+        let mut map = CodeMap::new();
+        map.insert(
+            0x9340,
+            [0x9400_0004u32, 0xd65f_03c0] // bl 0x9350; ret
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("the caller");
+        map.insert(
+            0x9350,
+            [
+                0xd280_0006u32,
+                0xd280_0105,
+                0xd280_0004,
+                0xd280_0920,
+                0xd280_001e,
+                0xd65f_03c0,
+            ]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect(),
+        )
+        .expect("the callee with the poll wrapper's moves");
+        let runtime = TranslationRuntime::new(map);
+        let mut context = make_context(&mut memory);
+        for (index, value) in before.iter().enumerate() {
+            context.registers[index] = *value;
+        }
+        runtime.call(0x9340, &mut context);
+        assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
+        assert_eq!(context.registers[6], 0, "through the unit: x6");
+        assert_eq!(context.registers[5], 8, "through the unit: x5");
+        assert_eq!(context.registers[4], 0, "through the unit: x4");
+        assert_eq!(context.registers[0], 73, "through the unit: x0");
+
+        // The same shape at several destinations, so an offset that depended on
+        // the register number would show as a pattern rather than as one case.
+        for destination in [1u8, 7, 13, 20, 25, 29] {
+            let word = 0xd280_0000 | (8u32 << 5) | u32::from(destination);
+            let runtime = TranslationRuntime::new(map_of(0x9320, &[word, 0xd65f_03c0]));
+            let mut context = make_context(&mut memory);
+            for (index, value) in before.iter().enumerate() {
+                context.registers[index] = *value;
+            }
+            runtime.call(0x9320, &mut context);
+            assert_eq!(
+                context.fault,
+                0,
+                "x{destination} ran: {:?}",
+                runtime.refusal()
+            );
+            assert_eq!(
+                context.registers[destination as usize], 8,
+                "mov x{destination}, #8 wrote x{destination}"
+            );
+            for index in 0..30 {
+                if index == destination as usize {
+                    continue;
+                }
+                assert_eq!(
+                    context.registers[index], before[index],
+                    "and wrote no other register: x{index}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn the_four_instructions_before_the_ppoll_each_land_where_the_guest_put_them() {
         // The measured contradiction: the syscall log shows the fds pointer is
         // exactly sp + 72, and the register dump at the same call shows x5 =
