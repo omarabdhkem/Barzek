@@ -1133,6 +1133,32 @@ mod tests {
     }
 
     #[test]
+    fn the_lowered_subtraction_reads_the_stack_pointer_from_rn_31() {
+        // The image's word at 0x25e6b0: `sub x1, sp, x1`. Rn = 31 in this form
+        // is the stack pointer, and the frame keeps it where the register file's
+        // thirty-first slot would be, so the read has to land on it.
+        let words: [u32; 2] = [0xcb01_03e1, 0xd65f_03c0]; // sub x1, sp, x1; ret
+        let runtime = TranslationRuntime::new(map_of(0x1000, &words));
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        let sp = context.sp;
+        context.registers[1] = 0x10;
+        runtime.call(0x1000, &mut context);
+        assert_eq!(
+            context.fault,
+            0,
+            "the subtraction ran: {:?}",
+            runtime.refusal()
+        );
+        assert_eq!(
+            context.registers[1],
+            sp - 0x10,
+            "the result is the stack pointer minus x1"
+        );
+    }
+
+    #[test]
     fn the_indexed_vector_pair_writes_the_base_back_and_moves_the_elements() {
         // The image's own word, 0xad820060, is `stp q0, q0, [x3, #64]!`: a
         // pre-index store, so the base moves before the access and the elements

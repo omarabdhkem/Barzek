@@ -1378,7 +1378,11 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
     // ADD/SUB (shifted register), including the documented LSL/LSR/ASR
     // operand shifts. Flag-setting variants are only accepted for CMP.
     if sf == 1 && set_flags == 0 && arithmetic_group == 0b0_1011 && shift_bits <= 2 && bit_21 == 0 {
-        check_registers(&[rd, rn, rm], offset)?;
+        // `Rn` is the stack pointer when it reads 31 here, and only here: this
+        // arm has `S` clear, and with `S` set the same field is the zero
+        // register instead. `Rd` and `Rm` are ordinary registers, where 31 is
+        // XZR and the lowerer already handles it.
+        check_registers(&[rd, rm], offset)?;
         let shift = decode_shift(shift_bits);
         return Ok(if op == 0 && shift == Shift::Lsl && imm6 == 0 {
             Arm64Instruction::Add { rd, rn, rm }
@@ -2602,6 +2606,28 @@ mod tests {
                 "0x{word:08x} should decode at {size}-byte elements, got {decoded:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_shifted_register_add_sub_reads_the_stack_pointer_from_rn_31() {
+        // `sub x1, sp, x1`: Rn = 31 with S clear is the stack pointer, and the
+        // image's `static_init_tls` does exactly this at offset 248.
+        assert_eq!(
+            decode(0xcb01_03e1, 0).expect("a shifted-register subtraction"),
+            Arm64Instruction::Sub {
+                rd: 1,
+                rn: 31,
+                rm: 1
+            }
+        );
+        // With `S` set the same field is the zero register, not the stack
+        // pointer, and this engine accepts flag-setting ADD/SUB only as CMP -
+        // so the word is refused rather than read as a stack-pointer read. That
+        // is the case a blanket "allow 31 in Rn" would have got wrong.
+        assert!(
+            decode(0xeb01_03e1, 0).is_err(),
+            "`subs x1, sp, x1` must not decode as a stack-pointer read"
+        );
     }
 
     #[test]
