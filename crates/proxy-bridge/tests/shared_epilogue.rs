@@ -21,9 +21,11 @@ fn last_error() -> String {
 
 const SHARED: Options = Options {
     shared_epilogue: true,
+    watched_register: None,
 };
 const INLINE: Options = Options {
     shared_epilogue: false,
+    watched_register: None,
 };
 
 fn translate(code: &[u32], options: Options) -> Vec<u8> {

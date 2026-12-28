@@ -273,6 +273,7 @@ fn build_paths(native: &NativeReference) -> Paths {
             },
             translation_core::Options {
                 shared_epilogue: true,
+                ..translation_core::Options::default()
             },
         )
         .expect("TranslatorBackend lowers the array-sum fixture with a shared epilogue");

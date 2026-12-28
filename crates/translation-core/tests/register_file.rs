@@ -26,6 +26,7 @@ fn context(memory: &mut GuestMemory) -> GuestContext {
         flags: 0,
         thread_pointer: 0,
         exception: 0,
+        exception_pc: 0,
         fault_address: 0,
         fault_address_valid: 0,
         fault: 0,

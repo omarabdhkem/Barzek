@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 45;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 46;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -44,6 +44,19 @@ pub struct Options {
     /// changes is that a faulting access no longer carries its own copy of that
     /// sequence, and the block's exit paths become a jump to the one at the end.
     pub shared_epilogue: bool,
+    /// The guest register whose writes a host wants recorded, if any.
+    ///
+    /// `None`, the default, emits nothing at all: a run that watches nothing
+    /// pays nothing. With a register set, every instruction that writes it ends
+    /// with a call that records the instruction's address and the value it left
+    /// behind, which answers the question a frame dump cannot: which instruction
+    /// put this value in this register.
+    ///
+    /// The record covers the thirty-one integer registers and the stack pointer
+    /// (31), and it has two documented holes: the vector registers are not
+    /// watched, and a write to X30 made by a branch-with-link is not recorded,
+    /// because the record would be emitted after the branch and never run.
+    pub watched_register: Option<u8>,
 }
 
 /// Offset of the guest stack pointer inside the frame.
@@ -212,6 +225,14 @@ pub struct GuestContext {
     /// [`EXCEPTION_FAULT`], [`BREAKPOINT_FAULT`] or [`HALT_FAULT`] is set.
     /// Zero otherwise.
     pub exception: u64,
+    /// The guest address of the exception instruction itself, when
+    /// [`EXCEPTION_FAULT`], [`BREAKPOINT_FAULT`] or [`HALT_FAULT`] is set.
+    ///
+    /// Zero otherwise, and zero is a real address, so a host reads it only
+    /// beside a fault code. An image with many `svc #0` sites has no way to say
+    /// which one trapped from the immediate alone; this is the instruction that
+    /// did, and a host that resumes past it adds four.
+    pub exception_pc: u64,
     /// The guest address a fault happened at, when
     /// [`fault_address_valid`](Self::fault_address_valid) is 1.
     ///
@@ -292,6 +313,9 @@ pub(crate) fn translate_with_options(
 
     let mut encoder = Encoder::new(guest_address);
     encoder.shared_epilogue = options.shared_epilogue;
+    encoder.watched_slot = options
+        .watched_register
+        .map(|index| register_offset(index as usize));
     let mut fixups = Vec::new();
     let mut labels = vec![usize::MAX; instructions.len()];
     encoder.enter();
@@ -825,6 +849,9 @@ fn translate_unit_inner(
 
     let mut encoder = Encoder::new_unit(entry);
     encoder.shared_epilogue = options.shared_epilogue;
+    encoder.watched_slot = options
+        .watched_register
+        .map(|index| register_offset(index as usize));
     if let Some((runtime, _)) = on_demand {
         encoder.runtime = Some(runtime);
         // Every body this unit carries counts as "here": a call to one of them is
@@ -1661,9 +1688,13 @@ unsafe extern "C" {
     fn translation_core_read_memory_exclusive();
     fn translation_core_write_memory_exclusive();
     fn translation_core_record_sp_write();
+    fn translation_core_record_register_write();
 }
 pub(crate) fn record_sp_write_bridge_address() -> usize {
     translation_core_record_sp_write as *const () as usize
+}
+pub(crate) fn record_register_write_bridge_address() -> usize {
+    translation_core_record_register_write as *const () as usize
 }
 pub(crate) fn exclusive_bridge_addresses() -> (usize, usize) {
     (
@@ -1840,6 +1871,23 @@ translation_core_record_sp_write:
     pop rcx
     ret
     .size translation_core_record_sp_write, .-translation_core_record_sp_write
+
+    .global translation_core_record_register_write
+    .type translation_core_record_register_write,@function
+translation_core_record_register_write:
+    push rcx
+    push rdx
+    push rax
+    mov rdi, [rsp]
+    mov rsi, [rsp + {memory_slot} + 16]
+    mov rdx, [rsp + {address_slot} + 16]
+    mov rcx, [rsp + {value_slot} + 16]
+    call {record_register_write_helper}
+    add rsp, 8
+    pop rdx
+    pop rcx
+    ret
+    .size translation_core_record_register_write, .-translation_core_record_register_write
     "#,
     memory_slot = const HELPER_MEMORY_SLOT + 16,
     address_slot = const HELPER_ADDRESS_SLOT + 16,
@@ -1856,6 +1904,7 @@ translation_core_record_sp_write:
     read_exclusive_helper = sym read_exclusive_helper,
     write_exclusive_helper = sym write_exclusive_helper,
     record_sp_write_helper = sym record_sp_write_helper,
+    record_register_write_helper = sym record_register_write_helper,
 );
 
 // The sixteen-byte pair: the value is not in a register, so the bridge passes
@@ -1998,6 +2047,17 @@ extern "C" fn record_sp_write_helper(
 ) {
     // SAFETY: the translated block receives this pointer from its live context.
     unsafe { &mut *memory }.record_sp_write(pc, sp);
+}
+
+/// Record a write to the watched guest register, for the ring a host reads.
+extern "C" fn record_register_write_helper(
+    _context: *mut GuestContext,
+    memory: *mut GuestMemory,
+    pc: u64,
+    value: u64,
+) {
+    // SAFETY: the translated block receives this pointer from its live context.
+    unsafe { &mut *memory }.record_register_write(pc, value);
 }
 
 /// A load-exclusive: the load, then the monitor taken on the address.
@@ -2179,6 +2239,14 @@ struct Encoder {
     /// The guest address of the instruction being lowered, for the stack
     /// pointer ring.
     current_pc: u64,
+    /// The frame slot of the watched guest register, when a host set one.
+    watched_slot: Option<usize>,
+    /// Set when the instruction being lowered has written that slot.
+    pending_register_write: bool,
+    /// Whether an instruction's own lowering is running. The block's entry and
+    /// exit copies move every register slot too, and those are not guest
+    /// writes: they are the block loading and storing the context it was given.
+    lowering: bool,
     /// When set, this encoder is emitting one body of a translation unit and
     /// branch targets are resolved as guest addresses against the unit.
     unit_base: Option<u64>,
@@ -2214,6 +2282,9 @@ impl Encoder {
             code: Vec::new(),
             guest_address,
             current_pc: guest_address,
+            watched_slot: None,
+            pending_register_write: false,
+            lowering: false,
             unit_base: None,
             runtime: None,
             body_ranges: Vec::new(),
@@ -2230,6 +2301,9 @@ impl Encoder {
             code: Vec::new(),
             guest_address,
             current_pc: guest_address,
+            watched_slot: None,
+            pending_register_write: false,
+            lowering: false,
             unit_base: Some(guest_address),
             runtime: None,
             body_ranges: Vec::new(),
@@ -2441,6 +2515,23 @@ impl Encoder {
     }
 
     fn lower(&mut self, instruction: Arm64Instruction, offset: usize, fixups: &mut Vec<Fixup>) {
+        self.lowering = true;
+        self.lower_inner(instruction, offset, fixups);
+        self.lowering = false;
+        if self.pending_register_write {
+            self.pending_register_write = false;
+            if let Some(slot) = self.watched_slot {
+                self.record_register_slot(slot, "record_register_write_bridge");
+            }
+        }
+    }
+
+    fn lower_inner(
+        &mut self,
+        instruction: Arm64Instruction,
+        offset: usize,
+        fixups: &mut Vec<Fixup>,
+    ) {
         self.current_pc = self.guest_address.wrapping_add(offset as u64);
         match instruction {
             Arm64Instruction::Hint { .. } => {}
@@ -2867,6 +2958,15 @@ impl Encoder {
                 self.store_base(
                     R11,
                     std::mem::offset_of!(GuestContext, exception) as i32,
+                    RAX,
+                );
+                // The immediate does not say which `svc` trapped: the image has
+                // many of them with the same one. The instruction's own address
+                // does, and the translator knows it here.
+                self.mov_imm64(RAX, self.current_pc);
+                self.store_base(
+                    R11,
+                    std::mem::offset_of!(GuestContext, exception_pc) as i32,
                     RAX,
                 );
                 self.leave();
@@ -4170,13 +4270,18 @@ impl Encoder {
     /// lowering, where the lowering holds nothing in a host register that the
     /// call could clobber.
     fn record_stack_pointer(&mut self) {
+        self.record_register_slot(SP_OFFSET, "record_sp_write_bridge");
+    }
+
+    /// Record the value in `slot` for the ring named by `bridge`.
+    fn record_register_slot(&mut self, slot: usize, bridge: &str) {
         // The call goes through the host ABI, so every register it can clobber
         // that the lowering may still hold is saved first. The stub preserves
         // RCX and RDX itself; RAX, R10 and R11 are saved here.
         self.store_frame(HELPER_WIDTH_SLOT, RAX);
         self.store_frame(TEMP2_SLOT, R10);
         self.store_frame(SCRATCH_SLOT + 8, R11);
-        self.load_frame(RAX, SP_OFFSET);
+        self.load_frame(RAX, slot);
         self.store_frame(HELPER_VALUE_SLOT, RAX);
         self.mov_imm64(R11, self.current_pc);
         self.store_frame(HELPER_ADDRESS_SLOT, R11);
@@ -4188,12 +4293,12 @@ impl Encoder {
             std::mem::offset_of!(GuestContext, memory) as i32,
         );
         self.store_frame(HELPER_MEMORY_SLOT, R11);
-        self.mem_op(
-            0x8b,
-            R11,
-            R11,
-            std::mem::offset_of!(GuestMemory, record_sp_write_bridge) as i32,
-        );
+        let bridge_offset = if bridge == "record_sp_write_bridge" {
+            std::mem::offset_of!(GuestMemory, record_sp_write_bridge)
+        } else {
+            std::mem::offset_of!(GuestMemory, record_register_write_bridge)
+        };
+        self.mem_op(0x8b, R11, R11, bridge_offset as i32);
         self.code.extend_from_slice(&[0x41, 0xff, 0xd3]); // call r11
         self.load_frame(R11, SCRATCH_SLOT + 8);
         self.load_frame(R10, TEMP2_SLOT);
@@ -4854,6 +4959,14 @@ impl Encoder {
 
     fn store_frame(&mut self, disp: usize, reg: u8) {
         self.mem_op(0x89, reg, RSP, disp as i32);
+        // Every guest register write in every lowering ends up here, so this is
+        // the one place a watch has to notice it. The record itself cannot go
+        // here: the lowering may still hold live values in RAX, R10 and R11,
+        // which the call would clobber. It is emitted at the end of the
+        // instruction instead.
+        if self.lowering && Some(disp) == self.watched_slot {
+            self.pending_register_write = true;
+        }
     }
 
     /// `mov r32, [rsp + disp32]`; the 32-bit write zero-extends into the
@@ -5024,6 +5137,7 @@ mod tests {
             flags: 0,
             thread_pointer: 0,
             exception: 0,
+            exception_pc: 0,
             fault_address: 0,
             fault_address_valid: 0,
             fault: 0,
@@ -5074,6 +5188,7 @@ mod tests {
             0,
             Options {
                 shared_epilogue: true,
+                ..Options::default()
             },
         )
         .expect("the body lowers with a shared epilogue");
@@ -5257,6 +5372,7 @@ mod tests {
             flags: 0,
             thread_pointer: 0,
             exception: 0,
+            exception_pc: 0,
             fault_address: 0,
             fault_address_valid: 0,
             fault: 0,
@@ -5351,6 +5467,7 @@ mod tests {
             flags: 0,
             thread_pointer: 0,
             exception: 0,
+            exception_pc: 0,
             fault_address: 0,
             fault_address_valid: 0,
             fault: 0,
@@ -5571,6 +5688,7 @@ mod tests {
             flags: 0,
             thread_pointer: 0,
             exception: 0,
+            exception_pc: 0,
             fault_address: 0,
             fault_address_valid: 0,
             fault: 0,
@@ -5608,6 +5726,7 @@ mod tests {
             flags: 0,
             thread_pointer: 0,
             exception: 0,
+            exception_pc: 0,
             fault_address: 0,
             fault_address_valid: 0,
             fault: 0,
