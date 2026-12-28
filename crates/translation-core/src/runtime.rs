@@ -194,6 +194,11 @@ impl TranslationRuntime {
     /// through the root puts the host's `X30` back; one that stopped on a fault
     /// keeps the guest's, which the resume will need.
     ///
+    /// That asymmetry is deliberate, and it is the contract a host is held to:
+    /// a context a faulting `call` returned is a live guest, not a finished one,
+    /// so a host that faults and then reuses it must continue through
+    /// [`resume`](Self::resume) rather than treating the context as spent.
+    ///
     /// Enter a block as a continuation of a chain that is already running.
     ///
     /// The difference from [`call`](Self::call) is the guest's `X30`. A chain
@@ -719,37 +724,6 @@ mod tests {
     }
 
     #[test]
-    fn probe_bisect_simd() {
-        let cases: [(&str, Vec<u32>); 5] = [
-            ("eor-only", vec![0x4e23_1c02, 0xd65f_03c0]),
-            ("two-dup", vec![0x4e01_0c20, 0x4e01_0c24, 0xd65f_03c0]),
-            ("dup", vec![0x4e01_0c20, 0xd65f_03c0]),
-            ("dup+eor", vec![0x4e01_0c20, 0x4e23_1c02, 0xd65f_03c0]),
-            (
-                "dup+eor+add",
-                vec![0x4e01_0c20, 0x4e23_1c02, 0x4e63_8404, 0xd65f_03c0],
-            ),
-        ];
-        for (name, words) in cases {
-            let mut memory = GuestMemory::new().expect("memory");
-            let mut source = [0u8; 16];
-            source[0] = 0xab;
-            memory.set_vector_register(1, source);
-            let runtime = TranslationRuntime::new(map_of(0x1000, &words));
-            let make_context = context;
-            let mut context = make_context(&mut memory);
-            runtime.call(0x1000, &mut context);
-            eprintln!(
-                "DIAG {name} fault={} refusal={:?} v2={:?} v4={:?}",
-                context.fault,
-                runtime.refusal(),
-                memory.vector_register(2),
-                memory.vector_register(4)
-            );
-        }
-    }
-
-    #[test]
     fn the_lowered_byte_vector_load_and_store_agree_with_the_interpreter() {
         // `str b0, [x1, #2]` then `ldr b1, [x1, #2]`: one byte out and back, with
         // the rest of the destination register zeroed by the load.
@@ -1246,6 +1220,36 @@ mod tests {
             returned.fault,
             crate::GUEST_MEMORY_FAULT,
             "a guest-computed mid-body return is still refused"
+        );
+    }
+
+    #[test]
+    fn a_faulting_call_does_not_put_the_hosts_return_address_back() {
+        // `call` clears X30 for the chain root and puts the host's value back
+        // only when the chain returned through that root. A chain that stopped
+        // on a fault has not finished: its X30 is the address the guest will
+        // need when the host resumes it. A host that faults and then reuses the
+        // context therefore sees the guest's X30, not its own - this pins that,
+        // because putting the host's value back is what lost the return address.
+        let mut map = CodeMap::new();
+        map.insert(
+            0x1000,
+            [0xd280_0000u32, 0xf940_0001, 0xd65f_03c0] // mov x0, #0; ldr x1, [x0]; ret
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("the faulting body");
+        let runtime = TranslationRuntime::new(map);
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        context.registers[30] = 0xdead_beef;
+        runtime.call(0x1000, &mut context);
+        assert_ne!(context.fault, 0, "the load at address zero faulted");
+        assert_eq!(
+            context.registers[30], 0,
+            "the guest's X30 stays as the chain left it, not the host's"
         );
     }
 
