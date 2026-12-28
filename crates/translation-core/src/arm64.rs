@@ -1916,7 +1916,7 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
     }
 
     // `DC ZVA, Xt` in the system group: `1101 0101 00 0 01 011 0111 0100 001 Rt`.
-    if word & 0xffff_fc1f == 0xd50b_7400 {
+    if word & 0xffff_ffe0 == 0xd50b_7420 {
         let rt = (word & 0x1f) as u8;
         check_gpr_or_zero(rt, offset)?;
         return Ok(Arm64Instruction::DataCacheZero { rt });
@@ -2600,6 +2600,21 @@ mod tests {
                     Arm64Instruction::VectorThreeSame { size: s, .. } if s == size
                 ),
                 "0x{word:08x} should decode at {size}-byte elements, got {decoded:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_data_cache_zero_decodes_with_any_register_in_rt() {
+        // Rt is a free field, so the pattern has to leave bits 4..0 out of the
+        // comparison. A mask that kept them would accept only Rt = 0 - which is
+        // the word a single-word test would use, and the image's word has Rt = 3.
+        for rt in [0u32, 3, 17, 31] {
+            let word = 0xd50b_7420 | rt;
+            assert_eq!(
+                decode(word, 0).expect("a system instruction"),
+                Arm64Instruction::DataCacheZero { rt: rt as u8 },
+                "{word:#010x} with Rt = {rt}"
             );
         }
     }

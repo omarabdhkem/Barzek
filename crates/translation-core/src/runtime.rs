@@ -1137,7 +1137,7 @@ mod tests {
         // `dc zva, x0` at 0x8000: the whole line goes and the byte after it
         // stays. The line is the size the guest is told by CTR_EL0 and
         // DCZID_EL0, which is the same constant the lowering uses.
-        let words: [u32; 2] = [0xd50b_7420, 0xd65f_03c0]; // dc zva, x0; ret
+        let words: [u32; 2] = [0xd50b_7423, 0xd65f_03c0]; // dc zva, x3; ret
         let mut memory = GuestMemory::new().expect("memory");
         memory
             .map_region(0x8000, vec![0xff; crate::arm64::CACHE_LINE_BYTES + 1])
@@ -1145,7 +1145,7 @@ mod tests {
         let runtime = TranslationRuntime::new(map_of(0x1000, &words));
         let make_context = context;
         let mut context = make_context(&mut memory);
-        context.registers[0] = 0x8000;
+        context.registers[3] = 0x8000;
         runtime.call(0x1000, &mut context);
         assert_eq!(context.fault, 0, "the zeroing ran: {:?}", runtime.refusal());
         assert_eq!(
