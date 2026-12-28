@@ -69,6 +69,26 @@ struct CachedBlock {
     entry: BlockEntry,
 }
 
+/// One body the run entered, with the guest stack pointer it was entered at.
+///
+/// The address alone says where the guest went; the stack pointer says what it
+/// thought its frame was when it got there. A chain that walks into a body with
+/// a zero or wandering SP looks exactly like a healthy chain in a list of
+/// addresses, and this is what tells the two apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TraceEntry {
+    /// The body's first guest address.
+    pub body: u64,
+    /// The guest stack pointer at the moment the dispatcher entered the body.
+    pub sp: u64,
+}
+
+impl std::fmt::Display for TraceEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:#018x} sp={:#018x}", self.body, self.sp)
+    }
+}
+
 /// The map and the cache a block calls through when a call leaves its own body.
 ///
 /// A block names the runtime that produced it, so a block is valid only while
@@ -86,7 +106,7 @@ pub struct TranslationRuntime {
     /// `None` and recording is one branch on a null check per entry. A host that
     /// wants to bisect a fault turns it on, runs, and reads [`Self::trace`] -
     /// nothing is printed, and nothing changes about the run itself.
-    trace: Mutex<Option<std::collections::VecDeque<u64>>>,
+    trace: Mutex<Option<std::collections::VecDeque<TraceEntry>>>,
 }
 
 impl TranslationRuntime {
@@ -250,13 +270,13 @@ impl TranslationRuntime {
         result
     }
 
-    fn record_entry(&self, target: u64) {
+    fn record_entry(&self, target: u64, sp: u64) {
         let mut trace = self.trace.lock().expect("trace lock");
         if let Some(trace) = trace.as_mut() {
             if trace.len() == trace.capacity() {
                 trace.pop_front();
             }
-            trace.push_back(target);
+            trace.push_back(TraceEntry { body: target, sp });
         }
     }
 
@@ -275,6 +295,19 @@ impl TranslationRuntime {
 
     /// The bodies entered since [`Self::enable_trace`], oldest first.
     pub fn trace(&self) -> Vec<u64> {
+        self.trace_entries()
+            .into_iter()
+            .map(|entry| entry.body)
+            .collect()
+    }
+
+    /// The bodies entered since [`Self::enable_trace`] with their stack
+    /// pointers, oldest first.
+    ///
+    /// Same entries [`Self::trace`] returns, each carrying the guest SP the body
+    /// was entered at. Printing the entries prints both, so a dump of a chain
+    /// shows the frame the guest was standing on at every step.
+    pub fn trace_entries(&self) -> Vec<TraceEntry> {
         self.trace
             .lock()
             .expect("trace lock")
@@ -296,7 +329,7 @@ impl TranslationRuntime {
     /// the fault the same return reports today.
     fn run_chain(&self, mut target: u64, context: &mut GuestContext) -> u64 {
         loop {
-            self.record_entry(target);
+            self.record_entry(target, context.sp);
             let entry = match self.block_for(target) {
                 Ok(entry) => entry,
                 Err(error) => {
@@ -776,6 +809,82 @@ mod tests {
         assert_eq!(
             context.registers[30], 0,
             "and the return went to the instruction after the call, which cleared X30"
+        );
+    }
+
+    #[test]
+    fn the_trace_carries_the_stack_pointer_each_body_was_entered_at() {
+        // The caller pushes a frame, enters the callee on it, and comes back to
+        // its continuation. The callee is reached through a register, so the
+        // unit cannot carry it and the dispatcher has to enter it - which is
+        // what makes this a chain of entries rather than one unit.
+        let mut map = CodeMap::new();
+        map.insert(
+            0x2000,
+            [0xd100_43ffu32, 0xd63f_0020] // sub sp, sp, #16; blr x1
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("the caller");
+        map.insert(
+            0x2008,
+            [0x9100_43ffu32, 0xd280_001e, 0xd65f_03c0] // add sp, sp, #16; mov x30, #0; ret
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("the continuation");
+        map.insert(
+            0x2020,
+            [0xd65f_03c0u32] // ret
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("the callee");
+        let runtime = TranslationRuntime::new(map);
+        let mut memory = GuestMemory::new().expect("memory");
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        context.registers[1] = 0x2020;
+
+        runtime.enable_trace(8);
+        runtime.call(0x2000, &mut context);
+        assert_eq!(
+            context.fault,
+            0,
+            "the chain ran: {:?} at {:#x}",
+            runtime.refusal(),
+            context.fault_address
+        );
+
+        let entries = runtime.trace_entries();
+        assert_eq!(
+            entries.iter().map(|entry| entry.body).collect::<Vec<_>>(),
+            vec![0x2000, 0x2020, 0x2008],
+            "the caller, the callee it entered on its frame, and the continuation"
+        );
+        let (caller, callee, continuation) = (entries[0], entries[1], entries[2]);
+        assert_ne!(caller.sp, 0, "the caller entered on a real stack: {caller}");
+        assert_ne!(callee.sp, 0, "and so did the callee: {callee}");
+        assert_ne!(
+            caller.sp, callee.sp,
+            "the caller pushed a frame before it entered the callee"
+        );
+        assert_eq!(
+            callee.sp,
+            caller.sp - 16,
+            "the callee entered on the frame the caller had just pushed: {caller} then {callee}"
+        );
+        assert_eq!(
+            continuation.sp, callee.sp,
+            "and the continuation came back to the same frame: {continuation}"
+        );
+        assert_eq!(
+            entries[0].to_string(),
+            format!("{:#018x} sp={:#018x}", caller.body, caller.sp),
+            "a printed entry carries the address and the stack pointer together"
         );
     }
 
