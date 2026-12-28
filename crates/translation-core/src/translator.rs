@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 57;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 58;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -2841,11 +2841,9 @@ impl Encoder {
                 }
             }
             Arm64Instruction::AddsImmediate32 { rd, rn, immediate } => {
-                if rn == 31 {
-                    self.mov_imm32(RAX, 0);
-                } else {
-                    self.load_operand32(RAX, rn);
-                }
+                // Rn of this form is WSP when it reads 31, not the zero
+                // register: `adds w0, wsp, #1` is a real encoding.
+                self.load_frame32(RAX, sp_or_register_offset(rn as usize));
                 // The operation runs even for a zero immediate: the flags are
                 // the point of this form, and skipping it would leave the
                 // previous instruction's flags in place.
@@ -2854,11 +2852,8 @@ impl Encoder {
                 self.materialize_nzcv_add();
             }
             Arm64Instruction::SubsImmediate32 { rd, rn, immediate } => {
-                if rn == 31 {
-                    self.mov_imm32(RAX, 0);
-                } else {
-                    self.load_operand32(RAX, rn);
-                }
+                // Same form, same rule: Rn reads WSP when it is 31.
+                self.load_frame32(RAX, sp_or_register_offset(rn as usize));
                 self.alu_immediate32(5, RAX, immediate as i32);
                 self.store_register_or_discard(rd, RAX);
                 self.materialize_nzcv();
@@ -3212,7 +3207,10 @@ impl Encoder {
                 immediate,
                 shift,
             } => {
-                self.load_frame(RAX, register_offset(rd as usize));
+                // MOVK reads the destination, and a destination of 31 is the
+                // zero register: the kept halves are zero, not the stack
+                // pointer's slot.
+                self.load_operand32(RAX, rd);
                 self.mov_imm64(R11, !(0xffffu64 << shift) & 0xffff_ffff);
                 self.alu_register(0x23, RAX, R11);
                 self.mov_imm64(R11, immediate << shift);
@@ -3224,7 +3222,8 @@ impl Encoder {
                 immediate,
                 shift,
             } => {
-                self.load_frame(RAX, register_offset(rd as usize));
+                // The 64-bit MOVK reads the destination the same way.
+                self.load_operand(RAX, rd);
                 self.mov_imm64(R11, !(0xffffu64 << shift));
                 self.alu_register(0x23, RAX, R11);
                 self.mov_imm64(R11, immediate << shift);
@@ -3268,7 +3267,9 @@ impl Encoder {
                 immediate,
                 operation,
             } => {
-                self.load_operand(RAX, rn);
+                // "Add/subtract (immediate)" reads the stack pointer from a
+                // field of 31 in Rn, so `cmp sp, #0` compares against it.
+                self.load_frame(RAX, sp_or_register_offset(rn as usize));
                 self.mov_imm64(R11, immediate);
                 match operation {
                     arm64::CompareOperation::Subtract => {
@@ -3286,7 +3287,8 @@ impl Encoder {
                 immediate,
                 operation,
             } => {
-                self.load_operand32(RAX, rn);
+                // The 32-bit form reads WSP from a field of 31 in Rn.
+                self.load_frame32(RAX, sp_or_register_offset(rn as usize));
                 self.mov_imm32(R11, immediate as u32);
                 match operation {
                     arm64::CompareOperation::Subtract => {
@@ -3918,7 +3920,9 @@ impl Encoder {
 
     fn lower_variable_shift(&mut self, rd: u8, rn: u8, rm: u8, op: arm64::Shift, wide: bool) {
         self.load_operand(RAX, rn);
-        self.load_frame(RCX, register_offset(rm as usize));
+        // The shift count comes from a register field, where 31 is the zero
+        // register: a count of zero leaves the value alone.
+        self.load_operand(RCX, rm);
         if !wide {
             self.code.extend_from_slice(&[0x89, 0xc0]); // mov eax, eax
         }
@@ -5544,10 +5548,12 @@ impl Encoder {
         } else {
             self.load_operand32(R11, rn);
         }
+        // `Rm` is a register field: 31 is the zero register, and
+        // `register_offset(31)` is the stack pointer's own slot in the frame.
         if wide {
-            self.load_frame(RCX, register_offset(rm as usize));
+            self.load_operand(RCX, rm);
         } else {
-            self.load_frame32(RCX, register_offset(rm as usize));
+            self.load_operand32(RCX, rm);
         }
         self.imul_register(wide, R11, RCX);
         // The addend in RAX is the base the product is added to or taken

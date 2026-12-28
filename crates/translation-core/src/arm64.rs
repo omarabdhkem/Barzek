@@ -1684,7 +1684,9 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         } else if wide {
             check_gpr_or_sp(rd, offset)?;
             check_gpr_or_sp(rn, offset)?;
-            check_gpr(rm, offset)?;
+            // "Add/subtract (extended register)" allows SP in Rn and Rd, but
+            // Rm is a register: 31 there is the zero register.
+            check_gpr_or_zero(rm, offset)?;
         } else {
             // The 32-bit form reads `WSP` from `Rn` and writes `WZR` to `Rd`.
             check_gpr_or_zero(rd, offset)?;
@@ -1784,7 +1786,11 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
     let multiply_subtract = (word >> 15) & 1;
     let ra = ((word >> 10) & 0x1f) as u8;
     if op54 == 0 && multiply_group == 0b1_1011 && op31 == 0 {
-        check_registers(&[rd, rn, rm], offset)?;
+        // A field of 31 is the zero register in all three positions here:
+        // "Data-processing (3 source)" has no stack-pointer form.
+        check_gpr_or_zero(rd, offset)?;
+        check_gpr_or_zero(rn, offset)?;
+        check_gpr_or_zero(rm, offset)?;
         if ra != 31 {
             check_gpr(ra, offset)?;
         }
@@ -1806,7 +1812,11 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         && multiply_subtract == 0
         && ra == 31
     {
-        check_registers(&[rd, rn, rm], offset)?;
+        // `UMULH` is the same row of the table: 31 is the zero register in all
+        // three positions.
+        check_gpr_or_zero(rd, offset)?;
+        check_gpr_or_zero(rn, offset)?;
+        check_gpr_or_zero(rm, offset)?;
         return Ok(Arm64Instruction::MultiplyHighUnsigned { rd, rn, rm });
     }
 
@@ -1829,7 +1839,12 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
             _ => None,
         };
         if let Some(op) = op {
-            check_registers(&[rd, rn, rm], offset)?;
+            // "Data-processing (2 source)": 31 is the zero register in Rd, Rn
+            // and Rm. A shift count read from the zero register is zero, and a
+            // value read from it is zero.
+            check_gpr_or_zero(rd, offset)?;
+            check_gpr_or_zero(rn, offset)?;
+            check_gpr_or_zero(rm, offset)?;
             return Ok(Arm64Instruction::VariableShift {
                 rd,
                 rn,
@@ -1843,7 +1858,11 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         // the mask above ignores `S`, so the bit is read here rather than
         // assumed.
         if (word >> 29) & 1 == 0 && (opcode == 0b000010 || opcode == 0b000011) {
-            check_registers(&[rd, rn, rm], offset)?;
+            // Same group, same rule: 31 is the zero register in all three
+            // positions. `udiv x1, xzr, x2` is zero divided by x2.
+            check_gpr_or_zero(rd, offset)?;
+            check_gpr_or_zero(rn, offset)?;
+            check_gpr_or_zero(rm, offset)?;
             return Ok(Arm64Instruction::Divide {
                 rd,
                 rn,
@@ -1926,7 +1945,9 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         // alias has to answer the stack-pointer question.
         if bit_21 == 0 && opc == 1 && rn == 31 && shift == Shift::Lsl && imm6 == 0 {
             if rm == 31 {
-                check_gpr(rd, offset)?;
+                // `mov xd, xzr`: a destination of 31 is the zero register, so
+                // the move writes nothing.
+                check_gpr_or_zero(rd, offset)?;
                 return Ok(Arm64Instruction::MovZero { rd });
             }
             check_registers(&[rd, rm], offset)?;
@@ -1938,7 +1959,12 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
             check_gpr_or_zero(rd, offset)?;
             check_gpr_or_zero(rm, offset)?;
         } else {
-            check_registers(&[rd, rm], offset)?;
+            // The logical shifted-register group is the same rule as its
+            // flag-setting branch above: 31 is the zero register in Rd and Rm.
+            // This is the arm that refused 0xaa1f2138, `orr x24, x9, xzr,
+            // lsl #8`, on the run.
+            check_gpr_or_zero(rd, offset)?;
+            check_gpr_or_zero(rm, offset)?;
         }
         check_gpr_or_zero(rn, offset)?;
         return match LOGICAL_OP_ROWS[opc as usize] {
@@ -2120,7 +2146,9 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
     // zero-extended into the 64-bit destination register.
     if (opc == 0b00 || opc == 0b10 || opc == 0b11) && move_group == 0b100101 && (sf == 1 || hw < 2)
     {
-        check_registers(&[rd], offset)?;
+        // MOVN/MOVZ/MOVK: 31 in Rd is the zero register, so the result is
+        // discarded.
+        check_gpr_or_zero(rd, offset)?;
         let shift = (hw * 16) as u8;
         let immediate = u64::from((word >> 5) & 0xffff);
         let shifted = immediate << shift;
@@ -2174,7 +2202,10 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
     // compilers also emit. The two set the carry flag differently, so the
     // operation travels with the instruction.
     if sf == 1 && word & 0x1f00_0000 == 0x1100_0000 && set_flags == 1 && rd == 31 {
-        check_gpr(rn, offset)?;
+        // "Add/subtract (immediate)" allows the stack pointer in Rn, so 31
+        // here is SP and not the zero register: `cmp sp, #0` is a real
+        // encoding and compares against the stack pointer.
+        check_gpr_or_sp(rn, offset)?;
         let immediate =
             u64::from((word >> 10) & 0xfff) << (if (word >> 22) & 1 == 0 { 0 } else { 12 });
         let operation = if op == 0 {
@@ -2217,7 +2248,10 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
 
     // CMP Wn, #imm12{, LSL #12}: SUBS WZR, Wn, #imm, and the ADDS WZR form.
     if sf == 0 && word & 0x1f00_0000 == 0x1100_0000 && set_flags == 1 && rd == 31 {
-        check_gpr(rn, offset)?;
+        // "Add/subtract (immediate)" allows the stack pointer in Rn, so 31
+        // here is SP and not the zero register: `cmp sp, #0` is a real
+        // encoding and compares against the stack pointer.
+        check_gpr_or_sp(rn, offset)?;
         let immediate =
             u64::from((word >> 10) & 0xfff) << (if (word >> 22) & 1 == 0 { 0 } else { 12 });
         let operation = if op == 0 {
@@ -2237,7 +2271,8 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
     // XZR-destination CMP form is decoded above.
     if sf == 0 && word & 0x1f00_0000 == 0x1100_0000 && set_flags == 1 && rd != 31 {
         check_gpr(rd, offset)?;
-        check_gpr_or_zero(rn, offset)?;
+        // Rn of the 32-bit add/sub immediate form is WSP when it reads 31.
+        check_gpr_or_sp(rn, offset)?;
         let immediate =
             u64::from((word >> 10) & 0xfff) << (if (word >> 22) & 1 == 0 { 0 } else { 12 });
         return Ok(if op == 0 {
@@ -2252,11 +2287,15 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
     if word & 0x7fa0_0000 == 0x1380_0000 && ((word >> 22) & 1) == sf {
         let lsb = ((word >> 10) & 0x3f) as u8;
         if sf == 1 {
-            check_registers(&[rd, rn, rm], offset)?;
+            check_gpr_or_zero(rd, offset)?;
+            check_gpr_or_zero(rn, offset)?;
+            check_gpr_or_zero(rm, offset)?;
             return Ok(Arm64Instruction::Extract { rd, rn, rm, lsb });
         }
         if lsb < 32 {
-            check_registers(&[rd, rn, rm], offset)?;
+            check_gpr_or_zero(rd, offset)?;
+            check_gpr_or_zero(rn, offset)?;
+            check_gpr_or_zero(rm, offset)?;
             return Ok(Arm64Instruction::Extract32 { rd, rn, rm, lsb });
         }
     }
@@ -2264,7 +2303,10 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
     // LSR/LSL are UBFM aliases; ASR is an SBFM alias.
     let bitfield_opcode = word & 0x7f80_0000;
     if sf == 1 && matches!(bitfield_opcode, 0x5300_0000 | 0x1300_0000) && (word >> 22) & 1 == 1 {
-        check_registers(&[rd, rn], offset)?;
+        // The shift aliases of UBFM/SBFM: 31 is the zero register in both
+        // positions, and the aliases take no stack pointer.
+        check_gpr_or_zero(rd, offset)?;
+        check_gpr_or_zero(rn, offset)?;
         let immr = ((word >> 16) & 0x3f) as u8;
         let imms = ((word >> 10) & 0x3f) as u8;
         if opc == 0b10 {
@@ -2931,7 +2973,8 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
     // ADR: byte address of a PC-relative label. Same immediate field as ADRP,
     // but the result is the address itself rather than its page.
     if word >> 31 == 0 && word & 0x1f00_0000 == 0x1000_0000 {
-        check_gpr(rd, offset)?;
+        // ADR has no stack-pointer form: 31 is the zero register.
+        check_gpr_or_zero(rd, offset)?;
         let immlo = u64::from((word >> 29) & 0x3);
         let immhi = u64::from((word >> 5) & 0x7ffff);
         let immediate = sign_extend((immhi << 2) | immlo, 21);
@@ -2940,7 +2983,8 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
 
     // ADRP: page address of a PC-relative label.
     if word >> 31 == 1 && word & 0x1f00_0000 == 0x1000_0000 {
-        check_gpr(rd, offset)?;
+        // ADR has no stack-pointer form: 31 is the zero register.
+        check_gpr_or_zero(rd, offset)?;
         let immlo = u64::from((word >> 29) & 0x3);
         let immhi = u64::from((word >> 5) & 0x7ffff);
         let pages = sign_extend((immhi << 2) | immlo, 21);
@@ -3808,18 +3852,20 @@ mod tests {
     }
 
     #[test]
-    fn the_byte_address_forms_refuse_the_stack_pointer_as_a_destination() {
-        // Rd = 31 is SP, which is not a legal destination for ADR or ADRP.
+    fn the_byte_address_forms_write_the_zero_register_and_discard_the_result() {
+        // Rd = 31 in ADR and ADRP is the zero register, not the stack pointer:
+        // neither form has an SP encoding, so the destination is discarded and
+        // the word is legal. Capstone reads 0x10fffc5f as `adr xzr, #-120` and
+        // 0xf0ffffdf as `adrp xzr, ...`, which is the same reading. This test
+        // used to assert the opposite, and the reason it gave - "Rd = 31 is SP"
+        // - is the misreading that made the decoder refuse every form with a 31
+        // in it.
         for word in [0x10ff_fc5f, 0xf0ff_ffdf] {
-            let refused = decode(word, 0);
-            assert!(
-                matches!(
-                    refused,
-                    Err(TranslationError::UnsupportedInstruction { .. })
-                        | Err(TranslationError::UnsupportedRegister { register: 31, .. })
-                ),
-                "0x{word:08x} must be refused, got {refused:?}"
-            );
+            match decode(word, 0) {
+                Ok(Arm64Instruction::Adr { rd: 31, .. })
+                | Ok(Arm64Instruction::Adrp { rd: 31, .. }) => {}
+                other => panic!("0x{word:08x} should decode with Rd = 31, got {other:?}"),
+            }
         }
     }
 

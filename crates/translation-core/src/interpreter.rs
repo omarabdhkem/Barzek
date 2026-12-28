@@ -1052,14 +1052,16 @@ impl ReferenceInterpreter {
                     next_pc
                 }
                 I::AddsImmediate32 { rd, rn, immediate } => {
-                    let left = read_zero_register(&registers, rn) as u32;
+                    // Rn of the add/subtract immediate form is WSP when it
+                    // reads 31; the 32-bit form takes its low half.
+                    let left = read_sp_register(&registers, sp, rn) as u32;
                     let (result, flags) = add_flags32(left, immediate as u32);
                     nzcv = flags;
                     write_register(&mut registers, rd, u64::from(result));
                     next_pc
                 }
                 I::SubsImmediate32 { rd, rn, immediate } => {
-                    let left = read_zero_register(&registers, rn);
+                    let left = read_sp_register(&registers, sp, rn);
                     nzcv = compare32(left, immediate);
                     write_register(
                         &mut registers,
@@ -1491,7 +1493,10 @@ impl ReferenceInterpreter {
                     immediate,
                     operation,
                 } => {
-                    nzcv = compare_operation(read_register(&registers, rn), immediate, operation);
+                    // `cmp sp, #imm` compares against the stack pointer: a
+                    // field of 31 in this form is SP, not the zero register.
+                    let left = read_sp_register(&registers, sp, rn);
+                    nzcv = compare_operation(left, immediate, operation);
                     next_pc
                 }
                 I::CompareImmediate32 {
@@ -1499,7 +1504,8 @@ impl ReferenceInterpreter {
                     immediate,
                     operation,
                 } => {
-                    nzcv = compare_operation32(read_register(&registers, rn), immediate, operation);
+                    let left = read_sp_register(&registers, sp, rn) as u32;
+                    nzcv = compare_operation32(u64::from(left), immediate, operation);
                     next_pc
                 }
                 I::Branch { displacement } => self.target_pc(pc, displacement)?,

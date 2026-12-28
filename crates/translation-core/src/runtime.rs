@@ -3151,17 +3151,30 @@ mod tests {
             );
         }
 
-        // `mov xzr, #73` - the immediate the image loads at 0x25e310 - is
-        // refused by name rather than lowered, so it cannot write the frame's
-        // stack pointer slot today. The frame helper discards a destination of
-        // 31 anyway, because the refusal is a decode decision and the slot is
-        // one mistake away.
+        // `mov xzr, #73` - the immediate the image loads at 0x25e310 - writes
+        // the zero register, so the result is discarded and the frame's stack
+        // pointer slot must not move. It used to be refused at decode; a field
+        // of 31 in Rd of MOVZ is XZR, which capstone reads as `mov xzr, #0x49`,
+        // so the word is legal and the lowering has to be the thing that keeps
+        // it away from the slot.
         assert!(
             matches!(
                 crate::arm64::decode(0xd280_093f, 0),
-                Err(crate::TranslationError::UnsupportedRegister { register: 31, .. })
+                Ok(crate::arm64::Arm64Instruction::MovImmediate { rd: 31, .. })
             ),
-            "a write to the zero register is refused by name"
+            "a write to the zero register decodes and is discarded"
+        );
+        let discarded = TranslationRuntime::new(map_of(0x1000, &[0xd280_093f, 0xd65f_03c0]));
+        let mut memory = GuestMemory::new().expect("memory");
+        let mut context = make_context(&mut memory);
+        let sp = context.sp;
+        let before = context.registers;
+        discarded.call(0x1000, &mut context);
+        assert_eq!(context.fault, 0, "it ran: {:?}", discarded.refusal());
+        assert_eq!(context.sp, sp, "the zero register's slot is not the stack");
+        assert_eq!(
+            context.registers, before,
+            "a write to the zero register changes no register"
         );
 
         // The same four with the supervisor call after them, so the block that
