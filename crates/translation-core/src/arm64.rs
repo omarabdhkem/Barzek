@@ -2429,7 +2429,12 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
     // sign-extending loads. The signed variants are the ones a byte-at-a-time
     // string scan uses, so refusing them stops a real image at its first
     // character comparison.
-    if word & 0x3b20_0000 == 0x3800_0000 {
+    // The mask includes bit 26, the `V` bit: with it set the same fields are the
+    // SIMD and FP load/store forms, which this engine does not model here, and
+    // without it in the mask a `stur q20, [x5, #0xbc]` decoded as an integer
+    // load, so a vector store was executed as a scalar read. Refusing the V=1
+    // words is honest; running them as their integer neighbours is not.
+    if word & 0x3f20_0000 == 0x3800_0000 {
         let size = (word >> 30) & 0x3;
         let opc = (word >> 22) & 0x3;
         // Size 3 with opc 2 or 3 is PRFM/PRFUM, a prefetch hint this engine has
@@ -2777,7 +2782,9 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
     // Register-offset byte, halfword, word and doubleword LDR/STR: the
     // address is the base plus an extended index register, optionally scaled
     // by the access size.
-    if word & 0x3b20_0c00 == 0x3820_0800 || word & 0x3b20_0c00 == 0x3820_0400 {
+    // Bit 26 again: the register-offset SIMD and FP forms share these fields and
+    // must not decode as the integer ones.
+    if word & 0x3f20_0c00 == 0x3820_0800 || word & 0x3f20_0c00 == 0x3820_0400 {
         let size = (word >> 30) & 0x3;
         let opc = (word >> 22) & 0x3;
         let rm = ((word >> 16) & 0x1f) as u8;
@@ -3985,6 +3992,43 @@ mod tests {
             }
             other => panic!("expected ExtendedArithmetic, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn the_simd_and_fp_load_store_forms_do_not_decode_as_integer_ones() {
+        // Bit 26 is `V`, and the integer load/store arms share every other field
+        // with the SIMD and FP ones. Without it in their masks a vector store
+        // decoded as an integer load: 0x3c8bc0b4 is `stur q20, [x5, #0xbc]`, a
+        // 128-bit store, and it came out as a one-byte signed load with the
+        // store's bit read as a load. A wrong value is a bug; a wrong class is a
+        // wrong program, so these are refused until the vector form is modelled.
+        for (word, name) in [
+            (0x3c8b_c0b4u32, "stur q20, [x5, #0xbc]"),
+            (0x3cc4_0c04, "ldr q4, [x0, #0x40]!"),
+            (0x3cbb_c8e8, "str q8, [x7, w27, sxtw]"),
+        ] {
+            assert!(
+                decode(word, 0).is_err(),
+                "{name} (0x{word:08x}) must be refused, not decoded as an integer access"
+            );
+        }
+        // The integer forms either side of them still decode, which is what says
+        // the guard is the V bit and not the whole family.
+        assert!(
+            matches!(
+                decode(0x389b_648c, 0),
+                Ok(Arm64Instruction::LoadStoreIndexed {
+                    width: 1,
+                    signed: true,
+                    ..
+                })
+            ),
+            "ldrsb x12, [x4], #-74 is an integer signed byte load"
+        );
+        assert!(
+            matches!(decode(0xf940_0400, 0), Ok(Arm64Instruction::Load { .. })),
+            "ldr x0, [x0] is an integer load"
+        );
     }
 
     #[test]
