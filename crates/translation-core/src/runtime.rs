@@ -4599,8 +4599,11 @@ mod tests {
     #[test]
     fn the_lowered_byte_vector_load_and_store_agree_with_the_interpreter() {
         // `str b0, [x1, #2]` then `ldr b1, [x1, #2]`: one byte out and back, with
-        // the rest of the destination register zeroed by the load.
-        let words: [u32; 3] = [0x3d80_0820, 0x3dc0_0821, 0xd65f_03c0];
+        // the rest of the destination register zeroed by the load. The byte form
+        // is opc 00 for the store and 01 for the load at size 00; the words here
+        // were 0x3d80_0820 and 0x3dc0_0821, the 128-bit forms, because the
+        // decoder's table had the widths one row out.
+        let words: [u32; 3] = [0x3d00_0820, 0x3d40_0821, 0xd65f_03c0];
         let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
         let mut value = [0u8; 16];
         for (index, byte) in value.iter_mut().enumerate() {
@@ -4648,14 +4651,17 @@ mod tests {
         // The same one-lane round trip at the halfword, word and doubleword
         // widths. The scalar load zeroes the rest of the register at every
         // width, which is the part a wrong `movzx` would break silently.
-        // The width comes from `(size, opc)`, not from size alone: the wide
-        // opc pair at a given size is the narrower of the two widths there.
+        // `size` names the width and `opc` only says store, load or the 128-bit
+        // form. The immediate is scaled by the width, so the same imm12 of 2 is a
+        // different address at each size: the offsets below are 2, 4, 8, 16 and
+        // 32, and each case asserts its lane at the width it moved rather than at
+        // a fixed position.
         for (store, width) in [
-            (0x3d80_0820u32, 1usize), // str b0, [x1, #2]
-            (0x7d80_0820, 2),         // str h0, [x1, #2]
-            (0x3d00_0820, 4),         // str s0, [x1, #2]
-            (0x7d00_0820, 8),         // str d0, [x1, #2]
-            (0xbd00_0820, 16),        // str q0, [x1, #2]
+            (0x3d00_0820u32, 1usize), // str b0, [x1, #2]
+            (0x7d00_0820, 2),         // str h0, [x1, #4]
+            (0xbd00_0820, 4),         // str s0, [x1, #8]
+            (0xfd00_0820, 8),         // str d0, [x1, #0x10]
+            (0x3d80_0820, 16),        // str q0, [x1, #0x20]
         ] {
             let words: [u32; 3] = [
                 store,
