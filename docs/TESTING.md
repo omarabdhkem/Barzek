@@ -327,3 +327,23 @@ Actions artifact retention setting.
   CI yet.
 - **Cross-compiled fixtures** depend on `clang` plus `rust-lld`; local runs
   without them skip that test file with a message.
+
+## Decode diff against capstone
+
+The translator and the interpreter share one decoder, so a decode bug is
+invisible to both of them and to any comparison between them: they agree with
+each other whatever it says, and a run only shows the consequence as a wrong
+value far from the cause. capstone is the only independent opinion on decode
+this repository has, and `scripts/decode_diff.py` runs it over a real binary:
+
+```sh
+cargo build -p translation-core --example decode_words
+./target/debug/examples/decode_words <binary> > /tmp/ours.txt
+python3 scripts/decode_diff.py <binary> /tmp/ours.txt
+```
+
+It prints three numbers that matter: the classes where our mnemonic and
+capstone's differ (grouped, with a count and one example each), the words we
+accept that capstone refuses, and the words we refuse that capstone accepts.
+Words are disassembled one at a time rather than in a linear sweep, because a
+sweep stops at the first data word. Requires `capstone`.
