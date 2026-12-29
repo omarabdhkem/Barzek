@@ -590,6 +590,107 @@ mod tests {
         assert_eq!(last_error(), "no error");
     }
 
+    /// The C boundary's failure sites, pinned one row at a time.
+    ///
+    /// This test exists because the engine changed underneath it: `call`,
+    /// `resume` and `run_chain` return `Result<u64, EngineError>` now, and 155
+    /// call sites moved with them. The engine's `Result` does not reach this
+    /// surface yet - nothing in this crate calls those methods - so the
+    /// sentinel `u64::MAX` and the `getError` text below are still produced
+    /// here, by hand, exactly as they were before the engine changed. Pinning
+    /// them is what proves the edge did not move while the engine did.
+    ///
+    /// Rows 1, 2, 3 and 5 of the recorded baseline are driven here, plus the
+    /// success path on both backends. Rows 4 and 6 are not driven: 4 needs
+    /// `GuestMemory::new` to fail and 6 needs the stub's own allocation to
+    /// fail, and neither has a seam a test can pull. They stay readings of the
+    /// code at `:466` and the helper at `:384`, not runs.
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn the_boundary_still_answers_the_way_it_did_before_the_engine_changed() {
+        // Row 1: the translated block ran out of steps. The wording is the
+        // interpreter path's own, deliberately, so a caller cannot tell which
+        // backend ran out.
+        assert_eq!(
+            translated_execution_result(7, STEP_BUDGET_FAULT),
+            u64::MAX,
+            "a step-budget fault leaves through the sentinel"
+        );
+        assert_eq!(
+            last_error(),
+            "execution fault: ARM64 execution exceeded max_steps=1000000"
+        );
+
+        // Row 2: any other fault the translated block reports.
+        assert_eq!(
+            translated_execution_result(7, 4),
+            u64::MAX,
+            "an ordinary translated fault leaves through the sentinel"
+        );
+        assert_eq!(
+            last_error(),
+            "translated execution fault 4: guest memory access failed"
+        );
+
+        // The translated success path: the result comes back and the error is
+        // cleared, so a guest that really returns `u64::MAX` is not a fault.
+        assert_eq!(translated_execution_result(42, 0), 42);
+        assert_eq!(last_error(), "no error");
+        assert_eq!(translated_execution_result(u64::MAX, 0), u64::MAX);
+        assert_eq!(
+            last_error(),
+            "no error",
+            "a guest may return the sentinel and still have succeeded"
+        );
+
+        // Row 3: a null internal argument. This is a defect in this crate, not
+        // a guest fault, and the text has to keep saying so.
+        let arguments = [0u64; 6];
+        assert_eq!(
+            unsafe { dispatch(std::ptr::null(), &arguments as *const [u64; 6]) },
+            u64::MAX
+        );
+        assert_eq!(
+            last_error(),
+            "execution fault: trampoline received a null internal argument"
+        );
+
+        // Row 5: the interpreter plan's own `Err`. `ldr x0, [x1]` with x1
+        // outside every mapped region is the simplest guest fault to ask for.
+        let load_bytes: Vec<u8> = [0xf940_0020u32, 0xd65f_03c0]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        let load_plan = Arc::new(ReferenceInterpreter::compile(&load_bytes).unwrap());
+        let mut faulting = [0u64; 6];
+        faulting[1] = 0xdead_0000_0000;
+        // SAFETY: the plan is live for this call and the argument array is the
+        // six-slot array dispatch reads.
+        assert_eq!(
+            unsafe { dispatch(Arc::as_ptr(&load_plan), &faulting as *const [u64; 6]) },
+            u64::MAX
+        );
+        assert_eq!(
+            last_error(),
+            "execution fault: guest memory access out of bounds at 0xdead00000000 for 8 byte(s)"
+        );
+
+        // The interpreter success path: `ret` on a fresh region answers, and
+        // the error is cleared again after the failure above.
+        let ret_bytes: Vec<u8> = [0xd65f_03c0u32]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        let ret_plan = Arc::new(ReferenceInterpreter::compile(&ret_bytes).unwrap());
+        let quiet = [0u64; 6];
+        // SAFETY: as above; `ret` touches no guest memory.
+        assert_eq!(
+            unsafe { dispatch(Arc::as_ptr(&ret_plan), &quiet as *const [u64; 6]) },
+            0
+        );
+        assert_eq!(last_error(), "no error");
+    }
+
     #[test]
     #[cfg(target_arch = "x86_64")]
     fn dispatch_rejects_null_internal_arguments_with_max_and_error() {
