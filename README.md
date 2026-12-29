@@ -21,13 +21,20 @@
 Barzek translates AArch64 code to x86_64.
 
 `translation-core` is the engine: an AArch64 decoder, a reference interpreter, an
-x86_64 translator, W^X executable memory and a persistent code cache. It has no
-Android concepts in it, and it is meant to be usable as a library on its own.
+x86_64 translator, W^X executable memory, a persistent code cache, and the guest
+side a library is loaded into - the ARM64 ELF loader, the code map it builds and
+the guest memory the image is mapped in. It has no Android concepts in it, and it
+is meant to be usable as a library on its own.
 
-`proxy-bridge` is one integration on top of it: Android's `NativeBridgeItf`, so
-that a library built for ARM64 can be loaded and called through the interface ART
-already reserves for another CPU architecture. Android is the first consumer of
-the engine, not its definition.
+`barzek-cli` is the way in without Android: `barzek-run` loads a shared object,
+calls one function and prints the result. It is the project's progress measure -
+what it can print is what the engine can do - and it uses the same loader, map,
+runtime and guest memory the Android integration does.
+
+`proxy-bridge` is one integration on top of the engine: Android's
+`NativeBridgeItf`, so that a library built for ARM64 can be loaded and called
+through the interface ART already reserves for another CPU architecture. Android
+is the first consumer of the engine, not its definition.
 
 It is **not** an emulator or a complete JIT, and it cannot run Android apps.
 
@@ -38,6 +45,39 @@ tree and the releases disagreed for four days and nothing noticed. The cost of
 aligning them is real: a crate at `1.0.0` promises an API stability this engine
 has not promised, and the number now moves with the release rather than with the
 public types.
+
+## What a run looks like, through the command-line tool
+
+The tool writes its own fixture object if you do not have a shared object to
+point it at, then runs one function of it:
+
+```sh
+cargo run -q -p barzek-cli --bin barzek-run -- --emit-fixture /tmp/libbarzek_images.so
+cargo run -q -p barzek-cli --bin barzek-run -- /tmp/libbarzek_images.so add 20 22
+```
+
+```text
+42
+```
+
+`add x0, x0, x1; ret` over the two arguments, loaded from a real ELF64 object,
+translated, and run on the guest stack. `stack_round_trip` is the same tool over
+a function that saves its argument on the stack and reads it back:
+
+```sh
+cargo run -q -p barzek-cli --bin barzek-run -- /tmp/libbarzek_images.so stack_round_trip 5
+```
+
+```text
+5
+```
+
+**`42` here is a visibility check, not proof the path is right.** The translated
+code for a function still carries the address it was compiled at, and the loader
+still hands the guest the host address of its own image rather than a reserved
+guest range, so the same cached translation cannot serve a second load at a
+different address. Those are steps 3 and 4 of the repair plan, and until they
+land the tool is a way to see the engine work, not a claim that it is correct.
 
 ## What a run looks like, through the Android integration
 
@@ -211,8 +251,9 @@ adapter is a documented ABI seam rather than an integrated upstream build.
 
 | Crate | Contents |
 | --- | --- |
-| [`proxy-bridge`](crates/proxy-bridge) | `NativeBridgeItf` C11 shim and Rust callbacks, guest ELF loader, trampolines, code-cache lookup |
-| [`translation-core`](crates/translation-core) | AArch64 subset decoder, reference interpreter, x86_64 translator, W^X memory, SHA-256 cache, copy and CRC helpers |
+| [`barzek-cli`](crates/barzek-cli) | `barzek-run`: load a shared object, call one function, print the result |
+| [`proxy-bridge`](crates/proxy-bridge) | `NativeBridgeItf` C11 shim and Rust callbacks, trampolines, code-cache lookup |
+| [`translation-core`](crates/translation-core) | AArch64 subset decoder, reference interpreter, x86_64 translator, W^X memory, SHA-256 cache, copy and CRC helpers, guest ELF loader and code map (`guest/`) |
 
 ## Performance
 

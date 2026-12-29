@@ -9,6 +9,11 @@
 //!
 //! Usage: `barzek-run <library.so> <function> [argument...]`
 //!
+//! `barzek-run --emit-fixture <path>` writes the executable fixture object
+//! (`guest::images`) to `<path>` and exits, so the tool can be tried without a
+//! shared object to hand. It prints nothing on success: the only thing this
+//! program ever prints on stdout is a result.
+//!
 //! Arguments are integers, decimal or `0x`-prefixed, at most six of them, which
 //! is the number of guest argument registers the entry carries. The result is
 //! printed as an unsigned decimal on stdout. A load, translation or execution
@@ -30,10 +35,21 @@ const MAX_ARGUMENTS: usize = 6;
 fn main() -> ExitCode {
     let mut arguments = std::env::args_os().skip(1);
     let usage = "usage: barzek-run <library.so> <function> [argument...]";
-    let (Some(library_path), Some(function)) = (arguments.next(), arguments.next()) else {
+    let (Some(first), Some(second)) = (arguments.next(), arguments.next()) else {
         eprintln!("{usage}");
         return ExitCode::from(2);
     };
+    if first == "--emit-fixture" {
+        let path = Path::new(&second);
+        return match std::fs::write(path, translation_core::guest::images::image()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("barzek-run: writing {}: {error}", path.display());
+                ExitCode::FAILURE
+            }
+        };
+    }
+    let (library_path, function) = (first, second);
     let values = match parse_arguments(arguments.collect()) {
         Ok(values) => values,
         Err(message) => {
