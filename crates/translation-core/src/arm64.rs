@@ -2827,7 +2827,11 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
     // The immediate is scaled by the access width, so the offset follows from
     // the same table and a wrong width puts the access at the wrong address as
     // well as moving the wrong number of bytes.
-    if word & 0x3f20_0000 == 0x3d00_0000 {
+    // The mask pins bits 29..24 and nothing else: bit 21 is the top bit of
+    // `imm12`, so including it refused every vector access whose immediate was
+    // 0x800 or above. The integer unsigned-offset arm uses the same shape for
+    // the same reason.
+    if word & 0x3f00_0000 == 0x3d00_0000 {
         let size = (word >> 30) & 0x3;
         let opc = (word >> 22) & 0x3;
         let load = opc & 1 == 1;

@@ -236,3 +236,27 @@ fn the_unallocated_opc_and_size_combinations_are_refused() {
         );
     }
 }
+
+#[test]
+fn an_immediate_above_the_mask_bit_decodes_at_its_own_offset() {
+    // The arm's mask used to include bit 21, which is the top bit of `imm12`:
+    // every vector access with an immediate of 0x800 or more refused. The two
+    // words below sit either side of that bit and are otherwise identical, and
+    // both are `ldr q0, [x1, #imm12 * 16]`. The offset is asserted as well as
+    // the decode, so a right mask with a wrong scale still fails.
+    for (word, offset, name) in [
+        (0x3ddf_f020u32, 0x7fc0i64, "ldr q0, [x1, #0x7fc0]"),
+        (0x3de0_0020, 0x8000, "ldr q0, [x1, #0x8000]"),
+        (0x3d9f_f020, 0x7fc0, "str q0, [x1, #0x7fc0]"),
+        (0x3da0_0020, 0x8000, "str q0, [x1, #0x8000]"),
+    ] {
+        match decode(word, 0) {
+            Ok(Arm64Instruction::VectorLoadStore {
+                width: 16,
+                offset: decoded,
+                ..
+            }) => assert_eq!(decoded, offset, "{name} is at {offset:#x}"),
+            other => panic!("{name} must decode as a 128-bit vector access, got {other:?}"),
+        }
+    }
+}
