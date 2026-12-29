@@ -735,6 +735,18 @@ impl LoadedLibrary {
     }
 
     /// Base address of the mapped image in host memory.
+    /// The address of the loader's own buffer on the host, which is where the
+    /// image actually lives in memory.
+    ///
+    /// This is not [`Self::base`]: `base` is the guest address the object was
+    /// reserved, and the host keeps the bytes wherever its allocator put them. A
+    /// test that asks the operating system about the image's permissions - is it
+    /// data, is it ever executable - has to ask about this address, because the
+    /// guest address is not mapped on the host at all.
+    pub fn host_image_address(&self) -> u64 {
+        self.image.as_ptr() as u64
+    }
+
     /// Place this object in guest memory at the address it was reserved.
     ///
     /// After this the guest can read its own library: a function that loads a
