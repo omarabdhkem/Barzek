@@ -63,6 +63,7 @@ fn run_on_both_backends(library: &LoadedLibrary, name: &str, arguments: [u64; 6]
         exception_pc: 0,
         fault_address: 0,
         fault_address_valid: 0,
+        pc: 0,
     };
     let translated = runtime.call(address, &mut context);
     assert_eq!(

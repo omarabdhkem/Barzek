@@ -146,6 +146,7 @@ fn the_callee_returns_to_the_instruction_after_the_call() {
         fault: 0,
         steps: translation_core::MAX_EXECUTION_STEPS as u64,
         memory: &mut memory,
+        pc: 0,
     };
     let entry: extern "C" fn(u64, u64, u64, u64, u64, u64, *mut GuestContext) -> u64 = unsafe {
         // SAFETY: `translate_unit` emits a block with this exact signature.
@@ -234,6 +235,7 @@ fn a_self_call_terminates_through_the_budget_or_the_stack_guard() {
         fault: 0,
         steps: translation_core::MAX_EXECUTION_STEPS as u64,
         memory: &mut memory,
+        pc: 0,
     };
     let entry: extern "C" fn(u64, u64, u64, u64, u64, u64, *mut GuestContext) -> u64 = unsafe {
         // SAFETY: `translate_unit` emits a block with this exact signature.
@@ -325,6 +327,7 @@ fn a_return_to_the_end_of_a_body_is_refused_by_both_backends() {
         fault: 0,
         steps: translation_core::MAX_EXECUTION_STEPS as u64,
         memory: &mut memory,
+        pc: 0,
     };
     let entry: extern "C" fn(u64, u64, u64, u64, u64, u64, *mut GuestContext) -> u64 = unsafe {
         // SAFETY: `translate_unit` emits a block with this exact signature.
@@ -396,6 +399,7 @@ fn a_return_to_a_mid_body_address_is_refused_by_both_backends() {
         fault: 0,
         steps: translation_core::MAX_EXECUTION_STEPS as u64,
         memory: &mut memory,
+        pc: 0,
     };
     let entry: extern "C" fn(u64, u64, u64, u64, u64, u64, *mut GuestContext) -> u64 = unsafe {
         // SAFETY: `translate_unit` emits a block with this exact signature.
@@ -461,6 +465,7 @@ fn bodies_may_be_given_in_descending_address_order() {
         fault: 0,
         steps: translation_core::MAX_EXECUTION_STEPS as u64,
         memory: &mut memory,
+        pc: 0,
     };
     let entry: extern "C" fn(u64, u64, u64, u64, u64, u64, *mut GuestContext) -> u64 = unsafe {
         // SAFETY: `translate_unit` emits a block with this exact signature.
@@ -505,6 +510,7 @@ fn a_body_falling_off_the_end_faults_the_same_on_both_paths() {
             fault: 0,
             steps: translation_core::MAX_EXECUTION_STEPS as u64,
             memory: &mut memory,
+            pc: 0,
         };
         let entry: extern "C" fn(u64, u64, u64, u64, u64, u64, *mut GuestContext) -> u64 = unsafe {
             // SAFETY: `translate` emits a block with this exact signature.
@@ -541,6 +547,7 @@ fn a_body_falling_off_the_end_faults_the_same_on_both_paths() {
         fault: 0,
         steps: translation_core::MAX_EXECUTION_STEPS as u64,
         memory: &mut memory,
+        pc: 0,
     };
     let entry: extern "C" fn(u64, u64, u64, u64, u64, u64, *mut GuestContext) -> u64 = unsafe {
         // SAFETY: `translate_unit` emits a block with this exact signature.

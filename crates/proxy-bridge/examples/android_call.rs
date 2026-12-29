@@ -74,7 +74,7 @@ fn main() {
             std::process::exit(1);
         });
     let bytes = block.code().expect("a lowered block has bytes");
-    let executable = create_translated_trampoline(bytes).unwrap_or_else(|error| {
+    let executable = create_translated_trampoline(bytes, symbol.address).unwrap_or_else(|error| {
         eprintln!("cannot build a trampoline for {symbol_name}: {error}");
         std::process::exit(1);
     });

@@ -32,6 +32,7 @@ fn context(memory: &mut GuestMemory) -> GuestContext {
         fault: 0,
         steps: translation_core::MAX_EXECUTION_STEPS as u64,
         memory,
+        pc: 0,
     }
 }
 

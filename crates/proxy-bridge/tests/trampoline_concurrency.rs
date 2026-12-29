@@ -17,8 +17,8 @@ fn concurrent_trampoline_calls_use_independent_guest_memory() {
             guest_address: 0,
         })
         .expect("translate guest-memory increment");
-    let executable =
-        create_translated_trampoline(block.code().unwrap()).expect("create translated trampoline");
+    let executable = create_translated_trampoline(block.code().unwrap(), 0)
+        .expect("create translated trampoline");
 
     // SAFETY: the trampoline takes six u64 arguments and returns the guest X0
     // value in RAX.

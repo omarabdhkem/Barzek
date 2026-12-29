@@ -62,6 +62,7 @@ fn translated(code: &[u8], arguments: [u64; 6]) -> ([u64; 31], u8) {
         exception_pc: 0,
         fault_address: 0,
         fault_address_valid: 0,
+        pc: GUEST_ADDRESS,
         fault: 0,
         steps: translation_core::MAX_EXECUTION_STEPS as u64,
         memory: &mut memory,

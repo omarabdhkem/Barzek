@@ -77,6 +77,7 @@ fn translated(code: &[u8], arguments: [u64; 6]) -> [u64; 31] {
         fault: 0,
         steps: translation_core::MAX_EXECUTION_STEPS as u64,
         memory: &mut memory,
+        pc: GUEST_ADDRESS,
     };
     let entry: extern "C" fn(u64, u64, u64, u64, u64, u64, *mut GuestContext) -> u64 = unsafe {
         // SAFETY: the emitted block follows this signature and keeps every guest

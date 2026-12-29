@@ -2045,6 +2045,7 @@ mod tests {
             exception_pc: 0,
             fault_address: 0,
             fault_address_valid: 0,
+            pc: 0,
             fault: 0,
             steps: crate::MAX_EXECUTION_STEPS as u64,
             memory: &mut memory,

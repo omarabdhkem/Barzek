@@ -1630,6 +1630,7 @@ fn translator_run(
         fault: 0,
         steps: translation_core::MAX_EXECUTION_STEPS as u64,
         memory: &mut memory,
+        pc: GUEST_ADDRESS,
     };
 
     let entry: extern "C" fn(u64, u64, u64, u64, u64, u64, *mut GuestContext) -> u64 = unsafe {
@@ -1745,6 +1746,7 @@ fn translator_run_through_map(
         fault: 0,
         steps: translation_core::MAX_EXECUTION_STEPS as u64,
         memory: &mut memory,
+        pc: 0,
     };
     let result = runtime.call(GUEST_ADDRESS, &mut context);
     if let Some(refusal) = runtime.refusal() {
@@ -1815,6 +1817,7 @@ fn translator_run_watching(
         fault: 0,
         steps: translation_core::MAX_EXECUTION_STEPS as u64,
         memory: &mut memory,
+        pc: 0,
     };
     let mut map = CodeMap::new();
     map.insert(GUEST_ADDRESS, code.to_vec())
@@ -2102,6 +2105,7 @@ fn body_falling_off_the_end_reports_invalid_branch_target() {
         fault: 0,
         steps: translation_core::MAX_EXECUTION_STEPS as u64,
         memory: &mut memory,
+        pc: GUEST_ADDRESS,
     };
     let entry: extern "C" fn(u64, u64, u64, u64, u64, u64, *mut GuestContext) -> u64 = unsafe {
         // SAFETY: `translate` emits a block that follows this signature.
@@ -2295,6 +2299,7 @@ fn an_indirect_call_through_a_bound_got_slot_agrees_with_the_interpreter() {
         fault: 0,
         steps: translation_core::MAX_EXECUTION_STEPS as u64,
         memory: &mut translated_memory,
+        pc: STUB_ADDRESS,
     };
     let result = runtime.call(STUB_ADDRESS, &mut context);
 

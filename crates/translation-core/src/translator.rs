@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 66;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 67;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -263,6 +263,19 @@ pub struct GuestContext {
     /// register and the offset. That is why the address-less cases are guards
     /// and not the branches a reader is most likely to be chasing.
     pub fault_address_valid: u64,
+    /// The guest address this block was entered at.
+    ///
+    /// Every address the block emits is this value plus a compile-time offset:
+    /// the target of an `adr` or `adrp`, the callee a call hands to the
+    /// dispatcher, the return address a call writes into `X30`, the instruction
+    /// `pc` recorded beside an exception, the fault site a body falls into, and
+    /// the return addresses the unit's dispatch compares against. The translator
+    /// knows only the offset, which is what lets one translation be entered at
+    /// any address: the entry sets this field and the emitted code reads it.
+    ///
+    /// The value a block reads is the address it was entered at. For a unit that
+    /// is the unit's entry, not the address of the body the site is in.
+    pub pc: u64,
 }
 
 /// Translate one function into an x86_64 block.
@@ -2319,6 +2332,10 @@ const ARGUMENT_REGISTERS: [u8; 6] = [7, 6, 2, 1, 8, 9];
 struct Encoder {
     code: Vec<u8>,
     guest_address: u64,
+    /// The guest address the block this encoder is part of was entered at.
+    /// Every site that names an address emits `[ctx.pc] + (absolute -
+    /// block_entry)`, never the address itself.
+    block_entry: u64,
     /// The guest address of the instruction being lowered, for the stack
     /// pointer ring.
     current_pc: u64,
@@ -2376,6 +2393,7 @@ impl Encoder {
         Self {
             code: Vec::new(),
             guest_address,
+            block_entry: guest_address,
             current_pc: guest_address,
             watched_slot: None,
             pending_register_write: false,
@@ -2395,6 +2413,7 @@ impl Encoder {
         Self {
             code: Vec::new(),
             guest_address,
+            block_entry: guest_address,
             current_pc: guest_address,
             watched_slot: None,
             pending_register_write: false,
@@ -2405,6 +2424,39 @@ impl Encoder {
             shared_epilogue: false,
             epilogue_jumps: Vec::new(),
             indirect: std::collections::BTreeMap::new(),
+        }
+    }
+
+    /// Emit `reg = [ctx.pc] + (absolute - block_entry)`.
+    ///
+    /// Every site that names a guest address goes through here, so no site can
+    /// bake one in. The translator knows the offset from the block's entry; the
+    /// entry itself is read from the context when the block runs. A delta that
+    /// does not fit a sign-extended `imm32` goes through `R11`, which every
+    /// caller of this helper already treats as clobbered.
+    fn guest_address(&mut self, reg: u8, absolute: u64) {
+        // Zero is the single-body path's "no site" marker, not a code address:
+        // it must not be computed from `pc`. Computing it as `0 - block_entry`
+        // yields the right value and different bytes at every address, which is
+        // exactly what a byte comparison forbids.
+        if absolute == 0 {
+            self.mov_imm64(reg, 0);
+            return;
+        }
+        let delta = absolute.wrapping_sub(self.block_entry);
+        self.load_frame(reg, CONTEXT_SLOT);
+        self.mem_op(
+            0x8b,
+            reg,
+            reg,
+            std::mem::offset_of!(GuestContext, pc) as i32,
+        );
+        match i32::try_from(delta as i64) {
+            Ok(immediate) => self.add_immediate(reg, immediate),
+            Err(_) => {
+                self.mov_imm64(R11, delta);
+                self.alu_register(0x01, reg, R11); // add reg, r11
+            }
         }
     }
 
@@ -2516,7 +2568,7 @@ impl Encoder {
         // what made a deep chain overflow the host stack; a returned address
         // costs one loop iteration and no stack at all.
         self.commit_frame();
-        self.mov_imm64(RAX, target);
+        self.guest_address(RAX, target);
         self.store_frame(NEXT_SLOT, RAX);
         self.leave();
     }
@@ -2657,7 +2709,7 @@ impl Encoder {
                     .guest_address
                     .wrapping_add(offset as u64)
                     .wrapping_add(immediate as u64);
-                self.mov_imm64(RAX, address);
+                self.guest_address(RAX, address);
                 if rd != 31 {
                     self.store_register_or_discard(rd, RAX);
                 }
@@ -2665,7 +2717,7 @@ impl Encoder {
             Arm64Instruction::Adrp { rd, immediate } => {
                 let address = self.guest_address.wrapping_add(offset as u64);
                 let page = address & !0xfff;
-                self.mov_imm64(RAX, page.wrapping_add(immediate as u64));
+                self.guest_address(RAX, page.wrapping_add(immediate as u64));
                 if rd != 31 {
                     self.store_register_or_discard(rd, RAX);
                 }
@@ -3187,7 +3239,7 @@ impl Encoder {
                 // The immediate does not say which `svc` trapped: the image has
                 // many of them with the same one. The instruction's own address
                 // does, and the translator knows it here.
-                self.mov_imm64(RAX, self.current_pc);
+                self.guest_address(RAX, self.current_pc);
                 self.store_base(
                     R11,
                     std::mem::offset_of!(GuestContext, exception_pc) as i32,
@@ -3371,7 +3423,7 @@ impl Encoder {
                     Some(base) => base + (offset + 4) as u64,
                     None => (offset + 4) as u64,
                 };
-                self.mov_imm64(RAX, return_address);
+                self.guest_address(RAX, return_address);
                 self.store_frame(register_offset(30), RAX);
                 if let Some(target) = self.indirect.get(&(offset / 4)).copied() {
                     if self.leaves_body(target) {
@@ -3402,7 +3454,7 @@ impl Encoder {
                     Some(base) => base + (offset + 4) as u64,
                     None => (offset + 4) as u64,
                 };
-                self.mov_imm64(RAX, return_address);
+                self.guest_address(RAX, return_address);
                 self.store_frame(register_offset(30), RAX);
                 if let FixupTarget::Guest(target) = self.branch_fixup_target(offset, displacement)
                     && self.leaves_body(target)
@@ -4997,7 +5049,7 @@ impl Encoder {
         self.store_frame(SCRATCH_SLOT + 8, R11);
         self.load_frame(RAX, slot);
         self.store_frame(HELPER_VALUE_SLOT, RAX);
-        self.mov_imm64(R11, self.current_pc);
+        self.guest_address(R11, self.current_pc);
         self.store_frame(HELPER_ADDRESS_SLOT, R11);
         self.load_frame(RAX, CONTEXT_SLOT);
         self.mem_op(
@@ -5528,7 +5580,7 @@ impl Encoder {
             target: FixupTarget::Leave,
         });
         for &(address, target) in return_targets {
-            self.mov_imm64(R11, address);
+            self.guest_address(R11, address);
             self.alu_register(0x3b, RAX, R11); // cmp rax, r11
             let rel32 = self.jcc_rel32(0x4); // je translated instruction
             fixups.push(Fixup {
@@ -5575,7 +5627,7 @@ impl Encoder {
     /// guest's address is what is recorded.
     fn store_fault_site(&mut self, site: u64) {
         self.load_frame(R11, CONTEXT_SLOT);
-        self.mov_imm64(RAX, site);
+        self.guest_address(RAX, site);
         self.store_base(
             R11,
             std::mem::offset_of!(GuestContext, fault_address) as i32,
@@ -6071,6 +6123,7 @@ mod tests {
             exception_pc: 0,
             fault_address: 0,
             fault_address_valid: 0,
+            pc: 0,
             fault: 0,
             steps: crate::MAX_EXECUTION_STEPS as u64,
             memory: &mut memory,
@@ -6306,6 +6359,9 @@ mod tests {
             exception_pc: 0,
             fault_address: 0,
             fault_address_valid: 0,
+            // The block was translated at `entry` and is entered here directly,
+            // so that is the address it computes every emitted address from.
+            pc: entry,
             fault: 0,
             steps: crate::MAX_EXECUTION_STEPS as u64,
             memory: &mut memory,
@@ -6401,6 +6457,7 @@ mod tests {
             exception_pc: 0,
             fault_address: 0,
             fault_address_valid: 0,
+            pc: 0,
             fault: 0,
             steps: crate::MAX_EXECUTION_STEPS as u64,
             memory: &mut memory,
@@ -6759,6 +6816,7 @@ mod tests {
             exception_pc: 0,
             fault_address: 0,
             fault_address_valid: 0,
+            pc: 0,
             fault: 0,
             steps: crate::MAX_EXECUTION_STEPS as u64,
             memory: &mut memory,
@@ -6797,6 +6855,7 @@ mod tests {
             exception_pc: 0,
             fault_address: 0,
             fault_address_valid: 0,
+            pc: 0,
             fault: 0,
             steps: crate::MAX_EXECUTION_STEPS as u64,
             memory: &mut memory,

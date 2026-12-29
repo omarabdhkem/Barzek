@@ -191,6 +191,7 @@ fn call(
         exception_pc: 0,
         fault_address: 0,
         fault_address_valid: 0,
+        pc: symbol.address,
     };
     let result = runtime.call(symbol.address, &mut context);
     match context.fault {

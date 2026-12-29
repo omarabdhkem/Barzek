@@ -98,8 +98,8 @@ const GUEST_CONTEXT_SIZE: usize = std::mem::size_of::<translation_core::GuestCon
 /// executable mapping. Each invocation owns its guest memory for the duration
 /// of the call.
 #[cfg(target_arch = "x86_64")]
-pub fn create_translated_trampoline(block: &[u8]) -> io::Result<ExecutableCode> {
-    translated_trampoline(block, None)
+pub fn create_translated_trampoline(block: &[u8], entry: u64) -> io::Result<ExecutableCode> {
+    translated_trampoline(block, None, entry)
 }
 
 /// Create a W^X trampoline for one translated x86_64 block that runs on
@@ -124,14 +124,16 @@ pub fn create_translated_trampoline(block: &[u8]) -> io::Result<ExecutableCode> 
 pub fn create_translated_trampoline_with_memory(
     block: &[u8],
     memory: &mut GuestMemory,
+    entry: u64,
 ) -> io::Result<ExecutableCode> {
-    translated_trampoline(block, Some(memory as *mut GuestMemory))
+    translated_trampoline(block, Some(memory as *mut GuestMemory), entry)
 }
 
 #[cfg(target_arch = "x86_64")]
 fn translated_trampoline(
     block: &[u8],
     memory: Option<*mut GuestMemory>,
+    entry: u64,
 ) -> io::Result<ExecutableCode> {
     if block.is_empty() {
         return Err(io::Error::new(
@@ -187,6 +189,12 @@ fn translated_trampoline(
     ] {
         emit_store_rsp32(&mut code, 0, (8 + offset) as i32);
     }
+    // The guest address the block was entered at. Every address the block emits
+    // is this value plus a compile-time offset, so a block the persistent cache
+    // serves to a second load at a different base names the right addresses here
+    // rather than the ones it was compiled for.
+    emit_mov_imm64(&mut code, 0, entry);
+    emit_store_rsp32(&mut code, 0, (8 + GUEST_REGISTERS * 8 + 80) as i32);
     // The chain's step budget starts full at the host boundary, which is here:
     // the context carries it so a callee continues it instead of starting over.
     emit_mov_imm64(&mut code, 0, MAX_EXECUTION_STEPS as u64);
@@ -292,8 +300,8 @@ fn translated_trampoline(
 }
 
 #[cfg(not(target_arch = "x86_64"))]
-pub fn create_translated_trampoline(block: &[u8]) -> io::Result<ExecutableCode> {
-    let _ = block;
+pub fn create_translated_trampoline(block: &[u8], entry: u64) -> io::Result<ExecutableCode> {
+    let _ = (block, entry);
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "the NativeBridge trampoline currently requires x86_64",
@@ -619,7 +627,7 @@ mod tests {
             })
             .expect("translate add");
         let code = block.code().expect("the translator emits native code");
-        let executable = create_translated_trampoline(code).expect("seal the trampoline");
+        let executable = create_translated_trampoline(code, 0).expect("seal the trampoline");
         // SAFETY: the stub takes the guest arguments in the System V argument
         // registers and returns guest X0 in rax.
         let add: extern "C" fn(u64, u64) -> u64 =
@@ -645,7 +653,7 @@ mod tests {
             })
             .expect("translate load/add/store");
         let code = block.code().expect("the translator emits native code");
-        let executable = create_translated_trampoline(code).expect("seal the trampoline");
+        let executable = create_translated_trampoline(code, 0).expect("seal the trampoline");
         // SAFETY: the stub accepts six u64 System V arguments and returns
         // guest X0 in RAX.
         let increment: extern "C" fn(u64, u64, u64, u64, u64, u64) -> u64 =
@@ -677,7 +685,7 @@ mod tests {
         memory
             .write_u64(address, 0)
             .expect("the counter fits in the guest stack");
-        let executable = create_translated_trampoline_with_memory(code, &mut memory)
+        let executable = create_translated_trampoline_with_memory(code, &mut memory, 0)
             .expect("seal the trampoline over the caller's memory");
         // SAFETY: the stub accepts six u64 System V arguments and returns
         // guest X0 in RAX.
@@ -755,6 +763,11 @@ mod context_layout_tests {
                 "fault_address_valid",
                 offset_of!(translation_core::GuestContext, fault_address_valid),
                 base + 72,
+            ),
+            (
+                "pc",
+                offset_of!(translation_core::GuestContext, pc),
+                base + 80,
             ),
         ] {
             assert_eq!(

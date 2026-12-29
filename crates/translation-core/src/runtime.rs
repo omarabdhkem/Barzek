@@ -237,6 +237,7 @@ impl TranslationRuntime {
                 exception_pc: 0,
                 fault_address: 0,
                 fault_address_valid: 0,
+                pc,
             };
             let next = step.call(pc, &mut context);
 
@@ -569,6 +570,11 @@ impl TranslationRuntime {
         loop {
             self.record_entry(target, context.sp);
             self.record_snapshot(target, context);
+            // The block computes every address it emits from the address it was
+            // entered at. This is that address: a block the persistent cache
+            // serves to a second load, at a base other than the one it was
+            // compiled for, reads it here and names the right addresses.
+            context.pc = target;
             let entry = match self.block_for(target) {
                 Ok(entry) => entry,
                 Err(error) => {
@@ -659,6 +665,7 @@ mod tests {
             fault: 0,
             steps: crate::MAX_EXECUTION_STEPS as u64,
             memory,
+            pc: 0,
         }
     }
 

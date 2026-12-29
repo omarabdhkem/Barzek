@@ -287,6 +287,7 @@ fn build_paths(native: &NativeReference) -> Paths {
     let shared_executable = create_translated_trampoline_with_memory(
         &shared_translated,
         Arc::get_mut(&mut shared_memory).expect("the shared memory is not shared yet"),
+        0,
     )
     .expect("the bridge seals the shared-epilogue trampoline");
     // SAFETY: same signature as the trampolines above.
@@ -310,8 +311,8 @@ fn build_paths(native: &NativeReference) -> Paths {
         Arc::get_mut(&mut translated_memory).expect("the memory is not shared yet")
             as *mut GuestMemory,
     );
-    let executable =
-        create_translated_trampoline(&wrapped).expect("the bridge seals the translated trampoline");
+    let executable = create_translated_trampoline(&wrapped, 0)
+        .expect("the bridge seals the translated trampoline");
     // SAFETY: the trampoline stub takes guest X0..X5 in the System V argument
     // registers and returns guest X0 in RAX; `executable` keeps the mapping
     // alive for every call below.
@@ -334,6 +335,7 @@ fn build_paths(native: &NativeReference) -> Paths {
     let caller_memory_executable = create_translated_trampoline_with_memory(
         &translated,
         Arc::get_mut(&mut translated_memory).expect("the memory is not shared yet"),
+        0,
     )
     .expect("the bridge seals the caller-memory trampoline");
     // SAFETY: same signature as the allocating trampoline above.

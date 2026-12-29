@@ -71,6 +71,7 @@ fn translated(library: &LoadedLibrary, name: &str, arguments: [u64; 6]) -> (u64,
         exception_pc: 0,
         fault_address: 0,
         fault_address_valid: 0,
+        pc: 0,
     };
     let result = runtime.call(address, &mut context);
     assert_eq!(

@@ -73,6 +73,7 @@ fn translated(library: &LoadedLibrary, mut memory: GuestMemory) -> u64 {
         exception_pc: 0,
         fault_address: 0,
         fault_address_valid: 0,
+        pc: 0,
     };
     let result = runtime.call(symbol.address, &mut context);
     assert_eq!(
