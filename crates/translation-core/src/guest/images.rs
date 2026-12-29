@@ -29,6 +29,13 @@ pub const SP_PROBE: u64 = 0x218;
 pub const LOAD_CONST: u64 = 0x220;
 /// Where [`constant_image`] keeps those eight bytes.
 pub const CONSTANT_OFFSET: usize = 0x780;
+/// Guest address of `bl add; ret`: a function that calls another.
+///
+/// Every other function here is a leaf, so a translation of one of them never
+/// reaches the call lowering, the return-address dispatch or a fault site for a
+/// body that falls off its end. This one does, which is what `--same-bytes`
+/// needs to exercise the path the runtime actually takes.
+pub const CALLS_ADD: u64 = 0x230;
 
 const FILE_LEN: usize = 0x800;
 const DYNSTR: usize = 0x420;
@@ -41,6 +48,11 @@ const ADD_WORDS: [u32; 2] = [0x8b01_0000, 0xd65f_03c0];
 const STACK_WORDS: [u32; 4] = [0xf81f_0fe0, 0xd280_0000, 0xf841_07e0, 0xd65f_03c0];
 const SP_WORDS: [u32; 2] = [0x9100_03e0, 0xd65f_03c0];
 const LOAD_CONST_WORDS: [u32; 3] = [0x1000_2b00, 0xf940_0000, 0xd65f_03c0];
+// `str x30, [sp, #-16]!; bl add; ldr x30, [sp], #16; ret`. The save and restore
+// are not decoration: a `bl` whose return address is the `ret` itself makes that
+// `ret` jump to itself, which is a step-budget fault rather than a call.
+// `bl add` sits at 0x234: (0x200 - 0x234) / 4 = -13.
+const CALLS_ADD_WORDS: [u32; 4] = [0xf81f_0ffe, 0x97ff_fff3, 0xf841_07fe, 0xd65f_03c0];
 
 /// An object defining `add`, `stack_round_trip` and `sp_probe`.
 pub fn image() -> Vec<u8> {
@@ -89,14 +101,16 @@ fn build(constant: Option<u64>) -> Vec<u8> {
     put_words(&mut image, ADD as usize, &ADD_WORDS);
     put_words(&mut image, STACK_ROUND_TRIP as usize, &STACK_WORDS);
     put_words(&mut image, SP_PROBE as usize, &SP_WORDS);
-    let mut text_end = SP_PROBE as usize + SP_WORDS.len() * 4;
+    put_words(&mut image, CALLS_ADD as usize, &CALLS_ADD_WORDS);
+    let mut text_end = CALLS_ADD as usize + CALLS_ADD_WORDS.len() * 4;
 
-    let mut strings = b"\0add\0stack_round_trip\0sp_probe\0".to_vec();
+    let mut strings = b"\0add\0stack_round_trip\0sp_probe\0calls_add\0".to_vec();
     let mut symbols = vec![
         (0u32, 0u64, 0u64),
         (1, ADD, ADD_WORDS.len() as u64 * 4),
         (5, STACK_ROUND_TRIP, STACK_WORDS.len() as u64 * 4),
         (22, SP_PROBE, SP_WORDS.len() as u64 * 4),
+        (31, CALLS_ADD, CALLS_ADD_WORDS.len() as u64 * 4),
     ];
     if let Some(value) = constant {
         put_words(&mut image, LOAD_CONST as usize, &LOAD_CONST_WORDS);
@@ -107,7 +121,7 @@ fn build(constant: Option<u64>) -> Vec<u8> {
             LOAD_CONST_WORDS.len() as u64 * 4,
         ));
         strings.extend_from_slice(b"load_const\0");
-        text_end = LOAD_CONST as usize + LOAD_CONST_WORDS.len() * 4;
+        text_end = text_end.max(LOAD_CONST as usize + LOAD_CONST_WORDS.len() * 4);
     }
     image[DYNSTR..DYNSTR + strings.len()].copy_from_slice(&strings);
 

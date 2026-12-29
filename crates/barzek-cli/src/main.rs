@@ -14,6 +14,7 @@
 //! barzek-run --emit-fixture <path>
 //! barzek-run --emit-pair <directory>
 //! barzek-run --pair <library.so> <library.so>
+//! barzek-run --same-bytes <library.so> <function>
 //! ```
 //!
 //! Arguments are integers, decimal or `0x`-prefixed, at most six, which is the
@@ -27,6 +28,13 @@
 //! hold a different constant, and `--pair` loads both and prints the constant
 //! each one reads out of its own image, with both resident - the step-3 check
 //! that two libraries can be at once and neither sees the other's data.
+//!
+//! `--same-bytes` translates one function at its own address and again with
+//! every body shifted by a whole window, and prints `identical` or the first
+//! byte that differs with both windows around it. It is the acceptance for the
+//! property that a translation reads the address it runs at rather than the one
+//! it was compiled for, and it is meant to be pointed at a function with a call
+//! in it (`calls_add` in the fixture) so the unit path is the one it exercises.
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -37,6 +45,7 @@ use translation_core::guest::elf::LoadedLibrary;
 use translation_core::guest::images::{constant_image, image};
 use translation_core::{
     GUEST_MEMORY_FAULT, GuestContext, GuestMemory, MAX_EXECUTION_STEPS, TranslationRuntime,
+    TranslationUnit, TranslatorBackend, UnitBody,
 };
 
 /// The number of integer argument registers the entry carries.
@@ -51,7 +60,12 @@ const PAIR: [(u64, &str); 2] = [
 const USAGE: &str = "usage: barzek-run <library.so> <function> [argument...]\n       \
                      barzek-run --emit-fixture <path>\n       \
                      barzek-run --emit-pair <directory>\n       \
-                     barzek-run --pair <library.so> <library.so>";
+                     barzek-run --pair <library.so> <library.so>\n       \
+                     barzek-run --same-bytes <library.so> <function>";
+
+/// The window `--same-bytes` shifts every body by: a whole `adrp` page and a
+/// different high byte of every `imm32`, so a site that only half-shifts shows.
+const SAME_BYTES_SHIFT: u64 = 0x1000_0000;
 
 fn main() -> ExitCode {
     let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -76,6 +90,12 @@ fn main() -> ExitCode {
         },
         Some("--pair") => match (arguments.get(1), arguments.get(2)) {
             (Some(a), Some(b)) => pair(Path::new(a), Path::new(b)),
+            _ => usage(),
+        },
+        Some("--same-bytes") => match (arguments.get(1), arguments.get(2)) {
+            (Some(library), Some(function)) => {
+                same_bytes(Path::new(library), &function.to_string_lossy())
+            }
             _ => usage(),
         },
         _ => {
@@ -253,4 +273,120 @@ fn pair(first: &Path, second: &Path) -> ExitCode {
         }
     }
     ExitCode::SUCCESS
+}
+
+/// Translate `function` at its own address and again shifted, and say whether
+/// the two translations are the same bytes.
+///
+/// Every body the library defines goes into both units, so a call to a sibling
+/// resolves inside the unit exactly as it does at run time, and the comparison
+/// covers the call lowering, the return-address dispatch and the fault site a
+/// body falls into - the sites a leaf function never reaches.
+fn same_bytes(library_path: &Path, function: &str) -> ExitCode {
+    let library = match LoadedLibrary::load(library_path) {
+        Ok(library) => library,
+        Err(error) => {
+            eprintln!("barzek-run: {}: {error}", library_path.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    let entry = match library.symbol(function) {
+        Ok(symbol) => symbol.address,
+        Err(error) => {
+            eprintln!("barzek-run: {function}: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let symbols = match library.symbols() {
+        Ok(symbols) => symbols,
+        Err(error) => {
+            eprintln!("barzek-run: {}: {error}", library_path.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    let bodies: Vec<(u64, Vec<u8>)> = symbols
+        .iter()
+        .filter(|symbol| symbol.size > 0)
+        .filter_map(|symbol| {
+            library
+                .code_for(symbol)
+                .ok()
+                .map(|code| (symbol.address, code.to_vec()))
+        })
+        .collect();
+    let shifted: Vec<(u64, Vec<u8>)> = bodies
+        .iter()
+        .map(|(address, code)| (address + SAME_BYTES_SHIFT, code.clone()))
+        .collect();
+    let at_entry = match translated(&bodies, entry) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            eprintln!("barzek-run: {function} at {entry:#x}: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let at_shifted = match translated(&shifted, entry + SAME_BYTES_SHIFT) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            eprintln!(
+                "barzek-run: {function} at {:#x}: {error}",
+                entry + SAME_BYTES_SHIFT
+            );
+            return ExitCode::FAILURE;
+        }
+    };
+    if at_entry == at_shifted {
+        println!(
+            "identical: {function} emits {} bytes at {entry:#x} and at {:#x}",
+            at_entry.len(),
+            entry + SAME_BYTES_SHIFT
+        );
+        return ExitCode::SUCCESS;
+    }
+    let at = at_entry
+        .iter()
+        .zip(at_shifted.iter())
+        .position(|(left, right)| left != right);
+    match at {
+        Some(at) => {
+            let from = at.saturating_sub(4);
+            let to = (at + 8).min(at_entry.len().min(at_shifted.len()));
+            println!(
+                "differs: byte {at} of {} and {}",
+                at_entry.len(),
+                at_shifted.len()
+            );
+            println!("at {entry:#x}: {:#04x?}", &at_entry[from..to]);
+            println!(
+                "at {:#x}: {:#04x?}",
+                entry + SAME_BYTES_SHIFT,
+                &at_shifted[from..to]
+            );
+        }
+        None => println!(
+            "differs: lengths {} and {}",
+            at_entry.len(),
+            at_shifted.len()
+        ),
+    }
+    ExitCode::FAILURE
+}
+
+/// Translate one unit: these bodies, entered at `entry`.
+fn translated(bodies: &[(u64, Vec<u8>)], entry: u64) -> Result<Vec<u8>, String> {
+    let unit_bodies: Vec<UnitBody<'_>> = bodies
+        .iter()
+        .map(|(address, code)| UnitBody {
+            address: *address,
+            code,
+        })
+        .collect();
+    let unit = TranslationUnit::new(&unit_bodies, entry);
+    let block = TranslatorBackend::new()
+        .translate_unit(&unit)
+        .map_err(|error| error.to_string())?;
+    block
+        .into_code()
+        .map(|code| code.to_vec())
+        .ok_or_else(|| "the translator emitted no code for this unit".to_owned())
 }

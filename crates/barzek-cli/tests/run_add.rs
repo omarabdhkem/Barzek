@@ -149,3 +149,65 @@ fn two_libraries_resident_at_once_each_print_their_own_constant() {
     assert_eq!(lines[2], "0xaaaa000011112222", "the first constant");
     assert_eq!(lines[3], "0xbbbb000033334444", "the second constant");
 }
+
+#[test]
+fn a_function_that_calls_another_answers_through_the_tool() {
+    // Every other function in the fixture is a leaf, so this is the one that
+    // makes the tool go through the call lowering, the dispatcher's return and
+    // the guest frame that saves `x30`.
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let path = fixture(directory.path());
+    let output = run(&path, &["calls_add", "20", "22"]);
+    assert!(
+        output.status.success(),
+        "the tool failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "42",
+        "calls_add reaches add and brings its answer back"
+    );
+}
+
+#[test]
+fn the_same_function_emits_the_same_bytes_at_two_addresses_through_the_tool() {
+    // The step-4 acceptance in one command. `calls_add` is the fixture function
+    // with a call in it, so the two translations cover the sites a leaf never
+    // reaches. The two addresses are printed, and the test requires them to be
+    // one window apart and the byte count to be the block's, so a tool that
+    // translated nothing twice could not pass by printing the word `identical`.
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let path = fixture(directory.path());
+    let output = Command::new(env!("CARGO_BIN_EXE_barzek-run"))
+        .arg("--same-bytes")
+        .arg(&path)
+        .arg("calls_add")
+        .output()
+        .expect("the tool runs");
+    assert!(
+        output.status.success(),
+        "--same-bytes failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let line = stdout.trim();
+    assert!(
+        line.starts_with("identical: calls_add emits "),
+        "the tool says what it compared: {line}"
+    );
+    let rest = line
+        .strip_prefix("identical: calls_add emits ")
+        .expect("the prefix");
+    let (bytes, addresses) = rest.split_once(" bytes at ").expect("a byte count");
+    let bytes: usize = bytes.parse().expect("a number of bytes");
+    assert!(bytes > 0, "a translation has bytes: {line}");
+    let (first, second) = addresses.split_once(" and at ").expect("two addresses");
+    let first = u64::from_str_radix(first.trim_start_matches("0x"), 16).expect("an address");
+    let second = u64::from_str_radix(second.trim_start_matches("0x"), 16).expect("an address");
+    assert_eq!(
+        second - first,
+        0x1000_0000,
+        "the second translation is one window above the first: {line}"
+    );
+}
