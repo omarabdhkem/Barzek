@@ -117,3 +117,41 @@ fn the_generated_stub_dispatches_through_the_map() {
         "calls_add(20, 22) through the generated stub"
     );
 }
+
+#[test]
+fn a_second_call_costs_no_translation() {
+    // The premise of dropping the disk cache from the translated path: the
+    // runtime caches a block by the address it was entered at, and the
+    // trampoline holds that runtime, so a process pays one translation per
+    // function entered and nothing per call. Measured, not assumed.
+    use std::sync::Arc;
+
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let library = LoadedLibrary::load(&fixture(directory.path())).expect("load the fixture");
+    let symbol = library.symbol("calls_add").expect("calls_add is defined");
+    let map = code_map_for(&library).expect("a code map for the image");
+    let runtime = Arc::new(translation_core::TranslationRuntime::new(map));
+
+    let (executable, runtime) =
+        proxy_bridge::abi_bridge::create_map_trampoline(runtime, symbol.address)
+            .expect("seal the map trampoline");
+    // SAFETY: the stub takes the guest arguments in the System V argument
+    // registers and returns guest X0 in rax.
+    let calls_add: extern "C" fn(u64, u64, u64, u64, u64, u64) -> u64 =
+        unsafe { std::mem::transmute(executable.as_ptr()) };
+
+    assert_eq!(calls_add(20, 22, 0, 0, 0, 0), 42);
+    let after_first = runtime.translations();
+    // One, not two: `calls_add` and `add` are one unit, and the unit is what the
+    // runtime translates and caches - the call is inside the block it entered.
+    assert_eq!(
+        after_first, 1,
+        "the first call translates the unit that holds both functions"
+    );
+    assert_eq!(calls_add(1, 2, 0, 0, 0, 0), 3);
+    assert_eq!(
+        runtime.translations(),
+        after_first,
+        "a second call translates nothing"
+    );
+}
