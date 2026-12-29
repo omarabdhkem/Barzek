@@ -2501,8 +2501,16 @@ impl Encoder {
         match i32::try_from(delta as i64) {
             Ok(immediate) => self.add_immediate(reg, immediate),
             Err(_) => {
-                self.mov_imm64(R11, delta);
-                self.alu_register(0x01, reg, R11); // add reg, r11
+                // The scratch must not be the destination: `add r, r` is twice
+                // the delta with the loaded pc gone, which is wrong code rather
+                // than a refusal. `R11` is the destination at two sites -
+                // `record_register_slot` and the unit's return dispatch - and both
+                // already treat `R10` as clobbered (the first saves it to
+                // `TEMP2_SLOT`, the second never uses it), so the far path takes
+                // `R10` there and `R11` everywhere else.
+                let scratch = if reg == R11 { R10 } else { R11 };
+                self.mov_imm64(scratch, delta);
+                self.alu_register(0x01, reg, scratch); // add reg, scratch
             }
         }
     }
@@ -6118,6 +6126,42 @@ fn branch_target(offset: usize, displacement: i64) -> usize {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_delta_beyond_an_imm32_adds_from_a_scratch_that_is_not_the_destination() {
+        // A delta that does not fit a sign-extended imm32 has to go through a
+        // register. If that register is the destination, the add becomes
+        // `add r, r` - twice the delta, with the loaded pc gone - which is wrong
+        // code rather than a refusal. Two callers pass `R11` as the destination
+        // (`record_register_slot` and the unit's return dispatch), so this is the
+        // shape that would have produced it.
+        let mut encoder = Encoder::new(0);
+        encoder.guest_address(R11, 0x1_0000_0000);
+        let code = &encoder.code;
+        assert!(code.len() >= 13, "a mov imm64 and an add: {code:#04x?}");
+        let add = &code[code.len() - 3..];
+        assert_eq!(add[1], 0x01, "the far path ends with an add: {code:#04x?}");
+        let modrm = add[2];
+        let destination = (modrm >> 3) & 7;
+        let scratch = modrm & 7;
+        assert_ne!(
+            destination, scratch,
+            "the add's two operands are the same register, so the result is twice the delta: \
+         {code:#04x?}"
+        );
+        // And the delta is loaded into the register the add uses as its source,
+        // not into some third register the add then ignores.
+        let mov_at = code
+            .windows(2)
+            .position(|window| window == [0x49, 0xb8 | scratch])
+            .expect("the delta is loaded into the scratch the add reads");
+        let mut delta = [0u8; 8];
+        delta.copy_from_slice(&code[mov_at + 2..mov_at + 10]);
+        assert_eq!(
+            u64::from_le_bytes(delta),
+            0x1_0000_0000,
+            "the mov carries the delta the caller asked for"
+        );
+    }
 
     #[test]
     fn the_stack_pointer_accessor_is_the_only_way_to_register_31() {
