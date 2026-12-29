@@ -68,12 +68,12 @@ produce.
 
 ## What to do next
 
-1. Put the job back with the link fixed as above - `-ffreestanding -fno-builtin
-   -fno-stack-protector` on the compile line - and with the same pinned qemu
-   archive digest the differential job uses. Its own run is then the evidence: a
-   green job means qemu ran zlib's bytes and the four answers matched, and a red
-   one fails for a reason a log can be read for, because the build step is no
-   longer the step that fails first.
+1. The job is back in `.github/workflows/rust-ci.yml` with the link fixed as above
+   - `-ffreestanding -fno-builtin -fno-stack-protector` on the compile line - and
+   with the same pinned qemu archive digest the differential job uses. Its own run
+   is the evidence: a green job means qemu ran zlib's bytes and the four answers
+   matched, and a red one fails for a reason a log can be read for, because the
+   build step is no longer the step that fails first.
 2. With a token, and only to confirm this record against CI's own text:
    `GET /repos/omarabdhkem/Barzek/actions/runs/52510653396/jobs` for each step's
    conclusion, then

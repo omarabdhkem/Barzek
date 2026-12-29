@@ -91,8 +91,9 @@ that fill to a `memset` call, and `-nostdlib` gives it no `memset` to link again
 `-fno-builtin` - with `-ffreestanding`, and `-fno-stack-protector` against a distro default
 that needs libc - links: a static aarch64 ELF, 6,072 bytes. That is a build result and not a
 run: this environment has no `qemu-aarch64`, so the four answers and their comparison are
-still the job's to produce, and re-adding the job with those flags is the next step. It is
-not part of this change.
+still the job's to produce. The job is back in `.github/workflows/rust-ci.yml` with those
+flags, and its own run is the evidence: green means qemu ran zlib's bytes and the four
+answers matched, and red now fails at a step a log can be read for.
 
 **2. One sentence in `README.md` still describes step 4 as outstanding.** It was last
 touched at `b180b20` (#298, step 3), and it says the translated code for a function still
