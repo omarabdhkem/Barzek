@@ -16,11 +16,18 @@ manifest, and fails when any of four things is true:
 4. the numeric core of the version differs from the numeric core of the newest
    `v*` tag.
 
-Rule 4 compares the core and not the whole string because a tag may carry a
-pre-release suffix the crates do not: `v0.6.0-alpha` is the release of 0.6.0
-with a label on it, and the label is recorded in `CHANGELOG.md`, not in Cargo.
-A version that is ahead of the newest tag is a failure too - the release that
-sets it has not been tagged, so either the tag or the bump is missing.
+Rule 4 compares the whole string, tag minus its leading `v`, against the
+workspace version. It is deliberately not a comparison of the numeric core: a
+core comparison would let `v1.0.0-rc.1` pass as equal to `1.0.0`, and a release
+candidate the tree calls the final release is the same class of drift this
+script exists to catch. A tag carrying a label therefore requires the version to
+carry the same label, which is what `docs/OWNER.md`'s decided version form means
+by "the tag and the crate version the same".
+
+Only the newest tag is read, so the historical `-alpha` tags do not matter here:
+they record releases made before this check existed, and their labels live in
+`CHANGELOG.md`. A version ahead of the newest tag is a failure too - the release
+that sets it has not been tagged, so either the tag or the bump is missing.
 """
 
 from __future__ import annotations
@@ -33,7 +40,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 MANIFEST = ROOT / "Cargo.toml"
-CORE = re.compile(r"^(\d+)\.(\d+)\.(\d+)")
 INHERITS = re.compile(r"^version\.workspace\s*=\s*true", re.MULTILINE)
 
 
@@ -42,13 +48,6 @@ def run(command: list[str]) -> str:
     if result.returncode != 0:
         sys.exit(f"{' '.join(command)} failed:\n{result.stderr}")
     return result.stdout
-
-
-def core(text: str) -> tuple[int, int, int]:
-    match = CORE.match(text.strip().lstrip("v"))
-    if not match:
-        sys.exit(f"not a version: {text!r}")
-    return tuple(int(part) for part in match.groups())
 
 
 def workspace_version() -> str:
@@ -93,10 +92,11 @@ def main() -> int:
     version = workspace_version()
     member_versions(version)
     tag = newest_tag()
-    if core(version) != core(tag):
+    if version != tag.removeprefix("v"):
         sys.exit(
             f"workspace version {version} does not match the newest tag {tag}; "
-            "set [workspace.package] version, or tag the release that sets it"
+            "set [workspace.package] version to the tag without its v, or tag the "
+            "release that sets it"
         )
     print(f"version: {version}, newest tag: {tag}")
     return 0
