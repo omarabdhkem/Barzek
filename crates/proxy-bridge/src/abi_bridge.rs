@@ -171,11 +171,11 @@ fn translated_trampoline(
     for index in 6..GUEST_REGISTERS {
         emit_store_rsp32(&mut code, 0, (8 + index * 8) as i32);
     }
-    // `sp`, `flags`, `fault`, the memory pointer and the thread pointer start
-    // at zero: the thread pointer is guest state the engine sets, and a value
-    // left in the stub's frame is not a thread pointer.
+    // `flags`, `fault`, the memory pointer and the thread pointer start at zero:
+    // the thread pointer is guest state the engine sets, and a value left in the
+    // stub's frame is not a thread pointer. `sp` is not in this list: it comes
+    // from the guest memory region below, because zero is not a stack pointer.
     for offset in [
-        GUEST_REGISTERS * 8,
         GUEST_REGISTERS * 8 + 8,
         GUEST_REGISTERS * 8 + 16,
         GUEST_REGISTERS * 8 + 24,
@@ -214,6 +214,22 @@ fn translated_trampoline(
             None
         }
     };
+    // The guest stack pointer is the one the memory region carries, which is the
+    // field the interpreter reads too: `GuestMemory::new` maps a stack and points
+    // at its top. Leaving it zero made every guest function that saves anything
+    // fault on its first frame access, and made the translated path answer
+    // differently from the interpreter about the same function - a divergence,
+    // not a missing feature.
+    // `rax` holds the memory pointer on both branches above, and the guest
+    // argument registers are still in the frame, so `rdi` is free to carry it.
+    code.extend_from_slice(&[0x48, 0x89, 0xc7]); // mov rdi, rax
+    emit_mov_imm64(
+        &mut code,
+        0,
+        translated_stack_pointer as *const () as usize as u64,
+    );
+    code.extend_from_slice(&[0xff, 0xd0]); // call rax
+    emit_store_rsp32(&mut code, 0, (8 + GUEST_REGISTERS * 8) as i32);
     for (register, index) in [(7u8, 0usize), (6, 1), (2, 2), (1, 3), (8, 4), (9, 5)] {
         emit_load_rsp32(&mut code, register, (8 + index * 8) as i32);
     }
@@ -363,6 +379,24 @@ extern "C" fn translated_guest_memory() -> *mut GuestMemory {
             std::ptr::null_mut()
         }
     }
+}
+
+/// The guest stack pointer the memory region was created with.
+///
+/// The translated path reads it here rather than assuming one, because the
+/// region is the only thing that knows: `GuestMemory::new` maps a stack of its
+/// own size and points at that region's top, and a caller that set its own
+/// pointer gets its own value back.
+///
+/// # Safety
+///
+/// `memory` must be a live `GuestMemory` the trampoline owns for the duration of
+/// the call: either the one it allocated or the one its caller lent it.
+#[cfg(target_arch = "x86_64")]
+extern "C" fn translated_stack_pointer(memory: *mut GuestMemory) -> u64 {
+    // SAFETY: the stub passes the pointer it just stored in the context, and
+    // that region is alive until the block returns.
+    unsafe { (*memory).stack_pointer() }
 }
 
 #[cfg(target_arch = "x86_64")]
