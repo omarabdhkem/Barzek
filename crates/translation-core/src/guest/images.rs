@@ -36,6 +36,11 @@ pub const CONSTANT_OFFSET: usize = 0x780;
 /// body that falls off its end. This one does, which is what `--same-bytes`
 /// needs to exercise the path the runtime actually takes.
 pub const CALLS_ADD: u64 = 0x230;
+/// Guest address of `ldr x0, [x0]; ret`: a function that reads the address it
+/// is handed, so a caller can make it fault by handing it one that is not
+/// mapped. Every other function here either touches nothing or touches its own
+/// stack, which is why none of them could drive the tool's fault path.
+pub const LOAD_WORD: u64 = 0x240;
 
 const FILE_LEN: usize = 0x800;
 const DYNSTR: usize = 0x420;
@@ -53,6 +58,7 @@ const LOAD_CONST_WORDS: [u32; 3] = [0x1000_2b00, 0xf940_0000, 0xd65f_03c0];
 // `ret` jump to itself, which is a step-budget fault rather than a call.
 // `bl add` sits at 0x234: (0x200 - 0x234) / 4 = -13.
 const CALLS_ADD_WORDS: [u32; 4] = [0xf81f_0ffe, 0x97ff_fff3, 0xf841_07fe, 0xd65f_03c0];
+const LOAD_WORD_WORDS: [u32; 2] = [0xf940_0000, 0xd65f_03c0];
 
 /// An object defining `add`, `stack_round_trip` and `sp_probe`.
 pub fn image() -> Vec<u8> {
@@ -102,15 +108,17 @@ fn build(constant: Option<u64>) -> Vec<u8> {
     put_words(&mut image, STACK_ROUND_TRIP as usize, &STACK_WORDS);
     put_words(&mut image, SP_PROBE as usize, &SP_WORDS);
     put_words(&mut image, CALLS_ADD as usize, &CALLS_ADD_WORDS);
-    let mut text_end = CALLS_ADD as usize + CALLS_ADD_WORDS.len() * 4;
+    put_words(&mut image, LOAD_WORD as usize, &LOAD_WORD_WORDS);
+    let mut text_end = LOAD_WORD as usize + LOAD_WORD_WORDS.len() * 4;
 
-    let mut strings = b"\0add\0stack_round_trip\0sp_probe\0calls_add\0".to_vec();
+    let mut strings = b"\0add\0stack_round_trip\0sp_probe\0calls_add\0load_word\0".to_vec();
     let mut symbols = vec![
         (0u32, 0u64, 0u64),
         (1, ADD, ADD_WORDS.len() as u64 * 4),
         (5, STACK_ROUND_TRIP, STACK_WORDS.len() as u64 * 4),
         (22, SP_PROBE, SP_WORDS.len() as u64 * 4),
         (31, CALLS_ADD, CALLS_ADD_WORDS.len() as u64 * 4),
+        (41, LOAD_WORD, LOAD_WORD_WORDS.len() as u64 * 4),
     ];
     if let Some(value) = constant {
         put_words(&mut image, LOAD_CONST as usize, &LOAD_CONST_WORDS);
