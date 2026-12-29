@@ -134,19 +134,18 @@ fn the_callee_returns_to_the_instruction_after_the_call() {
         ExecutableCode::from_code(machine_code).expect("translated code must be sealable");
 
     let mut memory = GuestMemory::new().expect("guest memory");
-    let mut context = GuestContext {
-        registers: [0u64; 31],
-        sp: memory.stack_pointer(),
-        flags: 0,
-        thread_pointer: 0,
-        exception: 0,
-        exception_pc: 0,
-        fault_address: 0,
-        fault_address_valid: 0,
-        fault: 0,
-        steps: translation_core::MAX_EXECUTION_STEPS as u64,
-        memory: &mut memory,
-    };
+    let mut context = GuestContext::entered_at(CALLER_ADDRESS);
+    context.registers = [0u64; 31];
+    context.sp = memory.stack_pointer();
+    context.flags = 0;
+    context.thread_pointer = 0;
+    context.exception = 0;
+    context.exception_pc = 0;
+    context.fault_address = 0;
+    context.fault_address_valid = 0;
+    context.fault = 0;
+    context.steps = translation_core::MAX_EXECUTION_STEPS as u64;
+    context.memory = &mut memory;
     let entry: extern "C" fn(u64, u64, u64, u64, u64, u64, *mut GuestContext) -> u64 = unsafe {
         // SAFETY: `translate_unit` emits a block with this exact signature.
         std::mem::transmute(executable.as_ptr())
@@ -222,19 +221,18 @@ fn a_self_call_terminates_through_the_budget_or_the_stack_guard() {
         ExecutableCode::from_code(machine_code).expect("translated code must be sealable");
 
     let mut memory = GuestMemory::new().expect("guest memory");
-    let mut context = GuestContext {
-        registers: [0u64; 31],
-        sp: memory.stack_pointer(),
-        flags: 0,
-        thread_pointer: 0,
-        exception: 0,
-        exception_pc: 0,
-        fault_address: 0,
-        fault_address_valid: 0,
-        fault: 0,
-        steps: translation_core::MAX_EXECUTION_STEPS as u64,
-        memory: &mut memory,
-    };
+    let mut context = GuestContext::entered_at(CALLER_ADDRESS);
+    context.registers = [0u64; 31];
+    context.sp = memory.stack_pointer();
+    context.flags = 0;
+    context.thread_pointer = 0;
+    context.exception = 0;
+    context.exception_pc = 0;
+    context.fault_address = 0;
+    context.fault_address_valid = 0;
+    context.fault = 0;
+    context.steps = translation_core::MAX_EXECUTION_STEPS as u64;
+    context.memory = &mut memory;
     let entry: extern "C" fn(u64, u64, u64, u64, u64, u64, *mut GuestContext) -> u64 = unsafe {
         // SAFETY: `translate_unit` emits a block with this exact signature.
         std::mem::transmute(executable.as_ptr())
@@ -313,19 +311,18 @@ fn a_return_to_the_end_of_a_body_is_refused_by_both_backends() {
     let executable =
         ExecutableCode::from_code(machine_code).expect("translated code must be sealable");
     let mut memory = GuestMemory::new().expect("guest memory");
-    let mut context = GuestContext {
-        registers: [0u64; 31],
-        sp: memory.stack_pointer(),
-        flags: 0,
-        thread_pointer: 0,
-        exception: 0,
-        exception_pc: 0,
-        fault_address: 0,
-        fault_address_valid: 0,
-        fault: 0,
-        steps: translation_core::MAX_EXECUTION_STEPS as u64,
-        memory: &mut memory,
-    };
+    let mut context = GuestContext::entered_at(CALLER_ADDRESS);
+    context.registers = [0u64; 31];
+    context.sp = memory.stack_pointer();
+    context.flags = 0;
+    context.thread_pointer = 0;
+    context.exception = 0;
+    context.exception_pc = 0;
+    context.fault_address = 0;
+    context.fault_address_valid = 0;
+    context.fault = 0;
+    context.steps = translation_core::MAX_EXECUTION_STEPS as u64;
+    context.memory = &mut memory;
     let entry: extern "C" fn(u64, u64, u64, u64, u64, u64, *mut GuestContext) -> u64 = unsafe {
         // SAFETY: `translate_unit` emits a block with this exact signature.
         std::mem::transmute(executable.as_ptr())
@@ -384,19 +381,18 @@ fn a_return_to_a_mid_body_address_is_refused_by_both_backends() {
     let executable =
         ExecutableCode::from_code(machine_code).expect("translated code must be sealable");
     let mut memory = GuestMemory::new().expect("guest memory");
-    let mut context = GuestContext {
-        registers: [0u64; 31],
-        sp: memory.stack_pointer(),
-        flags: 0,
-        thread_pointer: 0,
-        exception: 0,
-        exception_pc: 0,
-        fault_address: 0,
-        fault_address_valid: 0,
-        fault: 0,
-        steps: translation_core::MAX_EXECUTION_STEPS as u64,
-        memory: &mut memory,
-    };
+    let mut context = GuestContext::entered_at(CALLER_ADDRESS);
+    context.registers = [0u64; 31];
+    context.sp = memory.stack_pointer();
+    context.flags = 0;
+    context.thread_pointer = 0;
+    context.exception = 0;
+    context.exception_pc = 0;
+    context.fault_address = 0;
+    context.fault_address_valid = 0;
+    context.fault = 0;
+    context.steps = translation_core::MAX_EXECUTION_STEPS as u64;
+    context.memory = &mut memory;
     let entry: extern "C" fn(u64, u64, u64, u64, u64, u64, *mut GuestContext) -> u64 = unsafe {
         // SAFETY: `translate_unit` emits a block with this exact signature.
         std::mem::transmute(executable.as_ptr())
@@ -449,19 +445,18 @@ fn bodies_may_be_given_in_descending_address_order() {
     let executable =
         ExecutableCode::from_code(machine_code).expect("translated code must be sealable");
     let mut memory = GuestMemory::new().expect("guest memory");
-    let mut context = GuestContext {
-        registers: [0u64; 31],
-        sp: memory.stack_pointer(),
-        flags: 0,
-        thread_pointer: 0,
-        exception: 0,
-        exception_pc: 0,
-        fault_address: 0,
-        fault_address_valid: 0,
-        fault: 0,
-        steps: translation_core::MAX_EXECUTION_STEPS as u64,
-        memory: &mut memory,
-    };
+    let mut context = GuestContext::entered_at(CALLER_ADDRESS);
+    context.registers = [0u64; 31];
+    context.sp = memory.stack_pointer();
+    context.flags = 0;
+    context.thread_pointer = 0;
+    context.exception = 0;
+    context.exception_pc = 0;
+    context.fault_address = 0;
+    context.fault_address_valid = 0;
+    context.fault = 0;
+    context.steps = translation_core::MAX_EXECUTION_STEPS as u64;
+    context.memory = &mut memory;
     let entry: extern "C" fn(u64, u64, u64, u64, u64, u64, *mut GuestContext) -> u64 = unsafe {
         // SAFETY: `translate_unit` emits a block with this exact signature.
         std::mem::transmute(executable.as_ptr())
@@ -493,19 +488,18 @@ fn a_body_falling_off_the_end_faults_the_same_on_both_paths() {
         let executable =
             ExecutableCode::from_code(machine_code).expect("translated code must be sealable");
         let mut memory = GuestMemory::new().expect("guest memory");
-        let mut context = GuestContext {
-            registers: [0u64; 31],
-            sp: memory.stack_pointer(),
-            flags: 0,
-            thread_pointer: 0,
-            exception: 0,
-            exception_pc: 0,
-            fault_address: 0,
-            fault_address_valid: 0,
-            fault: 0,
-            steps: translation_core::MAX_EXECUTION_STEPS as u64,
-            memory: &mut memory,
-        };
+        let mut context = GuestContext::entered_at(CALLER_ADDRESS);
+        context.registers = [0u64; 31];
+        context.sp = memory.stack_pointer();
+        context.flags = 0;
+        context.thread_pointer = 0;
+        context.exception = 0;
+        context.exception_pc = 0;
+        context.fault_address = 0;
+        context.fault_address_valid = 0;
+        context.fault = 0;
+        context.steps = translation_core::MAX_EXECUTION_STEPS as u64;
+        context.memory = &mut memory;
         let entry: extern "C" fn(u64, u64, u64, u64, u64, u64, *mut GuestContext) -> u64 = unsafe {
             // SAFETY: `translate` emits a block with this exact signature.
             std::mem::transmute(executable.as_ptr())
@@ -529,19 +523,18 @@ fn a_body_falling_off_the_end_faults_the_same_on_both_paths() {
     let executable =
         ExecutableCode::from_code(machine_code).expect("translated code must be sealable");
     let mut memory = GuestMemory::new().expect("guest memory");
-    let mut context = GuestContext {
-        registers: [0u64; 31],
-        sp: memory.stack_pointer(),
-        flags: 0,
-        thread_pointer: 0,
-        exception: 0,
-        exception_pc: 0,
-        fault_address: 0,
-        fault_address_valid: 0,
-        fault: 0,
-        steps: translation_core::MAX_EXECUTION_STEPS as u64,
-        memory: &mut memory,
-    };
+    let mut context = GuestContext::entered_at(CALLER_ADDRESS);
+    context.registers = [0u64; 31];
+    context.sp = memory.stack_pointer();
+    context.flags = 0;
+    context.thread_pointer = 0;
+    context.exception = 0;
+    context.exception_pc = 0;
+    context.fault_address = 0;
+    context.fault_address_valid = 0;
+    context.fault = 0;
+    context.steps = translation_core::MAX_EXECUTION_STEPS as u64;
+    context.memory = &mut memory;
     let entry: extern "C" fn(u64, u64, u64, u64, u64, u64, *mut GuestContext) -> u64 = unsafe {
         // SAFETY: `translate_unit` emits a block with this exact signature.
         std::mem::transmute(executable.as_ptr())

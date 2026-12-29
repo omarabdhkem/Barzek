@@ -20,6 +20,10 @@ the other validation steps on every pull request.
 - [Restructuring](./RESTRUCTURING.md): the scope decision that a vendor ROM, a vendor UI and running a vendor OS on a PC are out of the project, and the two tracks the milestones are ordered on.
 - [Release boundary](./RELEASE_BOUNDARY.md): what the beta contains, what the stable adds on top of it, and what is out of both, each row with its gate or the reason it has none.
 
+## The repair plan's working notes
+
+- [Step 4 notes](./STEP-4-NOTES.md): the sites that baked an address into a translation, the ABI touchpoints the fix moves, the measured red of the two tests that cover the single-body path and the unit path, and the answer to what the cache keys on.
+
 ## The problem statements and the methods
 
 - [Relocations](./RELOCATIONS.md): the v1.1 M1 problem statement, the relocation types the loader applies, the ones it refuses, and how each is proved.

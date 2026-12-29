@@ -69,19 +69,18 @@ fn translated(code: &[u8], arguments: [u64; 6], stack: u64) -> Result31 {
     memory
         .set_stack_pointer(stack)
         .expect("the fixture's stack pointer is usable");
-    let mut context = GuestContext {
-        registers: [0u64; 31],
-        sp: stack,
-        flags: 0,
-        thread_pointer: 0,
-        exception: 0,
-        exception_pc: 0,
-        fault_address: 0,
-        fault_address_valid: 0,
-        fault: 0,
-        steps: translation_core::MAX_EXECUTION_STEPS as u64,
-        memory: &mut memory,
-    };
+    let mut context = GuestContext::entered_at(GUEST_ADDRESS);
+    context.registers = [0u64; 31];
+    context.sp = stack;
+    context.flags = 0;
+    context.thread_pointer = 0;
+    context.exception = 0;
+    context.exception_pc = 0;
+    context.fault_address = 0;
+    context.fault_address_valid = 0;
+    context.fault = 0;
+    context.steps = translation_core::MAX_EXECUTION_STEPS as u64;
+    context.memory = &mut memory;
     let entry: extern "C" fn(u64, u64, u64, u64, u64, u64, *mut GuestContext) -> u64 = unsafe {
         // SAFETY: the emitted block follows this signature and keeps every guest
         // value inside its own frame.

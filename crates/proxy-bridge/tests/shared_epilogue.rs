@@ -92,7 +92,7 @@ fn both_shapes_return_the_same_value_from_a_clean_run() {
     let mut results = Vec::new();
     for options in [INLINE, SHARED] {
         let block = translate(&code, options);
-        let executable = create_translated_trampoline(&block).expect("seal the trampoline");
+        let executable = create_translated_trampoline(&block, 0).expect("seal the trampoline");
         // SAFETY: the trampoline takes guest X0..X5 and returns guest X0 in RAX.
         let run: extern "C" fn(u64, u64, u64, u64, u64, u64) -> u64 =
             unsafe { std::mem::transmute(executable.as_ptr()) };
@@ -115,7 +115,7 @@ fn both_shapes_report_the_same_fault_from_a_faulting_access() {
     let mut reports = Vec::new();
     for options in [INLINE, SHARED] {
         let block = translate(&code, options);
-        let executable = create_translated_trampoline(&block).expect("seal the trampoline");
+        let executable = create_translated_trampoline(&block, 0).expect("seal the trampoline");
         // SAFETY: the trampoline takes guest X0/X1 and returns guest X0 in RAX.
         let load: extern "C" fn(u64, u64) -> u64 =
             unsafe { std::mem::transmute(executable.as_ptr()) };

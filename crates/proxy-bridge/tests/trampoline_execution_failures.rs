@@ -70,7 +70,7 @@ fn translated_trampoline_reports_guest_context_fault() {
             guest_address: 0,
         })
         .unwrap();
-    let executable = create_translated_trampoline(block.code().unwrap()).unwrap();
+    let executable = create_translated_trampoline(block.code().unwrap(), 0).unwrap();
     // SAFETY: the trampoline takes guest X0/X1 and returns guest X0 in RAX.
     let load: extern "C" fn(u64, u64) -> u64 = unsafe { std::mem::transmute(executable.as_ptr()) };
 

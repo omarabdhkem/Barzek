@@ -2036,19 +2036,11 @@ mod tests {
 
         let runtime = crate::TranslationRuntime::new(map);
         let mut memory = crate::GuestMemory::new().expect("guest memory");
-        let mut context = crate::GuestContext {
-            registers: [0; 31],
-            sp: memory.stack_pointer(),
-            flags: 0,
-            thread_pointer: 0,
-            exception: 0,
-            exception_pc: 0,
-            fault_address: 0,
-            fault_address_valid: 0,
-            fault: 0,
-            steps: crate::MAX_EXECUTION_STEPS as u64,
-            memory: &mut memory,
-        };
+        let mut context = crate::GuestContext::dispatched();
+        context.registers = [0; 31];
+        context.sp = memory.stack_pointer();
+        context.memory = &mut memory;
+        context.steps = crate::MAX_EXECUTION_STEPS as u64;
         let caller = library
             .symbols()
             .expect("read the symbols")

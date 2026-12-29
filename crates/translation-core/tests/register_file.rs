@@ -20,19 +20,19 @@ fn words(instructions: &[u32]) -> Vec<u8> {
 }
 
 fn context(memory: &mut GuestMemory) -> GuestContext {
-    GuestContext {
-        registers: [0; 31],
-        sp: memory.stack_pointer(),
-        flags: 0,
-        thread_pointer: 0,
-        exception: 0,
-        exception_pc: 0,
-        fault_address: 0,
-        fault_address_valid: 0,
-        fault: 0,
-        steps: translation_core::MAX_EXECUTION_STEPS as u64,
-        memory,
-    }
+    let mut context = GuestContext::dispatched();
+    context.registers = [0; 31];
+    context.sp = memory.stack_pointer();
+    context.flags = 0;
+    context.thread_pointer = 0;
+    context.exception = 0;
+    context.exception_pc = 0;
+    context.fault_address = 0;
+    context.fault_address_valid = 0;
+    context.fault = 0;
+    context.steps = translation_core::MAX_EXECUTION_STEPS as u64;
+    context.memory = memory;
+    context
 }
 
 /// Every register carries a distinct value, and only `X0` comes back different.

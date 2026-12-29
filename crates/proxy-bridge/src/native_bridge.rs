@@ -387,7 +387,7 @@ pub unsafe extern "C" fn oem_nb_get_trampoline(
         .and_then(|cache| cache.lookup(elf_digest).unwrap_or_default());
     let (executable, execution_plan) = if let Some(mapped) = cached {
         CACHE_HITS.fetch_add(1, Ordering::Relaxed);
-        match crate::abi_bridge::create_translated_trampoline(mapped.as_bytes()) {
+        match crate::abi_bridge::create_translated_trampoline(mapped.as_bytes(), symbol.address) {
             Ok(executable) => (executable, None),
             Err(error) => {
                 set_last_error(format!("getTrampoline: executable memory: {error}"));
@@ -428,7 +428,7 @@ pub unsafe extern "C" fn oem_nb_get_trampoline(
                 }
             }
         } else if let Some(code) = block.code() {
-            match crate::abi_bridge::create_translated_trampoline(code) {
+            match crate::abi_bridge::create_translated_trampoline(code, symbol.address) {
                 Ok(executable) => {
                     // The cache is an optimization: a write failure must not
                     // prevent executing freshly translated code, and with no
