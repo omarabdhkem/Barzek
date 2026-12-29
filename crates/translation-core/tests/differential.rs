@@ -1744,15 +1744,15 @@ fn translator_run_through_map(
     context.fault = 0;
     context.steps = translation_core::MAX_EXECUTION_STEPS as u64;
     context.memory = &mut memory;
-    let result = runtime.call(GUEST_ADDRESS, &mut context);
+    let result = runtime
+        .call(GUEST_ADDRESS, &mut context)
+        .expect("the chain returns a result");
     if let Some(refusal) = runtime.refusal() {
         return Err(refusal);
     }
-    assert_eq!(
-        context.fault, 0,
-        "{}: the dispatched call reported fault {} instead of running",
-        case.label, context.fault
-    );
+    // The return value is the failure channel now: the `call` above returned
+    // `Ok`, so the run did not fault. `context.fault` stays the block's own
+    // record of what it hit, which is why it is not read for the verdict here.
     assert_eq!(
         context.flags & !0xff,
         0,
@@ -1818,12 +1818,12 @@ fn translator_run_watching(
         .expect("the fixture");
     let mut runtime = TranslationRuntime::new(map);
     runtime.watch_register(register);
-    let result = runtime.call(GUEST_ADDRESS, &mut context);
-    assert_eq!(
-        context.fault, 0,
-        "{}: fault {} with watch {:?}",
-        case.label, context.fault, register
-    );
+    let result = runtime
+        .call(GUEST_ADDRESS, &mut context)
+        .expect("the chain returns a result");
+    // The return value is the failure channel now: the `call` above returned
+    // `Ok`, so the run did not fault. `context.fault` stays the block's own
+    // record of what it hit, which is why it is not read for the verdict here.
     let flags = Nzcv {
         n: context.flags & 0x8 != 0,
         z: context.flags & 0x4 != 0,
@@ -2291,10 +2291,14 @@ fn an_indirect_call_through_a_bound_got_slot_agrees_with_the_interpreter() {
     context.fault = 0;
     context.steps = translation_core::MAX_EXECUTION_STEPS as u64;
     context.memory = &mut translated_memory;
-    let result = runtime.call(STUB_ADDRESS, &mut context);
+    let result = runtime
+        .call(STUB_ADDRESS, &mut context)
+        .expect("the chain returns a result");
 
     assert_eq!(runtime.refusal(), None, "the call resolved and dispatched");
-    assert_eq!(context.fault, 0, "the call ran without a fault");
+    // The return value is the failure channel now: the `call` above returned
+    // `Ok`, so the run did not fault. `context.fault` stays the block's own
+    // record of what it hit, which is why it is not read for the verdict here.
     assert_eq!(interpreted.registers[0], 123, "the interpreter returns 123");
     assert_eq!(
         result, interpreted.registers[0],

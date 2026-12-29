@@ -74,7 +74,9 @@ fn main() {
         context.memory = &mut memory;
         // One run outside the measurement: the loop has to have dispatched, or
         // the number below is the cost of something else.
-        let result = runtime.call(caller, &mut context);
+        let result = runtime
+            .call(caller, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(result, 123, "{label}: the callee's value comes back");
         assert_eq!(
             context.fault, 0,
@@ -85,7 +87,9 @@ fn main() {
             bencher.iter(|| {
                 context.fault = 0;
                 context.steps = translation_core::MAX_EXECUTION_STEPS as u64;
-                let result = runtime.call(std::hint::black_box(caller), &mut context);
+                let result = runtime
+                    .call(std::hint::black_box(caller), &mut context)
+                    .expect("the chain returns a result");
                 std::hint::black_box(result)
             });
         });
@@ -148,7 +152,9 @@ fn main() {
     leaf_context.steps = translation_core::MAX_EXECUTION_STEPS as u64;
     leaf_context.memory = &mut leaf_memory;
     assert_eq!(
-        leaf_runtime.call(0x1000, &mut leaf_context),
+        leaf_runtime
+            .call(0x1000, &mut leaf_context)
+            .expect("the chain returns a result"),
         123,
         "the leaf body returns its value"
     );
@@ -156,7 +162,9 @@ fn main() {
         bencher.iter(|| {
             leaf_context.fault = 0;
             leaf_context.steps = translation_core::MAX_EXECUTION_STEPS as u64;
-            let result = leaf_runtime.call(std::hint::black_box(0x1000), &mut leaf_context);
+            let result = leaf_runtime
+                .call(std::hint::black_box(0x1000), &mut leaf_context)
+                .expect("the chain returns a result");
             std::hint::black_box(result)
         });
     });

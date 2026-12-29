@@ -76,7 +76,7 @@ fn run_with_deadline_with_stack(
                 GuestMemory::with_stack(guest_stack).expect("guest memory")
             };
             let mut context = context(&mut memory);
-            let result = runtime.call(entry, &mut context);
+            let result = runtime.call(entry, &mut context).unwrap_or(0);
             let _ = sender.send((result, context.fault));
         })
         .expect("the chain runs on its own thread");
@@ -164,7 +164,7 @@ fn a_dispatched_call_spends_the_callers_allowance() {
         let runtime = TranslationRuntime::new(map);
         let mut memory = GuestMemory::new().expect("guest memory");
         let mut context = context(&mut memory);
-        let _ = runtime.call(0x1000, &mut context);
+        let _ = runtime.call(0x1000, &mut context).unwrap_or(0);
         context.steps
     };
 
@@ -371,7 +371,7 @@ fn a_chain_start_clears_x30_and_a_nested_call_does_not_disturb_it() {
             let runtime = TranslationRuntime::new(map);
             let mut memory = GuestMemory::new().expect("guest memory");
             let mut context = context(&mut memory);
-            let result = runtime.call(0x1000, &mut context);
+            let result = runtime.call(0x1000, &mut context).unwrap_or(0);
             let _ = sender.send((result, context.fault, context.registers[2]));
         })
         .expect("the chain runs on its own thread");

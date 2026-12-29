@@ -71,7 +71,9 @@ fn translated(library: &LoadedLibrary, name: &str, arguments: [u64; 6]) -> (u64,
     context.exception_pc = 0;
     context.fault_address = 0;
     context.fault_address_valid = 0;
-    let result = runtime.call(address, &mut context);
+    let result = runtime
+        .call(address, &mut context)
+        .expect("the chain returns a result");
     assert_eq!(
         context.fault, 0,
         "the translated run faulted with code {}",

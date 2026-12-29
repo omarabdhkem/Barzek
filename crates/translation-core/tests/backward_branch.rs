@@ -10,7 +10,9 @@
 //! These are behavioural: the chain is run, and the value the earlier body leaves
 //! is what comes back.
 
-use translation_core::{CodeMap, GuestContext, GuestMemory, STEP_BUDGET_FAULT, TranslationRuntime};
+use translation_core::{
+    CodeMap, EngineError, GuestContext, GuestMemory, STEP_BUDGET_FAULT, TranslationRuntime,
+};
 
 fn context(memory: &mut GuestMemory) -> GuestContext {
     let mut context = GuestContext::dispatched();
@@ -47,7 +49,9 @@ fn a_backward_branch_to_an_earlier_body_runs() {
     let mut memory = GuestMemory::new().expect("guest memory");
     let mut context = context(&mut memory);
     assert_eq!(
-        runtime.call(LATER, &mut context),
+        runtime
+            .call(LATER, &mut context)
+            .expect("the chain returns a result"),
         7,
         "the earlier body's value comes back through a backward branch"
     );
@@ -68,7 +72,13 @@ fn a_backward_branch_outside_the_image_is_still_refused() {
     let runtime = TranslationRuntime::new(map);
     let mut memory = GuestMemory::new().expect("guest memory");
     let mut context = context(&mut memory);
-    assert_eq!(runtime.call(BODY, &mut context), 0);
+    let error = runtime
+        .call(BODY, &mut context)
+        .expect_err("a branch outside the image is refused, not answered");
+    assert!(
+        matches!(error, EngineError::CallTarget { .. }),
+        "the refusal is the call-target one: {error}"
+    );
     assert_eq!(
         context.fault,
         translation_core::runtime::CALL_TARGET_FAULT,
@@ -103,7 +113,13 @@ fn a_backward_branch_that_loops_trips_the_budget() {
     let runtime = TranslationRuntime::new(map);
     let mut memory = GuestMemory::new().expect("guest memory");
     let mut context = context(&mut memory);
-    let _ = runtime.call(FIRST, &mut context);
+    let error = runtime
+        .call(FIRST, &mut context)
+        .expect_err("a loop made of backward branches ends on the budget");
+    assert!(
+        matches!(error, EngineError::StepBudget { .. }),
+        "the loop ends because the budget ran out, not for another reason: {error}"
+    );
     assert_eq!(
         context.fault, STEP_BUDGET_FAULT,
         "a loop made of backward branches still ends on the budget"
