@@ -26,6 +26,10 @@ the other validation steps on every pull request.
 - [Step 4 notes](./STEP-4-NOTES.md): the sites that baked an address into a translation, the ABI touchpoints the fix moves, the measured red of the two tests that cover the single-body path and the unit path, and the answer to what the cache keys on.
 - [Step 7 notes](./STEP-7-NOTES.md): zlib's own `adler32_z` run against zlib's answers, the fixture's provenance and licence, and the qemu CI leg that was attempted, failed, could not be read, and was taken back out rather than shipped red.
 
+## The milestone the repair makes possible
+
+- [The corpus runs](./MILESTONE-CORPUS-RUNS.md): the milestone after the repair - libc loads, `netname2host` calls `strncpy`, and the answer is compared with `qemu-aarch64` - with the state it starts from measured at `f4ad9a0`, the six steps and the test each one names, what is deliberately out of it, and the non-symbol targets named as where it is most likely to die.
+
 ## The problem statements and the methods
 
 - [Relocations](./RELOCATIONS.md): the v1.1 M1 problem statement, the relocation types the loader applies, the ones it refuses, and how each is proved.
