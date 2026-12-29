@@ -31,10 +31,13 @@ the engine, not its definition.
 
 It is **not** an emulator or a complete JIT, and it cannot run Android apps.
 
-The crates carry their own semver: `0.6.0` today, deliberately not tied to the
-milestone or the release badge above. A crate at `1.0.0` would promise an API
-stability this does not have, so they stay in `0.x` until the public types stop
-moving.
+The workspace carries **one version, `1.0.0`**, the same as the newest tag, and
+`scripts/check-version.py` fails when the two disagree. Until 29 December 2026 the
+two crates carried their own `0.6.0` while every tag said something else, so the
+tree and the releases disagreed for four days and nothing noticed. The cost of
+aligning them is real: a crate at `1.0.0` promises an API stability this engine
+has not promised, and the number now moves with the release rather than with the
+public types.
 
 ## What a run looks like, through the Android integration
 

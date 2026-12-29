@@ -383,8 +383,10 @@ gate rests on the number it produces then.
 cannot be built in the time available, that is a conversation with the owner
 about the release date, not about what the release has to prove.
 
-The crates are at 0.6.0 today and move to 1.1.0 in the release that creates the
-tag.
+The workspace version is 1.0.0 today, the same as the newest tag, and moves to
+1.1.0 in the release that creates that tag. One number, in
+`[workspace.package]`, inherited by both crates, with `scripts/check-version.py`
+failing when it and the newest tag disagree.
 
 ### The shift, and the number that has to exist to prove it
 

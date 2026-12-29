@@ -29,6 +29,12 @@ the tag carries the history.
 
 On `main` after v1.0.0, not tagged.
 
+- `fix`: the version. The two crates carried `0.6.0` while the project was tagged
+  `v1.0.0`, so the tree and every release disagreed and nothing failed. The
+  workspace now carries one `1.0.0` in `[workspace.package]`, both crates inherit
+  it, and `scripts/check-version.py` fails when it and the newest `v*` tag
+  disagree. The next release sets that one line and tags the same number.
+
 - `chore`: the repository is renamed to Barzek. Crate names do not change:
   `proxy-bridge` and `translation-core` are what the code is called, and the
   published paths stay as they are. Old URLs redirect.

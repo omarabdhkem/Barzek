@@ -47,7 +47,7 @@ agents could have done is a list he learns to ignore.
 | Branch protection on `main` | rule 88366435, "Currently applies to 1 branch": pull request required, three required status checks (`Validate Rust workspace`, `Differential interpreter vs translator`, `Minimum supported Rust version`), administrators included, force-push and branch deletion blocked. **Zero required approvals.** Branches need not be up to date; conversation resolution off; signed commits off; merge commits allowed. | `/settings/branch_protection_rules/88366435` | 26 Dec 2026 |
 | Private vulnerability reporting | **not enabled**; the page offers an "Enable" control | `/settings/security_analysis` | 26 Dec 2026 |
 | Repository description | still "A proof-of-concept Android NativeBridge in Rust and C: loads an AArch64 ELF through the official NativeBridgeItf entry points …" | `tools github get-repo` | 26 Dec 2026 |
-| Crate versions | `translation-core` 0.6.0, `proxy-bridge` 0.6.0; project tagged up to `v1.0.0` | `crates/*/Cargo.toml`, `git tag` | 26 Dec 2026 |
+| Crate versions | one workspace version, `1.0.0`, inherited by both crates and the same as the newest tag `v1.0.0`; `scripts/check-version.py` fails when they disagree | `Cargo.toml`, `git tag`, `python3 scripts/check-version.py` | 29 Dec 2026 |
 | Licence | Apache-2.0. No change proposed anywhere in the repository. | `LICENSE` | 26 Dec 2026 |
 | Branches on `origin` | 12 heads, 11 besides `main`: seven fully merged (`docs/calls-spec`, `docs/contributing-rules`, `docs/engine-framing`, `docs/return-rule`, `feat/blocker-report`, `feat/corpus-lock`, `feat/cross-function-return`, which merged since the last pass) and four with unmerged work (this page's three docs branches, in flight as PRs #93, #94 and #95, and `renovate/configure`) | `git fetch origin --prune`, then `git rev-list --count origin/main..origin/<branch>` | 26 Dec 2026, 03:24 |
 | Release path | `.github/workflows/release-artifacts.yml` triggers on a `v*` tag push or a manual dispatch; the workflow packages and uploads. Latest tag `v1.0.0`. | the workflow file, `git tag` | 26 Dec 2026 |
@@ -167,10 +167,12 @@ for one, or says it is unmeasured.
 - Deleting the branches that are fully merged into `main`, which the state table
   above counts. The charter reserves branches *with unmerged work*; these have
   none.
-- The crate *version* numbers. The charter leaves them to the director, who will
-  either align them with the project version or state that the crates carry their
-  own semantic version. This page records only that they are at 0.6.0 under a
-  `v1.0.0` tag, which is a public inconsistency, not a decision waiting on him.
+- The crate *version* numbers. **Settled 29 December 2026**, on the owner's
+  approval: the director aligned them with the project version, so the workspace
+  carries one `1.0.0` that both crates inherit, with `scripts/check-version.py`
+  failing when it disagrees with the newest tag. The cost - a `1.0.0` crate
+  promising an API stability the engine has not promised - is stated in
+  `README.md` rather than left implied.
 - Adding the milestone row to `docs/ROADMAP.md`. Documentation work; the director
   does it when the owner accepts the milestone.
 - Anything a measurement can settle. If a question can be answered by reading the
