@@ -41,8 +41,11 @@ ALIASES = {
     'cinv': 'csel-alias', 'cneg': 'csel-alias',
     'csinc': 'csel', 'csinv': 'csel', 'csneg': 'csel',
     'mvn': 'orn', 'ldnp': 'ldp', 'stnp': 'stp',
-    'ldar': 'ldr', 'ldarb': 'ldrb', 'ldarh': 'ldrh', 'ldaxr': 'ldxr',
 }
+# LDAR/LDARB/LDARH and LDXR/LDAXR are *not* aliases of LDR: they are separate
+# encodings with their own semantics, and mapping them onto the plain form here
+# would hide exactly the kind of disagreement this script exists to find. They
+# were mapped once, and it hid two of them.
 
 
 def capstone_words(path):

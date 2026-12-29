@@ -56,13 +56,19 @@ def mnemonic(rest):
         return base + {1: 'b', 2: 'h'}.get(width, '')
     if variant == 'LoadStoreIndexed':
         load = f.get('load') == 'true'
+        signed = f.get('signed') == 'true'
         if f.get('mode') in ('PreIndex', 'PostIndex'):
             base = 'ldr' if load else 'str'
         else:
             base = 'ldur' if load else 'stur'
+        if signed and load:
+            return base + 's' + {1: 'b', 2: 'h', 4: 'w'}.get(width, '')
         return base + {1: 'b', 2: 'h'}.get(width, '')
     if variant == 'LoadStoreRegisterOffset':
         load = f.get('load') == 'true'
+        signed = f.get('signed') == 'true'
+        if signed and load:
+            return 'ldrsw' if width == 4 else 'ldrs' + {1: 'b', 2: 'h'}.get(width, '')
         return ('ldr' if load else 'str') + {1: 'b', 2: 'h'}.get(width, '')
     if variant == 'BranchCondition':
         return 'b.' + COND.get(f.get('condition', ''), '?cond')
