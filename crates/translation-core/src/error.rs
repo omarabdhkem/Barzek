@@ -62,6 +62,22 @@ pub enum TranslationError {
         /// The address the call or branch names.
         target: u64,
     },
+
+    /// A call or branch to an address inside a region that no body starts at.
+    ///
+    /// The address is inside the image and is not a place execution may enter:
+    /// the map names bodies, and a body starts at the address a region begins
+    /// at or at an instruction a call returns to. A computed branch can land
+    /// anywhere, so this is refused by name. It is deliberately not a memory
+    /// fault: nothing read the address, and saying that it did is a wrong
+    /// answer about what went wrong.
+    #[error(
+        "call or branch to {target:#x}, which is inside a mapped region but is not where a body starts"
+    )]
+    NoBodyAtAddress {
+        /// The address the call or branch names.
+        target: u64,
+    },
     /// A return whose `X30` names no instruction any call in the unit returns to.
     ///
     /// `X30 == 0` is the outermost return and is not this case. Anything else

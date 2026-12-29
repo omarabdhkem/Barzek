@@ -24,6 +24,9 @@ const DEADLINE: Duration = Duration::from_secs(20);
 /// the only fault with a public name; naming it here keeps the assertion from
 /// reading as an arbitrary number.
 const GUEST_MEMORY_FAULT: u64 = 1;
+/// The fault a rejected call or branch target raises, which is not a memory
+/// fault: nothing read the address.
+const CALL_TARGET_FAULT: u64 = 3;
 
 /// Build a map holding one body at `address` from `words`.
 fn map_of(address: u64, words: &[u32]) -> CodeMap {
@@ -316,8 +319,13 @@ fn a_return_to_an_address_no_body_starts_at_faults() {
     );
     let (result, fault) = run_with_deadline(map, 0x1000, None)
         .expect("a refused return ends the chain instead of hanging");
+    // This asserted the memory-fault constant while its own comment called the
+    // case "the branch-target fault" - the two had disagreed since the comment
+    // was written. On 29 December 2026 the classification moved to match the
+    // comment: a return to a mid-body address is a rejected target, it names
+    // the address, and nothing read memory there.
     assert_eq!(
-        fault, GUEST_MEMORY_FAULT,
+        fault, CALL_TARGET_FAULT,
         "a return to a mid-body address is the branch-target fault"
     );
     assert_ne!(
