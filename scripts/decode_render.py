@@ -292,6 +292,11 @@ def mnemonic(rest):
                     'VectorThreeSame', f.get('op', '<missing>'))
     if variant == 'VectorDuplicate':
         return 'dup'
+    if variant == 'FpMove':
+        # All four operand classes print as `fmov`. Which register files the two
+        # fields name and how many bytes move stay in the line, so a row keyed on
+        # the wrong fields shows up as a disagreement rather than as a name.
+        return 'fmov'
     if variant == 'VectorModifiedImmediate':
         # The decoder keeps only the expanded pattern, so MOVI and MVNI are the
         # same variant here; the mnemonic this prints is the one the majority of

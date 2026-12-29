@@ -1,8 +1,8 @@
 //! Safe, bounded interpreter for the reference ARM64 instruction subset.
 
 use crate::arm64::{
-    AddressMode, Arm64Instruction as I, CompareOperation, Condition, OneSourceOperation, SelectOp,
-    Shift, decode,
+    AddressMode, Arm64Instruction as I, CompareOperation, Condition, FpMoveForm,
+    OneSourceOperation, SelectOp, Shift, decode,
 };
 use crate::{GuestMemory, TranslationError};
 
@@ -501,6 +501,47 @@ impl ReferenceInterpreter {
                             bytes.copy_from_slice(&value[..8]);
                             let low = u64::from_le_bytes(bytes);
                             memory.write_width(address, u64::from(width), low)?;
+                        }
+                    }
+                    next_pc
+                }
+                // `FMOV`: a move between the two register files, or between two
+                // floating-point registers. Both write paths start from the
+                // destination register: a scalar write zeroes the bytes above
+                // its width, and the element write keeps the low half it finds
+                // there. The source is read before the destination is written,
+                // because the two fields may name the same register.
+                I::FpMove {
+                    rd,
+                    rn,
+                    form,
+                    width,
+                } => {
+                    let width = usize::from(width);
+                    match form {
+                        FpMoveForm::ScalarToScalar => {
+                            let source = memory.vector_register(rn as usize);
+                            let mut value = [0u8; 16];
+                            value[..width].copy_from_slice(&source[..width]);
+                            memory.set_vector_register(rd as usize, value);
+                        }
+                        FpMoveForm::GprToScalar => {
+                            let source = read_register(&registers, rn);
+                            let mut value = [0u8; 16];
+                            value[..width].copy_from_slice(&source.to_le_bytes()[..width]);
+                            memory.set_vector_register(rd as usize, value);
+                        }
+                        FpMoveForm::ScalarToGpr => {
+                            let source = memory.vector_register(rn as usize);
+                            let mut bytes = [0u8; 8];
+                            bytes[..width].copy_from_slice(&source[..width]);
+                            write_register(&mut registers, rd, u64::from_le_bytes(bytes));
+                        }
+                        FpMoveForm::GprToElement => {
+                            let source = read_register(&registers, rn);
+                            let mut value = memory.vector_register(rd as usize);
+                            value[8..].copy_from_slice(&source.to_le_bytes());
+                            memory.set_vector_register(rd as usize, value);
                         }
                     }
                     next_pc

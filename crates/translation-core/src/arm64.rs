@@ -162,6 +162,35 @@ pub enum OneSourceOperation {
     CountLeadingSignBits,
 }
 
+/// Which register files the two register fields of an `FMOV` name.
+///
+/// The encoding has two groups and three operand classes, and the class is a
+/// property of the row rather than of a bit: in the one-source group both `Rn`
+/// and `Rd` index the vector file, in the conversion group exactly one of them
+/// names a general-purpose register, and the element form is the one conversion
+/// row whose destination is a vector register but whose write is a
+/// read-modify-write rather than a whole-register write.
+///
+/// A field that selects among three things cannot be a bool. The bool this
+/// replaces said "the destination is a GPR", so the other half of the space -
+/// both operands in the vector file - was indistinguishable from "the source is
+/// a GPR", and `fmov s31, s0` read `X0` as its source and then zero-filled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FpMoveForm {
+    /// `fmov <Vd>.<T>, <Vn>.<T>`: vector register to vector register, both
+    /// fields in the vector file. The write zeroes the bytes above the width.
+    ScalarToScalar,
+    /// `fmov <Sd>, <Wn>` / `fmov <Dd>, <Xn>`: a general-purpose register into a
+    /// vector register's low bytes, zero-filling above the width.
+    GprToScalar,
+    /// `fmov <Xd>, <Dn>`: the low eight bytes of a vector register into a
+    /// general-purpose register.
+    ScalarToGpr,
+    /// `fmov <Vd>.D[1], <Xn>`: a general-purpose register into bytes 8..16 of a
+    /// vector register, keeping bytes 0..8.
+    GprToElement,
+}
+
 /// A decoded instruction from the reference subset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Arm64Instruction {
@@ -1188,6 +1217,28 @@ pub enum Arm64Instruction {
         size: u8,
         /// Which operation.
         op: VectorOperation,
+    },
+    /// `FMOV` between the floating-point register file and a general-purpose
+    /// register, or between two floating-point registers.
+    ///
+    /// There is one register file: an `S` register is bytes 0..4 of its `V`
+    /// register, a `D` register 0..8, and the 128-bit register is all sixteen
+    /// bytes. A write narrower than the register zeroes the bytes above it,
+    /// which is the rule a scalar load already follows.
+    ///
+    /// Which file each field names is carried by `form`, not inferred here:
+    /// both fields are register numbers and both are in range for either file,
+    /// so nothing about the value of `rd` or `rn` says which file they address.
+    FpMove {
+        /// Destination field: a vector register index when the destination is a
+        /// floating-point register, a general-purpose register index otherwise.
+        rd: u8,
+        /// Source field, by the same rule.
+        rn: u8,
+        /// Which register files the two fields name, and where the value lands.
+        form: FpMoveForm,
+        /// Width in bytes: 4 for an `S` register, 8 for a `D` register.
+        width: u8,
     },
     /// `ADR Xd, label`: load the byte address of a PC-relative label.
     Adr {
@@ -2947,6 +2998,72 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
             size: 1 << size,
             op,
         });
+    }
+
+    // Floating-point data processing: `sf 0 0 11110 type 1 ...`. The mask pins
+    // bit 30, the group's `11110` and bit 21, which is set in every group here;
+    // what it leaves free is `sf`, `type`, the ten bits at 20..10 and the two
+    // register fields, and each of those is either in the key below or refused
+    // on purpose.
+    //
+    // Bits 15..10 split the two groups apart: `10000` is the one-source group
+    // and `000000` the conversion group, and they do not share a field layout.
+    // In the one-source group `Rn` and `Rd` both index the vector file; in the
+    // conversion group one of them names a GPR and which one is the row. That is
+    // why the operand class is decided here, where the row is known, and carried
+    // in the variant rather than recomputed downstream from a bit.
+    //
+    // Six rows are modelled, the ones the image and its mirror directions need.
+    // Every other row in both groups refuses: the FP16 rows (`type` 11), the
+    // whole `sf=1` half of the one-source group, which the architecture leaves
+    // unallocated, `fmov w, s`, `fmov x, v.d[1]`, and every conversion that is
+    // not a move. A refusal is the right answer for a row whose fields this
+    // decoder has not measured, because a wrong operand class here moves the
+    // value into the wrong register file without faulting.
+    if word & 0x5f20_0000 == 0x1e20_0000 {
+        let fp_type = (word >> 22) & 0x3;
+        let group = (word >> 10) & 0x3f;
+        let form = if group == 0b010000 {
+            // One-source group: `fmov <Vd>.<T>, <Vn>.<T>`, opcode 000000. The
+            // `sf=1` half is unallocated, and `type` 10 and 11 are the FP16 and
+            // reserved rows.
+            if sf == 0 && (word >> 15) & 0x3f == 0 {
+                match fp_type {
+                    0b00 => Some((FpMoveForm::ScalarToScalar, 4)),
+                    0b01 => Some((FpMoveForm::ScalarToScalar, 8)),
+                    _ => None,
+                }
+            } else {
+                None
+            }
+        } else if group == 0 {
+            // Conversion group: `sf`, `type`, `rmode` and `opcode` together name
+            // the row, and no subset of them does.
+            let rmode = (word >> 19) & 0x3;
+            let opcode = (word >> 16) & 0x7;
+            match (sf, fp_type, rmode, opcode) {
+                // `fmov <Xd>, <Dn>`: the low half of the vector register out.
+                (1, 0b01, 0b00, 0b110) => Some((FpMoveForm::ScalarToGpr, 8)),
+                // `fmov <Vd>.D[1], <Xn>`: the high element, low half kept.
+                (1, 0b10, 0b01, 0b111) => Some((FpMoveForm::GprToElement, 8)),
+                // `fmov <Sd>, <Wn>` and `fmov <Dd>, <Xn>`: a GPR into the low
+                // bytes of a vector register, zero-filling above the width.
+                (0, 0b00, 0b00, 0b111) => Some((FpMoveForm::GprToScalar, 4)),
+                (1, 0b01, 0b00, 0b111) => Some((FpMoveForm::GprToScalar, 8)),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some((form, width)) = form {
+            return Ok(Arm64Instruction::FpMove {
+                rd,
+                rn,
+                form,
+                width,
+            });
+        }
+        return Err(TranslationError::UnsupportedInstruction { word, offset });
     }
 
     // MRS Xt, <systemreg>: read a modelled system register.
