@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 64;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 65;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -1375,6 +1375,7 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::Bitfield { .. }
             | Arm64Instruction::VectorModifiedImmediate { .. }
             | Arm64Instruction::VectorDuplicate { .. }
+            | Arm64Instruction::FpMove { .. }
             | Arm64Instruction::DataCacheZero { .. }
             | Arm64Instruction::ConditionalCompare { .. }
             | Arm64Instruction::VectorLoadStore {
@@ -3644,6 +3645,12 @@ impl Encoder {
                 size,
                 op,
             } => self.lower_vector_three_same(rd, rn, rm, q, size, op),
+            Arm64Instruction::FpMove {
+                rd,
+                rn,
+                form,
+                width,
+            } => self.lower_fp_move(rd, rn, form, width),
             Arm64Instruction::Return => {
                 let rel32 = self.jmp_rel32();
                 fixups.push(Fixup {
@@ -4671,6 +4678,65 @@ impl Encoder {
             self.vector_address(rd);
             self.mov_imm64(RAX, 0);
             self.code.extend_from_slice(&[0x48, 0x89, 0x40, 0x08]); // mov [rax+8], rax
+        }
+    }
+
+    /// `FMOV`: move a value between the floating-point register file and a
+    /// general-purpose register, or between two floating-point registers.
+    ///
+    /// Both write paths start from the destination register. The scalar forms
+    /// zero the sixteen bytes and then store the width they move; the element
+    /// form stores eight bytes at offset 8 and touches nothing below it,
+    /// because the low half of the destination is the half it exists to keep.
+    /// The source is read into `RAX` before the destination address is even
+    /// computed, so the two fields may name the same register.
+    fn lower_fp_move(&mut self, rd: u8, rn: u8, form: arm64::FpMoveForm, width: u8) {
+        debug_assert!(matches!(width, 4 | 8), "an S or a D register");
+        match form {
+            arm64::FpMoveForm::ScalarToScalar => {
+                self.vector_address_into(R10, rn);
+                self.code.extend_from_slice(&[0x49, 0x8b, 0x02]); // mov rax, [r10]
+                self.vector_address_into(R10, rd);
+                self.zero_vector();
+                self.store_vector_low(width);
+            }
+            arm64::FpMoveForm::GprToScalar => {
+                self.load_operand(RAX, rn);
+                self.vector_address_into(R10, rd);
+                self.zero_vector();
+                self.store_vector_low(width);
+            }
+            arm64::FpMoveForm::ScalarToGpr => {
+                self.vector_address_into(R10, rn);
+                if width == 4 {
+                    self.code.extend_from_slice(&[0x41, 0x8b, 0x02]); // mov eax, [r10]
+                } else {
+                    self.code.extend_from_slice(&[0x49, 0x8b, 0x02]); // mov rax, [r10]
+                }
+                self.store_register_or_discard(rd, RAX);
+            }
+            arm64::FpMoveForm::GprToElement => {
+                self.load_operand(RAX, rn);
+                self.vector_address_into(R10, rd);
+                self.code.extend_from_slice(&[0x49, 0x89, 0x42, 0x08]); // mov [r10+8], rax
+            }
+        }
+    }
+
+    /// Zero all sixteen bytes of the vector register `R10` points at.
+    fn zero_vector(&mut self) {
+        self.code.extend_from_slice(&[0x49, 0xc7, 0x02, 0, 0, 0, 0]); // mov qword [r10], 0
+        self.code
+            .extend_from_slice(&[0x49, 0xc7, 0x42, 0x08, 0, 0, 0, 0]); // mov qword [r10+8], 0
+    }
+
+    /// Store the low `width` bytes of `RAX` into the vector register `R10`
+    /// points at, leaving the bytes above them as they are.
+    fn store_vector_low(&mut self, width: u8) {
+        if width == 4 {
+            self.code.extend_from_slice(&[0x41, 0x89, 0x02]); // mov [r10], eax
+        } else {
+            self.code.extend_from_slice(&[0x49, 0x89, 0x02]); // mov [r10], rax
         }
     }
 
