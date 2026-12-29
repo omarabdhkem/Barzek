@@ -123,20 +123,27 @@ minimum rather than a preference.
 | Shifts, 64-bit | `LSL`/`LSR`/`ASR` (immediate); `LSL`/`LSR` (register); `EXTR` |
 | Multiply | `MADD`/`MSUB`, `UMULH` |
 | Compare | `CMP` (register, immediate) |
-| Branches | `B`, `BL`, `B.cond` (all conditions), `CBZ`/`CBNZ`, `TBZ`/`TBNZ`, `RET X30` |
+| Branches | `B`, `BL`, `B.cond` (all conditions), `CBZ`/`CBNZ`, `TBZ`/`TBNZ`, `RET X30`; `BR` and `BLR`, dispatched at run time |
+| Atomics and exclusives | `SWP` (all four orderings, 1, 2, 4 and 8 bytes), `CAS`/`CASA`/`CASAL` (4 and 8 bytes), `LDXR`/`LDAXR` and `STXR`/`STLXR` (1, 2, 4 and 8 bytes), against a per-context guest exclusive monitor |
 | Memory | 64-bit `LDR`/`STR` (offset, pre-index, post-index, register offset) and `LDP`/`STP`; byte, halfword and word `LDR`/`STR` (unsigned offset, register offset); `LDRSW` (register offset) |
 | Other | `ADRP`; hint instructions such as `NOP` and `BTI`, executed as no-ops |
 
 Operand restrictions apply to some forms. Anything else returns
-`UnsupportedInstruction` or `UnsupportedRegister`. Branches, including `BL`,
-must stay inside the function.
+`UnsupportedInstruction` or `UnsupportedRegister`. A branch may leave the
+function: when its target is an address the image holds, the block ends by
+handing that address to the dispatcher, which enters a body start and refuses
+anything else, and a `BR` whose register provably holds a bound GOT slot is
+resolved to the callee that slot names before lowering. A target outside every
+mapped region, or an address the map does not hold, is refused at translation
+time by name - `CallTargetOutsideImage` or `InvalidBranchTarget` - rather than
+jumped to.
 
 ## Limitations
 
 - **Not a full-system emulator and not a complete ARMv8/v9 JIT.** Only the
   [supported instructions](#supported-instructions) run: no floating-point
-  arithmetic, NEON/SVE, atomics, system calls or exception handling, and 32-bit
-  (W-register) support is partial.
+  arithmetic, no SVE, NEON only in the forms that table lists, no system calls or
+  exception handling, and 32-bit (W-register) support is partial.
 - **Only six integer arguments are carried.** The trampoline forwards the six
   System V argument registers to `X0..=X5`. `getTrampoline` refuses a shorty
   that declares a seventh parameter, and refuses `F` and `D` parameters and
@@ -154,8 +161,19 @@ must stay inside the function.
 - **No namespace isolation, TLS, constructors, or JNI support.** The loader
   rejects these explicitly where relevant. Relocations and `DT_NEEDED` dependency
   resolution left this list with v1.1 M1 (`d70652b`) and M2 (`41db9b1`).
-- **No memory-model validation.** No litmus tests for ARM64/x86_64 ordering; the
-  translated subset has no atomics or shared memory semantics yet.
+- **Atomics are modelled for one guest thread, not validated as a memory model.**
+  `SWP`, `CAS` and the `LDXR`/`STXR` pair lower against a per-context exclusive
+  monitor, so a store-exclusive lands only while the monitor still names the
+  address its load took - which is what a single thread needs. The
+  `LDADD`/`LDCLR`/`LDSET` family and the pair forms `LDXP`/`STXP` are not
+  decoded, and there are no litmus tests for ARM64/x86_64 ordering, so the
+  acquire and release bits are treated as hints at one thread rather than
+  modelled as a shared-memory contract. One spelling that carries those bits
+  alone is refused by the decoder today - `CASL` - which is a gap rather than a
+  boundary: it is a valid encoding, and the CAS arm refuses it on the belief that
+  release without acquire is unallocated, which it is not. The exclusive group's
+  own ordered spellings, `LDAXR` and `STLXR`, decode and lower to the same load
+  and store as the plain pair.
 - **No production security boundary.** This is a correctness-first proof of
   concept, not a sandbox between guest and host.
 - **No external backend integration.** `DynamicBackend` is an adapter seam for
