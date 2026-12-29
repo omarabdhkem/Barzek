@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 58;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 60;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -2358,6 +2358,18 @@ struct MemoryAccess {
     signed: bool,
 }
 
+/// The fields of one register-pair access, so the lowering takes one argument
+/// rather than seven and the dispatch reads as a value rather than a list.
+struct PairAccess {
+    rt: u8,
+    rt2: u8,
+    rn: u8,
+    offset: i64,
+    load: bool,
+    mode: arm64::AddressMode,
+    width: u8,
+}
+
 impl Encoder {
     fn new(guest_address: u64) -> Self {
         Self {
@@ -2815,14 +2827,22 @@ impl Encoder {
                 self.store_register_or_discard(rd, RDX);
             }
             Arm64Instruction::Extract { rd, rn, rm, lsb } => {
-                self.load_operand(RAX, rn);
-                self.load_operand(R11, rm);
+                // "Extract" concatenates Xn:Xm with Xn the HIGH half and Xm the
+                // LOW half, so the result is (Xm >> lsb) | (Xn << (64 - lsb)).
+                // `shrd` takes its destination as the low half, which is why
+                // the first source register is loaded second here. The two were
+                // the other way round, and `ror` - the same register in both
+                // slots - is why no rotate-shaped fixture could see it.
+                self.load_operand(RAX, rm);
+                self.load_operand(R11, rn);
                 self.shrd_immediate(true, RAX, R11, lsb);
                 self.store_register_or_discard(rd, RAX);
             }
             Arm64Instruction::Extract32 { rd, rn, rm, lsb } => {
-                self.load_operand32(RAX, rn);
-                self.load_operand32(R11, rm);
+                // The same funnel over 32-bit halves: (Wm >> lsb) | (Wn << (32 -
+                // lsb)).
+                self.load_operand32(RAX, rm);
+                self.load_operand32(R11, rn);
                 self.shrd_immediate(false, RAX, R11, lsb);
                 self.store_register_or_discard(rd, RAX);
             }
@@ -3490,7 +3510,16 @@ impl Encoder {
                 offset: displacement,
                 load,
                 mode,
-            } => self.lower_load_store_pair(rt, rt2, rn, displacement, load, mode),
+                width,
+            } => self.lower_load_store_pair(PairAccess {
+                rt,
+                rt2,
+                rn,
+                offset: displacement,
+                load,
+                mode,
+                width,
+            }),
             Arm64Instruction::LoadSized {
                 rt,
                 rn,
@@ -4808,15 +4837,16 @@ impl Encoder {
         self.code[exit_start - 4..exit_start].copy_from_slice(&skip.to_le_bytes());
     }
 
-    fn lower_load_store_pair(
-        &mut self,
-        rt: u8,
-        rt2: u8,
-        rn: u8,
-        offset: i64,
-        load: bool,
-        mode: arm64::AddressMode,
-    ) {
+    fn lower_load_store_pair(&mut self, access: PairAccess) {
+        let PairAccess {
+            rt,
+            rt2,
+            rn,
+            offset,
+            load,
+            mode,
+            width,
+        } = access;
         let base_disp = if rn == 31 {
             SP_OFFSET
         } else {
@@ -4834,13 +4864,13 @@ impl Encoder {
             self.load_frame(R11, base_disp);
         }
         self.store_frame(HELPER_ADDRESS_SLOT, R11);
-        self.add_immediate(R11, 8);
+        self.add_immediate(R11, i32::from(width));
         self.store_frame(TEMP2_SLOT, R11);
 
-        self.lower_pair_access(load, rt);
+        self.lower_pair_access(load, rt, width);
         self.load_frame(R11, TEMP2_SLOT);
         self.store_frame(HELPER_ADDRESS_SLOT, R11);
-        self.lower_pair_access(load, rt2);
+        self.lower_pair_access(load, rt2, width);
 
         if mode == arm64::AddressMode::PostIndex {
             self.load_frame(R11, TEMP_SLOT);
@@ -4854,9 +4884,13 @@ impl Encoder {
         }
     }
 
-    fn lower_pair_access(&mut self, load: bool, rt: u8) {
+    /// One half of a pair access at the pair's own width. A 32-bit load is
+    /// zero-extended into the 64-bit guest register, which is what every
+    /// 32-bit load does and what the width-specific helper already produces;
+    /// a 32-bit store writes the register's low four bytes.
+    fn lower_pair_access(&mut self, load: bool, rt: u8, width: u8) {
         if load {
-            self.call_memory_helper(true, 8);
+            self.call_memory_helper(true, u64::from(width));
             if rt != 31 {
                 self.store_register_or_discard(rt, RAX);
             }
@@ -4867,7 +4901,7 @@ impl Encoder {
                 self.load_frame(RAX, register_offset(rt as usize));
             }
             self.store_frame(HELPER_VALUE_SLOT, RAX);
-            self.call_memory_helper(false, 8);
+            self.call_memory_helper(false, u64::from(width));
         }
     }
 
@@ -6584,20 +6618,24 @@ mod tests {
 
     #[test]
     fn lowers_extract_as_a_funnel_shift() {
-        // EXTR X0, X0, X1, #8 shifts Xn down and brings Xm up into the
-        // vacated high bits.
+        // `extr x0, x0, x1, #8`: Xn is the HIGH half and Xm the LOW half, so
+        // the result is (Xm >> 8) | (Xn << 56) - x1 contributes nothing at this
+        // shift and x0's low byte moves to the top. This test used to assert
+        // the other reading, and it passed because the lowering had the two
+        // registers exchanged in the same direction: a fixture built from the
+        // misreading cannot catch it.
         let (result, _) = run(
             &[0x93c1_2000, 0xd65f_03c0],
             [0x1122_3344_5566_7788, 0xab, 0, 0, 0, 0],
         );
-        assert_eq!(result, 0xab11_2233_4455_6677);
+        assert_eq!(result, 0x8800_0000_0000_0000);
 
-        // LSB 0 is a plain move of Xn.
+        // LSB 0 is a plain move of Xm, which is the second source register.
         let (result, _) = run(
             &[0x93c1_0000, 0xd65f_03c0],
             [0x1122_3344_5566_7788, 0xab, 0, 0, 0, 0],
         );
-        assert_eq!(result, 0x1122_3344_5566_7788);
+        assert_eq!(result, 0xab);
 
         // ROR is EXTR with the same register in both halves.
         let (result, _) = run(

@@ -1138,6 +1138,9 @@ pub enum Arm64Instruction {
         load: bool,
         /// Addressing mode (offset, pre-index, or post-index).
         mode: AddressMode,
+        /// Access width in bytes for each register: 4 or 8. A 32-bit load
+        /// writes the 64-bit register zero-extended, as every 32-bit load does.
+        width: u8,
     },
     /// `RET X30`.
     Return,
@@ -2741,8 +2744,19 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         });
     }
 
-    // STP/LDP 64-bit integer pair with offset, pre-index, or post-index.
-    if word & 0x3e00_0000 == 0x2800_0000 && (word >> 30) & 0x3 == 0b10 {
+    // STP/LDP integer pair with offset, pre-index, or post-index. `opc` 00 is
+    // the 32-bit form and 10 the 64-bit one; the offset is scaled by the access
+    // width, 4 and 8. `opc` 01 is LDPSW, which loads two sign-extended words
+    // into 64-bit registers and has no store form, so it is refused rather than
+    // guessed at. Bits 25:23 = 000 is the no-allocate pair (LDNP/STNP), which
+    // this arm has never carried.
+    if word & 0x3e00_0000 == 0x2800_0000 {
+        let opc = (word >> 30) & 0x3;
+        let width = match opc {
+            0b00 => 4u8,
+            0b10 => 8,
+            _ => return Err(TranslationError::UnsupportedInstruction { word, offset }),
+        };
         let mode = match (word >> 23) & 0x3 {
             0b01 => AddressMode::PostIndex,
             0b10 => AddressMode::Offset,
@@ -2753,7 +2767,7 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         check_gpr_or_zero(rd, offset)?;
         check_gpr_or_zero(rt2, offset)?;
         check_gpr_or_sp(rn, offset)?;
-        let pair_offset = sign_extend(u64::from((word >> 15) & 0x7f), 7) * 8;
+        let pair_offset = sign_extend(u64::from((word >> 15) & 0x7f), 7) * i64::from(width);
         return Ok(Arm64Instruction::LoadStorePair {
             rt: rd,
             rt2,
@@ -2761,6 +2775,7 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
             offset: pair_offset,
             load: (word >> 22) & 1 != 0,
             mode,
+            width,
         });
     }
 

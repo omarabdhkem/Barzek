@@ -1135,8 +1135,12 @@ impl ReferenceInterpreter {
                     next_pc
                 }
                 I::Extract { rd, rn, rm, lsb } => {
-                    let low = read_register(&registers, rn);
-                    let high = read_register(&registers, rm);
+                    // Xn is the high half and Xm the low half: the result is
+                    // (Xm >> lsb) | (Xn << (64 - lsb)). These two were the other
+                    // way round, and so was the lowering, which is why the
+                    // differential could not see it either.
+                    let low = read_register(&registers, rm);
+                    let high = read_register(&registers, rn);
                     // A shift of 64 is not a shift, so the zero case is its
                     // own branch rather than a wrapping shift.
                     let value = if lsb == 0 {
@@ -1148,8 +1152,8 @@ impl ReferenceInterpreter {
                     next_pc
                 }
                 I::Extract32 { rd, rn, rm, lsb } => {
-                    let low = read_register(&registers, rn) as u32;
-                    let high = read_register(&registers, rm) as u32;
+                    let low = read_register(&registers, rm) as u32;
+                    let high = read_register(&registers, rn) as u32;
                     let value = if lsb == 0 {
                         low
                     } else {
@@ -1718,6 +1722,7 @@ impl ReferenceInterpreter {
                     offset,
                     load,
                     mode,
+                    width,
                 } => {
                     let original_base = read_sp_register(&registers, sp, rn);
                     let indexed = add_signed(original_base, offset)?;
@@ -1730,19 +1735,22 @@ impl ReferenceInterpreter {
                         AddressMode::PostIndex => original_base,
                     };
                     let second_address = address
-                        .checked_add(8)
+                        .checked_add(u64::from(width))
                         .ok_or(TranslationError::MemoryOutOfBounds { address, width: 16 })?;
                     if load {
-                        let first = memory.read_u64(address)?;
-                        let second = memory.read_u64(second_address)?;
+                        let first = memory.read_width(address, u64::from(width))?;
+                        let second = memory.read_width(second_address, u64::from(width))?;
                         write_register(&mut registers, rt, first);
                         write_register(&mut registers, rt2, second);
                     } else {
                         let first = read_zero_register(&registers, rt);
                         let second = read_zero_register(&registers, rt2);
-                        memory.read_u64(second_address)?;
-                        memory.write_u64(address, first)?;
-                        memory.write_u64(second_address, second)?;
+                        // Both accesses are bounds-checked before either is
+                        // written, so a pair that straddles the end of a region
+                        // leaves memory untouched rather than half written.
+                        memory.read_width(second_address, u64::from(width))?;
+                        memory.write_width(address, u64::from(width), first)?;
+                        memory.write_width(second_address, u64::from(width), second)?;
                     }
                     if mode == AddressMode::PostIndex {
                         write_sp_register(&mut registers, &mut sp, rn, indexed);
@@ -2587,7 +2595,13 @@ mod tests {
             ),
             Ok(2)
         );
-        // extr x0, x1, x2, #4 over 0xab:f0.
+        // `extr x0, x1, x2, #4` with Xn = x1 = 0xf0 and Xm = x2 = 0xab. Xn is
+        // the high half and Xm the low half, so the result is
+        // (0xab >> 4) | (0xf0 << 60). 0xf0 << 60 is zero - the low four bits of
+        // 0xf0 are what would land in a 64-bit register and they are all zero -
+        // so the answer is 0xa. The expectation here used to be the other
+        // reading, and the interpreter had the registers exchanged the same
+        // way, so the two agreed with each other and with nothing else.
         let extr = plan(&[0x93c21020, 0xd65f03c0]);
         assert_eq!(
             extr.execute(
@@ -2595,7 +2609,7 @@ mod tests {
                 &mut GuestMemory::new().unwrap(),
                 10
             ),
-            Ok(0xb000_0000_0000_000f)
+            Ok(0xa)
         );
     }
 
