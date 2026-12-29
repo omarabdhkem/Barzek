@@ -410,6 +410,53 @@ Across the corpus: 9,444 of 514,929 instructions sit inside a lowered function
 (1.8%). Distinct words: 93,852 of 100,788 lower; the translator accepts the
 encoding of 493,984 of 514,929 occurrences (95.9%).
 
+## Re-measured 2026-12-29 at `9953b4f`: the current value
+
+**This section supersedes the totals above and below it for the current value.** Each of
+those sections is the record at the commit it names and stays as written.
+
+**1,942 of 9,325 functions lower, 20.8%**, same unit as stated above, same five manifests
+from `scripts/corpus.lock`:
+
+| library | package (Debian trixie, arm64) | `.deb` SHA-256 | lowered | of | share |
+| --- | --- | --- | --- | --- | --- |
+| `libc.so.6` | `libc6 2.41-12+deb13u5` | `0966fc3da1a26cc57647c68b5736f791b6e7eb498173a7993f63b6c89b4ed4f5` | 654 | 2,683 | 24.4% |
+| `libz.so.1.3.1` | `zlib1g 1:1.3.dfsg+really1.3.1-1+deb13u1` | `0e41b3d7ad8ad7fcd36dd4d61ca91a70018478fc4af652e044f4be770784ddff` | 25 | 88 | 28.4% |
+| `libsqlite3.so.0.8.6` | `libsqlite3-0 3.46.1-7+deb13u2` | `5b09efca71cb7a16d67f5453af3989ae1a84fe6b68c6dd3913de527cb0ca23aa` | 291 | 1,408 | 20.7% |
+| `libssl.so.3` | `libssl3t64 3.5.9-1~deb13u1` | `18edc2b123e8e81efcc14ea5502454b4505285aa9d3325c22315e9304acb25ca` | 144 | 604 | 23.8% |
+| `libstdc++.so.6.0.33` | `libstdc++6 14.2.0-19` | `6669b0c52a2e7c6af9adfdabce3ff6e286065cdfbc7b85280862b5f799daebee` | 828 | 4,542 | 18.2% |
+| **total** | | | **1,942** | **9,325** | **20.8%** |
+
+Across the corpus: 23,829 of 514,929 instructions sit inside a lowered function (4.6%),
+against 9,444 (1.8%) at `247ec72`.
+
+**Reproduce it:** `python3 scripts/blocker-report.py --json-out /tmp/report.json` in a
+worktree at `9953b4f`, against the corpus pinned in `scripts/corpus.lock`. The `.deb`
+digests in the table are that run's own `deb_sha256` field, so the number and the file it
+came from travel together.
+
+### FMOV, measured in words
+
+The FMOV work landed in three changes - the four operand classes with the class-count
+split (#290, #291) and the two element-to-GPR rows (#292) - and the number that belongs
+with it is a word count inside one section of one pinned file, not a function count:
+
+- package `libc6 2.41-12+deb13u5`, `.deb` SHA-256 `0966fc3da1a26cc57647c68b5736f791b6e7eb498173a7993f63b6c89b4ed4f5`
+- `usr/lib/aarch64-linux-gnu/libc.so.6`, 1,716,616 bytes, SHA-256 `8ca3645e66bacafe8f1f0d3a1919ec2b1f3931ec99015beec432a88ec5a4704e`
+- section `.text`, file offset `0x219c0`, size `0x125d14`, 300,869 words
+- **472 FMOV words in `.text`; 458 accepted; 14 refused.** Before the three changes: 396 accepted and 76 refused, and 396 + 76 = 472. The 62 that moved are 41 `fmov <Wd>, <Sn>` and 21 `fmov <Xd>, <Vn>.D[1]`.
+- The 14 that stay refused are all FP-immediate moves - `fmov d31, #1.0` (6), `fmov s28, #1.0` (2), `fmov s30, #1.0` (2), `fmov s31, #1.0`, `fmov d30, #1.0`, `fmov d29, #10.0`, `fmov d27, #10.0` - refused by name in `crates/translation-core/tests/fp_move_arm64.rs`. An immediate is a different encoding, not a move between register files, so they are not a shortfall in the row above.
+- What a word *is* comes from capstone, an independent disassembler, not from the engine under test. The accepted/refused split is the engine's own decode, which is the thing being measured.
+
+In this run's cause table the SIMD and floating point decoder class is 38 sole and 110
+affected functions, against 89 sole and 380 affected at `247ec72` in the cause table
+below. That row covers SIMD classes this slice did not touch, so it bounds what FMOV
+bought rather than measuring it. The decoder rows printed in the table below sum to 929
+sole at `247ec72`; the same rows at this commit sum to 94 sole, and three of those classes
+are now zero. The rest of the cause table moved as well, in the direction the coverage
+total did, so the two runs are compared row by row in `blocker-report.json` rather than as
+a whole.
+
 ## Re-measured 2026-12-27 at `0313b87`, with the code map beside it
 
 The step-3 change resolves an indirect call through a GOT slot the map records, so
