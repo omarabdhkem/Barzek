@@ -19,11 +19,10 @@ fn main() {
     let bytes = std::fs::read(&path).expect("read the file");
     let stdout = std::io::stdout();
     let mut out = BufWriter::new(stdout.lock());
-    let mut word = [0u8; 4];
-    for (index, chunk) in bytes.chunks_exact(4).enumerate() {
-        word.copy_from_slice(chunk);
+    let (words, _tail) = bytes.as_chunks::<4>();
+    for (index, word) in words.iter().enumerate() {
         let offset = index * 4;
-        let value = u32::from_le_bytes(word);
+        let value = u32::from_le_bytes(*word);
         match translation_core::arm64::decode(value, offset) {
             Ok(instruction) => {
                 writeln!(out, "{offset:x} {value:08x} OK {instruction:?}").expect("write");
