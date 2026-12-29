@@ -104,6 +104,17 @@ A reader comparing the two should compare the two censuses, not the two floors.
 
 ## What exists today, and what each part cannot do
 
+**This section is the state when the specification was written, before M3 landed, and it
+is kept as that record.** The code has moved: the call mechanism is on `main`, so a
+branch may leave its body when the map holds the target, `BR` and `BLR` decode and lower
+through the dispatcher, and a call can return to a different body. The three bullets
+below that describe the one-body rule are therefore history rather than the current
+behaviour; `docs/TRANSLATION_MODEL.md` states the current rule, and
+`crates/translation-core/tests/cross_function_return.rs` and the `BR`/`BLR` cases in
+`tests/differential.rs` are what demonstrate it. The rest of the page - the goal, the
+projection and the steps - is unchanged by that, and the projection's base is
+recomputed at the head in the section above.
+
 - `crates/translation-core/src/translator.rs`, `discover_basic_blocks` and
   `resolve_branch_target`: every branch, `BL` included, must land inside the body
   being translated. A target outside is `InvalidBranchTarget`. This is why a
@@ -124,9 +135,9 @@ A reader comparing the two should compare the two censuses, not the two floors.
   validates the target against the instruction count of the single function it
   was handed. It carries the same one-function assumption, so it cannot be the
   oracle for a call until it carries the same contract.
-- `crates/translation-core/src/arm64.rs`: `BR` and `BLR` are not decoded at all.
-  An indirect call is a decoder refusal today, not a target problem, which is why
-  it needs its own step.
+- `crates/translation-core/src/arm64.rs`: `BR` and `BLR` were not decoded when this
+  was written. They decode now, and the M3 indirect step lowers them, which is what
+  that step was for.
 - `crates/proxy-bridge/src/elf.rs`: the loader applies relocations (M1) and can
   answer `symbol` and `code_for` for one symbol at a time. There is no map from an
   address to the code that lives there, which is what a call needs.

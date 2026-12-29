@@ -35,16 +35,22 @@ What each leaving instruction becomes:
   that a call can fail after a block has been emitted, so the bridge has to carry
   that error back cleanly; that is cheaper than a call graph that silently prunes
   itself.
-- A branch whose target is **not** a leader inside the function, and every
-  indirect branch (`BR`, `BLR`), is `UnsupportedInstruction` naming that word
-  and offset. No fallback, no partial translation, and no guessing a target.
+- A branch whose target is **not** a leader inside the function, and is not an
+  address the image map holds, is `InvalidBranchTarget` naming the address: the
+  address is a value the caller can act on, not a guess. Indirect branches
+  (`BR`, `BLR`) lower: a `BR` whose register provably holds a bound GOT slot
+  resolves to the callee that slot names, and any other hands the register's
+  value to the dispatcher, which enters a body start and refuses anything else.
 
 ## Staged limitations, stated so they are not surprises
 
-- Indirect branches, `BR` and `BLR`, are unsupported and return an error. They
-  need a guest-address-to-host-address map that does not exist yet.
-- A direct branch to a target outside the function is unsupported: there is no
-  block there and no fallback.
+- Indirect branches, `BR` and `BLR`, lower against the address map. That map is
+  what an indirect branch needs and what did not exist when this document was
+  first written; the M3 indirect step built it.
+- A direct branch to a target outside the function is dispatched when the map
+  holds the address, and refused by name when it does not. The dispatcher enters
+  a body start only: a computed address that lands in the middle of a body is
+  refused rather than entered.
 - `BL` is emitted and resolved at run time, so a call to a function that cannot
   be translated fails when it is made, naming its target, rather than removing
   its caller from the translated set.
@@ -108,11 +114,12 @@ During a staged window `TranslatorInterpreterBackend` sends that function to
 the interpreter, which is what the seam is for. As of v0.9 the window was
 empty: every variant the decoder produced was lowered, so the fallback was
 reachable only for a word the decoder itself rejects, and both backends refuse
-that one. The v1.1 M3 decode opened it again, but not to the seam: `BR` and
-`BLR` now decode and the translator refuses them by name until the indirect call
-lands. What opened is the set of words a caller can be refused by name, not the
-set that reaches the interpreter; the fallback is still reached only for a word
-the decoder rejects. The seam stays for the next family.
+that one. The v1.1 M3 decode opened it, and the M3 indirect step closed it again
+for `BR` and `BLR`: both decode and lower now, so the fallback is still reached
+only for a word the decoder rejects. What remains decoded-but-refused is the
+shapes the previous section names - the vector pair forms outside the offset and
+width this subset lowers, and the conditional forms listed there - not the
+indirect branch. The seam stays for the next family.
 
 ## Families the engine does not support
 
