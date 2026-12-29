@@ -46,6 +46,62 @@ and set the floor under it; on the current instrument the sole-cause path is 49.
 and the floor is a bar it misses rather than a cushion beneath it. The floor itself
 is unchanged: it was fixed before the work started, and this page does not move it.
 
+## The base moved: the projection at `9953b4f`, and why it is not the old one plus a difference
+
+The two predictions above are the projection at `247ec72`, from a base of 1,292. That
+record stands. This section is the same question asked at the current head, and it
+replaces the arithmetic, not the record.
+
+**The base is 1,942 of 9,325 (20.8%) at `9953b4f`**, measured 2026-12-29 with
+`python3 scripts/blocker-report.py` over the corpus pinned in `scripts/corpus.lock`
+(`libc6 2.41-12+deb13u5`, `.deb` SHA-256
+`0966fc3da1a26cc57647c68b5736f791b6e7eb498173a7993f63b6c89b4ed4f5`; the other four
+digests are in `docs/COVERAGE.md`'s 2026-12-29 table). That is 650 functions more than the
+1,292 above, across a tree with 617 commits between the two, and this page does not
+attribute the 650 to any one of them: what is measured is the net movement of the census.
+The call mechanism is not part of that movement, and that is checkable rather than
+assumed - it merged at `d8fb7d8` on 2026-12-26 at 03:20, and `git merge-base --is-ancestor
+d8fb7d8 247ec72` confirms that commit is inside the tree the 1,292 was measured on, so the
+mechanism's effect is already in the old base.
+
+**The cause table at this head reads differently, in the direction that matters here.**
+Sole-cause functions: 3,036 blocked on `BL` to a target with no body in the unit, 1,457 on
+a branch leaving the unit, and 6 on `BR`/`BLR`. The sole-cause arithmetic is therefore
+1,942 + 3,036 + 1,457 + 6 = **6,441 of 9,325, 69.1%**, against 4,618 in the same form
+above.
+
+**The 4,499 sole-cause functions at this head are not the 3,326 above plus anything.**
+They are a fresh census over a different tree, and they grew while the base grew: a change
+that removes one cause moves a function whose only remaining blocker is a call into the
+sole column, so the sole count rose from 3,326 to 4,499 even as 650 functions left the
+blocked set entirely. The two movements are the same movement seen from two sides, which
+is exactly why the old population and the new base cannot be added.
+
+**What cannot be answered from the record, and is therefore not printed as a sum.** Whether
+any of the 1,829 functions the old projection named have already lowered cannot be
+recovered: the JSON at `1fb4d3a`, which is the documented rerun point for the 1,292 row,
+carries the cause table's totals and one example per cause, not per-function attribution.
+Adding 3,326 to 1,942 would add two overlapping sets and count some functions twice, so
+this page does not do it. The honest form of the projection is the one the tool prints
+over the functions blocked *now*, which is the greedy order:
+
+| step | fix | adds | running total of 9,325 |
+| --- | --- | --- | --- |
+| 1 | direct call (`BL`) to a target with no body in the unit | +3,036 | 4,978 (53.4%) |
+| 2 | direct branch (`B`/`B.cond`/`CBZ`/`TBZ`) outside the unit | +2,643 | 7,621 (81.7%) |
+| 3 | indirect branch or call (`BR`/`BLR`) | +887 | 8,508 (91.2%) |
+
+Each running total is 1,942 plus the greedy additions up to that step, which is how
+`docs/COVERAGE.md` prints the same table at its own commit; the additions are the run's
+own `greedy` field, not arithmetic done here.
+
+**The floor is unchanged and its meaning has moved.** 4,663 of 9,325, 50.0%, was fixed
+before the work and this page does not move it. At `247ec72` the sole-cause path was 4,618
+and missed it by 45, which is why the page said a sole-cause mechanism does not reach the
+floor. At `9953b4f` the sole-cause path is 6,441 and clears it by 1,778 - not because the
+call contract got larger, but because the base grew by 650 and the census was taken again.
+A reader comparing the two should compare the two censuses, not the two floors.
+
 ## What exists today, and what each part cannot do
 
 - `crates/translation-core/src/translator.rs`, `discover_basic_blocks` and
