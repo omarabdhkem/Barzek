@@ -350,7 +350,7 @@ fn the_modelled_rows_decode_to_their_operand_classes() {
     // The table, read back from the words: each row names its two fields, the
     // class the fields belong to, and the width. A bool cannot carry the third
     // class, which is what the enum is for.
-    let cases: [(u32, u8, u8, FpMoveForm, u8, &str); 6] = [
+    let cases: [(u32, u8, u8, FpMoveForm, u8, &str); 8] = [
         (
             FMOV_S2_S1,
             2,
@@ -378,6 +378,15 @@ fn the_modelled_rows_decode_to_their_operand_classes() {
             8,
             "fmov v2.d[1], x1",
         ),
+        (0x1e26_0022, 2, 1, FpMoveForm::ScalarToGpr, 4, "fmov w2, s1"),
+        (
+            0x9eae_0022,
+            2,
+            1,
+            FpMoveForm::ElementToGpr,
+            8,
+            "fmov x2, v1.d[1]",
+        ),
     ];
     for (word, rd, rn, form, width, name) in cases {
         assert_eq!(
@@ -399,9 +408,7 @@ fn the_rows_this_slice_does_not_model_refuse() {
     // this engine has measured, and a decode that guessed one would move a value
     // into the wrong register file with no fault, so each has to stop the block
     // on both backends.
-    let cases: [(u32, &str); 8] = [
-        (0x1e26_0022, "fmov w2, s1: FP to GPR at 32 bits"),
-        (0x9eae_0022, "fmov x2, v1.d[1]: element to GPR"),
+    let cases: [(u32, &str); 6] = [
         (0x1ee0_4022, "fmov h2, h1: the FP16 one-source row"),
         (0x1ee7_0022, "fmov h2, w1: the FP16 conversion row"),
         (0x9e20_4022, "one-source with sf = 1, which is unallocated"),
@@ -445,4 +452,26 @@ fn the_rows_this_slice_does_not_model_refuse() {
             "{name}: the translator refuses it"
         );
     }
+}
+
+#[test]
+fn a_move_out_of_a_narrow_vector_register_reaches_the_general_register() {
+    // `fmov w2, s1`: the low four bytes out, zero-extended into X2. The mirror of
+    // `fmov s2, w1`, which was modelled first; this row was refused until now.
+    let (registers, vectors) = run(&[0x1e26_0022], &[(1, SOURCE)], [0; 6]);
+    assert_eq!(
+        registers[2], 0x6745_2301,
+        "fmov w2, s1: the low four bytes, zero-extended"
+    );
+    assert_eq!(vectors[1], SOURCE, "the source register is untouched");
+}
+
+#[test]
+fn the_high_element_move_reads_bytes_eight_to_sixteen() {
+    // `fmov x2, v1.d[1]`: the high half out. The low half must not be read as
+    // part of the value, and nothing is written back to the vector register.
+    let (registers, vectors) = run(&[0x9eae_0022], &[(1, SOURCE)], [0; 6]);
+    let expected = u64::from_le_bytes(SOURCE[8..16].try_into().expect("eight bytes"));
+    assert_eq!(registers[2], expected, "fmov x2, v1.d[1]: the high half");
+    assert_eq!(vectors[1], SOURCE, "the vector register is untouched");
 }

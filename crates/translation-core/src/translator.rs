@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 65;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 66;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -4713,6 +4713,11 @@ impl Encoder {
                 } else {
                     self.code.extend_from_slice(&[0x49, 0x8b, 0x02]); // mov rax, [r10]
                 }
+                self.store_register_or_discard(rd, RAX);
+            }
+            arm64::FpMoveForm::ElementToGpr => {
+                self.vector_address_into(R10, rn);
+                self.code.extend_from_slice(&[0x49, 0x8b, 0x42, 0x08]); // mov rax, [r10+8]
                 self.store_register_or_discard(rd, RAX);
             }
             arm64::FpMoveForm::GprToElement => {
