@@ -25,6 +25,25 @@ cargo build --workspace
 cargo test --workspace
 ```
 
+### Commit identity
+
+Every commit that lands here is authored by the owner's GitHub account, and the
+only address GitHub maps to that account is the numeric noreply form. Set it in
+every sandbox that commits to this repository:
+
+```sh
+git config user.name "Omar"
+git config user.email "146740407+omarabdhkem@users.noreply.github.com"
+```
+
+The display name may vary - `m7x_dev`, `Omar` and `omarabdhkem` all appear in the
+history and all resolve to the same account - but the email must be the numeric
+form. A wrong author email credits the work to a stranger's profile:
+`omar@users.noreply.github.com` belongs to a different GitHub account (id 196368,
+"Omar Khudeira"), and nine commits from 28 December 2026 are credited to it on the
+contributors page. Those commits are the owner's own work, pushed under his
+credentials; only the author field was wrong.
+
 ## The validation gate
 
 Every change must pass all four commands from the workspace root before it is

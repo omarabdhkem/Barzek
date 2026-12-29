@@ -90,6 +90,13 @@ jobs:
         run: python3 scripts/check-coverage.py
       - name: Check the documentation index
         run: python3 scripts/check-docs-index.py
+      # A shallow checkout carries no tags, and the check refuses to pass
+      # without one rather than skipping: a version that can drift is what
+      # produced the 0.6.0-under-v1.0.0 mismatch.
+      - name: Check the workspace version against the newest tag
+        run: |
+          git fetch --tags --force --quiet origin
+          python3 scripts/check-version.py
 
   differential:
     name: Differential interpreter vs translator

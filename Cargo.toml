@@ -6,6 +6,10 @@ members = [
 resolver = "2"
 
 [workspace.package]
+# One number for the workspace, read by `scripts/check-version.py` against the
+# newest `v*` tag. The release that creates a tag sets this line; nothing else
+# in the tree carries a version of its own.
+version = "1.0.0"
 edition = "2024"
 license = "Apache-2.0"
 rust-version = "1.90"
