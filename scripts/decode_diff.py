@@ -143,6 +143,7 @@ def main():
     example = {}
     accept_refuse = []
     refuse_accept = Counter()
+    refuse_accept_text = Counter()
     refuse_example = {}
 
     for offset, (word, kind, rest) in ours.items():
@@ -158,10 +159,23 @@ def main():
                 example.setdefault((mine, theirs_name),
                                    (offset, word, rest, theirs[0] + ' ' + theirs[1]))
         elif theirs is not None:
-            key = theirs[0] if section_of(ranges, offset) else theirs[0] + ' [data]'
-            refuse_accept[key] += 1
-            refuse_example.setdefault(key,
-                                      (offset, word, rest, theirs[0] + ' ' + theirs[1]))
+            # Counted per section, not per class with the section printed beside
+            # one example: a line that shows `472 fmov ... [.text]` reads as 472
+            # words in .text when the 472 is the whole-file count and only the
+            # example is in .text. A number and a section that can come apart in
+            # one line is a defect in the line.
+            refuse_accept[theirs[0]] += 1
+            if section_of(ranges, offset):
+                refuse_accept_text[theirs[0]] += 1
+            # Prefer an example inside an executable section, so the line does
+            # not show a data word beside a count that is mostly code. The first
+            # run of this split showed `476 fmov` with an SVE data word as its
+            # example, which is how a 472-in-.text class was read as data.
+            if theirs[0] not in refuse_example or (
+                    section_of(ranges, offset)
+                    and not section_of(ranges, refuse_example[theirs[0]][0])):
+                refuse_example[theirs[0]] = (
+                    offset, word, rest, theirs[0] + ' ' + theirs[1])
 
     accepted = sum(1 for _, (_, kind, _) in ours.items() if kind == 'OK')
     print(f'{path}: {total} words, {accepted} accepted by this engine, '
@@ -180,18 +194,20 @@ def main():
         print(f'  {offset:#08x} {word:08x} {rest[:80]}')
 
     print()
-    executable = sum(count for name, count in refuse_accept.items()
-                     if not name.endswith(' [data]'))
+    executable = sum(refuse_accept_text.values())
     print(f'=== we refuse, capstone accepts: {sum(refuse_accept.values())} '
           f'({executable} in an executable section, '
           f'{sum(refuse_accept.values()) - executable} in data)')
     print('    a refusal in data is not an engine gap: capstone disassembles')
     print('    anything, so a data word can come back as an instruction.')
+    print('    the two counts on each line are split by section, so neither')
+    print('    number can be read without its section.')
     for name, count in refuse_accept.most_common(30):
         offset, word, rest, capstone_text = refuse_example[name]
-        section = section_of(ranges, offset) or 'data'
-        print(f'  {count:7d} {name:16s} {offset:#08x} {word:08x} [{section}] '
-              f'cap: {capstone_text[:36]:38s} ours: {rest[:40]}')
+        inside = refuse_accept_text[name]
+        print(f'  {count:7d} ({inside:6d} .text, {count - inside:6d} data) '
+              f'{name:14s} {offset:#08x} {word:08x} '
+              f'cap: {capstone_text[:32]:34s} ours: {rest[:34]}')
     return 0
 
 
