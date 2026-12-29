@@ -429,6 +429,15 @@ extern "C" fn free_translated_guest_memory(memory: *mut GuestMemory) {
 /// `TranslationRuntime`.
 #[cfg(target_arch = "x86_64")]
 pub fn call_map_entry(map: CodeMap, entry: u64, arguments: [u64; 6]) -> u64 {
+    let runtime = TranslationRuntime::new(map);
+    run_map_entry(&runtime, entry, arguments)
+}
+
+/// The same call on a runtime the caller already owns, which is what the
+/// generated stub holds: a trampoline made from a whole map keeps the runtime
+/// alive for the process lifetime instead of building one per call.
+#[cfg(target_arch = "x86_64")]
+pub fn run_map_entry(runtime: &TranslationRuntime, entry: u64, arguments: [u64; 6]) -> u64 {
     let mut memory = match GuestMemory::new() {
         Ok(memory) => memory,
         Err(error) => {
@@ -444,7 +453,6 @@ pub fn call_map_entry(map: CodeMap, entry: u64, arguments: [u64; 6]) -> u64 {
     context.sp = memory.stack_pointer();
     context.steps = MAX_EXECUTION_STEPS as u64;
     context.memory = &mut memory;
-    let runtime = TranslationRuntime::new(map);
     match runtime.call(entry, &mut context) {
         Ok(value) => {
             set_last_error("no error");
@@ -455,6 +463,54 @@ pub fn call_map_entry(map: CodeMap, entry: u64, arguments: [u64; 6]) -> u64 {
             u64::MAX
         }
     }
+}
+
+/// The generated stub's target: a runtime, an entry and the six guest argument
+/// slots the stub wrote on its own frame.
+#[cfg(target_arch = "x86_64")]
+extern "C" fn map_entry_stub(
+    runtime: *const TranslationRuntime,
+    entry: u64,
+    arguments: *const [u64; 6],
+) -> u64 {
+    if runtime.is_null() || arguments.is_null() {
+        set_last_error("execution fault: trampoline received a null internal argument");
+        return u64::MAX;
+    }
+    // SAFETY: the stub holds an Arc-owned runtime for the process lifetime and
+    // passes a pointer to its live 48-byte argument array for this call.
+    let runtime = unsafe { &*runtime };
+    // SAFETY: as above; the stub wrote all six slots before the call.
+    let arguments = unsafe { *arguments };
+    run_map_entry(runtime, entry, arguments)
+}
+
+/// Create a W^X trampoline whose stub dispatches `entry` through `runtime`.
+///
+/// This is the map-backed trampoline: the stub does not call a sealed block, it
+/// hands the runtime the entry address, so a `bl` inside the function resolves
+/// through the map and the callee runs. The returned runtime is the caller's to
+/// keep alive; the stub only holds its address.
+#[cfg(target_arch = "x86_64")]
+pub fn create_map_trampoline(
+    runtime: Arc<TranslationRuntime>,
+    entry: u64,
+) -> io::Result<(ExecutableCode, Arc<TranslationRuntime>)> {
+    let mut code = Vec::with_capacity(96);
+    emit_sub_rsp(&mut code, 56);
+    for (register, displacement) in [(7, 0), (6, 8), (2, 16), (1, 24), (8, 32), (9, 40)] {
+        emit_store_rsp(&mut code, register, displacement);
+    }
+    // map_entry_stub(runtime, entry, &guest_arguments)
+    emit_mov_imm64(&mut code, 7, Arc::as_ptr(&runtime) as u64);
+    emit_mov_imm64(&mut code, 6, entry);
+    emit_lea_rsp(&mut code, 2);
+    emit_mov_imm64(&mut code, 0, map_entry_stub as *const () as usize as u64);
+    code.extend_from_slice(&[0xff, 0xd0]); // call rax
+    code.extend_from_slice(&[0x48, 0x83, 0xc4, 0x38]); // add rsp, 56
+    code.push(0xc3); // ret
+    let executable = ExecutableCode::from_code(&code)?;
+    Ok((executable, runtime))
 }
 
 #[cfg(target_arch = "x86_64")]

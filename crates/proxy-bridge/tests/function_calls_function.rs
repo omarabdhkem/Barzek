@@ -87,3 +87,33 @@ fn one_function_cannot_carry_a_call_without_its_map() {
         block.map(|block| block.code().map(|code| code.len()))
     );
 }
+
+#[test]
+fn the_generated_stub_dispatches_through_the_map() {
+    // The stub the C surface will serve: machine code that hands the runtime an
+    // entry address instead of calling a sealed block, so the `bl` inside
+    // `calls_add` resolves through the map. This is the same stub
+    // `getTrampoline` builds once it is wired to it; the test runs it directly
+    // because that wiring is the next commit.
+    use std::sync::Arc;
+
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let library = LoadedLibrary::load(&fixture(directory.path())).expect("load the fixture");
+    let symbol = library.symbol("calls_add").expect("calls_add is defined");
+    let map = code_map_for(&library).expect("a code map for the image");
+    let runtime = Arc::new(translation_core::TranslationRuntime::new(map));
+
+    let (executable, _runtime) =
+        proxy_bridge::abi_bridge::create_map_trampoline(runtime, symbol.address)
+            .expect("seal the map trampoline");
+    // SAFETY: the stub takes the guest arguments in the System V argument
+    // registers and returns guest X0 in rax.
+    let calls_add: extern "C" fn(u64, u64, u64, u64, u64, u64) -> u64 =
+        unsafe { std::mem::transmute(executable.as_ptr()) };
+
+    assert_eq!(
+        calls_add(20, 22, 0, 0, 0, 0),
+        42,
+        "calls_add(20, 22) through the generated stub"
+    );
+}
