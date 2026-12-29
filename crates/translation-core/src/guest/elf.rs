@@ -17,6 +17,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::code_cache::ElfDigest;
+use crate::error::TranslationError;
+use crate::memory::GuestMemory;
 use thiserror::Error;
 
 /// ELF machine identifier for AArch64 (`EM_AARCH64`).
@@ -581,7 +583,13 @@ fn parse_object(bytes: &[u8]) -> Result<RawObject, ElfError> {
         image[start..start + segment.file_size]
             .copy_from_slice(&bytes[segment.file_offset..segment.file_offset + segment.file_size]);
     }
-    let base = image.as_ptr() as u64;
+    // The guest's address for this object comes from the guest address space,
+    // not from the host buffer's pointer. A host pointer would put the host's
+    // allocator inside every translation and let two libraries overlap; a window
+    // from `address_space` is the guest's own address, reserved for this object.
+    let base = crate::guest::address_space::reserve(image_len as u64).ok_or_else(|| {
+        ElfError::unsupported("the guest address space has no window left for another library")
+    })?;
 
     let dynamic_entries = match dynamic {
         Some(segment) => DynamicEntries::parse(bytes, &segment)?,
@@ -720,6 +728,16 @@ impl LoadedLibrary {
     }
 
     /// Base address of the mapped image in host memory.
+    /// Place this object in guest memory at the address it was reserved.
+    ///
+    /// After this the guest can read its own library: a function that loads a
+    /// constant through its own address finds the bytes at `base + offset`, which
+    /// is what a real object does. Each library has its own window, so two of
+    /// them can be resident in one guest memory at once.
+    pub fn map_into(&self, memory: &mut GuestMemory) -> Result<(), TranslationError> {
+        memory.map_region(self.base, self.image.to_vec())
+    }
+
     /// The loaded image, as the guest sees it: `base` plus this buffer's
     /// offsets, with the relocations this loader applied already in place.
     ///

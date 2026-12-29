@@ -72,12 +72,30 @@ cargo run -q -p barzek-cli --bin barzek-run -- /tmp/libbarzek_images.so stack_ro
 5
 ```
 
+Two libraries at once, each reading its own constant out of its own image:
+
+```sh
+cargo run -q -p barzek-cli --bin barzek-run -- --emit-pair /tmp/barzek-pair
+cargo run -q -p barzek-cli --bin barzek-run -- --pair /tmp/barzek-pair/a.so /tmp/barzek-pair/b.so
+```
+
+```text
+library 0x100000000
+library 0x110000000
+0xaaaa000011112222
+0xbbbb000033334444
+```
+
+The two `library` lines are the guest windows the loader reserved - in a fresh
+process the first two of the address space - and the two numbers after them are
+what each library reads through its own address, with both resident.
+
 **`42` here is a visibility check, not proof the path is right.** The translated
-code for a function still carries the address it was compiled at, and the loader
-still hands the guest the host address of its own image rather than a reserved
-guest range, so the same cached translation cannot serve a second load at a
-different address. Those are steps 3 and 4 of the repair plan, and until they
-land the tool is a way to see the engine work, not a claim that it is correct.
+code for a function still carries the address it was compiled at, so the same
+cached translation cannot yet serve a second load at a different address: that is
+step 4 of the repair plan. The loader does now give each library a reserved guest
+range and map its image there (step 3), which is what makes a second library
+possible at all.
 
 ## What a run looks like, through the Android integration
 

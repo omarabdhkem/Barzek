@@ -9,8 +9,10 @@
 //!
 //! The object is one `PT_LOAD` covering the whole file, one dynamic symbol
 //! table and one section header table, with the functions in `.text` at `0x200`
-//! and their names in `.dynstr`. There is no data segment: a test that needs a
-//! guest constant can add one with [`with_data`].
+//! and their names in `.dynstr`. [`image`] has no data segment;
+//! [`constant_image`] adds eight bytes of guest data and a function that reads
+//! them through its own address, which is what a library reading its own
+//! constant means.
 
 /// Guest address of `add x0, x0, x1; ret`.
 pub const ADD: u64 = 0x200;
@@ -22,19 +24,39 @@ pub const ADD: u64 = 0x200;
 pub const STACK_ROUND_TRIP: u64 = 0x208;
 /// Guest address of `mov x0, sp; ret`.
 pub const SP_PROBE: u64 = 0x218;
+/// Guest address of `adr x0, #0x560; ldr x0, [x0]; ret` in [`constant_image`]:
+/// the function that reads this object's own eight bytes of data.
+pub const LOAD_CONST: u64 = 0x220;
+/// Where [`constant_image`] keeps those eight bytes.
+pub const CONSTANT_OFFSET: usize = 0x780;
 
 const FILE_LEN: usize = 0x800;
 const DYNSTR: usize = 0x420;
 const DYNSYM: usize = 0x340;
 const SHSTRTAB: usize = 0x500;
 const SECTION_HEADERS: usize = 0x600;
+const TEXT: usize = 0x200;
 
 const ADD_WORDS: [u32; 2] = [0x8b01_0000, 0xd65f_03c0];
 const STACK_WORDS: [u32; 4] = [0xf81f_0fe0, 0xd280_0000, 0xf841_07e0, 0xd65f_03c0];
 const SP_WORDS: [u32; 2] = [0x9100_03e0, 0xd65f_03c0];
+const LOAD_CONST_WORDS: [u32; 3] = [0x1000_2b00, 0xf940_0000, 0xd65f_03c0];
 
 /// An object defining `add`, `stack_round_trip` and `sp_probe`.
 pub fn image() -> Vec<u8> {
+    build(None)
+}
+
+/// An object defining `add`, `stack_round_trip`, `sp_probe` and `load_const`,
+/// with `value` in its data at [`CONSTANT_OFFSET`].
+///
+/// Two of these with two different values are the two libraries of the step-3
+/// test: each reads its own constant, out of its own image, at its own address.
+pub fn constant_image(value: u64) -> Vec<u8> {
+    build(Some(value))
+}
+
+fn build(constant: Option<u64>) -> Vec<u8> {
     let mut image = vec![0u8; FILE_LEN];
     image[..4].copy_from_slice(b"\x7fELF");
     image[4] = 2; // ELFCLASS64
@@ -43,7 +65,7 @@ pub fn image() -> Vec<u8> {
     put_u16(&mut image, 16, 3); // ET_DYN
     put_u16(&mut image, 18, 183); // EM_AARCH64
     put_u32(&mut image, 20, 1); // EV_CURRENT
-    put_u64(&mut image, 24, 0x200); // e_entry
+    put_u64(&mut image, 24, TEXT as u64); // e_entry
     put_u64(&mut image, 32, 64); // e_phoff
     put_u64(&mut image, 40, SECTION_HEADERS as u64); // e_shoff
     put_u16(&mut image, 52, 64); // e_ehsize
@@ -56,7 +78,7 @@ pub fn image() -> Vec<u8> {
     // One PT_LOAD: the whole file, at offset zero, so a guest address is a file
     // offset and the image can be mapped at the loader's base as it stands.
     put_u32(&mut image, 64, 1); // p_type = PT_LOAD
-    put_u32(&mut image, 68, 5); // p_flags = R|X
+    put_u32(&mut image, 68, 5); // p_flags = R|X; the data is read, never written
     put_u64(&mut image, 72, 0); // p_offset
     put_u64(&mut image, 80, 0); // p_vaddr
     put_u64(&mut image, 88, 0); // p_paddr
@@ -67,18 +89,30 @@ pub fn image() -> Vec<u8> {
     put_words(&mut image, ADD as usize, &ADD_WORDS);
     put_words(&mut image, STACK_ROUND_TRIP as usize, &STACK_WORDS);
     put_words(&mut image, SP_PROBE as usize, &SP_WORDS);
+    let mut text_end = SP_PROBE as usize + SP_WORDS.len() * 4;
 
-    let strings = b"\0add\0stack_round_trip\0sp_probe\0";
-    image[DYNSTR..DYNSTR + strings.len()].copy_from_slice(strings);
-
-    // Null entry, then one defined global function per symbol.
-    let symbols = [
+    let mut strings = b"\0add\0stack_round_trip\0sp_probe\0".to_vec();
+    let mut symbols = vec![
         (0u32, 0u64, 0u64),
         (1, ADD, ADD_WORDS.len() as u64 * 4),
         (5, STACK_ROUND_TRIP, STACK_WORDS.len() as u64 * 4),
         (22, SP_PROBE, SP_WORDS.len() as u64 * 4),
     ];
-    for (index, (name, value, size)) in symbols.into_iter().enumerate() {
+    if let Some(value) = constant {
+        put_words(&mut image, LOAD_CONST as usize, &LOAD_CONST_WORDS);
+        put_u64(&mut image, CONSTANT_OFFSET, value);
+        symbols.push((
+            strings.len() as u32,
+            LOAD_CONST,
+            LOAD_CONST_WORDS.len() as u64 * 4,
+        ));
+        strings.extend_from_slice(b"load_const\0");
+        text_end = LOAD_CONST as usize + LOAD_CONST_WORDS.len() * 4;
+    }
+    image[DYNSTR..DYNSTR + strings.len()].copy_from_slice(&strings);
+
+    // Null entry, then one defined global function per symbol.
+    for (index, (name, value, size)) in symbols.iter().copied().enumerate() {
         let base = DYNSYM + index * 24;
         put_u32(&mut image, base, name);
         if name != 0 {
@@ -91,8 +125,19 @@ pub fn image() -> Vec<u8> {
 
     let section_names = b"\0.text\0.dynsym\0.dynstr\0.shstrtab\0";
     image[SHSTRTAB..SHSTRTAB + section_names.len()].copy_from_slice(section_names);
-    write_section(&mut image, 1, 1, 1, 6, ADD as usize, 0x20, 0, 4, 0);
-    write_section(&mut image, 2, 7, 11, 2, DYNSYM, 96, 3, 8, 24);
+    write_section(&mut image, 1, 1, 1, 6, TEXT, text_end - TEXT, 0, 4, 0);
+    write_section(
+        &mut image,
+        2,
+        7,
+        11,
+        2,
+        DYNSYM,
+        symbols.len() * 24,
+        3,
+        8,
+        24,
+    );
     write_section(&mut image, 3, 15, 3, 2, DYNSTR, strings.len(), 0, 1, 0);
     write_section(
         &mut image,
@@ -106,14 +151,6 @@ pub fn image() -> Vec<u8> {
         1,
         0,
     );
-    image
-}
-
-/// The image with eight bytes of guest data at `offset`, which a function can
-/// read through its own address.
-pub fn with_data(offset: usize, value: u64) -> Vec<u8> {
-    let mut image = image();
-    image[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
     image
 }
 

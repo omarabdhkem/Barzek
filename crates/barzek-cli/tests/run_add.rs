@@ -107,3 +107,45 @@ fn the_tool_can_write_the_fixture_it_runs() {
     let output = run(&path, &["add", "20", "22"]);
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "42");
 }
+
+#[test]
+fn two_libraries_resident_at_once_each_print_their_own_constant() {
+    // The step-3 acceptance in one command: two objects written to a directory,
+    // then both loaded and asked for their constant in one process, with both
+    // resident in the memory each call runs on.
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let emitted = Command::new(env!("CARGO_BIN_EXE_barzek-run"))
+        .arg("--emit-pair")
+        .arg(directory.path())
+        .output()
+        .expect("the tool runs");
+    assert!(
+        emitted.status.success(),
+        "--emit-pair failed: {}",
+        String::from_utf8_lossy(&emitted.stderr)
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_barzek-run"))
+        .arg("--pair")
+        .arg(directory.path().join("a.so"))
+        .arg(directory.path().join("b.so"))
+        .output()
+        .expect("the tool runs");
+    assert!(
+        output.status.success(),
+        "--pair failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(
+        lines.len(),
+        4,
+        "two library lines and two constants: {stdout}"
+    );
+    assert!(
+        lines[0].starts_with("library 0x") && lines[1].starts_with("library 0x"),
+        "each library reports where it was placed: {stdout}"
+    );
+    assert_eq!(lines[2], "0xaaaa000011112222", "the first constant");
+    assert_eq!(lines[3], "0xbbbb000033334444", "the second constant");
+}

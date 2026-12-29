@@ -33,6 +33,13 @@ cargo run -q -p barzek-cli --bin barzek-run -- --emit-fixture /tmp/libbarzek_ima
 cargo run -q -p barzek-cli --bin barzek-run -- /tmp/libbarzek_images.so add 20 22
 ```
 
+Two libraries at once, each reading its own constant:
+
+```sh
+cargo run -q -p barzek-cli --bin barzek-run -- --emit-pair /tmp/barzek-pair
+cargo run -q -p barzek-cli --bin barzek-run -- --pair /tmp/barzek-pair/a.so /tmp/barzek-pair/b.so
+```
+
 `42` is a visibility check rather than a correctness proof - the translated code
 still embeds the address it was compiled at - but if it prints something else,
 the loader, the map, the translator or the calling convention has changed.
