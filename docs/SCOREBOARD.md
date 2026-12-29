@@ -30,14 +30,17 @@ and the old row stays with its commit.
 
 | value | as of | source |
 | --- | --- | --- |
-| **1 open, and it is not a wrong-result bug** | 2026-12-26 | the open issue list: `is:issue is:open` returns 1, #87, the scoreboard issue itself, which stays open by design; 6 closed |
+| **0 open wrong-result bugs, read from the open list** | 2026-12-29 | `is:issue is:open` returns 17 - the 16 project issues #165, #173, #175, #178, #180, #181, #185, #209, #211, #214, #217, #218, #221, #222, #223, #224, and the Dependency Dashboard #237 - and none of them reports a wrong answer, a wrong address or a silent bad value. `is:issue is:open label:wrong-result` returns 0 and answers nothing: the label is not one of the repository's 13 labels, so the query is empty by construction |
+| **1 open, and it is not a wrong-result bug** - superseded, and its evidence no longer produces it | 2026-12-26 | it cites `is:issue is:open` returning 1, #87. On 2026-12-29 that command returns 17, and #87 was closed on 2026-12-26. The number it reported - zero wrong-result bugs - is what the row above reports, with evidence that answers the question |
 
 The `wrong-result` label is the stable's gate: a symptom that is a wrong answer, a wrong
 address or a silent bad value takes it when filed, and this count is the number of open
-issues carrying it. Until the label exists, the count is **open issues that are not the
-scoreboard issue**. `is:issue is:open` returns one issue, #87, which is the scoreboard
-issue itself and stays open by design, so the count of open issues that are not it is
-zero: zero wrong-result bugs, against one open issue that is not a bug. A bug closed
+issues carrying it. Until the label exists, the number is a reading of the open list rather
+than a count: `is:issue is:open` returns the 17 issues named above, and the reading is that
+none of them reports a wrong result. #224 is the nearest - a fault that carries no address
+and shares one code with a memory fault - and that is a wrong error code, not a wrong
+answer; the rest are decoder refusals, measurements, questions and plan steps. #87, which
+the superseded row cited as the one open issue, was closed on 2026-12-26. A bug closed
 without a test that failed first is not counted as fixed.
 
 ## 2. Coverage: functions that translate, per library in the pinned corpus
