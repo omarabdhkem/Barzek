@@ -15,9 +15,9 @@
 //! body, so a body is split at its call sites. That is what
 //! [`split_at_call_sites`] does, and every builder of a map goes through it.
 
-use translation_core::{CodeMap, CodeMapError};
+use crate::{CodeMap, CodeMapError};
 
-use crate::elf::{ElfError, LoadedLibrary};
+use crate::guest::elf::{ElfError, LoadedLibrary};
 
 /// Build a code map covering every function `library` defines.
 ///

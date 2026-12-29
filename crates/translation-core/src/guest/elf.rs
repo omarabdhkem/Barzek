@@ -16,8 +16,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::code_cache::ElfDigest;
 use thiserror::Error;
-use translation_core::code_cache::ElfDigest;
 
 /// ELF machine identifier for AArch64 (`EM_AARCH64`).
 pub const EM_AARCH64: u16 = 183;
@@ -720,6 +720,19 @@ impl LoadedLibrary {
     }
 
     /// Base address of the mapped image in host memory.
+    /// The loaded image, as the guest sees it: `base` plus this buffer's
+    /// offsets, with the relocations this loader applied already in place.
+    ///
+    /// A caller that wants the guest to be able to read its own library maps
+    /// this at [`Self::base`] in guest memory. It is the loader's buffer rather
+    /// than the file, so a relocation the loader applied is visible to the
+    /// guest instead of being a byte on disk the guest never sees.
+    pub fn image(&self) -> &[u8] {
+        &self.image
+    }
+
+    /// The guest address this image was loaded at: every `Symbol::address`
+    /// this object reports is `base + st_value`.
     pub fn base(&self) -> u64 {
         self.base
     }
@@ -1932,7 +1945,7 @@ fn field(bytes: &[u8], offset: usize, len: usize) -> Result<&[u8], ElfError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures::{build_elf, image_with_a_call};
+    use crate::guest::fixtures::{build_elf, image_with_a_call};
 
     #[test]
     fn refuses_a_file_larger_than_the_image_limit() {
@@ -1955,7 +1968,7 @@ mod tests {
         // makes a call to an unresolved symbol an address outside the map rather
         // than a body of no bytes.
         let library = LoadedLibrary::from_bytes(&build_elf(&[], &[])).expect("load the image");
-        let map = crate::code_map::code_map_for(&library).expect("build the map");
+        let map = crate::guest::code_map::code_map_for(&library).expect("build the map");
         let symbols = library.symbols().expect("read the symbols");
         let add = symbols
             .iter()
@@ -1982,11 +1995,11 @@ mod tests {
     fn a_function_that_calls_and_returns_runs_through_a_map_from_a_loaded_object() {
         let library =
             LoadedLibrary::from_bytes(&image_with_a_call()).expect("load the patched image");
-        let map = crate::code_map::code_map_for(&library).expect("build the map");
+        let map = crate::guest::code_map::code_map_for(&library).expect("build the map");
 
-        let runtime = translation_core::TranslationRuntime::new(map);
-        let mut memory = translation_core::GuestMemory::new().expect("guest memory");
-        let mut context = translation_core::GuestContext {
+        let runtime = crate::TranslationRuntime::new(map);
+        let mut memory = crate::GuestMemory::new().expect("guest memory");
+        let mut context = crate::GuestContext {
             registers: [0; 31],
             sp: memory.stack_pointer(),
             flags: 0,
@@ -1996,7 +2009,7 @@ mod tests {
             fault_address: 0,
             fault_address_valid: 0,
             fault: 0,
-            steps: translation_core::MAX_EXECUTION_STEPS as u64,
+            steps: crate::MAX_EXECUTION_STEPS as u64,
             memory: &mut memory,
         };
         let caller = library
@@ -2022,7 +2035,7 @@ mod tests {
     fn every_call_return_address_in_the_map_is_a_body() {
         let library =
             LoadedLibrary::from_bytes(&image_with_a_call()).expect("load the patched image");
-        let map = crate::code_map::code_map_for(&library).expect("build the map");
+        let map = crate::guest::code_map::code_map_for(&library).expect("build the map");
 
         // Counted the same way the splitter does, so the numbers below are what
         // the assertion covers rather than a claim about everything.
@@ -2076,7 +2089,7 @@ mod tests {
     fn the_two_builders_of_a_map_agree_on_which_addresses_are_bodies() {
         let library =
             LoadedLibrary::from_bytes(&image_with_a_call()).expect("load the patched image");
-        let from_loader = crate::code_map::code_map_for(&library).expect("build the map");
+        let from_loader = crate::guest::code_map::code_map_for(&library).expect("build the map");
 
         // The same object, described the way the census describes one: a list of
         // bodies and a list of slots.
@@ -2094,7 +2107,7 @@ mod tests {
             .collect();
         let slots: Vec<(u64, u64)> = library.got_slots().to_vec();
         let from_bodies =
-            crate::code_map::code_map_from_bodies(&bodies, &slots).expect("build the map");
+            crate::guest::code_map::code_map_from_bodies(&bodies, &slots).expect("build the map");
 
         assert_eq!(
             from_loader.addresses().collect::<Vec<_>>(),
@@ -2108,7 +2121,11 @@ mod tests {
         // runs both builders on one object and compares the maps. These two
         // `contains` calls stay as the cheap second line, and they are the half
         // that notices the census stopping calling the shared builder at all.
-        const EXAMPLE: &str = include_str!("../examples/real_coverage.rs");
+        // The census example is the bridge's, not the engine's, so this test
+        // reaches across the workspace to the file it guards: the guard is about
+        // that example calling the shared builder, so it reads the example rather
+        // than a copy of it.
+        const EXAMPLE: &str = include_str!("../../../proxy-bridge/examples/real_coverage.rs");
         assert!(
             EXAMPLE.contains("code_map_from_function_rows"),
             "the census has to build its map with the shared builder"
@@ -2214,7 +2231,7 @@ mod tests {
         );
 
         // The map the translator reads carries the same words.
-        let map = crate::code_map::code_map_for(&library).expect("the map builds");
+        let map = crate::guest::code_map::code_map_for(&library).expect("the map builds");
         assert_eq!(map.slot_value(base + DATA + 16), Some(base + 0x200));
         assert_eq!(map.slot_value(base + DATA + 24), Some(base + 0x200));
         assert_eq!(

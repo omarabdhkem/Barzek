@@ -25,6 +25,18 @@ cargo build --workspace
 cargo test --workspace
 ```
 
+The command-line tool is the quickest way to see the engine do something. It
+writes its own fixture object, then calls one function of it:
+
+```sh
+cargo run -q -p barzek-cli --bin barzek-run -- --emit-fixture /tmp/libbarzek_images.so
+cargo run -q -p barzek-cli --bin barzek-run -- /tmp/libbarzek_images.so add 20 22
+```
+
+`42` is a visibility check rather than a correctness proof - the translated code
+still embeds the address it was compiled at - but if it prints something else,
+the loader, the map, the translator or the calling convention has changed.
+
 ### Commit identity
 
 Every commit that lands here is authored by the owner's GitHub account, and the

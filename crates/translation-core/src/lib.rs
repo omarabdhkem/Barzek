@@ -9,6 +9,7 @@ pub mod code_cache;
 pub mod code_map;
 pub mod error;
 pub mod exec_mem;
+pub mod guest;
 pub mod interpreter;
 pub mod memory;
 pub mod runtime;

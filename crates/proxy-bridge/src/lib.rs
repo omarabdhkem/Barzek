@@ -14,12 +14,13 @@ use std::ffi::{c_char, c_int};
 
 pub mod abi;
 pub mod abi_bridge;
-pub mod code_map;
-pub mod elf;
-#[doc(hidden)]
-pub mod fixtures;
 pub mod native_bridge;
 pub mod report;
+
+// The loader and the code map are engine work and live in `translation-core`;
+// re-exported here so the bridge's own paths, and its tests, keep resolving to
+// the one implementation rather than a second copy of it.
+pub use translation_core::guest::{code_map, elf, fixtures};
 
 static BACKEND: &[u8] = b"berberis/digitalis\0";
 

@@ -11,7 +11,7 @@
 //! that calls another and returns, which is the smallest image whose map has to
 //! name a return address as a body.
 
-use crate::elf::*;
+use crate::guest::elf::*;
 
 /// One `PT_LOAD` and one `PT_DYNAMIC`, a dynamic symbol table, a SysV hash, a
 /// version table and an optional `.rela.dyn`/`.relr.dyn`.
