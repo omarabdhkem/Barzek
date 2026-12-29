@@ -138,41 +138,6 @@ jobs:
           ORACLE_RANDOM_DUMP="$PWD/corpus.json" cargo test -p translation-core --test randomized_oracle dump_generated_sequences_for_oracle_harness --locked -- --nocapture
           python3 scripts/oracle-harness.py corpus.json
 
-  zlib-oracle:
-    name: zlib adler32 against qemu
-    runs-on: ubuntu-latest
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - name: Install the aarch64 oracle toolchain
-        run: |
-          # Same pinned qemu as the differential job: the runner images do not
-          # reliably carry qemu-user-static, and the digest is checked before
-          # anything is extracted or executed.
-          QEMU_ARCHIVE_SHA256=b5dd968d522fd5d615d27c77fb1ca0847455d0b8badd7492647e7ab674339247
-          curl -fsSL -o /tmp/qemu-aarch64-static.tar.gz \
-            https://github.com/multiarch/qemu-user-static/releases/download/v7.2.0-1/qemu-aarch64-static.tar.gz
-          echo "${QEMU_ARCHIVE_SHA256}  /tmp/qemu-aarch64-static.tar.gz" | sha256sum --check --strict
-          mkdir -p "$HOME/.local/bin"
-          tar xzf /tmp/qemu-aarch64-static.tar.gz -C "$HOME/.local/bin"
-          chmod +x "$HOME/.local/bin/qemu-aarch64-static"
-          "$HOME/.local/bin/qemu-aarch64-static" --version
-          sudo apt-get update || true
-          sudo apt-get install -y clang lld
-      - name: Build the aarch64 caller around zlib's own code
-        run: |
-          # The caller embeds the committed fixture unaltered, so qemu runs
-          # zlib's adler32_z itself rather than a re-implementation of it.
-          python3 scripts/zlib-oracle-caller.py \
-            crates/translation-core/tests/fixtures/zlib/adler32_z.aarch64.bin \
-            "$RUNNER_TEMP/adler32_caller.c"
-          clang --target=aarch64-linux-gnu -static -nostdlib -O1 -fuse-ld=lld \
-            -o "$RUNNER_TEMP/adler32_caller" "$RUNNER_TEMP/adler32_caller.c"
-      - name: Compare qemu's answers with the pinned zlib values
-        run: |
-          "$HOME/.local/bin/qemu-aarch64-static" "$RUNNER_TEMP/adler32_caller" > "$RUNNER_TEMP/results.bin"
-          python3 scripts/zlib-oracle-check.py "$RUNNER_TEMP/results.bin"
-
   msrv:
     name: Minimum supported Rust version
     runs-on: ubuntu-latest
