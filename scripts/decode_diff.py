@@ -19,7 +19,11 @@ It prints three things:
      example each - grouped, because a flat list of thousands of lines is not a
      result;
   2. the words we accept that capstone refuses;
-  3. the words we refuse that capstone accepts, by capstone mnemonic.
+  3. the words we refuse that capstone accepts, by capstone mnemonic, with the
+     executable ones counted separately from the ones in data. Without that split
+     the list is mostly `.rodata`: capstone disassembles anything, so a data word
+     whose top bits look like an opcode reads as an engine gap. Three of the four
+     largest classes in the first run of this script were exactly that.
 
 Requires `capstone` (`pip install capstone`). Words are disassembled one at a
 time rather than in a linear sweep: a sweep stops at the first data word and
@@ -48,6 +52,56 @@ ALIASES = {
 # were mapped once, and it hid two of them.
 
 
+def executable_sections(path):
+    """Map every executable byte range in the file to its section name.
+
+    Without this the refusal list is mostly `.rodata`: capstone disassembles
+    anything, so a data word whose top bits happen to look like an opcode comes
+    back as an instruction this engine refuses, and the count reads like an
+    engine gap. Three of the four largest classes in the first run of this script
+    were exactly that - 799 words of literal-load-shaped data that never
+    executes. A count is not a finding until you know what it counted, so the
+    section a word came from is printed with the word.
+    """
+    data = open(path, 'rb').read()
+    if data[:4] != b'\x7fELF' or data[4] != 2:
+        return []
+    order = 'little' if data[5] == 1 else 'big'
+
+    def u(field, size):
+        return int.from_bytes(data[field:field + size], order)
+
+    shoff, shentsize, shnum, shstrndx = u(0x28, 8), u(0x3A, 2), u(0x3C, 2), u(0x3E, 2)
+    if shoff == 0 or shnum == 0:
+        return []
+    headers = []
+    for index in range(shnum):
+        base = shoff + index * shentsize
+        headers.append({
+            'name': u(base, 4), 'type': u(base + 4, 4), 'flags': u(base + 8, 8),
+            'offset': u(base + 0x18, 8), 'size': u(base + 0x20, 8),
+        })
+    names_at = headers[shstrndx]['offset'] if shstrndx < len(headers) else 0
+    ranges = []
+    for header in headers:
+        if not header['flags'] & 0x4:      # SHF_EXECINSTR
+            continue
+        if header['type'] == 8:            # SHT_NOBITS: no bytes in the file
+            continue
+        start = names_at + header['name']
+        end = data.index(b'\x00', start)
+        ranges.append((header['offset'], header['offset'] + header['size'],
+                       data[start:end].decode('ascii', 'replace')))
+    return ranges
+
+
+def section_of(ranges, offset):
+    for start, end, name in ranges:
+        if start <= offset < end:
+            return name
+    return None
+
+
 def capstone_words(path):
     data = open(path, 'rb').read()
     engine = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
@@ -65,6 +119,7 @@ def main():
         return 2
     path, ours_path = sys.argv[1], sys.argv[2]
     capstone, total = capstone_words(path)
+    ranges = executable_sections(path)
 
     ours = {}
     for line in open(ours_path):
@@ -90,8 +145,9 @@ def main():
                 example.setdefault((mine, theirs_name),
                                    (offset, word, rest, theirs[0] + ' ' + theirs[1]))
         elif theirs is not None:
-            refuse_accept[theirs[0]] += 1
-            refuse_example.setdefault(theirs[0],
+            key = theirs[0] if section_of(ranges, offset) else theirs[0] + ' [data]'
+            refuse_accept[key] += 1
+            refuse_example.setdefault(key,
                                       (offset, word, rest, theirs[0] + ' ' + theirs[1]))
 
     accepted = sum(1 for _, (_, kind, _) in ours.items() if kind == 'OK')
@@ -111,11 +167,18 @@ def main():
         print(f'  {offset:#08x} {word:08x} {rest[:80]}')
 
     print()
-    print(f'=== we refuse, capstone accepts: {sum(refuse_accept.values())}')
+    executable = sum(count for name, count in refuse_accept.items()
+                     if not name.endswith(' [data]'))
+    print(f'=== we refuse, capstone accepts: {sum(refuse_accept.values())} '
+          f'({executable} in an executable section, '
+          f'{sum(refuse_accept.values()) - executable} in data)')
+    print('    a refusal in data is not an engine gap: capstone disassembles')
+    print('    anything, so a data word can come back as an instruction.')
     for name, count in refuse_accept.most_common(30):
         offset, word, rest, capstone_text = refuse_example[name]
-        print(f'  {count:7d} {name:12s} {offset:#08x} {word:08x} '
-              f'cap: {capstone_text[:44]:46s} ours: {rest[:46]}')
+        section = section_of(ranges, offset) or 'data'
+        print(f'  {count:7d} {name:16s} {offset:#08x} {word:08x} [{section}] '
+              f'cap: {capstone_text[:36]:38s} ours: {rest[:40]}')
     return 0
 
 
