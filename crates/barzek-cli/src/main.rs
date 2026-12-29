@@ -7,68 +7,112 @@
 //! function, the runtime entered it with a guest stack, and the answer came back
 //! out of the calling convention.
 //!
-//! Usage: `barzek-run <library.so> <function> [argument...]`
+//! Usage:
 //!
-//! `barzek-run --emit-fixture <path>` writes the executable fixture object
-//! (`guest::images`) to `<path>` and exits, so the tool can be tried without a
-//! shared object to hand. It prints nothing on success: the only thing this
-//! program ever prints on stdout is a result.
+//! ```text
+//! barzek-run <library.so> <function> [argument...]
+//! barzek-run --emit-fixture <path>
+//! barzek-run --emit-pair <directory>
+//! barzek-run --pair <library.so> <library.so>
+//! ```
 //!
-//! Arguments are integers, decimal or `0x`-prefixed, at most six of them, which
-//! is the number of guest argument registers the entry carries. The result is
-//! printed as an unsigned decimal on stdout. A load, translation or execution
-//! failure goes to stderr and exits non-zero, and nothing is printed on stdout -
-//! the tool never prints a number it did not get from the guest.
+//! Arguments are integers, decimal or `0x`-prefixed, at most six, which is the
+//! number of guest argument registers the entry carries. The result is printed
+//! as an unsigned decimal on stdout. A load, translation or execution failure
+//! goes to stderr and exits non-zero, and nothing is printed on stdout - the tool
+//! never prints a number it did not get from the guest.
+//!
+//! `--emit-fixture` writes the executable fixture object (`guest::images`) to a
+//! path and exits, printing nothing. `--emit-pair` writes two objects that each
+//! hold a different constant, and `--pair` loads both and prints the constant
+//! each one reads out of its own image, with both resident - the step-3 check
+//! that two libraries can be at once and neither sees the other's data.
 
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::ExitCode;
 
-use translation_core::TranslationRuntime;
 use translation_core::guest::code_map::code_map_for;
 use translation_core::guest::elf::LoadedLibrary;
-use translation_core::{GUEST_MEMORY_FAULT, GuestContext, GuestMemory, MAX_EXECUTION_STEPS};
+use translation_core::guest::images::{constant_image, image};
+use translation_core::{
+    GUEST_MEMORY_FAULT, GuestContext, GuestMemory, MAX_EXECUTION_STEPS, TranslationRuntime,
+};
 
 /// The number of integer argument registers the entry carries.
 const MAX_ARGUMENTS: usize = 6;
 
+/// The two constants `--emit-pair` writes and `--pair` reads back.
+const PAIR: [(u64, &str); 2] = [
+    (0xaaaa_0000_1111_2222, "a.so"),
+    (0xbbbb_0000_3333_4444, "b.so"),
+];
+
+const USAGE: &str = "usage: barzek-run <library.so> <function> [argument...]\n       \
+                     barzek-run --emit-fixture <path>\n       \
+                     barzek-run --emit-pair <directory>\n       \
+                     barzek-run --pair <library.so> <library.so>";
+
 fn main() -> ExitCode {
-    let mut arguments = std::env::args_os().skip(1);
-    let usage = "usage: barzek-run <library.so> <function> [argument...]";
-    let (Some(first), Some(second)) = (arguments.next(), arguments.next()) else {
-        eprintln!("{usage}");
-        return ExitCode::from(2);
-    };
-    if first == "--emit-fixture" {
-        let path = Path::new(&second);
-        return match std::fs::write(path, translation_core::guest::images::image()) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) => {
-                eprintln!("barzek-run: writing {}: {error}", path.display());
-                ExitCode::FAILURE
+    let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let text = |index: usize| arguments.get(index).map(|value| value.to_string_lossy());
+    match text(0).as_deref() {
+        Some("--emit-fixture") => match arguments.get(1) {
+            Some(path) => write_object(Path::new(path), &image()),
+            None => usage(),
+        },
+        Some("--emit-pair") => match arguments.get(1) {
+            Some(directory) => {
+                let directory = Path::new(directory);
+                for (value, name) in PAIR {
+                    let status = write_object(&directory.join(name), &constant_image(value));
+                    if status != ExitCode::SUCCESS {
+                        return status;
+                    }
+                }
+                ExitCode::SUCCESS
             }
-        };
+            None => usage(),
+        },
+        Some("--pair") => match (arguments.get(1), arguments.get(2)) {
+            (Some(a), Some(b)) => pair(Path::new(a), Path::new(b)),
+            _ => usage(),
+        },
+        _ => {
+            let (Some(library), Some(function)) = (text(0), text(1)) else {
+                return usage();
+            };
+            let values = match parse_arguments(arguments[2..].to_vec()) {
+                Ok(values) => values,
+                Err(message) => {
+                    eprintln!("barzek-run: {message}");
+                    return usage();
+                }
+            };
+            match run(Path::new(library.as_ref()), &function, values) {
+                Ok(result) => {
+                    println!("{result}");
+                    ExitCode::SUCCESS
+                }
+                Err(message) => {
+                    eprintln!("barzek-run: {message}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
     }
-    let (library_path, function) = (first, second);
-    let values = match parse_arguments(arguments.collect()) {
-        Ok(values) => values,
-        Err(message) => {
-            eprintln!("barzek-run: {message}");
-            eprintln!("{usage}");
-            return ExitCode::from(2);
-        }
-    };
-    match run(
-        Path::new(&library_path),
-        &function.to_string_lossy(),
-        values,
-    ) {
-        Ok(result) => {
-            println!("{result}");
-            ExitCode::SUCCESS
-        }
-        Err(message) => {
-            eprintln!("barzek-run: {message}");
+}
+
+fn usage() -> ExitCode {
+    eprintln!("{USAGE}");
+    ExitCode::from(2)
+}
+
+fn write_object(path: &Path, bytes: &[u8]) -> ExitCode {
+    match std::fs::write(path, bytes) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("barzek-run: writing {}: {error}", path.display());
             ExitCode::FAILURE
         }
     }
@@ -95,17 +139,24 @@ fn parse_arguments(raw: Vec<OsString>) -> Result<[u64; MAX_ARGUMENTS], String> {
     Ok(values)
 }
 
-/// Load `library`, call `function` with `arguments` and return its result.
-///
-/// One path: the same loader, the same code map, the same runtime and the same
-/// guest memory the bridge uses, with the guest's own stack pointer at entry.
-fn run(
-    library_path: &Path,
+/// The guest's memory with every given object resident at its reserved address.
+fn memory_with(libraries: &[&LoadedLibrary]) -> Result<GuestMemory, String> {
+    let mut memory = GuestMemory::new().map_err(|error| format!("guest memory: {error}"))?;
+    for library in libraries {
+        library
+            .map_into(&mut memory)
+            .map_err(|error| format!("mapping the image into guest memory: {error}"))?;
+    }
+    Ok(memory)
+}
+
+/// Enter `function` in `library` on `memory` and return what the guest answered.
+fn call(
+    library: &LoadedLibrary,
     function: &str,
     arguments: [u64; MAX_ARGUMENTS],
+    mut memory: GuestMemory,
 ) -> Result<u64, String> {
-    let library = LoadedLibrary::load(library_path)
-        .map_err(|error| format!("{}: {error}", library_path.display()))?;
     let symbol = library.symbol(function).map_err(|error| {
         let available: Vec<String> = library
             .symbols()
@@ -116,13 +167,8 @@ fn run(
             available.join(", ")
         )
     })?;
-    let map = code_map_for(&library).map_err(|error| format!("{function}: {error}"))?;
+    let map = code_map_for(library).map_err(|error| format!("{function}: {error}"))?;
     let runtime = TranslationRuntime::new(map);
-
-    let mut memory = GuestMemory::new().map_err(|error| format!("guest memory: {error}"))?;
-    memory
-        .map_region(library.base(), library.image().to_vec())
-        .map_err(|error| format!("mapping the image into guest memory: {error}"))?;
 
     // The guest's argument registers, in the order the caller gave them: X0 is
     // the first argument, which is what AAPCS64 says and what the entry stub of
@@ -155,4 +201,57 @@ fn run(
         )),
         fault => Err(format!("{function} faulted with code {fault}")),
     }
+}
+
+/// Load `library`, call `function` with `arguments` and return its result.
+///
+/// One path: the same loader, the same code map, the same runtime and the same
+/// guest memory the bridge uses, with the guest's own stack pointer at entry.
+fn run(
+    library_path: &Path,
+    function: &str,
+    arguments: [u64; MAX_ARGUMENTS],
+) -> Result<u64, String> {
+    let library = LoadedLibrary::load(library_path)
+        .map_err(|error| format!("{}: {error}", library_path.display()))?;
+    let memory = memory_with(&[&library])?;
+    call(&library, function, arguments, memory)
+}
+
+/// Load both objects and print the constant each reads, with both resident.
+fn pair(first: &Path, second: &Path) -> ExitCode {
+    let loaded: Result<Vec<LoadedLibrary>, String> = [first, second]
+        .iter()
+        .map(|path| {
+            LoadedLibrary::load(path).map_err(|error| format!("{}: {error}", path.display()))
+        })
+        .collect();
+    let loaded = match loaded {
+        Ok(loaded) => loaded,
+        Err(message) => {
+            eprintln!("barzek-run: {message}");
+            return ExitCode::FAILURE;
+        }
+    };
+    for library in &loaded {
+        println!("library {:#x}", library.base());
+    }
+    let borrowed: Vec<&LoadedLibrary> = loaded.iter().collect();
+    for library in &loaded {
+        let memory = match memory_with(&borrowed) {
+            Ok(memory) => memory,
+            Err(message) => {
+                eprintln!("barzek-run: {message}");
+                return ExitCode::FAILURE;
+            }
+        };
+        match call(library, "load_const", [0; MAX_ARGUMENTS], memory) {
+            Ok(value) => println!("{value:#018x}"),
+            Err(message) => {
+                eprintln!("barzek-run: {message}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    ExitCode::SUCCESS
 }

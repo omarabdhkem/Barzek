@@ -7,6 +7,7 @@
 //! The bridge re-exports these modules, so `proxy_bridge::elf` and
 //! `proxy_bridge::code_map` are the same types rather than a second copy.
 
+pub mod address_space;
 pub mod code_map;
 pub mod elf;
 #[doc(hidden)]

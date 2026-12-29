@@ -177,8 +177,14 @@ fn shared_handle_trampolines_stay_stable_and_w_xor_x_under_contention() {
 
     // The guest image itself is data: writable, never executable.
     let library = LoadedLibrary::load(&fixture.path).unwrap();
-    let image_permissions =
-        common::mapping_permissions(library.base() as usize).expect("guest image must be mapped");
+    // The permissions are a property of the host buffer the image lives in, not of
+    // the address the guest sees: since the loader started reserving a guest
+    // window for each object, `base()` is a guest address that is not mapped on
+    // the host at all. Asking `/proc/self/maps` about it would answer about
+    // nothing, so this asks about `host_image_address()` - the same property, at
+    // the address that holds the bytes.
+    let image_permissions = common::mapping_permissions(library.host_image_address() as usize)
+        .expect("guest image must be mapped");
     assert!(
         image_permissions.starts_with("rw"),
         "guest image must be writable data, got {image_permissions}"
