@@ -2429,7 +2429,12 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
     // sign-extending loads. The signed variants are the ones a byte-at-a-time
     // string scan uses, so refusing them stops a real image at its first
     // character comparison.
-    if word & 0x3b20_0000 == 0x3800_0000 {
+    // The mask includes bit 26, the `V` bit: with it set the same fields are the
+    // SIMD and FP load/store forms, which this engine does not model here, and
+    // without it in the mask a `stur q20, [x5, #0xbc]` decoded as an integer
+    // load, so a vector store was executed as a scalar read. Refusing the V=1
+    // words is honest; running them as their integer neighbours is not.
+    if word & 0x3f20_0000 == 0x3800_0000 {
         let size = (word >> 30) & 0x3;
         let opc = (word >> 22) & 0x3;
         // Size 3 with opc 2 or 3 is PRFM/PRFUM, a prefetch hint this engine has
@@ -2777,7 +2782,9 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
     // Register-offset byte, halfword, word and doubleword LDR/STR: the
     // address is the base plus an extended index register, optionally scaled
     // by the access size.
-    if word & 0x3b20_0c00 == 0x3820_0800 || word & 0x3b20_0c00 == 0x3820_0400 {
+    // Bit 26 again: the register-offset SIMD and FP forms share these fields and
+    // must not decode as the integer ones.
+    if word & 0x3f20_0c00 == 0x3820_0800 || word & 0x3f20_0c00 == 0x3820_0400 {
         let size = (word >> 30) & 0x3;
         let opc = (word >> 22) & 0x3;
         let rm = ((word >> 16) & 0x1f) as u8;
@@ -2809,26 +2816,28 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         });
     }
 
-    // Advanced SIMD LDR/STR, unsigned offset: `size 111 V 01 opc imm12 Rn Rt`.
-    //
-    // The size field alone does not name the width: `opc` splits each size into
-    // a wide pair and a narrow pair. Size 00 with opc 00/01 is the 32-bit S
-    // form, size 00 with opc 10/11 is the single-byte B form, size 01 with
-    // 00/01 is the 64-bit D form and with 10/11 the halfword H form, and size
-    // 10 with 00/01 is the 128-bit Q form. Reading size alone as "16 bytes"
-    // would move sixteen bytes where the guest asked for one.
+    // Advanced SIMD and FP load and store, unsigned immediate: `size 111 V 01
+    // opc imm12 Rn Rt`. `opc` is not a width selector, and reading it as one is
+    // how every vector access in this engine came to have the wrong width: 00
+    // stores, 01 loads, and 10 and 11 are the 128-bit store and load, which
+    // exist only at size 00. `size` selects the width for the 00 and 01 forms:
+    // 00 B, 01 H, 10 S, 11 D. The table here used to be keyed on `(size, opc >=
+    // 2)`, which is neither of those things, so it was one row out for every
+    // size and filed the 128-bit form under one byte.
+    // The immediate is scaled by the access width, so the offset follows from
+    // the same table and a wrong width puts the access at the wrong address as
+    // well as moving the wrong number of bytes.
     if word & 0x3f20_0000 == 0x3d00_0000 {
         let size = (word >> 30) & 0x3;
         let opc = (word >> 22) & 0x3;
-        let wide = opc >= 0b10;
         let load = opc & 1 == 1;
-        let width: Option<u8> = match (size, wide) {
-            (0, false) => Some(4),
-            (0, true) => Some(1),
-            (1, false) => Some(8),
-            (1, true) => Some(2),
-            (2, false) => Some(16),
-            // Size 10 with opc 10 or 11, and size 11 entirely, are unallocated.
+        let width: Option<u8> = match (size, opc >= 0b10) {
+            // opc 00 and 01: the widths the size field names.
+            (_, false) => Some(1u8 << size),
+            // opc 10 and 11: the 128-bit forms, allocated only at size 00.
+            (0, true) => Some(16),
+            // Every other combination is unallocated in the architecture, so it
+            // falls through to the refusal rather than being filled in.
             _ => None,
         };
         if let Some(width) = width {
@@ -3322,22 +3331,26 @@ mod tests {
 
     #[test]
     fn the_vector_load_and_store_decode_at_every_width() {
-        // The size field does not name the width on its own: opc splits each
-        // size into a wide pair and a narrow pair, so size 00 with opc 00 is the
-        // 32-bit S store while size 00 with opc 10 is a single byte. Reading the
-        // size alone as "sixteen bytes" is how a byte access becomes a
-        // sixteen-byte one.
+        // `size` names the width and `opc` does not. opc 00 stores, 01 loads,
+        // and 10 and 11 are the 128-bit store and load, allocated only at size
+        // 00; size 00 is the byte, so 0x3d00_0020 is `str b0, [x1]` and
+        // 0x3d80_0020 is `str q0, [x1]`.
+        // This comment used to say the opposite - "size 00 with opc 00 is the
+        // 32-bit S store" - and the table below agreed with it, which is why
+        // every vector access in the engine had the wrong width for as long as
+        // it did. The words and widths here are the encoding's, checked against
+        // an independent disassembler.
         let cases: [(u32, u8, bool, i64, &str); 10] = [
-            (0x3d00_0020, 4, false, 0, "str s0, [x1]"),
-            (0x3d40_0020, 4, true, 0, "ldr s0, [x1]"),
-            (0x3d80_0020, 1, false, 0, "str b0, [x1]"),
-            (0x3dc0_0020, 1, true, 0, "ldr b0, [x1]"),
-            (0x7d00_0020, 8, false, 0, "str d0, [x1]"),
-            (0x7d40_0020, 8, true, 0, "ldr d0, [x1]"),
-            (0x7d80_0020, 2, false, 0, "str h0, [x1]"),
-            (0x7dc0_0020, 2, true, 0, "ldr h0, [x1]"),
-            (0xbd00_0020, 16, false, 0, "str q0, [x1]"),
-            (0xbd40_0020, 16, true, 0, "ldr q0, [x1]"),
+            (0x3d00_0020, 1, false, 0, "str b0, [x1]"),
+            (0x3d40_0020, 1, true, 0, "ldr b0, [x1]"),
+            (0x7d00_0020, 2, false, 0, "str h0, [x1]"),
+            (0x7d40_0020, 2, true, 0, "ldr h0, [x1]"),
+            (0xbd00_0020, 4, false, 0, "str s0, [x1]"),
+            (0xbd40_0020, 4, true, 0, "ldr s0, [x1]"),
+            (0xfd00_0020, 8, false, 0, "str d0, [x1]"),
+            (0xfd40_0020, 8, true, 0, "ldr d0, [x1]"),
+            (0x3d80_0020, 16, false, 0, "str q0, [x1]"),
+            (0x3dc0_0020, 16, true, 0, "ldr q0, [x1]"),
         ];
         for (word, width, load, offset, name) in cases {
             let decoded = decode(word, 0).unwrap_or_else(|error| panic!("{name}: {error}"));
@@ -3357,7 +3370,7 @@ mod tests {
         // imm12 = 16 and `ldr q0, [x1, #16]` has imm12 = 1.
         assert!(
             matches!(
-                decode(0x3dc0_4020, 0).expect("byte form decodes"),
+                decode(0x3d40_4020, 0).expect("byte form decodes"),
                 Arm64Instruction::VectorLoadStore {
                     offset: 16,
                     width: 1,
@@ -3368,7 +3381,7 @@ mod tests {
         );
         assert!(
             matches!(
-                decode(0xbd40_0420, 0).expect("vector form decodes"),
+                decode(0x3dc0_0420, 0).expect("vector form decodes"),
                 Arm64Instruction::VectorLoadStore {
                     offset: 16,
                     width: 16,
@@ -3979,6 +3992,43 @@ mod tests {
             }
             other => panic!("expected ExtendedArithmetic, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn the_simd_and_fp_load_store_forms_do_not_decode_as_integer_ones() {
+        // Bit 26 is `V`, and the integer load/store arms share every other field
+        // with the SIMD and FP ones. Without it in their masks a vector store
+        // decoded as an integer load: 0x3c8bc0b4 is `stur q20, [x5, #0xbc]`, a
+        // 128-bit store, and it came out as a one-byte signed load with the
+        // store's bit read as a load. A wrong value is a bug; a wrong class is a
+        // wrong program, so these are refused until the vector form is modelled.
+        for (word, name) in [
+            (0x3c8b_c0b4u32, "stur q20, [x5, #0xbc]"),
+            (0x3cc4_0c04, "ldr q4, [x0, #0x40]!"),
+            (0x3cbb_c8e8, "str q8, [x7, w27, sxtw]"),
+        ] {
+            assert!(
+                decode(word, 0).is_err(),
+                "{name} (0x{word:08x}) must be refused, not decoded as an integer access"
+            );
+        }
+        // The integer forms either side of them still decode, which is what says
+        // the guard is the V bit and not the whole family.
+        assert!(
+            matches!(
+                decode(0x389b_648c, 0),
+                Ok(Arm64Instruction::LoadStoreIndexed {
+                    width: 1,
+                    signed: true,
+                    ..
+                })
+            ),
+            "ldrsb x12, [x4], #-74 is an integer signed byte load"
+        );
+        assert!(
+            matches!(decode(0xf940_0400, 0), Ok(Arm64Instruction::Load { .. })),
+            "ldr x0, [x0] is an integer load"
+        );
     }
 
     #[test]
