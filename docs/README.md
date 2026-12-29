@@ -23,6 +23,7 @@ the other validation steps on every pull request.
 ## The repair plan's working notes
 
 - [Step 4 notes](./STEP-4-NOTES.md): the sites that baked an address into a translation, the ABI touchpoints the fix moves, the measured red of the two tests that cover the single-body path and the unit path, and the answer to what the cache keys on.
+- [Step 7 notes](./STEP-7-NOTES.md): zlib's own `adler32_z` run against zlib's answers, the fixture's provenance and licence, and the qemu CI leg that was attempted, failed, could not be read, and was taken back out rather than shipped red.
 
 ## The problem statements and the methods
 
