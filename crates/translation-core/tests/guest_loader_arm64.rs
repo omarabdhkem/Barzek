@@ -51,20 +51,18 @@ fn run_on_both_backends(library: &LoadedLibrary, name: &str, arguments: [u64; 6]
         .expect("map the image");
     let mut registers = [0u64; 31];
     registers[..6].copy_from_slice(&arguments);
-    let mut context = GuestContext {
-        registers,
-        sp: translated_memory.stack_pointer(),
-        flags: 0,
-        fault: 0,
-        memory: &mut translated_memory,
-        steps: MAX_EXECUTION_STEPS as u64,
-        thread_pointer: 0,
-        exception: 0,
-        exception_pc: 0,
-        fault_address: 0,
-        fault_address_valid: 0,
-        pc: 0,
-    };
+    let mut context = GuestContext::dispatched();
+    context.registers = registers;
+    context.sp = translated_memory.stack_pointer();
+    context.flags = 0;
+    context.fault = 0;
+    context.memory = &mut translated_memory;
+    context.steps = MAX_EXECUTION_STEPS as u64;
+    context.thread_pointer = 0;
+    context.exception = 0;
+    context.exception_pc = 0;
+    context.fault_address = 0;
+    context.fault_address_valid = 0;
     let translated = runtime.call(address, &mut context);
     assert_eq!(
         context.fault, 0,

@@ -764,11 +764,7 @@ mod context_layout_tests {
                 offset_of!(translation_core::GuestContext, fault_address_valid),
                 base + 72,
             ),
-            (
-                "pc",
-                offset_of!(translation_core::GuestContext, pc),
-                base + 80,
-            ),
+            ("pc", translation_core::GuestContext::PC_OFFSET, base + 80),
         ] {
             assert_eq!(
                 actual, stub,

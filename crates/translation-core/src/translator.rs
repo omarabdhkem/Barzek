@@ -275,7 +275,54 @@ pub struct GuestContext {
     ///
     /// The value a block reads is the address it was entered at. For a unit that
     /// is the unit's entry, not the address of the body the site is in.
-    pub pc: u64,
+    ///
+    /// Crate-visible rather than public: outside this crate the only ways to
+    /// set it are [`GuestContext::entered_at`] and [`GuestContext::dispatched`],
+    /// so a construction that has not thought about the address does not
+    /// compile. Inside, the dispatcher is the one writer.
+    pub(crate) pc: u64,
+}
+
+impl GuestContext {
+    /// Where `pc` sits in the context, for the bridge stub that writes it.
+    ///
+    /// `pc` is private so that every construction says where the block is
+    /// entered; the stub builds the context in machine code and needs the
+    /// offset, and this is the offset rather than a second copy of the number.
+    pub const PC_OFFSET: usize = std::mem::offset_of!(Self, pc);
+
+    /// A context for a block this site enters itself, at `address`.
+    ///
+    /// The block computes every address it emits from the address it was entered
+    /// at, so a context that names a different one runs a plausible wrong
+    /// program: `pc` is private and there is no default, which is what makes
+    /// every construction say which of the two cases it is.
+    pub fn entered_at(address: u64) -> Self {
+        Self {
+            registers: [0; GUEST_REGISTERS],
+            sp: 0,
+            flags: 0,
+            fault: 0,
+            memory: std::ptr::null_mut(),
+            steps: 0,
+            thread_pointer: 0,
+            exception: 0,
+            exception_pc: 0,
+            fault_address: 0,
+            fault_address_valid: 0,
+            pc: address,
+        }
+    }
+
+    /// A context the runtime dispatches into.
+    ///
+    /// [`run_chain`](crate::TranslationRuntime) assigns `pc` from the address it
+    /// enters the block at, before the block runs, so nothing here can name one
+    /// and a value written here would be dead. The name is the statement: this
+    /// context is filled by the dispatcher, not by the caller.
+    pub fn dispatched() -> Self {
+        Self::entered_at(0)
+    }
 }
 
 /// Translate one function into an x86_64 block.
@@ -6123,10 +6170,10 @@ mod tests {
             exception_pc: 0,
             fault_address: 0,
             fault_address_valid: 0,
-            pc: 0,
             fault: 0,
             steps: crate::MAX_EXECUTION_STEPS as u64,
             memory: &mut memory,
+            ..GuestContext::entered_at(0)
         };
         let entry: extern "C" fn(u64, u64, u64, u64, u64, u64, *mut GuestContext) -> u64 = unsafe {
             // SAFETY: the block follows the ABI documented on `translate`.
@@ -6361,10 +6408,10 @@ mod tests {
             fault_address_valid: 0,
             // The block was translated at `entry` and is entered here directly,
             // so that is the address it computes every emitted address from.
-            pc: entry,
             fault: 0,
             steps: crate::MAX_EXECUTION_STEPS as u64,
             memory: &mut memory,
+            ..GuestContext::entered_at(entry)
         };
         let entry_point: extern "C" fn(u64, u64, u64, u64, u64, u64, *mut GuestContext) -> u64 = unsafe {
             // SAFETY: the block follows the ABI documented on `translate`.
@@ -6457,10 +6504,10 @@ mod tests {
             exception_pc: 0,
             fault_address: 0,
             fault_address_valid: 0,
-            pc: 0,
             fault: 0,
             steps: crate::MAX_EXECUTION_STEPS as u64,
             memory: &mut memory,
+            ..GuestContext::entered_at(0)
         };
         let entry: extern "C" fn(u64, u64, u64, u64, u64, u64, *mut GuestContext) -> u64 = unsafe {
             // SAFETY: the block follows the ABI documented on `translate`.
@@ -6816,10 +6863,10 @@ mod tests {
             exception_pc: 0,
             fault_address: 0,
             fault_address_valid: 0,
-            pc: 0,
             fault: 0,
             steps: crate::MAX_EXECUTION_STEPS as u64,
             memory: &mut memory,
+            ..GuestContext::entered_at(0)
         };
         let entry: extern "C" fn(u64, u64, u64, u64, u64, u64, *mut GuestContext) -> u64 = unsafe {
             // SAFETY: the block follows the ABI documented on `translate`.
@@ -6855,10 +6902,10 @@ mod tests {
             exception_pc: 0,
             fault_address: 0,
             fault_address_valid: 0,
-            pc: 0,
             fault: 0,
             steps: crate::MAX_EXECUTION_STEPS as u64,
             memory: &mut memory,
+            ..GuestContext::entered_at(0)
         };
         let entry: extern "C" fn(u64, u64, u64, u64, u64, u64, *mut GuestContext) -> u64 = unsafe {
             // SAFETY: the block follows the ABI documented on `translate`.

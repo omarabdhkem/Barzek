@@ -176,23 +176,21 @@ fn call(
     let mut registers = [0u64; 31];
     registers[..MAX_ARGUMENTS].copy_from_slice(&arguments);
 
-    let mut context = GuestContext {
-        registers,
-        // The guest's stack is the one the memory region created, and its
-        // pointer is where that region ends. Zero is not a stack pointer: a
-        // function that saves anything would fault on its first frame access.
-        sp: memory.stack_pointer(),
-        flags: 0,
-        fault: 0,
-        memory: &mut memory,
-        steps: MAX_EXECUTION_STEPS as u64,
-        thread_pointer: 0,
-        exception: 0,
-        exception_pc: 0,
-        fault_address: 0,
-        fault_address_valid: 0,
-        pc: symbol.address,
-    };
+    let mut context = GuestContext::entered_at(symbol.address);
+    context.registers = registers;
+    // The guest's stack is the one the memory region created, and its
+    // pointer is where that region ends. Zero is not a stack pointer: a
+    // function that saves anything would fault on its first frame access.
+    context.sp = memory.stack_pointer();
+    context.flags = 0;
+    context.fault = 0;
+    context.memory = &mut memory;
+    context.steps = MAX_EXECUTION_STEPS as u64;
+    context.thread_pointer = 0;
+    context.exception = 0;
+    context.exception_pc = 0;
+    context.fault_address = 0;
+    context.fault_address_valid = 0;
     let result = runtime.call(symbol.address, &mut context);
     match context.fault {
         0 => Ok(result),

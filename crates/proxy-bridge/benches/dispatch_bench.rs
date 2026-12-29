@@ -60,20 +60,18 @@ fn main() {
     ] {
         let runtime = TranslationRuntime::with_options(map.clone(), options);
         let mut memory = GuestMemory::new().expect("guest memory");
-        let mut context = GuestContext {
-            registers: [0; 31],
-            sp: memory.stack_pointer(),
-            flags: 0,
-            thread_pointer: 0,
-            exception: 0,
-            exception_pc: 0,
-            fault_address: 0,
-            fault_address_valid: 0,
-            pc: caller,
-            fault: 0,
-            steps: translation_core::MAX_EXECUTION_STEPS as u64,
-            memory: &mut memory,
-        };
+        let mut context = GuestContext::entered_at(caller);
+        context.registers = [0; 31];
+        context.sp = memory.stack_pointer();
+        context.flags = 0;
+        context.thread_pointer = 0;
+        context.exception = 0;
+        context.exception_pc = 0;
+        context.fault_address = 0;
+        context.fault_address_valid = 0;
+        context.fault = 0;
+        context.steps = translation_core::MAX_EXECUTION_STEPS as u64;
+        context.memory = &mut memory;
         // One run outside the measurement: the loop has to have dispatched, or
         // the number below is the cost of something else.
         let result = runtime.call(caller, &mut context);
@@ -98,20 +96,18 @@ fn main() {
     // lock, the lookup and the outcome handling rather than the block.
     let runtime = TranslationRuntime::with_options(map.clone(), Options::default());
     let mut memory = GuestMemory::new().expect("guest memory");
-    let mut context = GuestContext {
-        registers: [0; 31],
-        sp: memory.stack_pointer(),
-        flags: 0,
-        thread_pointer: 0,
-        exception: 0,
-        exception_pc: 0,
-        fault_address: 0,
-        fault_address_valid: 0,
-        pc: caller,
-        fault: 0,
-        steps: translation_core::MAX_EXECUTION_STEPS as u64,
-        memory: &mut memory,
-    };
+    let mut context = GuestContext::entered_at(caller);
+    context.registers = [0; 31];
+    context.sp = memory.stack_pointer();
+    context.flags = 0;
+    context.thread_pointer = 0;
+    context.exception = 0;
+    context.exception_pc = 0;
+    context.fault_address = 0;
+    context.fault_address_valid = 0;
+    context.fault = 0;
+    context.steps = translation_core::MAX_EXECUTION_STEPS as u64;
+    context.memory = &mut memory;
     let entry = runtime.entry(caller).expect("the caller resolves");
     // One run outside the measurement, so the entry is warm and the chain is
     // known to dispatch: the block hands the callee's address back.
@@ -139,20 +135,18 @@ fn main() {
         .expect("the leaf body");
     let leaf_runtime = TranslationRuntime::new(leaf);
     let mut leaf_memory = GuestMemory::new().expect("guest memory");
-    let mut leaf_context = GuestContext {
-        registers: [0; 31],
-        sp: leaf_memory.stack_pointer(),
-        flags: 0,
-        thread_pointer: 0,
-        exception: 0,
-        exception_pc: 0,
-        fault_address: 0,
-        fault_address_valid: 0,
-        pc: 0x1000,
-        fault: 0,
-        steps: translation_core::MAX_EXECUTION_STEPS as u64,
-        memory: &mut leaf_memory,
-    };
+    let mut leaf_context = GuestContext::entered_at(0x1000);
+    leaf_context.registers = [0; 31];
+    leaf_context.sp = leaf_memory.stack_pointer();
+    leaf_context.flags = 0;
+    leaf_context.thread_pointer = 0;
+    leaf_context.exception = 0;
+    leaf_context.exception_pc = 0;
+    leaf_context.fault_address = 0;
+    leaf_context.fault_address_valid = 0;
+    leaf_context.fault = 0;
+    leaf_context.steps = translation_core::MAX_EXECUTION_STEPS as u64;
+    leaf_context.memory = &mut leaf_memory;
     assert_eq!(
         leaf_runtime.call(0x1000, &mut leaf_context),
         123,
@@ -194,20 +188,18 @@ fn main() {
         let body_runtime = TranslationRuntime::new(body_map);
         let mut body_memory = GuestMemory::new().expect("guest memory");
         let sp = body_memory.stack_pointer();
-        let mut body_context = GuestContext {
-            registers: [0; 31],
-            sp,
-            flags: 0,
-            thread_pointer: 0,
-            exception: 0,
-            exception_pc: 0,
-            fault_address: 0,
-            fault_address_valid: 0,
-            pc: 0x1000,
-            fault: 0,
-            steps: translation_core::MAX_EXECUTION_STEPS as u64,
-            memory: &mut body_memory,
-        };
+        let mut body_context = GuestContext::entered_at(0x1000);
+        body_context.registers = [0; 31];
+        body_context.sp = sp;
+        body_context.flags = 0;
+        body_context.thread_pointer = 0;
+        body_context.exception = 0;
+        body_context.exception_pc = 0;
+        body_context.fault_address = 0;
+        body_context.fault_address_valid = 0;
+        body_context.fault = 0;
+        body_context.steps = translation_core::MAX_EXECUTION_STEPS as u64;
+        body_context.memory = &mut body_memory;
         let body_entry = body_runtime.entry(0x1000).expect("the body resolves");
         let warm = body_entry(0, 0, 0, 0, 0, 0, &mut body_context);
         assert_eq!(warm.next, 0, "{label}: the body ends the chain");
@@ -245,20 +237,18 @@ fn main() {
             .expect("one of sixty-three extra regions");
     }
     let full_sp = full_memory.stack_pointer();
-    let mut full_context = GuestContext {
-        registers: [0; 31],
-        sp: full_sp,
-        flags: 0,
-        thread_pointer: 0,
-        exception: 0,
-        exception_pc: 0,
-        fault_address: 0,
-        fault_address_valid: 0,
-        pc: 0x1000,
-        fault: 0,
-        steps: translation_core::MAX_EXECUTION_STEPS as u64,
-        memory: &mut full_memory,
-    };
+    let mut full_context = GuestContext::entered_at(0x1000);
+    full_context.registers = [0; 31];
+    full_context.sp = full_sp;
+    full_context.flags = 0;
+    full_context.thread_pointer = 0;
+    full_context.exception = 0;
+    full_context.exception_pc = 0;
+    full_context.fault_address = 0;
+    full_context.fault_address_valid = 0;
+    full_context.fault = 0;
+    full_context.steps = translation_core::MAX_EXECUTION_STEPS as u64;
+    full_context.memory = &mut full_memory;
     let full_entry = full_runtime.entry(0x1000).expect("the body resolves");
     let full_warm = full_entry(0, 0, 0, 0, 0, 0, &mut full_context);
     assert_eq!(
@@ -291,20 +281,18 @@ fn main() {
             .map_region(0x1000_0000 + index * 0x1000, vec![0u8; 0x1000])
             .expect("one of sixty-three extra regions");
     }
-    let mut low_context = GuestContext {
-        registers: [0; 31],
-        sp: 0x1000_0800,
-        flags: 0,
-        thread_pointer: 0,
-        exception: 0,
-        exception_pc: 0,
-        fault_address: 0,
-        fault_address_valid: 0,
-        pc: 0x1000,
-        fault: 0,
-        steps: translation_core::MAX_EXECUTION_STEPS as u64,
-        memory: &mut low_memory,
-    };
+    let mut low_context = GuestContext::entered_at(0x1000);
+    low_context.registers = [0; 31];
+    low_context.sp = 0x1000_0800;
+    low_context.flags = 0;
+    low_context.thread_pointer = 0;
+    low_context.exception = 0;
+    low_context.exception_pc = 0;
+    low_context.fault_address = 0;
+    low_context.fault_address_valid = 0;
+    low_context.fault = 0;
+    low_context.steps = translation_core::MAX_EXECUTION_STEPS as u64;
+    low_context.memory = &mut low_memory;
     let low_warm = full_entry(0, 0, 0, 0, 0, 0, &mut low_context);
     assert_eq!(low_warm.next, 0, "the low-stack body ends the chain");
     assert_eq!(
@@ -363,20 +351,18 @@ fn main() {
     let three_runtime = TranslationRuntime::new(three);
     let mut three_memory = GuestMemory::new().expect("guest memory");
     let three_sp = three_memory.stack_pointer();
-    let mut three_context = GuestContext {
-        registers: [0; 31],
-        sp: three_sp,
-        flags: 0,
-        thread_pointer: 0,
-        exception: 0,
-        exception_pc: 0,
-        fault_address: 0,
-        fault_address_valid: 0,
-        pc: 0x1000,
-        fault: 0,
-        steps: translation_core::MAX_EXECUTION_STEPS as u64,
-        memory: &mut three_memory,
-    };
+    let mut three_context = GuestContext::entered_at(0x1000);
+    three_context.registers = [0; 31];
+    three_context.sp = three_sp;
+    three_context.flags = 0;
+    three_context.thread_pointer = 0;
+    three_context.exception = 0;
+    three_context.exception_pc = 0;
+    three_context.fault_address = 0;
+    three_context.fault_address_valid = 0;
+    three_context.fault = 0;
+    three_context.steps = translation_core::MAX_EXECUTION_STEPS as u64;
+    three_context.memory = &mut three_memory;
     let three_entry = three_runtime.entry(0x1000).expect("the unit resolves");
     let three_warm = three_entry(0, 0, 0, 0, 0, 0, &mut three_context);
     assert_eq!(three_warm.next, 0, "the three-body unit ends the chain");
@@ -409,20 +395,18 @@ fn main() {
     let nothing_entry: translation_core::runtime::BlockEntry = nothing;
     let mut nothing_memory = GuestMemory::new().expect("guest memory");
     let nothing_sp = nothing_memory.stack_pointer();
-    let mut nothing_context = GuestContext {
-        registers: [0; 31],
-        sp: nothing_sp,
-        flags: 0,
-        thread_pointer: 0,
-        exception: 0,
-        exception_pc: 0,
-        fault_address: 0,
-        fault_address_valid: 0,
-        pc: 0x1000,
-        fault: 0,
-        steps: translation_core::MAX_EXECUTION_STEPS as u64,
-        memory: &mut nothing_memory,
-    };
+    let mut nothing_context = GuestContext::entered_at(0x1000);
+    nothing_context.registers = [0; 31];
+    nothing_context.sp = nothing_sp;
+    nothing_context.flags = 0;
+    nothing_context.thread_pointer = 0;
+    nothing_context.exception = 0;
+    nothing_context.exception_pc = 0;
+    nothing_context.fault_address = 0;
+    nothing_context.fault_address_valid = 0;
+    nothing_context.fault = 0;
+    nothing_context.steps = translation_core::MAX_EXECUTION_STEPS as u64;
+    nothing_context.memory = &mut nothing_memory;
     group.bench_function("direct-entry-nothing", |bencher| {
         bencher.iter(|| {
             nothing_context.fault = 0;

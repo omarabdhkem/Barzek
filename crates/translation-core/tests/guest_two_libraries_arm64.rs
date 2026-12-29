@@ -61,20 +61,18 @@ fn translated(library: &LoadedLibrary, mut memory: GuestMemory) -> u64 {
     let symbol = library.symbol("load_const").expect("the fixture symbol");
     let map = code_map_for(library).expect("the map builds");
     let runtime = TranslationRuntime::new(map);
-    let mut context = GuestContext {
-        registers: [0; 31],
-        sp: memory.stack_pointer(),
-        flags: 0,
-        fault: 0,
-        memory: &mut memory,
-        steps: MAX_EXECUTION_STEPS as u64,
-        thread_pointer: 0,
-        exception: 0,
-        exception_pc: 0,
-        fault_address: 0,
-        fault_address_valid: 0,
-        pc: 0,
-    };
+    let mut context = GuestContext::dispatched();
+    context.registers = [0; 31];
+    context.sp = memory.stack_pointer();
+    context.flags = 0;
+    context.fault = 0;
+    context.memory = &mut memory;
+    context.steps = MAX_EXECUTION_STEPS as u64;
+    context.thread_pointer = 0;
+    context.exception = 0;
+    context.exception_pc = 0;
+    context.fault_address = 0;
+    context.fault_address_valid = 0;
     let result = runtime.call(symbol.address, &mut context);
     assert_eq!(
         context.fault, 0,

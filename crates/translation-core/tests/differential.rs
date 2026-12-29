@@ -1618,20 +1618,18 @@ fn translator_run(
     // purpose register, the stack pointer, the flags and the memory image the
     // block left behind.
     let mut memory = case.memory.clone();
-    let mut context = GuestContext {
-        registers: [0u64; 31],
-        sp: memory.stack_pointer(),
-        flags: 0,
-        thread_pointer: 0,
-        exception: 0,
-        exception_pc: 0,
-        fault_address: 0,
-        fault_address_valid: 0,
-        fault: 0,
-        steps: translation_core::MAX_EXECUTION_STEPS as u64,
-        memory: &mut memory,
-        pc: GUEST_ADDRESS,
-    };
+    let mut context = GuestContext::entered_at(GUEST_ADDRESS);
+    context.registers = [0u64; 31];
+    context.sp = memory.stack_pointer();
+    context.flags = 0;
+    context.thread_pointer = 0;
+    context.exception = 0;
+    context.exception_pc = 0;
+    context.fault_address = 0;
+    context.fault_address_valid = 0;
+    context.fault = 0;
+    context.steps = translation_core::MAX_EXECUTION_STEPS as u64;
+    context.memory = &mut memory;
 
     let entry: extern "C" fn(u64, u64, u64, u64, u64, u64, *mut GuestContext) -> u64 = unsafe {
         // SAFETY: `translate` emits a block that follows this signature and keeps
@@ -1734,20 +1732,18 @@ fn translator_run_through_map(
     // them out of the context like any other register.
     let mut registers = [0u64; 31];
     registers[..case.arguments.len()].copy_from_slice(&case.arguments);
-    let mut context = GuestContext {
-        registers,
-        sp: memory.stack_pointer(),
-        flags: 0,
-        thread_pointer: 0,
-        exception: 0,
-        exception_pc: 0,
-        fault_address: 0,
-        fault_address_valid: 0,
-        fault: 0,
-        steps: translation_core::MAX_EXECUTION_STEPS as u64,
-        memory: &mut memory,
-        pc: 0,
-    };
+    let mut context = GuestContext::entered_at(0);
+    context.registers = registers;
+    context.sp = memory.stack_pointer();
+    context.flags = 0;
+    context.thread_pointer = 0;
+    context.exception = 0;
+    context.exception_pc = 0;
+    context.fault_address = 0;
+    context.fault_address_valid = 0;
+    context.fault = 0;
+    context.steps = translation_core::MAX_EXECUTION_STEPS as u64;
+    context.memory = &mut memory;
     let result = runtime.call(GUEST_ADDRESS, &mut context);
     if let Some(refusal) = runtime.refusal() {
         return Err(refusal);
@@ -1805,20 +1801,18 @@ fn translator_run_watching(
     let mut memory = case.memory.clone();
     let mut registers = [0u64; 31];
     registers[..case.arguments.len()].copy_from_slice(&case.arguments);
-    let mut context = GuestContext {
-        registers,
-        sp: memory.stack_pointer(),
-        flags: 0,
-        thread_pointer: 0,
-        exception: 0,
-        exception_pc: 0,
-        fault_address: 0,
-        fault_address_valid: 0,
-        fault: 0,
-        steps: translation_core::MAX_EXECUTION_STEPS as u64,
-        memory: &mut memory,
-        pc: 0,
-    };
+    let mut context = GuestContext::entered_at(0);
+    context.registers = registers;
+    context.sp = memory.stack_pointer();
+    context.flags = 0;
+    context.thread_pointer = 0;
+    context.exception = 0;
+    context.exception_pc = 0;
+    context.fault_address = 0;
+    context.fault_address_valid = 0;
+    context.fault = 0;
+    context.steps = translation_core::MAX_EXECUTION_STEPS as u64;
+    context.memory = &mut memory;
     let mut map = CodeMap::new();
     map.insert(GUEST_ADDRESS, code.to_vec())
         .expect("the fixture");
@@ -2093,20 +2087,18 @@ fn body_falling_off_the_end_reports_invalid_branch_target() {
         panic!("failed to seal translated code for fall-off body: {error}")
     });
     let mut memory = GuestMemory::new().unwrap();
-    let mut context = GuestContext {
-        registers: [0u64; 31],
-        sp: memory.stack_pointer(),
-        flags: 0,
-        thread_pointer: 0,
-        exception: 0,
-        exception_pc: 0,
-        fault_address: 0,
-        fault_address_valid: 0,
-        fault: 0,
-        steps: translation_core::MAX_EXECUTION_STEPS as u64,
-        memory: &mut memory,
-        pc: GUEST_ADDRESS,
-    };
+    let mut context = GuestContext::entered_at(GUEST_ADDRESS);
+    context.registers = [0u64; 31];
+    context.sp = memory.stack_pointer();
+    context.flags = 0;
+    context.thread_pointer = 0;
+    context.exception = 0;
+    context.exception_pc = 0;
+    context.fault_address = 0;
+    context.fault_address_valid = 0;
+    context.fault = 0;
+    context.steps = translation_core::MAX_EXECUTION_STEPS as u64;
+    context.memory = &mut memory;
     let entry: extern "C" fn(u64, u64, u64, u64, u64, u64, *mut GuestContext) -> u64 = unsafe {
         // SAFETY: `translate` emits a block that follows this signature.
         std::mem::transmute(executable.as_ptr())
@@ -2287,20 +2279,18 @@ fn an_indirect_call_through_a_bound_got_slot_agrees_with_the_interpreter() {
     map.insert_slot(SLOT, CALLEE_ADDRESS);
     let runtime = TranslationRuntime::new(map);
     let mut translated_memory = memory.clone();
-    let mut context = translation_core::GuestContext {
-        registers: [0; 31],
-        sp: translated_memory.stack_pointer(),
-        flags: 0,
-        thread_pointer: 0,
-        exception: 0,
-        exception_pc: 0,
-        fault_address: 0,
-        fault_address_valid: 0,
-        fault: 0,
-        steps: translation_core::MAX_EXECUTION_STEPS as u64,
-        memory: &mut translated_memory,
-        pc: STUB_ADDRESS,
-    };
+    let mut context = GuestContext::entered_at(STUB_ADDRESS);
+    context.registers = [0; 31];
+    context.sp = translated_memory.stack_pointer();
+    context.flags = 0;
+    context.thread_pointer = 0;
+    context.exception = 0;
+    context.exception_pc = 0;
+    context.fault_address = 0;
+    context.fault_address_valid = 0;
+    context.fault = 0;
+    context.steps = translation_core::MAX_EXECUTION_STEPS as u64;
+    context.memory = &mut translated_memory;
     let result = runtime.call(STUB_ADDRESS, &mut context);
 
     assert_eq!(runtime.refusal(), None, "the call resolved and dispatched");
