@@ -32,6 +32,101 @@ use crate::translator::{GuestContext, translate_from_map_on_demand};
 /// from [`crate::STEP_BUDGET_FAULT`], which is `2`.
 pub const CALL_TARGET_FAULT: u64 = 3;
 
+/// What ended a guest run without a result.
+///
+/// The engine's own failure channel, separate from the value: a run either
+/// returns the guest's `X0` or one of these, and never a value that has to be
+/// read against a second field to know which it is. The fault codes stay on
+/// [`GuestContext`] because they are the block ABI's own record; this is the
+/// answer built from them.
+///
+/// `Internal` exists because a defect in this crate is not a guest fault, and a
+/// person reading a log at three in the morning must not be sent looking at the
+/// guest for it. The boundary still has one channel to report through, so an
+/// internal defect leaves through it too - with wording that says where to look.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EngineError {
+    /// The guest touched memory it does not own.
+    ///
+    /// The address is the one the guest used, when the block recorded one: the
+    /// entry guard and the fault a body falls into when it runs off its end name
+    /// no address, because nothing the guest did named one.
+    GuestMemory {
+        /// The address the guest used, when the block recorded one.
+        address: Option<u64>,
+    },
+    /// The guest used up the chain's step budget.
+    StepBudget {
+        /// The budget the chain was given, which it used up.
+        max_steps: u64,
+    },
+    /// The guest branched, called or returned to an address no body starts at.
+    CallTarget {
+        /// The address the guest tried to enter.
+        target: u64,
+        /// The translator's own refusal for that address, when it produced one.
+        refusal: Option<crate::TranslationError>,
+    },
+    /// The guest raised an exception, breakpoint or halt with an instruction.
+    Exception {
+        /// The fault code the block recorded: exception, breakpoint or halt.
+        code: u64,
+        /// The immediate of the instruction that raised it.
+        immediate: u64,
+        /// The guest address of that instruction.
+        pc: u64,
+    },
+    /// A defect in the engine or the bridge, not in the guest.
+    Internal {
+        /// What the engine found wrong with itself, in its own words.
+        what: String,
+    },
+}
+
+impl std::fmt::Display for EngineError {
+    /// The one place a run's failure becomes text.
+    ///
+    /// The bridge renders its error string from here rather than assembling its
+    /// own, so the same failure cannot read two ways depending on which path
+    /// reported it. Wording that names a fault code is deliberately not used:
+    /// the code is an ABI detail, and the reader wants to know what happened.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::GuestMemory {
+                address: Some(address),
+            } => write!(formatter, "guest memory access failed at {address:#x}"),
+            Self::GuestMemory { address: None } => {
+                write!(
+                    formatter,
+                    "guest memory access failed at an address the guest did not name"
+                )
+            }
+            Self::StepBudget { max_steps } => write!(
+                formatter,
+                "execution fault: the step budget of {max_steps} steps is exhausted"
+            ),
+            Self::CallTarget {
+                target,
+                refusal: Some(refusal),
+            } => write!(formatter, "call target {target:#x} was refused: {refusal}"),
+            Self::CallTarget {
+                target,
+                refusal: None,
+            } => write!(
+                formatter,
+                "call target {target:#x} is not a body this map holds"
+            ),
+            Self::Exception { immediate, pc, .. } => write!(
+                formatter,
+                "the guest raised an exception (immediate {immediate}) at {pc:#x}"
+            ),
+            Self::Internal { what } => {
+                write!(formatter, "engine defect, not a guest fault: {what}")
+            }
+        }
+    }
+}
+
 /// What a block hands back to the chain's dispatcher.
 ///
 /// The block ABI: guest `X0..=X5` arrive in the host argument registers, the
@@ -285,6 +380,10 @@ impl TranslationRuntime {
             flags_byte = context.flags;
             flags = interpreted.flags;
             memory = translated_memory;
+            // A step that faults names no next address, which is the same zero
+            // the value channel used to produce; the comparison below is what
+            // reports the difference, so the walk continues either way.
+            let next = next.unwrap_or(0);
             pc = if next != 0 { next } else { pc + 4 };
         }
         None
@@ -441,7 +540,7 @@ impl TranslationRuntime {
     /// must not clear it: the guest's return address is live, and clearing it
     /// makes the wrapper's own `ret` look like the root returning, which ends
     /// the run as if the process had finished - silently, with no fault.
-    pub fn resume(&self, target: u64, context: &mut GuestContext) -> u64 {
+    pub fn resume(&self, target: u64, context: &mut GuestContext) -> Result<u64, EngineError> {
         context.steps = crate::MAX_EXECUTION_STEPS as u64;
         context.fault = 0;
         context.exception = 0;
@@ -452,7 +551,7 @@ impl TranslationRuntime {
     }
 
     /// Run the chain entered at `target` as a new root.
-    pub fn call(&self, target: u64, context: &mut GuestContext) -> u64 {
+    pub fn call(&self, target: u64, context: &mut GuestContext) -> Result<u64, EngineError> {
         context.steps = crate::MAX_EXECUTION_STEPS as u64;
         // A call is a fresh run, so the fault outputs belong to it and not to the
         // run before. Without this a host that resumes with the context it was
@@ -476,6 +575,61 @@ impl TranslationRuntime {
             context.registers[30] = saved_return;
         }
         result
+    }
+
+    /// The error a finished run recorded, or `None` when it returned a result.
+    ///
+    /// One place turns the context's fault record into the engine's error. The
+    /// fault codes stay on the context because they are the block ABI; this is
+    /// the only reader that decides what each one means to a caller.
+    fn outcome(&self, context: &GuestContext) -> Option<EngineError> {
+        match context.fault {
+            0 => None,
+            crate::GUEST_MEMORY_FAULT => Some(EngineError::GuestMemory {
+                address: (context.fault_address_valid != 0).then_some(context.fault_address),
+            }),
+            crate::STEP_BUDGET_FAULT => Some(EngineError::StepBudget {
+                max_steps: crate::MAX_EXECUTION_STEPS as u64,
+            }),
+            CALL_TARGET_FAULT => Some(EngineError::CallTarget {
+                target: context.fault_address,
+                refusal: self.refusal(),
+            }),
+            crate::translator::EXCEPTION_FAULT
+            | crate::translator::BREAKPOINT_FAULT
+            | crate::translator::HALT_FAULT => Some(EngineError::Exception {
+                code: context.fault,
+                immediate: context.exception,
+                pc: context.exception_pc,
+            }),
+            other => Some(EngineError::Internal {
+                what: format!(
+                    "a run ended with fault code {other}, which no part of the engine sets"
+                ),
+            }),
+        }
+    }
+
+    /// [`call`](Self::call), with the failure in the return value.
+    ///
+    /// The run either returns the guest's `X0` or an [`EngineError`]. Nothing
+    /// about the run changes: this reads the record the same `call` leaves on the
+    /// context, and the context still carries it for a host that resumes.
+    pub fn call_checked(
+        &self,
+        target: u64,
+        context: &mut GuestContext,
+    ) -> Result<u64, EngineError> {
+        self.call(target, context)
+    }
+
+    /// [`resume`](Self::resume), with the failure in the return value.
+    pub fn resume_checked(
+        &self,
+        target: u64,
+        context: &mut GuestContext,
+    ) -> Result<u64, EngineError> {
+        self.resume(target, context)
     }
 
     /// Start keeping the guest state at each body entry, so a fault can be
@@ -566,7 +720,7 @@ impl TranslationRuntime {
     /// address the guest computed itself can be anything, and translating from a
     /// mid-body address would run a plausible wrong program instead of reporting
     /// the fault the same return reports today.
-    fn run_chain(&self, mut target: u64, context: &mut GuestContext) -> u64 {
+    fn run_chain(&self, mut target: u64, context: &mut GuestContext) -> Result<u64, EngineError> {
         loop {
             self.record_entry(target, context.sp);
             self.record_snapshot(target, context);
@@ -578,9 +732,12 @@ impl TranslationRuntime {
             let entry = match self.block_for(target) {
                 Ok(entry) => entry,
                 Err(error) => {
-                    *self.refusal.lock().expect("refusal lock") = Some(error);
+                    *self.refusal.lock().expect("refusal lock") = Some(error.clone());
                     context.fault = CALL_TARGET_FAULT;
-                    return 0;
+                    return Err(EngineError::CallTarget {
+                        target,
+                        refusal: Some(error),
+                    });
                 }
             };
             let [x0, x1, x2, x3, x4, x5] = [
@@ -595,11 +752,11 @@ impl TranslationRuntime {
             if context.fault != 0 {
                 // The block recorded what went wrong and committed the state it
                 // faulted in; a fault ends the chain.
-                return 0;
+                return Err(self.outcome(context).expect("the block set a fault code"));
             }
             if outcome.next == 0 {
                 context.registers[0] = outcome.result;
-                return outcome.result;
+                return Ok(outcome.result);
             }
             if self.map.body_at(outcome.next).is_none() {
                 // The chain may enter only an address the map names as a body.
@@ -622,7 +779,10 @@ impl TranslationRuntime {
                     context.fault = CALL_TARGET_FAULT;
                     context.fault_address = outcome.next;
                     context.fault_address_valid = 1;
-                    return 0;
+                    return Err(EngineError::CallTarget {
+                        target: outcome.next,
+                        refusal: self.refusal(),
+                    });
                 }
                 // A branch to an address inside a region that no body starts at:
                 // the address is what the caller needs, and it is the address the
@@ -630,7 +790,9 @@ impl TranslationRuntime {
                 context.fault = crate::GUEST_MEMORY_FAULT;
                 context.fault_address = outcome.next;
                 context.fault_address_valid = 1;
-                return 0;
+                return Err(EngineError::GuestMemory {
+                    address: Some(outcome.next),
+                });
             }
             target = outcome.next;
         }
@@ -673,10 +835,12 @@ mod tests {
         context.registers[7] = 42;
         let budget = context.steps;
 
-        assert_eq!(
-            runtime.call(0x1000, &mut context),
-            0,
-            "a block that left on a fault returns zero; the guest state is in the context"
+        let error = runtime
+            .call(0x1000, &mut context)
+            .expect_err("this run faults");
+        assert!(
+            matches!(error, EngineError::Exception { .. }),
+            "the fault is the guest's own exception, not an engine defect: {error}"
         );
         assert_eq!(
             context.registers[0], 0xfeed,
@@ -707,7 +871,9 @@ mod tests {
         let runtime = TranslationRuntime::new(map_of(0x1000, &[0xd400_0801, 0xd65f_03c0]));
         let mut memory = GuestMemory::new().expect("guest memory");
         let mut context = context(&mut memory);
-        runtime.call(0x1000, &mut context);
+        runtime
+            .call(0x1000, &mut context)
+            .expect_err("this run faults");
         assert_eq!(context.fault, EXCEPTION_FAULT);
         assert_eq!(context.exception, 64, "the immediate the encoding carries");
     }
@@ -721,7 +887,9 @@ mod tests {
             let runtime = TranslationRuntime::new(map_of(0x1000, &[word, 0xd65f_03c0]));
             let mut memory = GuestMemory::new().expect("guest memory");
             let mut context = context(&mut memory);
-            runtime.call(0x1000, &mut context);
+            runtime
+                .call(0x1000, &mut context)
+                .expect_err("this run faults");
             assert_eq!(context.fault, code, "{name} has its own fault code");
             assert_ne!(context.fault, EXCEPTION_FAULT, "{name} is not an svc");
         }
@@ -741,12 +909,16 @@ mod tests {
         second.thread_pointer = 0x7f00_0000_2000;
 
         assert_eq!(
-            runtime.call(0x1000, &mut first),
+            runtime
+                .call(0x1000, &mut first)
+                .expect("the chain returns a result"),
             0x7f00_0000_1000,
             "the guest reads the thread pointer the engine set for its thread"
         );
         assert_eq!(
-            runtime.call(0x1000, &mut second),
+            runtime
+                .call(0x1000, &mut second)
+                .expect("the chain returns a result"),
             0x7f00_0000_2000,
             "a second thread has its own thread pointer"
         );
@@ -766,7 +938,9 @@ mod tests {
         let mut memory = GuestMemory::new().expect("memory");
         let make_context = context;
         let mut context = make_context(&mut memory);
-        runtime.call(0x1000, &mut context);
+        runtime
+            .call(0x1000, &mut context)
+            .expect_err("this run faults");
         assert_ne!(context.fault, 0, "running off the end faults");
         assert_eq!(
             context.fault_address, 0x1000,
@@ -827,7 +1001,9 @@ mod tests {
         context.registers[9] = 0x4020;
 
         runtime.enable_trace(8);
-        runtime.call(0x4000, &mut context);
+        runtime
+            .call(0x4000, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(
             context.fault,
             0,
@@ -869,14 +1045,18 @@ mod tests {
         context.registers[1] = 0xdead_beef_dead_beef;
         context.registers[2] = 0x9000_0000; // unmapped
         context.registers[9] = 0x4020;
-        runtime.call(0x4000, &mut context);
+        runtime
+            .call(0x4000, &mut context)
+            .expect_err("this run faults");
         assert_ne!(context.fault, 0, "the CAS faulted on the unmapped address");
         assert_eq!(
             context.sp,
             entry - 16,
             "the faulting body leaves the guest's frame in the context"
         );
-        runtime.resume(0x4008, &mut context);
+        runtime
+            .resume(0x4008, &mut context)
+            .expect("the resume continues the chain");
         assert_eq!(
             context.registers[2],
             entry - 16,
@@ -917,7 +1097,9 @@ mod tests {
         let mut context = make_context(&mut memory);
         let entry = context.sp;
         context.registers[9] = 0x5004; // the body's second word, not its start
-        runtime.call(0x4000, &mut context);
+        runtime
+            .call(0x4000, &mut context)
+            .expect_err("this run faults");
         assert_ne!(context.fault, 0, "the entry was refused");
         assert_eq!(
             runtime.refusal(),
@@ -957,7 +1139,9 @@ mod tests {
         let entry = context.sp;
         context.registers[0] = 0xdead;
         context.registers[2] = 0x8000;
-        runtime.call(0x6000, &mut context);
+        runtime
+            .call(0x6000, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
         assert_eq!(context.sp, entry, "the stack pointer did not move");
         // `Rs` is the zero register in this word, so the observed value has
@@ -980,7 +1164,9 @@ mod tests {
         let entry = context.sp;
         context.registers[1] = 0x1122_3344_5566_7788;
         context.registers[2] = 0x8000;
-        runtime.call(0x6010, &mut context);
+        runtime
+            .call(0x6010, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
         assert_eq!(context.sp, entry, "the stack pointer did not move");
         assert_eq!(
@@ -1030,7 +1216,9 @@ mod tests {
             context.registers[6] = 0xffff_ffff_ffff_fffe;
             context.registers[7] = 0xffff_ffff_0000_0007;
             context.registers[8] = 0x1000_0000_0000_0000;
-            runtime.call(0x7040, &mut context);
+            runtime
+                .call(0x7040, &mut context)
+                .expect("the chain returns a result");
             assert_eq!(
                 context.fault,
                 0,
@@ -1079,7 +1267,9 @@ mod tests {
         context.registers[19] = 0x1111_1111_1111_1111;
         context.registers[20] = 0x2222_2222_2222_2222;
         context.registers[21] = 0x3333_3333_3333_3333;
-        runtime.call(0x9600, &mut context);
+        runtime
+            .call(0x9600, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
         assert_eq!(context.registers[0], 0x1111_1111_1111_1111, "x19 survived");
         assert_eq!(context.registers[1], 0x2222_2222_2222_2222, "x20 survived");
@@ -1123,7 +1313,9 @@ mod tests {
         context.registers[9] = 0x9630;
         context.registers[19] = 0x1111_1111_1111_1111;
         context.registers[20] = 0x2222_2222_2222_2222;
-        runtime.call(0x9620, &mut context);
+        runtime
+            .call(0x9620, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
         assert_eq!(context.registers[0], 0x1111_1111_1111_1111, "x19 survived");
         assert_eq!(context.registers[1], 0x2222_2222_2222_2222, "x20 survived");
@@ -1145,7 +1337,9 @@ mod tests {
         context.sp -= 256;
         context.registers[19] = 0x1111_1111_1111_1111;
         context.registers[20] = 0x2222_2222_2222_2222;
-        runtime.call(0x9500, &mut context);
+        runtime
+            .call(0x9500, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
         assert_eq!(
             context.registers[21], 0x1111_1111_1111_1111,
@@ -1172,7 +1366,9 @@ mod tests {
         context.sp -= 256;
         context.registers[19] = 0x1111_1111_1111_1111;
         context.registers[20] = 0x2222_2222_2222_2222;
-        runtime.call(0x9540, &mut context);
+        runtime
+            .call(0x9540, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
         assert_eq!(
             context.registers[19], 0x1111_1111_1111_1111,
@@ -1213,7 +1409,9 @@ mod tests {
         context.sp -= 256;
         context.registers[19] = 0x1111_1111_1111_1111;
         context.registers[20] = 0x2222_2222_2222_2222;
-        runtime.call(0x9520, &mut context);
+        runtime
+            .call(0x9520, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0, "the unit ran: {:?}", runtime.refusal());
         assert_eq!(
             context.registers[21], 0x1111_1111_1111_1111,
@@ -1294,7 +1492,9 @@ mod tests {
             }
             state.flags = case.flags_in;
             let runtime = TranslationRuntime::new(map_of(0x8300, &[case.word, 0xd65f_03c0]));
-            runtime.call(0x8300, &mut state);
+            runtime
+                .call(0x8300, &mut state)
+                .expect("the chain returns a result");
             assert_eq!(
                 state.fault,
                 0,
@@ -1404,7 +1604,9 @@ mod tests {
             let mut state = context(&mut memory);
             state.registers[1] = source;
             let runtime = TranslationRuntime::new(map_of(0x8300, &[word, 0xd65f_03c0]));
-            runtime.call(0x8300, &mut state);
+            runtime
+                .call(0x8300, &mut state)
+                .expect("the chain returns a result");
             assert_eq!(state.fault, 0, "{option}: it ran");
             assert_eq!(
                 state.registers[2], extended,
@@ -1458,7 +1660,9 @@ mod tests {
             let mut context = context(&mut memory);
             context.registers[0] = 7;
             context.flags = 0b0101;
-            let result = runtime.call(0x8300, &mut context);
+            let result = runtime
+                .call(0x8300, &mut context)
+                .expect("the chain returns a result");
             assert_eq!(
                 context.fault,
                 0,
@@ -1583,7 +1787,9 @@ mod tests {
             };
             context.flags = case.flags_in;
             let runtime = TranslationRuntime::new(map_of(0x8300, &[case.word, 0xd65f_03c0]));
-            runtime.call(0x8300, &mut context);
+            runtime
+                .call(0x8300, &mut context)
+                .expect("the chain returns a result");
             assert_eq!(context.fault, 0, "{}: it ran", case.label);
             assert_eq!(
                 context.flags & 0xf,
@@ -1746,7 +1952,9 @@ mod tests {
             }
             context.flags = case.flags_in;
             let runtime = TranslationRuntime::new(map_of(0x8300, &[case.word, 0xd65f_03c0]));
-            runtime.call(0x8300, &mut context);
+            runtime
+                .call(0x8300, &mut context)
+                .expect("the chain returns a result");
             assert_eq!(context.fault, 0, "{}: it ran", case.label);
             assert_eq!(
                 context.flags & 0xf,
@@ -1886,7 +2094,9 @@ mod tests {
             }
             context.flags = case.flags_in;
             let runtime = TranslationRuntime::new(map_of(0x8300, &[case.word, 0xd65f_03c0]));
-            runtime.call(0x8300, &mut context);
+            runtime
+                .call(0x8300, &mut context)
+                .expect("the chain returns a result");
             assert_eq!(context.fault, 0, "{}: it ran", case.label);
             assert_eq!(
                 context.registers[case.check.0], case.check.1,
@@ -2037,7 +2247,9 @@ mod tests {
             let mut context = context(&mut memory);
             context.registers[0] = 0x5f31_481b;
             let runtime = TranslationRuntime::new(map_of(0x8300, &[word, 0xd65f_03c0]));
-            let result = runtime.call(0x8300, &mut context);
+            let result = runtime
+                .call(0x8300, &mut context)
+                .expect("the chain returns a result");
             assert_eq!(
                 context.fault, 0,
                 "the translator lowers the insert form now"
@@ -2052,7 +2264,9 @@ mod tests {
             let mut context = context(&mut memory);
             context.registers[0] = input;
             let runtime = TranslationRuntime::new(map_of(0x8300, &[word, 0xd65f_03c0]));
-            runtime.call(0x8300, &mut context);
+            runtime
+                .call(0x8300, &mut context)
+                .expect("the chain returns a result");
             assert_eq!(context.fault, 0, "{label}: it ran");
             assert_eq!(context.registers[0], expected, "{label}: translated");
 
@@ -2101,7 +2315,9 @@ mod tests {
         let make_context = context;
         let mut context = make_context(&mut memory);
         runtime.arm_snapshots();
-        runtime.call(0x8300, &mut context);
+        runtime
+            .call(0x8300, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
         let snapshot = runtime.snapshot().expect("the entry was captured");
         assert_eq!(snapshot.pc, 0x8300, "the snapshot is the body's entry");
@@ -2160,7 +2376,9 @@ mod tests {
         let mut context = make_context(&mut memory);
         context.registers[1] = 0x8100;
         context.registers[2] = 0;
-        runtime.call(0x8200, &mut context);
+        runtime
+            .call(0x8200, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
         assert_eq!(
             context.registers[0], 0xffff_fffd,
@@ -2206,7 +2424,9 @@ mod tests {
             context.registers[1] = 0xfeed;
             context.registers[2] = 0x8000;
             context.registers[3] = 0xbeef;
-            runtime.call(0x8100, &mut context);
+            runtime
+                .call(0x8100, &mut context)
+                .expect("the chain returns a result");
             assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
             (
                 context.registers[0],
@@ -2257,7 +2477,9 @@ mod tests {
         context.registers[0] = 0x1122_3344;
         context.registers[1] = 0xdead_beef;
         context.registers[2] = 0x8000;
-        runtime.call(0x7e00, &mut context);
+        runtime
+            .call(0x7e00, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
         assert_eq!(
             memory.read_width(0x8000, 4).expect("the word"),
@@ -2288,7 +2510,9 @@ mod tests {
             context.registers[0] = compared;
             context.registers[1] = desired;
             context.registers[2] = 0x8000;
-            runtime.call(0x7f00, &mut context);
+            runtime
+                .call(0x7f00, &mut context)
+                .expect("the chain returns a result");
             assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
             (
                 context.registers[0],
@@ -2365,7 +2589,9 @@ mod tests {
         let mut memory = GuestMemory::new().expect("memory");
         let make_context = context;
         let mut context = make_context(&mut memory);
-        runtime.call(0x7d00, &mut context);
+        runtime
+            .call(0x7d00, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
         assert_eq!(
             context.registers[11], !0x0fu64,
@@ -2395,7 +2621,9 @@ mod tests {
         let mut memory = GuestMemory::new().expect("memory");
         let make_context = context;
         let mut context = make_context(&mut memory);
-        runtime.call(0x7c00, &mut context);
+        runtime
+            .call(0x7c00, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
         assert_eq!(memory.vector_register(0), [0u8; 16], "the zeroing move");
         // 0x5a has bits 1, 3, 4 and 6 set, and each becomes a byte of 0xff.
@@ -2456,7 +2684,9 @@ mod tests {
         // The upper half is set and must not reach the address: sxtw takes the
         // low word, which is 2, and the scale makes that four bytes.
         context.registers[19] = 0xffff_ffff_0000_0002;
-        runtime.call(0x7b00, &mut context);
+        runtime
+            .call(0x7b00, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
         assert_eq!(
             context.registers[20] & 0xffff,
@@ -2480,7 +2710,9 @@ mod tests {
         let mut memory = GuestMemory::new().expect("memory");
         let make_context = context;
         let mut context = make_context(&mut memory);
-        runtime.call(0x7a00, &mut context);
+        runtime
+            .call(0x7a00, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
         assert_eq!(
             context.flags & 0x4,
@@ -2508,7 +2740,9 @@ mod tests {
             ));
             let mut memory = GuestMemory::new().expect("memory");
             let mut context = make_context(&mut memory);
-            runtime.call(0x7a20, &mut context);
+            runtime
+                .call(0x7a20, &mut context)
+                .expect("the chain returns a result");
             assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
             assert_eq!(
                 context.flags & 0x4 == 0x4,
@@ -2560,7 +2794,9 @@ mod tests {
         let make_context = context;
         let mut context = make_context(&mut memory);
         context.registers[0] = 1 << 16;
-        runtime.call(entry, &mut context);
+        runtime
+            .call(entry, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(
             context.fault,
             0,
@@ -2574,7 +2810,9 @@ mod tests {
         let mut memory = GuestMemory::new().expect("memory");
         let mut context = make_context(&mut memory);
         context.registers[0] = 0;
-        runtime.call(entry, &mut context);
+        runtime
+            .call(entry, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(
             context.fault,
             0,
@@ -2614,7 +2852,9 @@ mod tests {
         let mut memory = GuestMemory::new().expect("memory");
         let make_context = context;
         let mut context = make_context(&mut memory);
-        runtime.call(0x7800, &mut context);
+        runtime
+            .call(0x7800, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(
             context.fault,
             0,
@@ -2655,7 +2895,9 @@ mod tests {
         let mut context = make_context(&mut memory);
         context.registers[1] = 0x8000;
         context.registers[2] = 0x8100;
-        runtime.call(0x7600, &mut context);
+        runtime
+            .call(0x7600, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
         assert_eq!(context.registers[1], 0x8020, "the load moved its base once");
         for at in 0..4usize {
@@ -2684,7 +2926,9 @@ mod tests {
         let mut context = make_context(&mut memory);
         context.registers[0] = 0x8000;
         context.registers[1] = 0x8100;
-        runtime.call(0x7620, &mut context);
+        runtime
+            .call(0x7620, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
         assert_eq!(
             context.registers[1], 0x8120,
@@ -2719,7 +2963,9 @@ mod tests {
         let mut context = make_context(&mut memory);
         context.sp -= 256;
         let entry = context.sp;
-        runtime.call(0x7500, &mut context);
+        runtime
+            .call(0x7500, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
         assert_eq!(context.sp, entry + 32, "the post-index load moved SP up");
 
@@ -2734,7 +2980,9 @@ mod tests {
         let mut context = make_context(&mut memory);
         context.sp -= 256;
         let entry = context.sp;
-        runtime.call(0x7510, &mut context);
+        runtime
+            .call(0x7510, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
         assert_eq!(context.sp, entry - 32, "the pre-index store moved SP down");
     }
@@ -2755,7 +3003,9 @@ mod tests {
         let mut memory = GuestMemory::new().expect("memory");
         let make_context = context;
         let mut context = make_context(&mut memory);
-        runtime.call(0x7400, &mut context);
+        runtime
+            .call(0x7400, &mut context)
+            .expect_err("this run faults");
         assert_eq!(context.fault, EXCEPTION_FAULT, "the call was surfaced");
         assert_eq!(context.exception, 0, "and so was its immediate");
         assert_eq!(
@@ -2778,7 +3028,9 @@ mod tests {
         let mut context = make_context(&mut memory);
         let mut runtime = TranslationRuntime::new(map_of(0x7300, &words));
         runtime.watch_register(Some(19));
-        runtime.call(0x7300, &mut context);
+        runtime
+            .call(0x7300, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
         assert_eq!(context.registers[19], 2, "the last write stands");
         assert_eq!(
@@ -2795,7 +3047,9 @@ mod tests {
             &[0xd280_0054u32, 0xd65f_03c0], // mov x20, #2 ; ret
         ));
         runtime.watch_register(Some(19));
-        runtime.call(0x7310, &mut context);
+        runtime
+            .call(0x7310, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
         assert_eq!(context.registers[20], 2, "x20 took the value");
         assert!(
@@ -2808,7 +3062,9 @@ mod tests {
         let mut memory = GuestMemory::new().expect("memory");
         let mut context = make_context(&mut memory);
         let runtime = TranslationRuntime::new(map_of(0x7320, &words));
-        runtime.call(0x7320, &mut context);
+        runtime
+            .call(0x7320, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
         assert_eq!(context.registers[19], 2, "the write happened");
         assert!(
@@ -2865,7 +3121,9 @@ mod tests {
         let entry = context.sp;
         context.registers[19] = 0x1111_1111_1111_1111;
         context.registers[20] = 0x2222_2222_2222_2222;
-        runtime.call(0x9700, &mut context);
+        runtime
+            .call(0x9700, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
         let dump: Vec<String> = (0..9)
             .map(|i| {
@@ -2983,7 +3241,9 @@ mod tests {
             context.sp -= 256;
             context.registers[19] = 0x1111_1111_1111_1111;
             context.registers[20] = 0x2222_2222_2222_2222;
-            runtime.call(0x9400, &mut context);
+            runtime
+                .call(0x9400, &mut context)
+                .expect("the chain returns a result");
             assert_eq!(
                 context.fault,
                 0,
@@ -3024,7 +3284,9 @@ mod tests {
             *value = 0x5000_0000_0000_0000 + index as u64;
             context.registers[index] = *value;
         }
-        runtime.call(0x9300, &mut context);
+        runtime
+            .call(0x9300, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
         assert_eq!(context.registers[6], 0, "mov x6, #0 wrote x6");
         assert_eq!(context.registers[5], 8, "mov x5, #8 wrote x5");
@@ -3070,7 +3332,9 @@ mod tests {
         for (index, value) in before.iter().enumerate() {
             context.registers[index] = *value;
         }
-        runtime.call(0x9340, &mut context);
+        runtime
+            .call(0x9340, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
         assert_eq!(context.registers[6], 0, "through the unit: x6");
         assert_eq!(context.registers[5], 8, "through the unit: x5");
@@ -3086,7 +3350,9 @@ mod tests {
             for (index, value) in before.iter().enumerate() {
                 context.registers[index] = *value;
             }
-            runtime.call(0x9320, &mut context);
+            runtime
+                .call(0x9320, &mut context)
+                .expect("the chain returns a result");
             assert_eq!(
                 context.fault,
                 0,
@@ -3135,7 +3401,9 @@ mod tests {
             *value = 0x4000_0000_0000_0000 + index as u64;
             context.registers[index] = *value;
         }
-        runtime.call(0x9200, &mut context);
+        runtime
+            .call(0x9200, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
         assert_eq!(context.registers[5], sp + 72, "add x5, sp, #72 wrote x5");
         assert_eq!(context.registers[0], sp + 72, "mov x0, x5 copied it");
@@ -3168,7 +3436,9 @@ mod tests {
         let mut context = make_context(&mut memory);
         let sp = context.sp;
         let before = context.registers;
-        discarded.call(0x1000, &mut context);
+        discarded
+            .call(0x1000, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0, "it ran: {:?}", discarded.refusal());
         assert_eq!(context.sp, sp, "the zero register's slot is not the stack");
         assert_eq!(
@@ -3192,7 +3462,9 @@ mod tests {
         for (index, value) in before.iter().enumerate() {
             context.registers[index] = *value;
         }
-        runtime.call(0x9210, &mut context);
+        runtime
+            .call(0x9210, &mut context)
+            .expect_err("this run faults");
         assert_ne!(context.fault, 0, "the supervisor call ends the block");
         assert_eq!(
             context.registers[5],
@@ -3230,7 +3502,9 @@ mod tests {
             context.registers[index] = *value;
         }
 
-        runtime.call(0x9100, &mut context);
+        runtime
+            .call(0x9100, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
         assert_eq!(context.registers[5], sp + 72, "add x5, sp, #72 wrote x5");
         assert_eq!(context.registers[19], sp + 8, "add x19, sp, #8 wrote x19");
@@ -3271,7 +3545,9 @@ mod tests {
         for (index, value) in before.iter().enumerate() {
             context.registers[index] = *value;
         }
-        runtime.call(0xa100, &mut context);
+        runtime
+            .call(0xa100, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
         assert_eq!(
             context.registers[5],
@@ -3294,7 +3570,9 @@ mod tests {
         for (index, value) in before.iter().enumerate() {
             context.registers[index] = *value;
         }
-        runtime.call(0x9110, &mut context);
+        runtime
+            .call(0x9110, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
         assert_eq!(context.registers[5], sp - 72, "sub x5, sp, #72 wrote x5");
         assert_eq!(
@@ -3334,7 +3612,9 @@ mod tests {
             context.registers[index] = *value;
         }
 
-        runtime.call(0x9000, &mut context);
+        runtime
+            .call(0x9000, &mut context)
+            .expect_err("this run faults");
         assert_ne!(context.fault, 0, "the supervisor call ends the block");
         // X30 is the one register a call root owns: it clears it because a root
         // has no return address, which is `call`'s documented behaviour and not
@@ -3352,9 +3632,13 @@ mod tests {
         for (index, value) in (0..31u64).enumerate() {
             other.registers[index] = 0x2000_0000_0000_0000 + value;
         }
-        runtime.call(0x9000, &mut other);
+        runtime
+            .call(0x9000, &mut other)
+            .expect_err("this run faults");
 
-        runtime.resume(0x9004, &mut context);
+        runtime
+            .resume(0x9004, &mut context)
+            .expect("the resume continues the chain");
         assert_eq!(context.fault, 0, "the resume ran: {:?}", runtime.refusal());
         assert_eq!(
             &context.registers[..30],
@@ -3387,7 +3671,9 @@ mod tests {
         for (index, value) in expected.iter().enumerate() {
             context.registers[index] = *value;
         }
-        runtime.call(0xa000, &mut context);
+        runtime
+            .call(0xa000, &mut context)
+            .expect_err("this run faults");
         assert_ne!(
             context.fault, 0,
             "the callee's supervisor call ends the chain"
@@ -3430,7 +3716,9 @@ mod tests {
         let mut memory = GuestMemory::new().expect("memory");
         let make_context = context;
         let mut context = make_context(&mut memory);
-        runtime.call(0x8000, &mut context);
+        runtime
+            .call(0x8000, &mut context)
+            .expect_err("this run faults");
         assert_ne!(context.fault, 0, "the supervisor call ends the block");
         assert_eq!(
             context.exception, 0,
@@ -3448,9 +3736,13 @@ mod tests {
         let mut other = make_context(&mut memory);
         other.registers[5] = 0x9999_9999_9999_9999;
         other.registers[19] = 0x8888_8888_8888_8888;
-        runtime.call(0x8100, &mut other);
+        runtime
+            .call(0x8100, &mut other)
+            .expect("the chain returns a result");
 
-        runtime.resume(0x800c, &mut context);
+        runtime
+            .resume(0x800c, &mut context)
+            .expect("the resume continues the chain");
         assert_eq!(context.fault, 0, "the resume ran: {:?}", runtime.refusal());
         assert_eq!(
             context.registers[0], 0x1234,
@@ -3477,7 +3769,9 @@ mod tests {
         let mut context = make_context(&mut memory);
         let entry = context.sp;
         context.registers[0] = 0x9000_0000; // nothing is mapped there
-        runtime.call(0x7000, &mut context);
+        runtime
+            .call(0x7000, &mut context)
+            .expect_err("this run faults");
         assert_ne!(context.fault, 0, "the load faults");
         assert_eq!(
             memory.stack_pointer_history(),
@@ -3489,7 +3783,9 @@ mod tests {
         let mut memory = GuestMemory::new().expect("memory");
         let runtime = TranslationRuntime::new(map_of(0x7010, &[0x9100_03e2, 0xd65f_03c0]));
         let mut context = make_context(&mut memory);
-        runtime.call(0x7010, &mut context);
+        runtime
+            .call(0x7010, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
         assert!(
             memory.stack_pointer_history().is_empty(),
@@ -3504,7 +3800,9 @@ mod tests {
             TranslationRuntime::new(map_of(0x7200, &[0xa9bf_7bfd, 0xa8c1_7bfd, 0xd65f_03c0]));
         let mut context = make_context(&mut memory);
         let entry = context.sp;
-        runtime.call(0x7200, &mut context);
+        runtime
+            .call(0x7200, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
         assert_eq!(
             memory.stack_pointer_history(),
@@ -3518,7 +3816,9 @@ mod tests {
         let runtime = TranslationRuntime::new(map_of(0x7100, &words));
         let mut context = make_context(&mut memory);
         let entry = context.sp;
-        runtime.call(0x7100, &mut context);
+        runtime
+            .call(0x7100, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
         let history = memory.stack_pointer_history();
         assert_eq!(history.len(), 32, "the ring is bounded");
@@ -3565,7 +3865,9 @@ mod tests {
         let mut context = make_context(&mut memory);
         context.registers[1] = 0xdead_beef_cafe_babe;
         context.registers[2] = 0x8000;
-        runtime.call(0x7000, &mut context);
+        runtime
+            .call(0x7000, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0, "the loop ran: {:?}", runtime.refusal());
         assert_eq!(
             context.registers[0], 0x1122_3344_5566_7788,
@@ -3591,7 +3893,9 @@ mod tests {
         let mut context = make_context(&mut memory);
         context.registers[1] = 0xdead_beef_cafe_babe;
         context.registers[2] = 0x8000;
-        runtime.call(0x7010, &mut context);
+        runtime
+            .call(0x7010, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
         assert_eq!(
             context.registers[17], 1,
@@ -3616,7 +3920,9 @@ mod tests {
         let mut context = make_context(&mut memory);
         context.registers[1] = 0xdead_beef_cafe_babe;
         context.registers[2] = 0x8000;
-        runtime.call(0x7020, &mut context);
+        runtime
+            .call(0x7020, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0, "it ran: {:?}", runtime.refusal());
         assert_eq!(
             context.registers[17], 1,
@@ -3660,7 +3966,9 @@ mod tests {
             let mut context = make_context(&mut memory);
             context.registers[1] = value;
             context.registers[2] = 0x8000;
-            runtime.call(0x7030, &mut context);
+            runtime
+                .call(0x7030, &mut context)
+                .expect("the chain returns a result");
             assert_eq!(context.fault, 0, "the loop ran: {:?}", runtime.refusal());
             assert_eq!(
                 context.registers[0], state.registers[0],
@@ -3724,7 +4032,9 @@ mod tests {
             let mut context = make_context(&mut memory);
             context.registers[0] = 0x8000;
             context.registers[1] = value;
-            runtime.call(0x1000, &mut context);
+            runtime
+                .call(0x1000, &mut context)
+                .expect("the chain returns a result");
             assert_eq!(
                 context.fault,
                 0,
@@ -3758,7 +4068,9 @@ mod tests {
         let mut context = make_context(&mut memory);
         context.registers[8] = 0xdead_beef;
         context.registers[9] = 0x8000;
-        store.call(0x3000, &mut context);
+        store
+            .call(0x3000, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0, "stlrb ran: {:?}", store.refusal());
         assert_eq!(
             memory.read_width(0x8000, 1).expect("the store landed"),
@@ -3769,7 +4081,8 @@ mod tests {
         let load = TranslationRuntime::new(map_of(0x3010, &[0x88df_fd08, 0xd65f_03c0]));
         let mut context = make_context(&mut memory);
         context.registers[8] = 0x8000;
-        load.call(0x3010, &mut context);
+        load.call(0x3010, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0, "ldar ran: {:?}", load.refusal());
         assert_eq!(
             context.registers[8], 0xef,
@@ -3824,7 +4137,9 @@ mod tests {
             let make_context = context;
             let mut context = make_context(&mut memory);
             context.registers[0] = 0x8000;
-            runtime.call(0x1000, &mut context);
+            runtime
+                .call(0x1000, &mut context)
+                .expect("the chain returns a result");
             assert_eq!(
                 context.fault,
                 0,
@@ -3875,7 +4190,9 @@ mod tests {
             let mut context = make_context(&mut memory);
             context.registers[2] = source;
             context.registers[3] = count;
-            runtime.call(0x1000, &mut context);
+            runtime
+                .call(0x1000, &mut context)
+                .expect("the chain returns a result");
             assert_eq!(
                 context.fault,
                 0,
@@ -3938,7 +4255,9 @@ mod tests {
             context.registers[0] = expected;
             context.registers[1] = desired;
             context.registers[2] = 0x8000;
-            runtime.call(0x1000, &mut context);
+            runtime
+                .call(0x1000, &mut context)
+                .expect("the chain returns a result");
             assert_eq!(context.fault, 0, "the swap ran: {:?}", runtime.refusal());
             assert_eq!(
                 memory.read_width(0x8000, 8).expect("the word"),
@@ -4011,7 +4330,9 @@ mod tests {
             let mut context = make_context(&mut memory);
             context.registers[0] = source;
             context.registers[1] = destination;
-            runtime.call(0x1000, &mut context);
+            runtime
+                .call(0x1000, &mut context)
+                .expect("the chain returns a result");
             assert_eq!(
                 context.fault,
                 0,
@@ -4061,7 +4382,9 @@ mod tests {
         let make_context = context;
         let mut context = make_context(&mut memory);
         context.registers[0] = 0x1020;
-        runtime.call(0x1000, &mut context);
+        runtime
+            .call(0x1000, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0, "the call ran: {:?}", runtime.refusal());
         assert_eq!(
             context.registers[0], 7,
@@ -4111,7 +4434,9 @@ mod tests {
         context.registers[1] = 0x2020;
 
         runtime.enable_trace(8);
-        runtime.call(0x2000, &mut context);
+        runtime
+            .call(0x2000, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(
             context.fault,
             0,
@@ -4184,7 +4509,9 @@ mod tests {
         let make_context = context;
 
         let mut quiet = make_context(&mut memory);
-        runtime.call(0x1000, &mut quiet);
+        runtime
+            .call(0x1000, &mut quiet)
+            .expect("the chain returns a result");
         assert!(
             runtime.trace().is_empty(),
             "nothing is recorded until a host asks for it"
@@ -4192,7 +4519,9 @@ mod tests {
 
         runtime.enable_trace(2);
         let mut context = make_context(&mut memory);
-        runtime.call(0x1000, &mut context);
+        runtime
+            .call(0x1000, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0, "the chain ran: {:?}", runtime.refusal());
         // The closure carries the callee and the return address inside one
         // unit, so the dispatcher enters once; a second call enters once more.
@@ -4202,9 +4531,13 @@ mod tests {
             "one entry per body the dispatcher entered"
         );
         let mut again = make_context(&mut memory);
-        runtime.call(0x1000, &mut again);
+        runtime
+            .call(0x1000, &mut again)
+            .expect("the chain returns a result");
         let mut third = make_context(&mut memory);
-        runtime.call(0x1000, &mut third);
+        runtime
+            .call(0x1000, &mut third)
+            .expect("the chain returns a result");
         assert_eq!(
             runtime.trace(),
             vec![0x1000, 0x1000],
@@ -4226,7 +4559,9 @@ mod tests {
         context.registers[30] = 0xdead_beef;
         // `resume`, not `call`: a chain root clears X30, and the point here is
         // what happens to a return address the guest already holds.
-        runtime.resume(0x1000, &mut context);
+        runtime
+            .resume(0x1000, &mut context)
+            .expect_err("this run faults");
         assert_eq!(
             context.fault, CALL_TARGET_FAULT,
             "the return named an address no region holds"
@@ -4266,7 +4601,9 @@ mod tests {
 
         let mut context = make_context(&mut memory);
         context.registers[16] = 0x1040;
-        runtime.call(0x1000, &mut context);
+        runtime
+            .call(0x1000, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0, "the hop ran: {:?}", runtime.refusal());
         assert_eq!(context.registers[0], 5, "it landed on the body it named");
 
@@ -4274,7 +4611,9 @@ mod tests {
         // rule, which is the check that makes an unresolved branch safe.
         let mut refused = make_context(&mut memory);
         refused.registers[16] = 0x1004;
-        runtime.call(0x1000, &mut refused);
+        runtime
+            .call(0x1000, &mut refused)
+            .expect_err("this run faults");
         assert_ne!(
             refused.fault, 0,
             "a mid-body target faults rather than being entered"
@@ -4302,7 +4641,9 @@ mod tests {
         let mut context = make_context(&mut memory);
         context.thread_pointer = 0x1111_2222_3333_4444;
         context.registers[0] = 0xaaaa_bbbb_cccc_dddd;
-        runtime.call(0x1000, &mut context);
+        runtime
+            .call(0x1000, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0, "the pair ran: {:?}", runtime.refusal());
         assert_eq!(
             context.thread_pointer, 0xaaaa_bbbb_cccc_dddd,
@@ -4341,7 +4682,9 @@ mod tests {
         context.thread_pointer = 0x7f00_0000_3000;
 
         assert_eq!(
-            runtime.call(0x1000, &mut context),
+            runtime
+                .call(0x1000, &mut context)
+                .expect("the chain returns a result"),
             0x7f00_0000_3000,
             "the callee reads the same thread pointer the caller's context carries"
         );
@@ -4364,7 +4707,9 @@ mod tests {
         context.registers[0] = 0x1234_5678_9abc_def5;
         let entry_sp = context.sp;
 
-        runtime.call(0x1000, &mut context);
+        runtime
+            .call(0x1000, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(
             context.sp,
             0x1234_5678_9abc_def5u64 & immediate,
@@ -4413,7 +4758,9 @@ mod tests {
             .expect("aligned and inside the stack");
         let make_context = context;
         let mut context = make_context(&mut memory);
-        runtime.call(0, &mut context);
+        runtime
+            .call(0, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0, "the block did not fault");
         assert_eq!(
             context.registers[0], entry,
@@ -4429,7 +4776,9 @@ mod tests {
         let default = untouched.stack_pointer();
         let mut untouched_context = make_context(&mut untouched);
         let runtime = TranslationRuntime::new(map_of(0x1000, &[0x9100_03e0, 0xd65f_03c0]));
-        runtime.call(0x1000, &mut untouched_context);
+        runtime
+            .call(0x1000, &mut untouched_context)
+            .expect("the chain returns a result");
         assert_eq!(
             untouched_context.registers[0], default,
             "no setter call leaves the default SP in place"
@@ -4448,12 +4797,16 @@ mod tests {
         let mut memory = GuestMemory::new().expect("memory");
         let make_context = context;
         let mut context = make_context(&mut memory);
-        runtime.call(0x1000, &mut context);
+        runtime
+            .call(0x1000, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0);
         assert_eq!(context.registers[0], 0x1008, "adr x0, #8 from 0x1000");
 
         let mut landed = make_context(&mut memory);
-        runtime.call(0x1008, &mut landed);
+        runtime
+            .call(0x1008, &mut landed)
+            .expect("the chain returns a result");
         assert_eq!(
             landed.registers[1], 0xbeef,
             "the marker sits at the computed address"
@@ -4483,7 +4836,9 @@ mod tests {
         memory.map_region(0x4000, marker.clone()).expect("marker");
         let runtime = TranslationRuntime::new(map_of(0x5000, &[0xf0ff_ffe0, 0xd65f_03c0]));
         let mut context = context(&mut memory);
-        runtime.call(0x5000, &mut context);
+        runtime
+            .call(0x5000, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0);
         assert_eq!(context.registers[0], 0x4000, "adrp x0, #-4096 from 0x5000");
         assert_eq!(
@@ -4542,7 +4897,9 @@ mod tests {
             let mut context = context(&mut memory);
             context.registers[0] = 5;
             context.registers[1] = 0xffff_fff9;
-            let translated = runtime.call(0, &mut context);
+            let translated = runtime
+                .call(0, &mut context)
+                .expect("the chain returns a result");
             assert_eq!(context.fault, 0, "{option}: the block did not fault");
             assert_eq!(
                 context.registers[2], interpreted,
@@ -4568,7 +4925,9 @@ mod tests {
         context.registers[0] = 0x20_0000;
         context.registers[2] = 1;
         context.registers[3] = 1;
-        runtime.call(0x1000, &mut context);
+        runtime
+            .call(0x1000, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0, "the block did not fault");
         assert_eq!(
             context.registers[1], 0x11,
@@ -4626,7 +4985,9 @@ mod tests {
         let make_context = context;
         let mut context = make_context(&mut memory);
         context.registers[1] = 0x8000;
-        runtime.call(0x1000, &mut context);
+        runtime
+            .call(0x1000, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0, "the block did not fault");
         assert_eq!(
             memory.vector_register(1),
@@ -4690,7 +5051,9 @@ mod tests {
             let make_context = context;
             let mut context = make_context(&mut memory);
             context.registers[1] = 0x8000;
-            runtime.call(0x1000, &mut context);
+            runtime
+                .call(0x1000, &mut context)
+                .expect("the chain returns a result");
             assert_eq!(context.fault, 0, "the {width}-byte block did not fault");
             assert_eq!(
                 memory.vector_register(1),
@@ -4755,7 +5118,9 @@ mod tests {
         let runtime = TranslationRuntime::new(map_of(0x1000, &words));
         let make_context = context;
         let mut context = make_context(&mut memory);
-        runtime.call(0x1000, &mut context);
+        runtime
+            .call(0x1000, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0, "the block did not fault");
         for (index, want) in expected.iter().enumerate() {
             assert_eq!(
@@ -4799,7 +5164,9 @@ mod tests {
         let runtime = TranslationRuntime::new(map_of(0x1000, &words));
         let make_context = context;
         let mut context = make_context(&mut memory);
-        runtime.call(0x1000, &mut context);
+        runtime
+            .call(0x1000, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0, "the block did not fault");
         for (index, want) in expected.iter().enumerate() {
             assert_eq!(
@@ -4830,7 +5197,9 @@ mod tests {
         let mut context = make_context(&mut memory);
         context.registers[0] = 0x20_0001;
         context.registers[3] = 0xab;
-        runtime.call(0x1000, &mut context);
+        runtime
+            .call(0x1000, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0, "the block did not fault");
         assert_eq!(
             context.registers[1], 0xff,
@@ -4912,7 +5281,9 @@ mod tests {
         let mut context = make_context(&mut memory);
         // 0xb50002e0 is `cbnz x0`, so a non-zero x0 takes it.
         context.registers[0] = 1;
-        runtime.call(0x21_0250, &mut context);
+        runtime
+            .call(0x21_0250, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0, "the branch to a mid-body target ran");
         assert_eq!(
             context.registers[0], 3,
@@ -4954,7 +5325,9 @@ mod tests {
         let make_context = context;
         let mut context = make_context(&mut memory);
         context.registers[0] = 1;
-        runtime.call(0x21_0250, &mut context);
+        runtime
+            .call(0x21_0250, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0, "the branch ran: {:?}", runtime.refusal());
         assert_eq!(
             context.registers[0], 3,
@@ -5029,7 +5402,9 @@ mod tests {
         let sp = context.sp;
         assert_ne!(sp, 0, "the fixture must not be able to pass on a zero SP");
         context.registers[1] = 0x10;
-        runtime.call(0x1000, &mut context);
+        runtime
+            .call(0x1000, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(
             context.fault,
             0,
@@ -5069,7 +5444,9 @@ mod tests {
         let make_context = context;
         let mut context = make_context(&mut memory);
         context.registers[3] = 0x8000;
-        runtime.call(0x1000, &mut context);
+        runtime
+            .call(0x1000, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0, "the pair ran: {:?}", runtime.refusal());
         assert_eq!(
             context.registers[3], 0x8040,
@@ -5101,7 +5478,9 @@ mod tests {
         let make_context = context;
         let mut context = make_context(&mut memory);
         context.registers[3] = 0x8000;
-        runtime.call(0x1000, &mut context);
+        runtime
+            .call(0x1000, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0, "the zeroing ran: {:?}", runtime.refusal());
         assert_eq!(
             memory.read_width(0x8000, 8).expect("the line"),
@@ -5155,7 +5534,9 @@ mod tests {
             context.registers[0] = operands[0];
             context.registers[1] = operands[1];
             context.flags = flags_in;
-            runtime.call(0x1000, &mut context);
+            runtime
+                .call(0x1000, &mut context)
+                .expect("the chain returns a result");
             assert_eq!(
                 context.fault,
                 0,
@@ -5196,7 +5577,9 @@ mod tests {
         let make_context = context;
         let mut context = make_context(&mut memory);
         context.registers[1] = 0x8001;
-        runtime.call(0x1000, &mut context);
+        runtime
+            .call(0x1000, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0, "the pair ran: {:?}", runtime.refusal());
         assert_eq!(
             memory.vector_register(2),
@@ -5263,7 +5646,9 @@ mod tests {
         let mut memory = GuestMemory::new().expect("memory");
         let make_context = context;
         let mut context = make_context(&mut memory);
-        runtime.call(0x1000, &mut context);
+        runtime
+            .call(0x1000, &mut context)
+            .expect_err("this run faults");
         assert_eq!(
             context.fault,
             EXCEPTION_FAULT,
@@ -5310,7 +5695,9 @@ mod tests {
         // 0x54000481 is `b.ne`, and `cmp x0, #1` with x0 = 0 clears Z, so the
         // branch is taken.
         context.registers[0] = 0;
-        runtime.call(0x21_0210, &mut context);
+        runtime
+            .call(0x21_0210, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0, "the branch into the mid-body target ran");
         assert_eq!(
             context.registers[1], 7,
@@ -5329,7 +5716,9 @@ mod tests {
         let mut memory = GuestMemory::new().expect("memory");
         let make_context = context;
         let mut context = make_context(&mut memory);
-        runtime.resume(0x1004, &mut context);
+        runtime
+            .resume(0x1004, &mut context)
+            .expect("the resume continues the chain");
         assert_eq!(context.fault, 0, "the mid-body resume ran");
         assert_eq!(
             context.registers[0], 2,
@@ -5346,11 +5735,17 @@ mod tests {
         // plausible wrong program.
         let mut returned = make_context(&mut memory);
         returned.registers[30] = 0x1004;
-        runtime.resume(0x1008, &mut returned);
-        assert_eq!(
-            returned.fault,
-            crate::GUEST_MEMORY_FAULT,
-            "a guest-computed mid-body return is still refused"
+        let error = runtime
+            .resume(0x1008, &mut returned)
+            .expect_err("a guest-computed mid-body return is refused");
+        assert!(
+            matches!(
+                error,
+                EngineError::GuestMemory {
+                    address: Some(0x1004)
+                }
+            ),
+            "the refusal names the address the guest returned to, which is x30: {error}"
         );
     }
 
@@ -5376,7 +5771,9 @@ mod tests {
         let make_context = context;
         let mut context = make_context(&mut memory);
         context.registers[30] = 0xdead_beef;
-        runtime.call(0x1000, &mut context);
+        runtime
+            .call(0x1000, &mut context)
+            .expect_err("this run faults");
         assert_ne!(context.fault, 0, "the load at address zero faulted");
         assert_eq!(
             context.registers[30], 0,
@@ -5442,18 +5839,25 @@ mod tests {
         let make_context = context;
         let mut context = make_context(&mut memory);
 
-        runtime.call(0x1000, &mut context);
-        assert_eq!(context.fault, EXCEPTION_FAULT, "the first call reached one");
+        let error = runtime
+            .call(0x1000, &mut context)
+            .expect_err("the first call reaches an exception");
+        assert!(
+            matches!(error, EngineError::Exception { code, .. } if code == EXCEPTION_FAULT),
+            "the guest's own exception, not an engine defect: {error}"
+        );
         assert_eq!(
             context.registers[30], 0x1004,
             "and its return address is live"
         );
 
         // The host answers and resumes at the `ret`, as a syscall loop does.
-        runtime.resume(0x2004, &mut context);
-        assert_eq!(
-            context.fault, EXCEPTION_FAULT,
-            "the chain continued into two rather than ending at the first return"
+        let error = runtime
+            .resume(0x2004, &mut context)
+            .expect_err("the chain continues into a second exception rather than ending");
+        assert!(
+            matches!(error, EngineError::Exception { code, .. } if code == EXCEPTION_FAULT),
+            "the second exception is the guest's own: {error}"
         );
         assert_eq!(
             context.registers[30], 0x1008,
@@ -5463,7 +5867,9 @@ mod tests {
         // The root's own return address is zero, as the host sets it; the ret in
         // `two` then ends the chain rather than looping.
         context.registers[30] = 0;
-        runtime.resume(0x2024, &mut context);
+        runtime
+            .resume(0x2024, &mut context)
+            .expect("the resume continues the chain");
         assert_eq!(
             context.fault, 0,
             "the chain returned through the root and ended"
@@ -5472,7 +5878,9 @@ mod tests {
         // And a chain root still ends at X30 = 0, which is what the clearing
         // exists for: the original behaviour is pinned, not lost.
         let mut fresh = make_context(&mut memory);
-        runtime.call(0x1008, &mut fresh);
+        runtime
+            .call(0x1008, &mut fresh)
+            .expect("a root's ret to zero ends the chain with a result");
         assert_eq!(fresh.fault, 0, "a root's ret to zero ends the chain");
     }
 
@@ -5515,7 +5923,9 @@ mod tests {
         let mut context = make_context(&mut memory);
         context.registers[8] = 222;
 
-        runtime.call(0x21_0180, &mut context);
+        runtime
+            .call(0x21_0180, &mut context)
+            .expect_err("this run faults");
         assert_eq!(
             context.fault, EXCEPTION_FAULT,
             "the mmap call stops the chain"
@@ -5525,7 +5935,9 @@ mod tests {
         // Answer it: the page is mapped and X0 is its address. No field of the
         // context is cleared by hand, which is the point of the test.
         context.registers[0] = 0x4000;
-        runtime.call(0x21_01a0, &mut context);
+        runtime
+            .call(0x21_01a0, &mut context)
+            .expect_err("this run faults");
         assert_eq!(
             context.registers[11], 0x4000,
             "the first instruction after the call ran"
@@ -5555,7 +5967,9 @@ mod tests {
         let mut context = context(&mut memory);
         context.registers[1] = 0xdead_0000;
 
-        runtime.call(0x1000, &mut context);
+        runtime
+            .call(0x1000, &mut context)
+            .expect_err("this run faults");
         assert_eq!(context.fault, crate::GUEST_MEMORY_FAULT, "the load faulted");
         assert_eq!(
             context.fault_address, 0xdead_0000,
@@ -5585,7 +5999,9 @@ mod tests {
         let mut memory = GuestMemory::new().expect("guest memory");
         let mut context = context(&mut memory);
         context.registers[1] = 0xdead_0000;
-        runtime.call(0x1000, &mut context);
+        runtime
+            .call(0x1000, &mut context)
+            .expect_err("this run faults");
         assert_eq!(
             context.fault, CALL_TARGET_FAULT,
             "the dispatcher refused the target the guest named"
@@ -5606,7 +6022,9 @@ mod tests {
         let runtime = TranslationRuntime::new(map_of(0x1000, &[0xd280_0000]));
         let mut memory = GuestMemory::new().expect("guest memory");
         let mut context = context(&mut memory);
-        runtime.call(0x1000, &mut context);
+        runtime
+            .call(0x1000, &mut context)
+            .expect_err("this run faults");
         assert_eq!(
             context.fault,
             crate::GUEST_MEMORY_FAULT,
@@ -5627,7 +6045,9 @@ mod tests {
         let runtime = TranslationRuntime::new(map_of(0x1000, &[0xd65f_03c0]));
         let mut memory = GuestMemory::new().expect("guest memory");
         let mut context = context(&mut memory);
-        runtime.call(0x1000, &mut context);
+        runtime
+            .call(0x1000, &mut context)
+            .expect("the chain returns a result");
         assert_eq!(context.fault, 0);
         assert_eq!(
             context.fault_address_valid, 0,
@@ -5666,7 +6086,9 @@ mod tests {
         let mut memory = GuestMemory::new().expect("guest memory");
         let mut context = context(&mut memory);
         assert_eq!(
-            runtime.call(0x1000, &mut context),
+            runtime
+                .call(0x1000, &mut context)
+                .expect("the chain returns a result"),
             123,
             "the callee's value comes back through the caller"
         );
@@ -5699,9 +6121,14 @@ mod tests {
         let runtime = TranslationRuntime::new(two_regions(&unsupported));
         let mut memory = GuestMemory::new().expect("guest memory");
         let mut context = context(&mut memory);
-        let result = runtime.call(0x1000, &mut context);
+        let error = runtime
+            .call(0x1000, &mut context)
+            .expect_err("this run faults");
         assert_eq!(context.fault, CALL_TARGET_FAULT, "the call faulted");
-        assert_eq!(result, 0);
+        assert!(
+            matches!(error, EngineError::CallTarget { .. }),
+            "a call that cannot lower is a refused call target: {error}"
+        );
         assert!(
             runtime.cached_addresses().contains(&0x1000),
             "the caller was translated and cached"
@@ -5755,7 +6182,12 @@ mod tests {
         let runtime = TranslationRuntime::new(chain_map(20));
         let mut memory = GuestMemory::new().expect("guest memory");
         let mut context = context(&mut memory);
-        assert_eq!(runtime.call(0x1000, &mut context), 7);
+        assert_eq!(
+            runtime
+                .call(0x1000, &mut context)
+                .expect("the chain returns a result"),
+            7
+        );
         assert_eq!(context.fault, 0, "the chain finished without a fault");
         assert!(
             runtime.translations() > 1,
@@ -5773,7 +6205,12 @@ mod tests {
         let runtime = TranslationRuntime::new(chain_map(3));
         let mut memory = GuestMemory::new().expect("guest memory");
         let mut context = context(&mut memory);
-        assert_eq!(runtime.call(0x1000, &mut context), 7);
+        assert_eq!(
+            runtime
+                .call(0x1000, &mut context)
+                .expect("the chain returns a result"),
+            7
+        );
         assert_eq!(context.fault, 0);
         assert_eq!(
             runtime.translations(),
@@ -5796,7 +6233,9 @@ mod tests {
         let mut memory = GuestMemory::new().expect("guest memory");
         let mut taken = context(&mut memory);
         assert_eq!(
-            runtime.call(0x1000, &mut taken),
+            runtime
+                .call(0x1000, &mut taken)
+                .expect("the chain returns a result"),
             123,
             "x0 == 0 takes the branch"
         );
@@ -5805,7 +6244,9 @@ mod tests {
         let mut fallthrough = context(&mut memory);
         fallthrough.registers[0] = 1;
         assert_eq!(
-            runtime.call(0x1000, &mut fallthrough),
+            runtime
+                .call(0x1000, &mut fallthrough)
+                .expect("the chain returns a result"),
             7,
             "x0 != 0 stays in the body"
         );
@@ -5816,10 +6257,20 @@ mod tests {
         let runtime = TranslationRuntime::new(map_of(0x1000, &CALLEE));
         let mut memory = GuestMemory::new().expect("guest memory");
         let mut context = context(&mut memory);
-        assert_eq!(runtime.call(0x1000, &mut context), 123);
+        assert_eq!(
+            runtime
+                .call(0x1000, &mut context)
+                .expect("the chain returns a result"),
+            123
+        );
         assert_eq!(runtime.translations(), 1, "one target translated");
         assert_eq!(runtime.cached_addresses(), vec![0x1000]);
-        assert_eq!(runtime.call(0x1000, &mut context), 123);
+        assert_eq!(
+            runtime
+                .call(0x1000, &mut context)
+                .expect("the chain returns a result"),
+            123
+        );
         assert_eq!(
             runtime.translations(),
             1,
@@ -5833,7 +6284,13 @@ mod tests {
         let runtime = TranslationRuntime::new(map_of(0x1000, &CALLEE));
         let mut memory = GuestMemory::new().expect("guest memory");
         let mut context = context(&mut memory);
-        assert_eq!(runtime.call(0x9000, &mut context), 0);
+        let error = runtime
+            .call(0x9000, &mut context)
+            .expect_err("this run faults");
+        assert!(
+            matches!(error, EngineError::CallTarget { .. }),
+            "a target outside every region is a refused call target: {error}"
+        );
         assert_eq!(context.fault, CALL_TARGET_FAULT);
         assert_eq!(
             runtime.refusal(),
@@ -5864,7 +6321,13 @@ mod tests {
         // there; what it reads is not what the call goes through, the map is.
         memory.map_zeroed(0x3000, 0x100).expect("slot page");
         let mut context = context(&mut memory);
-        assert_eq!(runtime.call(0x1000, &mut context), 0);
+        let error = runtime
+            .call(0x1000, &mut context)
+            .expect_err("this run faults");
+        assert!(
+            matches!(error, EngineError::CallTarget { .. }),
+            "the slot held an address no body starts at, which is a refused call target: {error}"
+        );
         assert_eq!(context.fault, CALL_TARGET_FAULT);
         assert_eq!(
             runtime.refusal(),
@@ -5884,7 +6347,12 @@ mod tests {
         let mut memory = GuestMemory::new().expect("guest memory");
         let mut context = context(&mut memory);
         context.registers[30] = 0x2000;
-        assert_eq!(runtime.call(0x1000, &mut context), 123);
+        assert_eq!(
+            runtime
+                .call(0x1000, &mut context)
+                .expect("the chain returns a result"),
+            123
+        );
         assert_eq!(
             context.registers[30], 0x2000,
             "the caller's return address is restored"

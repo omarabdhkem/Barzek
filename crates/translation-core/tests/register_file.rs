@@ -50,7 +50,12 @@ fn a_body_that_writes_one_register_leaves_the_other_thirty_bit_identical() {
     }
     let before = context.registers;
 
-    assert_eq!(runtime.call(0x1000, &mut context), 123);
+    assert_eq!(
+        runtime
+            .call(0x1000, &mut context)
+            .expect("the chain returns a result"),
+        123
+    );
     assert_eq!(context.fault, 0, "the body finished without a fault");
     assert_eq!(context.registers[0], 123, "X0 is the body's result");
     for index in 1..31 {
@@ -81,7 +86,12 @@ fn a_body_that_writes_a_register_has_that_write_visible() {
         *register = 0x3000_0000_0000_0000 + index as u64;
     }
 
-    assert_eq!(runtime.call(0x1000, &mut context), 123);
+    assert_eq!(
+        runtime
+            .call(0x1000, &mut context)
+            .expect("the chain returns a result"),
+        123
+    );
     assert_eq!(context.fault, 0);
     assert_eq!(
         context.registers[20], 7,
@@ -115,7 +125,12 @@ fn a_chain_leaves_the_registers_it_does_not_write_bit_identical() {
     }
     let before = context.registers;
 
-    assert_eq!(runtime.call(0x1000, &mut context), 123);
+    assert_eq!(
+        runtime
+            .call(0x1000, &mut context)
+            .expect("the chain returns a result"),
+        123
+    );
     assert_eq!(context.fault, 0);
     for index in 1..31 {
         assert_eq!(

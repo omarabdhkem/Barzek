@@ -73,13 +73,13 @@ fn translated(library: &LoadedLibrary, mut memory: GuestMemory) -> u64 {
     context.exception_pc = 0;
     context.fault_address = 0;
     context.fault_address_valid = 0;
-    let result = runtime.call(symbol.address, &mut context);
-    assert_eq!(
-        context.fault, 0,
-        "the translated run faulted with code {}",
-        context.fault
-    );
-    result
+    // The return value is the failure channel now: a run that faults returns an
+    // error here rather than a value with `context.fault` set beside it, so this
+    // assertion is the one that pins "it ran". `context.fault` remains the block's
+    // own record, which is why nothing reads it after a call any more.
+    runtime
+        .call(symbol.address, &mut context)
+        .expect("the translated run returns a result rather than an error")
 }
 
 #[test]

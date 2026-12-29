@@ -2048,7 +2048,9 @@ mod tests {
             .find(|symbol| symbol.name == "add")
             .expect("the caller is in the symbol table")
             .address;
-        let result = runtime.call(caller, &mut context);
+        let result = runtime
+            .call(caller, &mut context)
+            .expect("the chain returns a result");
 
         assert_eq!(context.fault, 0, "the chain finishes without a fault");
         assert_eq!(

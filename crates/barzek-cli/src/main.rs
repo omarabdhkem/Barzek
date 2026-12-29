@@ -211,7 +211,9 @@ fn call(
     context.exception_pc = 0;
     context.fault_address = 0;
     context.fault_address_valid = 0;
-    let result = runtime.call(symbol.address, &mut context);
+    let result = runtime
+        .call(symbol.address, &mut context)
+        .expect("the chain returns a result");
     match context.fault {
         0 => Ok(result),
         GUEST_MEMORY_FAULT => Err(format!(

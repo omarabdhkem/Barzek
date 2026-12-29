@@ -63,12 +63,9 @@ fn run_on_both_backends(library: &LoadedLibrary, name: &str, arguments: [u64; 6]
     context.exception_pc = 0;
     context.fault_address = 0;
     context.fault_address_valid = 0;
-    let translated = runtime.call(address, &mut context);
-    assert_eq!(
-        context.fault, 0,
-        "the translated run faulted with code {}",
-        context.fault
-    );
+    let translated = runtime
+        .call(address, &mut context)
+        .expect("the translated run returns a result rather than an error");
 
     assert_eq!(
         translated, interpreted,
