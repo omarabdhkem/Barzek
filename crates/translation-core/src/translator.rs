@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 62;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 63;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
