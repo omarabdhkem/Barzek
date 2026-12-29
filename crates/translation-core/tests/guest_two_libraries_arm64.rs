@@ -148,3 +148,32 @@ fn a_librarys_data_is_at_its_own_reserved_address() {
         A
     );
 }
+
+#[test]
+fn a_window_comes_back_when_a_library_is_unloaded() {
+    // A process that loads and unloads in a loop - which is what the bridge's
+    // lifecycle test does, and what a phone's runtime does - must not run out of
+    // guest space by doing nothing wrong. The loop is longer than the space holds
+    // at once, and every object is dropped before the next is loaded, so this
+    // passes only if the window is given back.
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let path = directory.path().join("libbarzek_a.so");
+    std::fs::write(&path, constant_image(A)).expect("write the fixture");
+    let mut first = 0;
+    for round in 0..300 {
+        let library =
+            LoadedLibrary::load(&path).unwrap_or_else(|error| panic!("round {round}: {error}"));
+        if round == 0 {
+            first = library.base();
+        }
+        assert!(
+            (RESERVED_BASE..RESERVED_LIMIT).contains(&library.base()),
+            "round {round}: base {:#x} left the reserved space",
+            library.base()
+        );
+    }
+    assert!(
+        (RESERVED_BASE..RESERVED_LIMIT).contains(&first),
+        "the first window is in the reserved space"
+    );
+}

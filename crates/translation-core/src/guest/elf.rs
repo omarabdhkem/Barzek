@@ -228,6 +228,8 @@ pub struct Symbol {
 /// The image is mapped into ordinary anonymous memory (not executable). It is
 /// used as a source for symbol lookup and code bytes for translation.
 pub struct LoadedLibrary {
+    /// The guest window this object holds, returned when the object is dropped.
+    _window: crate::guest::address_space::Reservation,
     elf_digest: ElfDigest,
     image: Box<[u8]>,
     base: u64,
@@ -361,6 +363,8 @@ struct RawObject {
     elf_digest: ElfDigest,
     image: Box<[u8]>,
     base: u64,
+    /// The guest window this object holds, handed on to the `LoadedLibrary`.
+    window: crate::guest::address_space::Reservation,
     symbol_table: usize,
     string_table: usize,
     string_table_size: usize,
@@ -460,6 +464,7 @@ impl RawObject {
 
     fn into_library(self) -> LoadedLibrary {
         LoadedLibrary {
+            _window: self.window,
             elf_digest: self.elf_digest,
             image: self.image,
             base: self.base,
@@ -587,9 +592,10 @@ fn parse_object(bytes: &[u8]) -> Result<RawObject, ElfError> {
     // not from the host buffer's pointer. A host pointer would put the host's
     // allocator inside every translation and let two libraries overlap; a window
     // from `address_space` is the guest's own address, reserved for this object.
-    let base = crate::guest::address_space::reserve(image_len as u64).ok_or_else(|| {
+    let window = crate::guest::address_space::reserve(image_len as u64).ok_or_else(|| {
         ElfError::unsupported("the guest address space has no window left for another library")
     })?;
+    let base = window.base();
 
     let dynamic_entries = match dynamic {
         Some(segment) => DynamicEntries::parse(bytes, &segment)?,
@@ -676,6 +682,7 @@ fn parse_object(bytes: &[u8]) -> Result<RawObject, ElfError> {
         elf_digest,
         image: image.into_boxed_slice(),
         base,
+        window,
         symbol_table,
         string_table,
         string_table_size,
