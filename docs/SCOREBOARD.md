@@ -82,7 +82,25 @@ the code.
 | measurement | commit | tool | value |
 | --- | --- | --- | --- |
 | pre-instrument baseline | `5474966` | the harness before 26 December 2026 | 1,291 of 9,325, 13.8% |
-| the same tree, new instrument | `d8fb7d8` | the harness that translates a unit containing the callee and states the unit it built | **1,292 of 9,325, 13.9%** |
+| the same tree, new instrument | `1fb4d3a` | the harness that translates a unit containing the callee and states the unit it built | **1,292 of 9,325, 13.9%** |
+
+**Correction, 2026-12-29: this row named `d8fb7d8` as the commit, and that tree does not
+carry the instrument.** Measured with `python3 scripts/blocker-report.py` in a worktree at
+each commit, over the corpus pinned in `scripts/corpus.lock`:
+
+| commit | `libc.so.6` | total |
+| --- | --- | --- |
+| `d8fb7d8` | 237 of 2,683 | 1,291 of 9,325 |
+| `1fb4d3a` | 238 of 2,683 | **1,292 of 9,325** |
+
+The other four libraries are identical in both runs, so the difference is one function in
+`libc.so.6`, and it is real rather than a typo: it is the unit offering's first function,
+which is what the instrument was built to find. `d8fb7d8` is where the call mechanism
+merged (`feat/cross-function-return`); the unit offering landed later, in `b8cf6cd`
+(#100, `feat/coverage-unit`), which is inside `1fb4d3a`. At `d8fb7d8` the command
+therefore reports the earlier harness's number, 1,291, and the row was attributing 1,292
+to a tree that cannot produce it. The value is unchanged and the commit is corrected; the
+old cell is kept in this paragraph as the record of what it said.
 
 The instrument change bought one function and the cause table below, which is the more
 valuable of the two. No number is compared across the change until both baselines are
