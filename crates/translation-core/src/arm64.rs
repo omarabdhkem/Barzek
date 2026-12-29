@@ -2604,26 +2604,26 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         });
     }
 
-    // `CAS`: `sz 001000 L 1 Rs o0 Rn Rt`. The ordering bits are hints at one
-    // thread, so only the shape and the registers matter here.
-    // The mask covers bits 23:21 as well: without them the load-exclusive group
-    // (`LDXR`, `0x085f7c00`) matches, and it decodes as a CAS whose `Rs` is 31.
-    // The mask covers bits 23:21, because without them the load-exclusive group
-    // matches: `LDXR`'s `0x085f7c00` and `STXR`'s `0x08107c00` both carry
-    // `001000` at 29:24 and `111111` at 15:10, so a mask that stops there takes
-    // them for a CAS whose `Rs` is whatever those words hold - 31 in the image's
-    // `ldxr x0, [x2]`, which is the stack pointer's slot in the frame.
-    // The mask ignores `L` (bit 22) and `o0` (bit 15), which together choose
-    // CAS, CASA, CASL or CASAL. The ordering is a hint at one thread, so all
-    // four compare and swap the same way, and refusing three of them refused
-    // `__aarch64_cas4_acq`'s own word.
+    // `CAS`: `sz 001000 1 L 1 Rs o0 11111 Rn Rt`. The ordering bits are hints at
+    // one thread, so only the shape and the registers matter here.
+    //
+    // The mask fixes bits 29:24 at `001000`, bit 23 at one, bit 21 at one and
+    // bits 15:10 at `11111`. Bit 23 and bit 21 are what keep the neighbouring
+    // groups out: `LDXR`'s `0x085f7c00` and `STXR`'s `0x08107c00` carry
+    // `001000` at 29:24 and `11111` at 15:10 with bit 23 clear, so a mask that
+    // stopped there would take them for a CAS whose `Rs` is whatever those words
+    // hold - 31 in the image's `ldxr x0, [x2]`, which is the stack pointer's
+    // slot in the frame - and a word with bit 21 clear belongs to the pair
+    // group, which this decoder does not implement.
+    //
+    // The mask leaves `L` (bit 22) and `o0` (bit 15) out, and those two bits are
+    // the whole difference between CAS, CASA, CASL and CASAL. All four are
+    // allocated: capstone 5.0.7 reads `0x88a0fc41` as `casl w0, w1, [x2]`. The
+    // ordering is a hint at one thread, so all four compare and swap the same
+    // way, and this arm refused CASL until it was measured - on the belief that
+    // release without acquire was unallocated, which was a belief about the
+    // encoding rather than a check of it.
     if word & 0x3fa0_7c00 == 0x08a0_7c00 {
-        // `o0` set with `L` clear is CASL, and the architecture leaves it
-        // unallocated; the disassembler refuses the encoding, so this does too
-        // rather than accepting a word no assembler emits.
-        if (word >> 15) & 1 == 1 && (word >> 22) & 1 == 0 {
-            return Err(TranslationError::UnsupportedInstruction { word, offset });
-        }
         let wide = (word >> 30) & 0x3 == 0b11;
         let rs = ((word >> 16) & 0x1f) as u8;
         let rn = ((word >> 5) & 0x1f) as u8;
@@ -4221,14 +4221,16 @@ mod tests {
 
     #[test]
     fn the_compare_and_swap_family_decodes_its_ordering_bits_and_refuses_the_gap() {
-        // CAS, CASA and CASAL differ only in the ordering bits, and at one
-        // thread all three compare and swap the same way. CASL - `o0` set with
-        // `L` clear - is unallocated in the architecture and the disassembler
-        // refuses 0x88c07c41, so this does too.
+        // CAS, CASA, CASL and CASAL differ only in the ordering bits, and at one
+        // thread all four compare and swap the same way. CASL used to be refused
+        // here on the belief that release without acquire was unallocated;
+        // capstone 5.0.7 reads its word, so the word is decoded now.
         for (word, name) in [
             (0x88a0_7c41u32, "cas w0, w1, [x2]"),
             (0x88e0_7c41, "casa w0, w1, [x2]"),
             (0xc8e0_7c41, "casa x0, x1, [x2]"),
+            (0x88a0_fc41, "casl w0, w1, [x2]"),
+            (0xc8a0_fc41, "casl x0, x1, [x2]"),
             (0x88e0_7c61, "casal w0, w1, [x2]"),
         ] {
             match crate::arm64::decode(word, 0) {
@@ -4236,10 +4238,15 @@ mod tests {
                 other => panic!("{name} ({word:#x}) should decode, got {other:?}"),
             }
         }
+        // The word this arm does not take is the one with bit 21 clear, which is
+        // the pair group rather than the single compare-and-swap: 0x88c07c41 has
+        // bit 23 set and bit 21 clear, the decoder refuses it, and so does
+        // capstone. It was labelled CASL here, which was wrong - CASL sets `o0`
+        // and keeps bit 21, and 0x88a0fc41 is its word.
         assert!(
             crate::arm64::decode(0x88c0_7c41, 0).is_err(),
-            "CASL (0x88c07c41) is unallocated in the architecture, and the \
-             disassembler refuses it; nothing emits it and nothing should accept it"
+            "0x88c07c41 is in the pair group (bit 21 clear), which this decoder \
+             does not implement"
         );
     }
 
