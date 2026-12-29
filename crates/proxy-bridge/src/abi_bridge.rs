@@ -81,7 +81,7 @@ pub fn create_trampoline(
 /// Bytes the trampoline reserves for the context: the register file, `sp`,
 /// `flags`, `fault`, the memory pointer, the chain's remaining steps and the
 /// thread pointer, the exception immediate and the exception instruction's pc.
-const GUEST_CONTEXT_SIZE: usize = GUEST_REGISTERS * 8 + 80;
+const GUEST_CONTEXT_SIZE: usize = std::mem::size_of::<translation_core::GuestContext>();
 
 /// Create a W^X trampoline for one translated x86_64 block.
 ///
@@ -693,5 +693,74 @@ mod tests {
             2,
             "the guest's write landed in the caller's memory"
         );
+    }
+}
+
+#[cfg(test)]
+mod context_layout_tests {
+    use super::GUEST_REGISTERS;
+
+    #[test]
+    fn the_stubs_field_offsets_are_the_contexts_field_offsets() {
+        // The stub writes the context at `GUEST_REGISTERS * 8 + k` and the block
+        // reads it with `offset_of!`. If the two ever disagree, the guest reads
+        // its stack pointer out of the flags and the fault path reports nonsense -
+        // and the debug assertion that compares sizes does not run in a release
+        // build, which is the build that ships. This test runs in both.
+        use std::mem::offset_of;
+        let base = GUEST_REGISTERS * 8;
+        for (field, actual, stub) in [
+            ("sp", offset_of!(translation_core::GuestContext, sp), base),
+            (
+                "flags",
+                offset_of!(translation_core::GuestContext, flags),
+                base + 8,
+            ),
+            (
+                "fault",
+                offset_of!(translation_core::GuestContext, fault),
+                base + 16,
+            ),
+            (
+                "memory",
+                offset_of!(translation_core::GuestContext, memory),
+                base + 24,
+            ),
+            (
+                "steps",
+                offset_of!(translation_core::GuestContext, steps),
+                base + 32,
+            ),
+            (
+                "thread_pointer",
+                offset_of!(translation_core::GuestContext, thread_pointer),
+                base + 40,
+            ),
+            (
+                "exception",
+                offset_of!(translation_core::GuestContext, exception),
+                base + 48,
+            ),
+            (
+                "exception_pc",
+                offset_of!(translation_core::GuestContext, exception_pc),
+                base + 56,
+            ),
+            (
+                "fault_address",
+                offset_of!(translation_core::GuestContext, fault_address),
+                base + 64,
+            ),
+            (
+                "fault_address_valid",
+                offset_of!(translation_core::GuestContext, fault_address_valid),
+                base + 72,
+            ),
+        ] {
+            assert_eq!(
+                actual, stub,
+                "the stub writes {field} at {stub}, the context has it at {actual}"
+            );
+        }
     }
 }
