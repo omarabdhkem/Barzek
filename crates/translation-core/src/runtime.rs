@@ -510,6 +510,12 @@ impl TranslationRuntime {
 
     /// The bytes this runtime translated for `entry`, when it holds them.
     ///
+    /// The copy is read back out of the sealed executable mapping rather than
+    /// from a side buffer, which is fine here and not everywhere: a platform
+    /// that refuses to read pages mapped execute-only will need the runtime to
+    /// keep the bytes it emitted. That is a change to the translation path, not
+    /// to the cache, so it is not made here.
+    ///
     /// A host that keeps a disk cache writes these out and, in the next process,
     /// hands them back with [`seed`](Self::seed). They are the unit's bytes, and
     /// a unit is built from the entry it was entered at - so the entry is part of

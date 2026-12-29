@@ -4,8 +4,8 @@ use std::io;
 use std::sync::Arc;
 
 use translation_core::{
-    CodeMap, ExecutableCode, GuestContext, GuestMemory, MAX_EXECUTION_STEPS, ReferenceInterpreter,
-    STEP_BUDGET_FAULT, TranslationError, TranslationRuntime,
+    CodeMap, EngineError, ExecutableCode, GuestContext, GuestMemory, MAX_EXECUTION_STEPS,
+    ReferenceInterpreter, STEP_BUDGET_FAULT, TranslationError, TranslationRuntime,
 };
 
 use crate::native_bridge::set_last_error;
@@ -457,6 +457,19 @@ pub fn run_map_entry(runtime: &TranslationRuntime, entry: u64, arguments: [u64; 
         Ok(value) => {
             set_last_error("no error");
             value
+        }
+        Err(EngineError::StepBudget { max_steps }) => {
+            // The wording the interpreter path produces, and without a second
+            // "execution fault:" in front of it: `EngineError`'s own text for
+            // this variant already carries that prefix, and the two backends
+            // must not describe the same exhaustion two ways.
+            set_last_error(format!(
+                "execution fault: {}",
+                TranslationError::StepBudgetExceeded {
+                    max_steps: max_steps as usize,
+                }
+            ));
+            u64::MAX
         }
         Err(error) => {
             set_last_error(format!("execution fault: {error}"));

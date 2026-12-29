@@ -182,14 +182,17 @@ fn trampoline_cache_single_function_child() {
         other => panic!("unexpected fixture function `{other}`"),
     };
     let digest = ElfDigest::from_elf(&fs::read(&fixture_path).unwrap());
-    let cache = CodeCache::for_translator(
+    // The entry is keyed on the entry, not the symbol: a unit is the closure of
+    // bodies built from the address it was entered at, and two entries with the
+    // same body set still need different bytes. The assertions below are
+    // unchanged - the payload is still read back and compared byte for byte.
+    let cache = CodeCache::for_unit(
         &cache_dir,
         "translator-interpreter",
-        &function,
         offset,
-        size,
         TRANSLATOR_CACHE_VERSION,
     );
+    let _ = size;
     let payload = cache
         .lookup(digest)
         .unwrap()
