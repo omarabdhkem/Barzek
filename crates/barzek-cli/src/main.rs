@@ -44,7 +44,7 @@ use translation_core::guest::code_map::code_map_for;
 use translation_core::guest::elf::LoadedLibrary;
 use translation_core::guest::images::{constant_image, image};
 use translation_core::{
-    GUEST_MEMORY_FAULT, GuestContext, GuestMemory, MAX_EXECUTION_STEPS, TranslationRuntime,
+    EngineError, GuestContext, GuestMemory, MAX_EXECUTION_STEPS, TranslationRuntime,
     TranslationUnit, TranslatorBackend, UnitBody,
 };
 
@@ -211,16 +211,18 @@ fn call(
     context.exception_pc = 0;
     context.fault_address = 0;
     context.fault_address_valid = 0;
-    let result = runtime
-        .call(symbol.address, &mut context)
-        .expect("the chain returns a result");
-    match context.fault {
-        0 => Ok(result),
-        GUEST_MEMORY_FAULT => Err(format!(
-            "{function} faulted on a guest memory access at {:#x}",
-            context.fault_address
+    // The fault is the `Err` now, so it is matched rather than read out of the
+    // context afterwards. An `.expect` here would abort on exactly the case the
+    // sentences below exist for, and the sentence is what a person reads when a
+    // run stops.
+    match runtime.call(symbol.address, &mut context) {
+        Ok(result) => Ok(result),
+        Err(EngineError::GuestMemory {
+            address: Some(address),
+        }) => Err(format!(
+            "{function} faulted on a guest memory access at {address:#x}"
         )),
-        fault => Err(format!("{function} faulted with code {fault}")),
+        Err(error) => Err(format!("{function} faulted: {error}")),
     }
 }
 
