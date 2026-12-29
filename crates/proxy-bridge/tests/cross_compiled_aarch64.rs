@@ -135,7 +135,10 @@ fn guest_image_is_read_write_and_never_executable() {
     };
     let library = LoadedLibrary::load(&fixture.path).unwrap();
 
-    let permissions = common::mapping_permissions(library.base() as usize)
+    // The image lives in the loader's own buffer on the host; `base()` is the
+    // guest window reserved for the object and is not mapped on the host at all.
+    // Same property, asked at the address that holds the bytes.
+    let permissions = common::mapping_permissions(library.host_image_address() as usize)
         .expect("guest image must be mapped in this process");
     assert!(
         permissions.starts_with("rw"),
