@@ -128,13 +128,16 @@ fn main() {
         bump("decodes", &mut counts);
 
         // 2. Does it lower on its own?
+        let mut alone_ok = false;
         let alone = backend.translate(&TranslationRequest {
             code: &code,
             guest_address: start,
         });
         match &alone {
-            Ok(_) => bump("lowers", &mut counts),
-            Err(TranslationError::InvalidBranchTarget { .. }) => bump("lowers", &mut counts),
+            Ok(_) | Err(TranslationError::InvalidBranchTarget { .. }) => {
+                bump("lowers", &mut counts);
+                alone_ok = true;
+            }
             Err(_) => {}
         }
 
@@ -180,6 +183,12 @@ fn main() {
             if with_callees {
                 bump("translates with callees", &mut counts);
             }
+        }
+        match (alone_ok, unit.is_ok()) {
+            (true, true) => bump("lowers and its FDE callees translate", &mut counts),
+            (true, false) => bump("lowers, FDE callees do not translate", &mut counts),
+            (false, true) => bump("lowers only with its FDE callees", &mut counts),
+            (false, false) => {}
         }
     }
 
