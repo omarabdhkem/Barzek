@@ -2248,8 +2248,11 @@ mod tests {
     #[test]
     fn the_interpreter_broadcasts_and_combines_vector_registers() {
         // `dup v0.16b, w1` then `eor v2.16b, v0.16b, v1.16b`, the pair a memset
-        // uses to fill a vector with one byte and to test it.
-        let words: [u32; 3] = [0x4e01_0c20, 0x4e21_1c22, 0xd65f_03c0];
+        // uses to fill a vector with one byte and to test it. The second word was
+        // 0x4e21_1c22, which is size 00 with U=0 and therefore AND; EOR is the
+        // same fields with U=1. The assertion never noticed because the decoder
+        // called both of them EOR.
+        let words: [u32; 3] = [0x4e01_0c20, 0x6e21_1c22, 0xd65f_03c0];
         let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
         let function = ReferenceInterpreter::compile_at(&bytes, 0x1000).expect("body");
         let mut memory = GuestMemory::new().expect("memory");

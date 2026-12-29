@@ -4709,12 +4709,16 @@ mod tests {
     fn the_lowered_three_same_operations_agree_with_the_interpreter() {
         // DUP to seed v0, then eor, orr, and, add, sub, cmeq, sqadd and uqadd,
         // each reading v0 and v2 and writing v3, so every one of them sees a
-        // non-zero, non-uniform source.
+        // non-zero, non-uniform source. The logical three are selected by the
+        // size field: size 00 with U=1 is EOR, size 10 with U=0 is ORR, size 00
+        // with U=0 is AND. The words here were 0x4e22_1c23 ("eor"), 0x6e22_1c23
+        // ("orr") and 0x4e22_3c23 ("and"), which are AND, EOR and CMGE - the
+        // third of those is not a logical operation at all.
         let words: [u32; 10] = [
             0x4e01_0c20,
-            0x4e22_1c23,
             0x6e22_1c23,
-            0x4e22_3c23,
+            0x4ea2_1c23,
+            0x4e22_1c23,
             0x4e22_8423,
             0x6e22_8423,
             0x6e22_8c23,
