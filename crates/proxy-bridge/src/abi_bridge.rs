@@ -4,8 +4,8 @@ use std::io;
 use std::sync::Arc;
 
 use translation_core::{
-    ExecutableCode, GuestMemory, MAX_EXECUTION_STEPS, ReferenceInterpreter, STEP_BUDGET_FAULT,
-    TranslationError,
+    CodeMap, ExecutableCode, GuestContext, GuestMemory, MAX_EXECUTION_STEPS, ReferenceInterpreter,
+    STEP_BUDGET_FAULT, TranslationError, TranslationRuntime,
 };
 
 use crate::native_bridge::set_last_error;
@@ -413,6 +413,47 @@ extern "C" fn free_translated_guest_memory(memory: *mut GuestMemory) {
         // SAFETY: the trampoline passes the unique pointer returned by
         // translated_guest_memory exactly once after the translated block returns.
         drop(unsafe { Box::from_raw(memory) });
+    }
+}
+
+/// Run `entry` in `map` through the engine's dispatcher, answering the way the C
+/// boundary answers: the guest's own value on success, `u64::MAX` and a
+/// `getError` text on failure.
+///
+/// The map is the point of this entry point. A block sealed on its own has
+/// nothing to resolve a `bl` into - the translator refuses the branch outright,
+/// because the callee's address is outside the bytes of the one function it was
+/// handed - so a function that calls another can only run through a dispatcher
+/// that holds the map and enters the callee. This is the shape `barzek-run` uses
+/// and the reason it can run `calls_add`: `code_map_for` plus
+/// `TranslationRuntime`.
+#[cfg(target_arch = "x86_64")]
+pub fn call_map_entry(map: CodeMap, entry: u64, arguments: [u64; 6]) -> u64 {
+    let mut memory = match GuestMemory::new() {
+        Ok(memory) => memory,
+        Err(error) => {
+            // The same wording the interpreter path uses for the same failure.
+            set_last_error(format!("execution fault: {error}"));
+            return u64::MAX;
+        }
+    };
+    let mut context = GuestContext::entered_at(entry);
+    context.registers[..arguments.len()].copy_from_slice(&arguments);
+    // The guest's stack is the one the memory region created; zero is not a
+    // stack pointer, and a callee that saves a frame would fault on it.
+    context.sp = memory.stack_pointer();
+    context.steps = MAX_EXECUTION_STEPS as u64;
+    context.memory = &mut memory;
+    let runtime = TranslationRuntime::new(map);
+    match runtime.call(entry, &mut context) {
+        Ok(value) => {
+            set_last_error("no error");
+            value
+        }
+        Err(error) => {
+            set_last_error(format!("execution fault: {error}"));
+            u64::MAX
+        }
     }
 }
 
