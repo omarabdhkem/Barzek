@@ -393,8 +393,11 @@ pub unsafe extern "C" fn oem_nb_get_trampoline(
     // inside the function resolves into its callee instead of being refused for
     // naming an address outside one function's bytes. A backend that cannot
     // lower the entry from the map (the reference interpreter on a host with no
-    // x86_64 translator) keeps the plan path below; that is a fallback for a
-    // backend, never a split between leaf functions and callers.
+    // x86_64 translator) keeps the plan path below. That is a capability
+    // difference between backends, not a second translation path, and it is
+    // never a licence to split leaf functions from callers: which path a
+    // function takes is decided by what the backend can lower, never by whether
+    // its body happens to contain a call.
     let map = {
         let Some(library) = state.libraries.get(&id) else {
             set_last_error(format!("getTrampoline: invalid library handle 0x{id:x}"));
