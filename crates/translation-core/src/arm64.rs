@@ -189,6 +189,10 @@ pub enum FpMoveForm {
     /// `fmov <Vd>.D[1], <Xn>`: a general-purpose register into bytes 8..16 of a
     /// vector register, keeping bytes 0..8.
     GprToElement,
+    /// `fmov <Xd>, <Vn>.D[1]`: bytes 8..16 of a vector register into a
+    /// general-purpose register. The low half is not read and nothing is
+    /// written back to the vector register.
+    ElementToGpr,
 }
 
 /// A decoded instruction from the reference subset.
@@ -3042,8 +3046,12 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
             let rmode = (word >> 19) & 0x3;
             let opcode = (word >> 16) & 0x7;
             match (sf, fp_type, rmode, opcode) {
-                // `fmov <Xd>, <Dn>`: the low half of the vector register out.
+                // `fmov <Xd>, <Dn>` and `fmov <Wd>, <Sn>`: the low half of the
+                // vector register out, at each width.
                 (1, 0b01, 0b00, 0b110) => Some((FpMoveForm::ScalarToGpr, 8)),
+                (0, 0b00, 0b00, 0b110) => Some((FpMoveForm::ScalarToGpr, 4)),
+                // `fmov <Xd>, <Vn>.D[1]`: the high element out.
+                (1, 0b10, 0b01, 0b110) => Some((FpMoveForm::ElementToGpr, 8)),
                 // `fmov <Vd>.D[1], <Xn>`: the high element, low half kept.
                 (1, 0b10, 0b01, 0b111) => Some((FpMoveForm::GprToElement, 8)),
                 // `fmov <Sd>, <Wn>` and `fmov <Dd>, <Xn>`: a GPR into the low

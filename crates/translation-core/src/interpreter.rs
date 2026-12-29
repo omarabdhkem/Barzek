@@ -537,6 +537,12 @@ impl ReferenceInterpreter {
                             bytes[..width].copy_from_slice(&source[..width]);
                             write_register(&mut registers, rd, u64::from_le_bytes(bytes));
                         }
+                        FpMoveForm::ElementToGpr => {
+                            let source = memory.vector_register(rn as usize);
+                            let mut bytes = [0u8; 8];
+                            bytes.copy_from_slice(&source[8..16]);
+                            write_register(&mut registers, rd, u64::from_le_bytes(bytes));
+                        }
                         FpMoveForm::GprToElement => {
                             let source = read_register(&registers, rn);
                             let mut value = memory.vector_register(rd as usize);
