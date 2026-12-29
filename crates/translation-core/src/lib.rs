@@ -29,7 +29,7 @@ pub use interpreter::{
     ExecutionPlan, ExecutionState, MAX_EXECUTION_STEPS, Nzcv, ReferenceInterpreter,
 };
 pub use memory::GuestMemory;
-pub use runtime::{CALL_TARGET_FAULT, Outcome, TranslationRuntime};
+pub use runtime::{CALL_TARGET_FAULT, EngineError, Outcome, TranslationRuntime};
 pub use translator::{
     GUEST_MEMORY_FAULT, GuestContext, Options, STEP_BUDGET_FAULT, TRANSLATOR_CACHE_VERSION,
 };

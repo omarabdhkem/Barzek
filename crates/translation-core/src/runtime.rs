@@ -32,6 +32,101 @@ use crate::translator::{GuestContext, translate_from_map_on_demand};
 /// from [`crate::STEP_BUDGET_FAULT`], which is `2`.
 pub const CALL_TARGET_FAULT: u64 = 3;
 
+/// What ended a guest run without a result.
+///
+/// The engine's own failure channel, separate from the value: a run either
+/// returns the guest's `X0` or one of these, and never a value that has to be
+/// read against a second field to know which it is. The fault codes stay on
+/// [`GuestContext`] because they are the block ABI's own record; this is the
+/// answer built from them.
+///
+/// `Internal` exists because a defect in this crate is not a guest fault, and a
+/// person reading a log at three in the morning must not be sent looking at the
+/// guest for it. The boundary still has one channel to report through, so an
+/// internal defect leaves through it too - with wording that says where to look.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EngineError {
+    /// The guest touched memory it does not own.
+    ///
+    /// The address is the one the guest used, when the block recorded one: the
+    /// entry guard and the fault a body falls into when it runs off its end name
+    /// no address, because nothing the guest did named one.
+    GuestMemory {
+        /// The address the guest used, when the block recorded one.
+        address: Option<u64>,
+    },
+    /// The guest used up the chain's step budget.
+    StepBudget {
+        /// The budget the chain was given, which it used up.
+        max_steps: u64,
+    },
+    /// The guest branched, called or returned to an address no body starts at.
+    CallTarget {
+        /// The address the guest tried to enter.
+        target: u64,
+        /// The translator's own refusal for that address, when it produced one.
+        refusal: Option<crate::TranslationError>,
+    },
+    /// The guest raised an exception, breakpoint or halt with an instruction.
+    Exception {
+        /// The fault code the block recorded: exception, breakpoint or halt.
+        code: u64,
+        /// The immediate of the instruction that raised it.
+        immediate: u64,
+        /// The guest address of that instruction.
+        pc: u64,
+    },
+    /// A defect in the engine or the bridge, not in the guest.
+    Internal {
+        /// What the engine found wrong with itself, in its own words.
+        what: String,
+    },
+}
+
+impl std::fmt::Display for EngineError {
+    /// The one place a run's failure becomes text.
+    ///
+    /// The bridge renders its error string from here rather than assembling its
+    /// own, so the same failure cannot read two ways depending on which path
+    /// reported it. Wording that names a fault code is deliberately not used:
+    /// the code is an ABI detail, and the reader wants to know what happened.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::GuestMemory {
+                address: Some(address),
+            } => write!(formatter, "guest memory access failed at {address:#x}"),
+            Self::GuestMemory { address: None } => {
+                write!(
+                    formatter,
+                    "guest memory access failed at an address the guest did not name"
+                )
+            }
+            Self::StepBudget { max_steps } => write!(
+                formatter,
+                "execution fault: the step budget of {max_steps} steps is exhausted"
+            ),
+            Self::CallTarget {
+                target,
+                refusal: Some(refusal),
+            } => write!(formatter, "call target {target:#x} was refused: {refusal}"),
+            Self::CallTarget {
+                target,
+                refusal: None,
+            } => write!(
+                formatter,
+                "call target {target:#x} is not a body this map holds"
+            ),
+            Self::Exception { immediate, pc, .. } => write!(
+                formatter,
+                "the guest raised an exception (immediate {immediate}) at {pc:#x}"
+            ),
+            Self::Internal { what } => {
+                write!(formatter, "engine defect, not a guest fault: {what}")
+            }
+        }
+    }
+}
+
 /// What a block hands back to the chain's dispatcher.
 ///
 /// The block ABI: guest `X0..=X5` arrive in the host argument registers, the
@@ -476,6 +571,69 @@ impl TranslationRuntime {
             context.registers[30] = saved_return;
         }
         result
+    }
+
+    /// The error a finished run recorded, or `None` when it returned a result.
+    ///
+    /// One place turns the context's fault record into the engine's error. The
+    /// fault codes stay on the context because they are the block ABI; this is
+    /// the only reader that decides what each one means to a caller.
+    fn outcome(&self, context: &GuestContext) -> Option<EngineError> {
+        match context.fault {
+            0 => None,
+            crate::GUEST_MEMORY_FAULT => Some(EngineError::GuestMemory {
+                address: (context.fault_address_valid != 0).then_some(context.fault_address),
+            }),
+            crate::STEP_BUDGET_FAULT => Some(EngineError::StepBudget {
+                max_steps: crate::MAX_EXECUTION_STEPS as u64,
+            }),
+            CALL_TARGET_FAULT => Some(EngineError::CallTarget {
+                target: context.fault_address,
+                refusal: self.refusal(),
+            }),
+            crate::translator::EXCEPTION_FAULT
+            | crate::translator::BREAKPOINT_FAULT
+            | crate::translator::HALT_FAULT => Some(EngineError::Exception {
+                code: context.fault,
+                immediate: context.exception,
+                pc: context.exception_pc,
+            }),
+            other => Some(EngineError::Internal {
+                what: format!(
+                    "a run ended with fault code {other}, which no part of the engine sets"
+                ),
+            }),
+        }
+    }
+
+    /// [`call`](Self::call), with the failure in the return value.
+    ///
+    /// The run either returns the guest's `X0` or an [`EngineError`]. Nothing
+    /// about the run changes: this reads the record the same `call` leaves on the
+    /// context, and the context still carries it for a host that resumes.
+    pub fn call_checked(
+        &self,
+        target: u64,
+        context: &mut GuestContext,
+    ) -> Result<u64, EngineError> {
+        let result = self.call(target, context);
+        match self.outcome(context) {
+            Some(error) => Err(error),
+            None => Ok(result),
+        }
+    }
+
+    /// [`resume`](Self::resume), with the failure in the return value.
+    pub fn resume_checked(
+        &self,
+        target: u64,
+        context: &mut GuestContext,
+    ) -> Result<u64, EngineError> {
+        let result = self.resume(target, context);
+        match self.outcome(context) {
+            Some(error) => Err(error),
+            None => Ok(result),
+        }
     }
 
     /// Start keeping the guest state at each body entry, so a fault can be
