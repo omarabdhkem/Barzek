@@ -2901,19 +2901,31 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         let rm = ((word >> 16) & 0x1f) as u8;
         let rn = ((word >> 5) & 0x1f) as u8;
         let rd = (word & 0x1f) as u8;
+        // The key is `(u, opcode, size)`, not `(u, opcode)`: for the logical
+        // opcodes the architecture reuses the size field as part of the
+        // operation selector, so size 00 is AND/EOR, 01 BIC/BSL, 10 ORR/BIT and
+        // 11 ORN/BIF. Keying on `(u, opcode)` alone made size 00 AND decode as
+        // Eor and size 01 BIC decode as Orr - a plausible, wrong instruction,
+        // lowered and executed, rather than an unsupported one.
+        //
+        // The rule this table was written to, after three tables in one night
+        // were keyed on a subset of the fields that select the operation: list
+        // every field the encoding carries and say, for each, whether it is in
+        // the key, in the value, or deliberately ignored - and if it is ignored,
+        // why. The field that goes missing is always one the surrounding arms
+        // have already consumed, so it looks accounted for.
         let op = match (u, opcode, size) {
-            (0, 0b00011, _) => VectorOperation::Eor,
-            (1, 0b00011, _) => VectorOperation::Orr,
-            (0, 0b00111, _) => VectorOperation::And,
-            (1, 0b00111, _) => VectorOperation::Bic,
+            (0, 0b00011, 0b00) => VectorOperation::And,
+            (1, 0b00011, 0b00) => VectorOperation::Eor,
+            (0, 0b00011, 0b10) => VectorOperation::Orr,
+            (0, 0b00011, 0b01) => VectorOperation::Bic,
+            // CMHS is the unsigned form at every size. The signed CMGE beside it
+            // has no variant in the enum yet, so it refuses below rather than
+            // borrowing the unsigned one.
+            (1, 0b00111, _) => VectorOperation::CompareGreaterEqualUnsigned,
             (0, 0b10000, _) => VectorOperation::Add,
             (1, 0b10000, _) => VectorOperation::Sub,
             (1, 0b10001, _) => VectorOperation::CompareEqual,
-            // The comparisons and the unsigned max/min are named in the enum
-            // but deliberately not mapped yet: their opcode fields have to be
-            // read off the architecture's table rather than guessed from the
-            // neighbours, and a wrong mnemonic here is worse than a refusal.
-            // Until then they fall through to the refusal below.
             (0, 0b00001, _) => VectorOperation::SignedSaturatingAdd,
             (1, 0b00001, _) => VectorOperation::UnsignedSaturatingAdd,
             // Everything else in this group is refused by name: the engine has
@@ -3423,10 +3435,15 @@ mod tests {
                 index: 0,
             }
         );
-        // The zeroing idiom a memset usually uses: `eor v0.16b, v1.16b, v1.16b`.
-        // Q=1 and U=0 is the 0x4e top byte; the 0x6e one is ORR.
+        // The logical opcodes reuse the size field as part of the operation
+        // selector: at size 00, U=0 is AND and U=1 is EOR. This assertion used
+        // 0x4e21_1c20 - size 00, U=0 - and called it EOR, with a comment that
+        // said the 0x4e top byte was EOR and the 0x6e one ORR. Both halves were
+        // wrong: 0x4e21_1c20 is `and v0.16b, v1.16b, v1.16b` and the EOR is
+        // 0x6e21_1c20. The test agreed with the decoder's table, so it guarded
+        // the misreading instead of catching it.
         assert_eq!(
-            decode(0x4e21_1c20, 0).expect("eor decodes"),
+            decode(0x6e21_1c20, 0).expect("eor decodes"),
             Arm64Instruction::VectorThreeSame {
                 rd: 0,
                 rn: 1,
@@ -3435,6 +3452,48 @@ mod tests {
                 size: 1,
                 op: VectorOperation::Eor,
             }
+        );
+        // The same fields with U=0 are AND, and the size field carries the rest
+        // of the logical group: 01 is BIC, 10 ORR, 11 ORN.
+        // The size field is the operation selector here, so it is also the
+        // element size the decoded instruction carries: 00 AND/EOR at one byte,
+        // 01 BIC at two, 10 ORR at four.
+        for (word, expected, size, name) in [
+            (0x4e21_1c20u32, VectorOperation::And, 1u8, "and"),
+            (0x4e61_1c20, VectorOperation::Bic, 2, "bic"),
+            (0x4ea1_1c20, VectorOperation::Orr, 4, "orr"),
+        ] {
+            assert_eq!(
+                decode(word, 0).expect("the logical form decodes"),
+                Arm64Instruction::VectorThreeSame {
+                    rd: 0,
+                    rn: 1,
+                    rm: 1,
+                    q: true,
+                    size,
+                    op: expected,
+                },
+                "0x{word:08x} is {name}"
+            );
+        }
+        // ORN has no variant, so size 11 refuses rather than borrowing one.
+        assert!(decode(0x4ee1_1c20, 0).is_err(), "orn is not modelled");
+        // CMHS is the unsigned compare at every size; the signed CMGE beside it
+        // has no variant and refuses.
+        assert_eq!(
+            decode(0x6e21_3c20, 0).expect("cmhs decodes"),
+            Arm64Instruction::VectorThreeSame {
+                rd: 0,
+                rn: 1,
+                rm: 1,
+                q: true,
+                size: 1,
+                op: VectorOperation::CompareGreaterEqualUnsigned,
+            }
+        );
+        assert!(
+            decode(0x4e21_3c20, 0).is_err(),
+            "cmge signed is not modelled"
         );
         // The same group at halfword, word and doubleword element sizes.
         for (word, size) in [(0x4e61_0c20u32, 2u8), (0x4ea1_0c20, 4), (0x4ee1_0c20, 8)] {
