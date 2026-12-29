@@ -1,0 +1,163 @@
+//! Executable fixtures: small ARM64 shared objects the tests and the
+//! command-line tool load through the real loader.
+//!
+//! `#[doc(hidden)] pub` for the same reason `proxy_bridge::fixtures` is: this is
+//! test support, not API, and nothing in the engine calls it. What makes these
+//! images different from the loader fixtures next door is that every function in
+//! them is instructions the translator can lower, so an image here can be run
+//! rather than only mapped.
+//!
+//! The object is one `PT_LOAD` covering the whole file, one dynamic symbol
+//! table and one section header table, with the functions in `.text` at `0x200`
+//! and their names in `.dynstr`. There is no data segment: a test that needs a
+//! guest constant can add one with [`with_data`].
+
+/// Guest address of `add x0, x0, x1; ret`.
+pub const ADD: u64 = 0x200;
+/// Guest address of `str x0, [sp, #-16]!; mov x0, #0; ldr x0, [sp], #16; ret`.
+///
+/// The store and the load are what make this a stack test rather than an
+/// argument test: `x0` is cleared between them, so the value can only come back
+/// if it went to guest memory and returned.
+pub const STACK_ROUND_TRIP: u64 = 0x208;
+/// Guest address of `mov x0, sp; ret`.
+pub const SP_PROBE: u64 = 0x218;
+
+const FILE_LEN: usize = 0x800;
+const DYNSTR: usize = 0x420;
+const DYNSYM: usize = 0x340;
+const SHSTRTAB: usize = 0x500;
+const SECTION_HEADERS: usize = 0x600;
+
+const ADD_WORDS: [u32; 2] = [0x8b01_0000, 0xd65f_03c0];
+const STACK_WORDS: [u32; 4] = [0xf81f_0fe0, 0xd280_0000, 0xf841_07e0, 0xd65f_03c0];
+const SP_WORDS: [u32; 2] = [0x9100_03e0, 0xd65f_03c0];
+
+/// An object defining `add`, `stack_round_trip` and `sp_probe`.
+pub fn image() -> Vec<u8> {
+    let mut image = vec![0u8; FILE_LEN];
+    image[..4].copy_from_slice(b"\x7fELF");
+    image[4] = 2; // ELFCLASS64
+    image[5] = 1; // ELFDATA2LSB
+    image[6] = 1; // EV_CURRENT
+    put_u16(&mut image, 16, 3); // ET_DYN
+    put_u16(&mut image, 18, 183); // EM_AARCH64
+    put_u32(&mut image, 20, 1); // EV_CURRENT
+    put_u64(&mut image, 24, 0x200); // e_entry
+    put_u64(&mut image, 32, 64); // e_phoff
+    put_u64(&mut image, 40, SECTION_HEADERS as u64); // e_shoff
+    put_u16(&mut image, 52, 64); // e_ehsize
+    put_u16(&mut image, 54, 56); // e_phentsize
+    put_u16(&mut image, 56, 1); // e_phnum
+    put_u16(&mut image, 58, 64); // e_shentsize
+    put_u16(&mut image, 60, 5); // e_shnum
+    put_u16(&mut image, 62, 4); // e_shstrndx
+
+    // One PT_LOAD: the whole file, at offset zero, so a guest address is a file
+    // offset and the image can be mapped at the loader's base as it stands.
+    put_u32(&mut image, 64, 1); // p_type = PT_LOAD
+    put_u32(&mut image, 68, 5); // p_flags = R|X
+    put_u64(&mut image, 72, 0); // p_offset
+    put_u64(&mut image, 80, 0); // p_vaddr
+    put_u64(&mut image, 88, 0); // p_paddr
+    put_u64(&mut image, 96, FILE_LEN as u64); // p_filesz
+    put_u64(&mut image, 104, FILE_LEN as u64); // p_memsz
+    put_u64(&mut image, 112, 0x1000); // p_align
+
+    put_words(&mut image, ADD as usize, &ADD_WORDS);
+    put_words(&mut image, STACK_ROUND_TRIP as usize, &STACK_WORDS);
+    put_words(&mut image, SP_PROBE as usize, &SP_WORDS);
+
+    let strings = b"\0add\0stack_round_trip\0sp_probe\0";
+    image[DYNSTR..DYNSTR + strings.len()].copy_from_slice(strings);
+
+    // Null entry, then one defined global function per symbol.
+    let symbols = [
+        (0u32, 0u64, 0u64),
+        (1, ADD, ADD_WORDS.len() as u64 * 4),
+        (5, STACK_ROUND_TRIP, STACK_WORDS.len() as u64 * 4),
+        (22, SP_PROBE, SP_WORDS.len() as u64 * 4),
+    ];
+    for (index, (name, value, size)) in symbols.into_iter().enumerate() {
+        let base = DYNSYM + index * 24;
+        put_u32(&mut image, base, name);
+        if name != 0 {
+            image[base + 4] = 0x12; // STB_GLOBAL | STT_FUNC
+        }
+        put_u16(&mut image, base + 6, 1); // st_shndx = .text
+        put_u64(&mut image, base + 8, value);
+        put_u64(&mut image, base + 16, size);
+    }
+
+    let section_names = b"\0.text\0.dynsym\0.dynstr\0.shstrtab\0";
+    image[SHSTRTAB..SHSTRTAB + section_names.len()].copy_from_slice(section_names);
+    write_section(&mut image, 1, 1, 1, 6, ADD as usize, 0x20, 0, 4, 0);
+    write_section(&mut image, 2, 7, 11, 2, DYNSYM, 96, 3, 8, 24);
+    write_section(&mut image, 3, 15, 3, 2, DYNSTR, strings.len(), 0, 1, 0);
+    write_section(
+        &mut image,
+        4,
+        23,
+        3,
+        0,
+        SHSTRTAB,
+        section_names.len(),
+        0,
+        1,
+        0,
+    );
+    image
+}
+
+/// The image with eight bytes of guest data at `offset`, which a function can
+/// read through its own address.
+pub fn with_data(offset: usize, value: u64) -> Vec<u8> {
+    let mut image = image();
+    image[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+    image
+}
+
+fn put_words(image: &mut [u8], offset: usize, words: &[u32]) {
+    for (index, word) in words.iter().enumerate() {
+        put_u32(image, offset + index * 4, *word);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_section(
+    image: &mut [u8],
+    index: usize,
+    name: u32,
+    kind: u32,
+    flags: u64,
+    offset: usize,
+    size: usize,
+    link: u32,
+    alignment: u64,
+    entry_size: u64,
+) {
+    let base = SECTION_HEADERS + index * 64;
+    put_u32(image, base, name);
+    put_u32(image, base + 4, kind);
+    put_u64(image, base + 8, flags);
+    // The loader reads a section's guest address, not its file offset, so for an
+    // object linked at zero the two are the same number and both are written.
+    put_u64(image, base + 16, offset as u64); // sh_addr
+    put_u64(image, base + 24, offset as u64); // sh_offset
+    put_u64(image, base + 32, size as u64);
+    put_u32(image, base + 40, link);
+    put_u64(image, base + 48, alignment);
+    put_u64(image, base + 56, entry_size);
+}
+
+fn put_u16(image: &mut [u8], offset: usize, value: u16) {
+    image[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+}
+
+fn put_u32(image: &mut [u8], offset: usize, value: u32) {
+    image[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+}
+
+fn put_u64(image: &mut [u8], offset: usize, value: u64) {
+    image[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+}

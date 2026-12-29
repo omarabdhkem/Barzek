@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "crates/barzek-cli",
     "crates/proxy-bridge",
     "crates/translation-core",
 ]

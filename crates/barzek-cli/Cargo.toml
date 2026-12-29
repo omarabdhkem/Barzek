@@ -1,0 +1,17 @@
+[package]
+name = "barzek-cli"
+description = "Load an ARM64 shared object, call one function and print the result."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "barzek-run"
+path = "src/main.rs"
+
+[dependencies]
+translation-core = { path = "../translation-core" }
+
+[dev-dependencies]
+tempfile.workspace = true
