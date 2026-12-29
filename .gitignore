@@ -28,3 +28,7 @@ rustc-ice-*.txt
 .opencode/
 AGENTS.md
 CLAUDE.md
+
+# Python bytecode from the decode scripts, which are version- and
+# platform-specific and go stale whenever the script changes.
+__pycache__/
