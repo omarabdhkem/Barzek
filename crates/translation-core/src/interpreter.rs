@@ -2224,8 +2224,12 @@ mod tests {
     #[test]
     fn the_interpreter_moves_a_whole_vector_register_through_memory() {
         // `str q0, [x1]` then `ldr q1, [x1]`: sixteen bytes out and back. The Q
-        // form is size 10 with opc 00/01, which is the 0xbd top byte.
-        let words: [u32; 3] = [0xbd00_0020, 0xbd40_0021, 0xd65f_03c0];
+        // form is size 00 with opc 10 for the store and 11 for the load, which is
+        // the 0x3d8 and 0x3dc top halves. This test used 0xbd00_0020 and
+        // 0xbd40_0021, the word store and load, because the decoder's table said
+        // size 10 with opc 00 was the 128-bit form; the assertion was right and
+        // the words were the bug.
+        let words: [u32; 3] = [0x3d80_0020, 0x3dc0_0021, 0xd65f_03c0];
         let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
         let function = ReferenceInterpreter::compile_at(&bytes, 0x1000).expect("body");
         let mut memory = GuestMemory::new().expect("memory");
