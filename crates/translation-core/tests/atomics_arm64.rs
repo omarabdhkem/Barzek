@@ -27,8 +27,10 @@ fn bytes(words: &[u32]) -> Vec<u8> {
 
 /// `CAS`: `sz 001000 1 L 1 Rs o0 11111 Rn Rt`.
 ///
-/// `sz` picks 4 or 8 bytes, `L` is the acquire bit and `o0` the release bit.
-/// `L` set with `o0` clear is `CASL`, which the architecture leaves unallocated.
+/// `sz` picks 4 or 8 bytes. `L` (bit 22) is the acquire bit and `o0` (bit 15) the
+/// release bit, which spells `CAS`, `CASA`, `CASL` and `CASAL` in that order. All
+/// four are allocated; `CASL` alone is refused by the decoder today, so this
+/// helper is called with the three that decode.
 const fn cas(size_log: u32, acquire: bool, release: bool, rs: u8, rn: u8, rt: u8) -> u32 {
     (size_log << 30)
         | 0x0800_0000
@@ -43,8 +45,9 @@ const fn cas(size_log: u32, acquire: bool, release: bool, rs: u8, rn: u8, rt: u8
 }
 
 /// `LDXR`: the exclusive group with the load bit set and the status field
-/// unused. Bit 22 selects load from store; bit 23 is the acquire bit, which this
-/// decoder does not accept yet, so `LDAXR` is not expressible here.
+/// unused. Bit 22 selects load from store, and bit 15 is the acquire bit, which
+/// this decoder does not mask because the ordering is a hint at one thread:
+/// `LDAXR` is this word with bit 15 set, and it decodes to the same instruction.
 const fn load_exclusive(size_log: u32, rn: u8, rt: u8) -> u32 {
     (size_log << 30)
         | 0x0800_0000
@@ -56,6 +59,7 @@ const fn load_exclusive(size_log: u32, rn: u8, rt: u8) -> u32 {
 }
 
 /// `STXR`: the same group with `L` clear, and `Rs` naming the status register.
+/// `STLXR` is this word with bit 15 set.
 const fn store_exclusive(size_log: u32, rs: u8, rn: u8, rt: u8) -> u32 {
     (size_log << 30)
         | 0x0800_0000
@@ -63,6 +67,15 @@ const fn store_exclusive(size_log: u32, rs: u8, rn: u8, rt: u8) -> u32 {
         | (0x1f << 10)
         | ((rn as u32) << 5)
         | rt as u32
+}
+
+/// `LDAXR` and `STLXR`: the same words with the ordering bit set.
+const fn load_exclusive_acquire(size_log: u32, rn: u8, rt: u8) -> u32 {
+    load_exclusive(size_log, rn, rt) | (1 << 15)
+}
+
+const fn store_exclusive_release(size_log: u32, rs: u8, rn: u8, rt: u8) -> u32 {
+    store_exclusive(size_log, rs, rn, rt) | (1 << 15)
 }
 
 fn memory_with(contents: &[u8]) -> GuestMemory {
@@ -300,5 +313,39 @@ fn a_store_exclusive_without_the_load_reports_failure_and_writes_nothing() {
             "no monitor was taken, so the store reports one"
         );
         assert_eq!(memory, BEFORE, "and it writes nothing");
+    }
+}
+
+#[test]
+fn the_acquire_and_release_spellings_of_the_exclusive_pair_execute() {
+    // `LDAXR` and `STLXR` are the plain pair with bit 15 set. One thread has
+    // nothing to order against, so the answer has to be the plain pair's answer,
+    // and a decoder that refused these words would refuse the spellings a
+    // compiler emits for an `Acquire` load and a `Release` store.
+    for (size_log, width, new_value, expected) in [
+        (
+            0b10,
+            4usize,
+            0x0000_0000_ddcc_bbaau64,
+            0x8877_6655_ddcc_bbaau64,
+        ),
+        (0b11, 8, 0x0102_0304_0506_0708u64, 0x0102_0304_0506_0708u64),
+    ] {
+        let (registers, memory) = run(
+            &[
+                load_exclusive_acquire(size_log, 1, 0),
+                store_exclusive_release(size_log, 4, 1, 2),
+            ],
+            [0, DATA_ADDRESS, new_value, 0, 0xdead_beef_dead_beef, 0],
+            &data(),
+        );
+        assert_eq!(
+            registers[4], 0,
+            "width {width}: the ordered store reports success"
+        );
+        assert_eq!(
+            memory, expected,
+            "width {width}: and lands the value register's low bytes"
+        );
     }
 }

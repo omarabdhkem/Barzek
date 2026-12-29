@@ -124,7 +124,7 @@ minimum rather than a preference.
 | Multiply | `MADD`/`MSUB`, `UMULH` |
 | Compare | `CMP` (register, immediate) |
 | Branches | `B`, `BL`, `B.cond` (all conditions), `CBZ`/`CBNZ`, `TBZ`/`TBNZ`, `RET X30`; `BR` and `BLR`, dispatched at run time |
-| Atomics and exclusives | `SWP` (all four orderings, 1, 2, 4 and 8 bytes), `CAS`/`CASA`/`CASAL` (4 and 8 bytes), `LDXR` and `STXR` (1, 2, 4 and 8 bytes), against a per-context guest exclusive monitor |
+| Atomics and exclusives | `SWP` (all four orderings, 1, 2, 4 and 8 bytes), `CAS`/`CASA`/`CASAL` (4 and 8 bytes), `LDXR`/`LDAXR` and `STXR`/`STLXR` (1, 2, 4 and 8 bytes), against a per-context guest exclusive monitor |
 | Memory | 64-bit `LDR`/`STR` (offset, pre-index, post-index, register offset) and `LDP`/`STP`; byte, halfword and word `LDR`/`STR` (unsigned offset, register offset); `LDRSW` (register offset) |
 | Other | `ADRP`; hint instructions such as `NOP` and `BTI`, executed as no-ops |
 
@@ -168,10 +168,12 @@ jumped to.
   `LDADD`/`LDCLR`/`LDSET` family and the pair forms `LDXP`/`STXP` are not
   decoded, and there are no litmus tests for ARM64/x86_64 ordering, so the
   acquire and release bits are treated as hints at one thread rather than
-  modelled as a shared-memory contract. Three spellings that carry those bits
-  alone are refused by the decoder today - `LDAXR`, `STLXR` and `CASL` - which is
-  a gap rather than a boundary: they are valid encodings, and the engine refuses
-  them because the decode masks fix the acquire and release fields at zero.
+  modelled as a shared-memory contract. One spelling that carries those bits
+  alone is refused by the decoder today - `CASL` - which is a gap rather than a
+  boundary: it is a valid encoding, and the CAS arm refuses it on the belief that
+  release without acquire is unallocated, which it is not. The exclusive group's
+  own ordered spellings, `LDAXR` and `STLXR`, decode and lower to the same load
+  and store as the plain pair.
 - **No production security boundary.** This is a correctness-first proof of
   concept, not a sandbox between guest and host.
 - **No external backend integration.** `DynamicBackend` is an adapter seam for
