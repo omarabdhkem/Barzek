@@ -90,12 +90,14 @@ The two `library` lines are the guest windows the loader reserved - in a fresh
 process the first two of the address space - and the two numbers after them are
 what each library reads through its own address, with both resident.
 
-**`42` here is a visibility check, not proof the path is right.** The translated
-code for a function still carries the address it was compiled at, so the same
-cached translation cannot yet serve a second load at a different address: that is
-step 4 of the repair plan. The loader does now give each library a reserved guest
-range and map its image there (step 3), which is what makes a second library
-possible at all.
+**`42` here is a visibility check, not proof the path is right.** It shows each
+library reading its own constant through its own window; it does not show a
+callee returning a correct answer. What step 4 changed is that the translated code
+reads the library's address at run time, so a translation no longer carries the
+address it was compiled at: the test pins that by translating the same function at
+two addresses and requiring the bytes to be identical. The loader gives each
+library a reserved guest range and maps its image there (step 3), which is what
+makes a second library possible at all.
 
 ## What a run looks like, through the Android integration
 
