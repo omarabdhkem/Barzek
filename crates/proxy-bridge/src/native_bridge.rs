@@ -55,6 +55,8 @@ struct BridgeState {
     // Sealed code is kept for the process lifetime; see the module docs.
     executable: Vec<ExecutableCode>,
     execution_plans: Vec<std::sync::Arc<ReferenceInterpreter>>,
+    // Map-backed runtimes whose address a generated stub holds.
+    map_runtimes: Vec<std::sync::Arc<translation_core::TranslationRuntime>>,
 }
 
 impl BridgeState {
@@ -65,6 +67,7 @@ impl BridgeState {
             cache_root: None,
             executable: Vec::new(),
             execution_plans: Vec::new(),
+            map_runtimes: Vec::new(),
         }
     }
 }
@@ -361,13 +364,14 @@ pub unsafe extern "C" fn oem_nb_get_trampoline(
             return std::ptr::null_mut();
         }
     };
+    // Keyed on the entry, not the symbol: a unit is the closure of bodies built
+    // from the address it was entered at, and two entries with the same body set
+    // still need different bytes (mutual recursion). See `CodeCache::for_unit`.
     let cache = cache_root.map(|root| {
-        CodeCache::for_translator(
+        CodeCache::for_unit(
             root,
             backend.name(),
-            name,
             symbol_offset,
-            symbol.size,
             TRANSLATOR_CACHE_VERSION,
         )
     });
@@ -385,74 +389,119 @@ pub unsafe extern "C" fn oem_nb_get_trampoline(
     let cached = cache
         .as_ref()
         .and_then(|cache| cache.lookup(elf_digest).unwrap_or_default());
-    let (executable, execution_plan) = if let Some(mapped) = cached {
-        CACHE_HITS.fetch_add(1, Ordering::Relaxed);
-        match crate::abi_bridge::create_translated_trampoline(mapped.as_bytes(), symbol.address) {
-            Ok(executable) => (executable, None),
-            Err(error) => {
-                set_last_error(format!("getTrampoline: executable memory: {error}"));
-                return std::ptr::null_mut();
-            }
-        }
-    } else {
-        CACHE_MISSES.fetch_add(1, Ordering::Relaxed);
-        let code = {
-            let Some(library) = state.libraries.get(&id) else {
-                set_last_error(format!("getTrampoline: invalid library handle 0x{id:x}"));
-                return std::ptr::null_mut();
-            };
-            match library.code_for(&symbol) {
-                Ok(code) => code.to_vec(),
-                Err(error) => {
-                    set_last_error(format!("getTrampoline: {error}"));
-                    return std::ptr::null_mut();
-                }
-            }
+    // The translated path runs through the library's own code map, so a `bl`
+    // inside the function resolves into its callee instead of being refused for
+    // naming an address outside one function's bytes. A backend that cannot
+    // lower the entry from the map (the reference interpreter on a host with no
+    // x86_64 translator) keeps the plan path below. That is a capability
+    // difference between backends, not a second translation path, and it is
+    // never a licence to split leaf functions from callers: which path a
+    // function takes is decided by what the backend can lower, never by whether
+    // its body happens to contain a call.
+    let map = {
+        let Some(library) = state.libraries.get(&id) else {
+            set_last_error(format!("getTrampoline: invalid library handle 0x{id:x}"));
+            return std::ptr::null_mut();
         };
-        let block = match backend.translate(&TranslationRequest {
-            code: &code,
-            guest_address: symbol.address,
-        }) {
-            Ok(block) => block,
+        match translation_core::guest::code_map::code_map_for(library) {
+            Ok(map) => map,
             Err(error) => {
                 set_last_error(format!("getTrampoline: {error}"));
                 return std::ptr::null_mut();
             }
-        };
-        if let Some(plan) = block.execution_plan().cloned() {
-            match crate::abi_bridge::create_trampoline(plan) {
-                Ok((executable, plan)) => (executable, Some(plan)),
-                Err(error) => {
-                    set_last_error(format!("getTrampoline: executable memory: {error}"));
-                    return std::ptr::null_mut();
-                }
+        }
+    };
+    let runtime = std::sync::Arc::new(translation_core::TranslationRuntime::new(map));
+    if let Some(mapped) = &cached
+        && runtime.seed(symbol.address, mapped.as_bytes()).is_ok()
+    {
+        CACHE_HITS.fetch_add(1, Ordering::Relaxed);
+    }
+    if runtime.translated_bytes(symbol.address).is_none() {
+        CACHE_MISSES.fetch_add(1, Ordering::Relaxed);
+        if runtime.translates(symbol.address).is_ok() {
+            // Written after the first translation, so the next process seeds
+            // instead of translating.
+            if let Some(cache) = &cache
+                && let Some(bytes) = runtime.translated_bytes(symbol.address)
+            {
+                let _ = cache.insert(elf_digest, &bytes);
             }
-        } else if let Some(code) = block.code() {
-            match crate::abi_bridge::create_translated_trampoline(code, symbol.address) {
-                Ok(executable) => {
-                    // The cache is an optimization: a write failure must not
-                    // prevent executing freshly translated code, and with no
-                    // configured directory there is nothing to write to.
-                    if let Some(cache) = &cache {
-                        let _ = cache.insert(elf_digest, code);
-                    }
-                    (executable, None)
-                }
+        }
+    }
+    let (executable, execution_plan, map_runtime) =
+        if runtime.translated_bytes(symbol.address).is_some() {
+            match crate::abi_bridge::create_map_trampoline(runtime, symbol.address) {
+                Ok((executable, runtime)) => (executable, None, Some(runtime)),
                 Err(error) => {
                     set_last_error(format!("getTrampoline: executable memory: {error}"));
                     return std::ptr::null_mut();
                 }
             }
         } else {
-            set_last_error("getTrampoline: backend returned no executable representation");
-            return std::ptr::null_mut();
-        }
-    };
+            CACHE_MISSES.fetch_add(1, Ordering::Relaxed);
+            let code = {
+                let Some(library) = state.libraries.get(&id) else {
+                    set_last_error(format!("getTrampoline: invalid library handle 0x{id:x}"));
+                    return std::ptr::null_mut();
+                };
+                match library.code_for(&symbol) {
+                    Ok(code) => code.to_vec(),
+                    Err(error) => {
+                        set_last_error(format!("getTrampoline: {error}"));
+                        return std::ptr::null_mut();
+                    }
+                }
+            };
+            let block = match backend.translate(&TranslationRequest {
+                code: &code,
+                guest_address: symbol.address,
+            }) {
+                Ok(block) => block,
+                Err(error) => {
+                    set_last_error(format!("getTrampoline: {error}"));
+                    return std::ptr::null_mut();
+                }
+            };
+            if let Some(plan) = block.execution_plan().cloned() {
+                match crate::abi_bridge::create_trampoline(plan) {
+                    Ok((executable, plan)) => (executable, Some(plan), None),
+                    Err(error) => {
+                        set_last_error(format!("getTrampoline: executable memory: {error}"));
+                        return std::ptr::null_mut();
+                    }
+                }
+            } else if let Some(code) = block.code() {
+                match crate::abi_bridge::create_translated_trampoline(code, symbol.address) {
+                    Ok(executable) => {
+                        // The cache is an optimization: a write failure must not
+                        // prevent executing freshly translated code, and with no
+                        // configured directory there is nothing to write to.
+                        if let Some(cache) = &cache {
+                            let _ = cache.insert(elf_digest, code);
+                        }
+                        (executable, None, None)
+                    }
+                    Err(error) => {
+                        set_last_error(format!("getTrampoline: executable memory: {error}"));
+                        return std::ptr::null_mut();
+                    }
+                }
+            } else {
+                set_last_error("getTrampoline: backend returned no executable representation");
+                return std::ptr::null_mut();
+            }
+        };
 
     let trampoline = executable.as_ptr() as usize;
     state.executable.push(executable);
     if let Some(plan) = execution_plan {
         state.execution_plans.push(plan);
+    }
+    if let Some(runtime) = map_runtime {
+        // The stub holds this runtime's address, so it has to outlive the
+        // trampoline; the state keeps it for the process lifetime.
+        state.map_runtimes.push(runtime);
     }
     state.trampolines.insert((id, name.to_owned()), trampoline);
     trampoline as *mut c_void

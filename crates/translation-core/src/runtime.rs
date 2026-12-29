@@ -508,6 +508,60 @@ impl TranslationRuntime {
         Ok(entry)
     }
 
+    /// The bytes this runtime translated for `entry`, when it holds them.
+    ///
+    /// The copy is read back out of the sealed executable mapping rather than
+    /// from a side buffer, which is fine here and not everywhere: a platform
+    /// that refuses to read pages mapped execute-only will need the runtime to
+    /// keep the bytes it emitted. That is a change to the translation path, not
+    /// to the cache, so it is not made here.
+    ///
+    /// A host that keeps a disk cache writes these out and, in the next process,
+    /// hands them back with [`seed`](Self::seed). They are the unit's bytes, and
+    /// a unit is built from the entry it was entered at - so the entry is part of
+    /// what determines them, not a label on them.
+    pub fn translated_bytes(&self, entry: u64) -> Option<Vec<u8>> {
+        let cache = self.cache.lock().expect("cache lock");
+        let block = cache.get(&entry)?;
+        let bytes = unsafe {
+            // SAFETY: the mapping is owned by the cached block, is at least
+            // `len` bytes long, and stays mapped while the block is reachable
+            // through the guard we hold.
+            std::slice::from_raw_parts(block._code.as_ptr(), block._code.len())
+        };
+        Some(bytes.to_vec())
+    }
+
+    /// Put a unit this runtime did not translate into its cache.
+    ///
+    /// This is the other half of a disk cache: the bytes come from a previous
+    /// process, so nothing is translated here and
+    /// [`translations`](Self::translations) does not move. `entry` must be the
+    /// address the bytes were translated for: the code reads its own address at
+    /// run time, but the deltas inside it were measured from that entry, so
+    /// seeding the right bytes at the wrong entry runs a plausible wrong program.
+    pub fn seed(&self, entry: u64, bytes: &[u8]) -> Result<(), TranslationError> {
+        let code = ExecutableCode::from_code(bytes).map_err(|error| {
+            TranslationError::BackendUnavailable {
+                reason: error.to_string(),
+            }
+        })?;
+        let block_entry: BlockEntry = unsafe {
+            // SAFETY: the bytes come from this crate's translator (or from a
+            // cache of its output), which emits the block ABI documented on
+            // `translate`.
+            std::mem::transmute(code.as_ptr())
+        };
+        self.cache.lock().expect("cache lock").insert(
+            entry,
+            CachedBlock {
+                _code: code,
+                entry: block_entry,
+            },
+        );
+        Ok(())
+    }
+
     /// Whether `target` lowers, translating it on demand.
     ///
     /// This is the on-demand question a caller asks about its callee: the

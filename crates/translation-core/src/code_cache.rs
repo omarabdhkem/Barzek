@@ -155,6 +155,30 @@ impl CodeCache {
         Self::new(root, &identity)
     }
 
+    /// Create a cache for one translated **unit** of a backend.
+    ///
+    /// A unit is the closure of bodies a translation builds from the address it
+    /// was entered at, so the entry address is part of what the bytes mean and
+    /// belongs in the key. Two entries can produce the same body set and still
+    /// need different bytes - mutual recursion: the closure from `A` is `{A, B}`
+    /// and from `B` is `{A, B}`, while the deltas inside the code are measured
+    /// from `A` and from `B` respectively. A key on the body set would serve
+    /// `A`'s bytes for `B`'s entry, which is why this key names the entry.
+    ///
+    /// The offset is the entry's offset within the ELF image rather than its
+    /// loaded address, so an entry written by one process serves the next one at
+    /// a different base.
+    pub fn for_unit(
+        root: impl Into<PathBuf>,
+        backend_id: &str,
+        entry_offset: u64,
+        subset_version: u32,
+    ) -> Self {
+        let identity =
+            format!("{backend_id}\0unit\0entry:{entry_offset:#x}\0subset-version:{subset_version}");
+        Self::new(root, &identity)
+    }
+
     /// Return a read-only memory-mapped snapshot of a disk entry, if one exists.
     pub fn lookup(&self, elf_digest: ElfDigest) -> Result<Option<MappedCode>, CacheError> {
         let path = self.entry_path(elf_digest);
