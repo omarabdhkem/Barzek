@@ -70,17 +70,29 @@ on an outside implementation's answers and not yet on a second execution environ
 
 ## What is not closed
 
-**1. The QEMU leg of step 7's test, blocked on a token rather than on the code.** A
-`zlib-oracle` job was written and failed in CI three seconds into the step "Build the
-aarch64 caller around zlib's own code" (run `52510653396`, job `162455296438`). The job was
-taken back out in `d9942bb` rather than shipped red. Its log could not be read: the Actions
-log pane rendered no log nodes and no annotation text, the web paths for a job log answered
-404, and the REST API needs a token this environment does not hold. So the reason for the
-failure is recorded nowhere, and nothing in this repository is a diagnosis of it - a
-candidate cause appears in `docs/STEP-7-NOTES.md` and is labelled a guess there for exactly
-that reason. What would close it is in the same page:
-`GET /repos/omarabdhkem/Barzek/actions/runs/52510653396/jobs` for each step's conclusion,
-then `GET /repos/omarabdhkem/Barzek/actions/jobs/162455296438/logs` for the text.
+**1. The QEMU leg of step 7's test, reproduced but not yet run.** A `zlib-oracle` job was
+written and failed in CI three seconds into the step "Build the aarch64 caller around zlib's
+own code" (run `52510653396`, job `162455296438`). The job was taken back out in `d9942bb`
+rather than shipped red, and its log could not be read: the Actions log pane rendered no log
+nodes and no annotation text, the web paths for a job log answered 404, and the REST API
+needs a token this environment does not hold.
+
+**The failure was then reproduced without the log.** The job's own two commands, run on
+29 December 2026 with a clang driver at the job's flags, fail at the link:
+
+```text
+ld.lld: error: undefined symbol: memset
+>>> referenced by adler32_caller.c:169 (/tmp/adler32_caller.c:169)
+>>>               adler32_caller.o:(_start)
+```
+
+Line 169 is the loop that fills a 6,000-byte static buffer with `x`. The compiler lowers
+that fill to a `memset` call, and `-nostdlib` gives it no `memset` to link against. Adding
+`-fno-builtin` - with `-ffreestanding`, and `-fno-stack-protector` against a distro default
+that needs libc - links: a static aarch64 ELF, 6,072 bytes. That is a build result and not a
+run: this environment has no `qemu-aarch64`, so the four answers and their comparison are
+still the job's to produce, and re-adding the job with those flags is the next step. It is
+not part of this change.
 
 **2. One sentence in `README.md` still describes step 4 as outstanding.** It was last
 touched at `b180b20` (#298, step 3), and it says the translated code for a function still

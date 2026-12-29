@@ -32,20 +32,51 @@ The failure could not be read. The Actions log pane is a virtualised viewer that
 rendered no log nodes, no `pre` elements and no annotation text; the web paths
 for a job log (`/actions/jobs/<id>/log`, `/actions/runs/<run>/job/<job>/log`,
 `/actions/runs/<run>/logs`) all answer 404 to the browser session, and the REST
-API needs a token this environment does not hold. So the reason for the failure
-is **not recorded anywhere**, and nothing here should be read as a diagnosis.
+API needs a token this environment does not hold. So CI's own record of the
+failure is **not recorded anywhere**, and nothing below the next section should
+be read as a diagnosis.
+
+## Reproduced outside CI, 29 December 2026
+
+The job's own two commands, run at the job's flags, fail at the link and say why:
+
+```text
+$ python3 scripts/zlib-oracle-caller.py \
+    crates/translation-core/tests/fixtures/zlib/adler32_z.aarch64.bin /tmp/adler32_caller.c
+wrote /tmp/adler32_caller.c with 1476 bytes of zlib code embedded
+
+$ clang --target=aarch64-linux-gnu -static -nostdlib -O1 -fuse-ld=lld \
+    -o /tmp/adler32_caller /tmp/adler32_caller.c
+ld.lld: error: undefined symbol: memset
+>>> referenced by adler32_caller.c:169 (/tmp/adler32_caller.c:169)
+>>>               adler32_caller.o:(_start)
+```
+
+Line 169 of the generated caller is the loop that fills its 6,000-byte static
+buffer with `x`. The compiler lowers that fill to a `memset` call, and
+`-nostdlib` gives the link no `memset` to resolve it against. Adding
+`-ffreestanding -fno-builtin -fno-stack-protector` links, and produces a static
+aarch64 ELF of 6,072 bytes; `-fno-builtin` alone is enough for this failure.
+
+**What this does and does not establish.** It is the same two commands and the
+same C file, but the compiler here is a clang driver this environment has, not
+the Ubuntu `clang` package the runner installs, so the CI job could still fail
+differently - the reproduction is of the mechanism, not of that runner's exact
+output. And it is a build result, not a run: there is no `qemu-aarch64` in this
+environment, so the four answers and their comparison are still the job's to
+produce.
 
 ## What to do next
 
-1. With a token: `GET /repos/omarabdhkem/Barzek/actions/runs/52510653396/jobs`
-   for each step's conclusion, then
+1. Put the job back with the link fixed as above - `-ffreestanding -fno-builtin
+   -fno-stack-protector` on the compile line - and with the same pinned qemu
+   archive digest the differential job uses. Its own run is then the evidence: a
+   green job means qemu ran zlib's bytes and the four answers matched, and a red
+   one fails for a reason a log can be read for, because the build step is no
+   longer the step that fails first.
+2. With a token, and only to confirm this record against CI's own text:
+   `GET /repos/omarabdhkem/Barzek/actions/runs/52510653396/jobs` for each step's
+   conclusion, then
    `GET /repos/omarabdhkem/Barzek/actions/jobs/162455296438/logs` for the text.
    The run-level `/actions/runs/52510653396/logs` returns a zip if the job log is
-   empty.
-2. Fix what the log names. A freestanding aarch64 `_start` with no libc has no
-   `__stack_chk_fail` and no `memcpy`, and clang emits calls to both unless told
-   not to, so `-ffreestanding -fno-builtin -fno-stack-protector -nostdlib` is a
-   candidate - **a guess, not a finding**, and it must not be applied before the
-   log is read.
-3. Put the job back with the same pinned qemu archive digest the differential job
-   uses, and confirm it fails for a reason the next person can read.
+   empty. Nothing is blocked on this now that the failure reproduces here.
