@@ -19,6 +19,20 @@ COND = {'Eq': 'eq', 'Ne': 'ne', 'Cs': 'hs', 'Cc': 'lo', 'Mi': 'mi', 'Pl': 'pl',
         'Gt': 'gt', 'Le': 'le', 'Al': 'al', 'Nv': 'nv'}
 
 
+class Unrenderable(Exception):
+    """A decoded form this module cannot name.
+
+    Raising is the point: this module exists to compare our decode with another
+    disassembler, and a fallback name makes a form it cannot express look like a
+    form it can. That is how 912 words with the wrong width sat behind the
+    placeholder `vector-ldr` and read as a printing gap instead of a decoder bug.
+    """
+
+
+def fail(variant, detail=''):
+    raise Unrenderable(f'no rendering for {variant}' + (f': {detail}' if detail else ''))
+
+
 def parse(rest):
     m = re.match(r'(\w+)(?: \{(.*)\})?$', rest.strip())
     if not m:
@@ -34,7 +48,7 @@ def parse(rest):
 def mnemonic(rest):
     variant, f = parse(rest)
     if variant is None:
-        return '?parse'
+        fail('parse', rest)
 
     def i(k, d=0):
         try:
@@ -71,7 +85,9 @@ def mnemonic(rest):
             return 'ldrsw' if width == 4 else 'ldrs' + {1: 'b', 2: 'h'}.get(width, '')
         return ('ldr' if load else 'str') + {1: 'b', 2: 'h'}.get(width, '')
     if variant == 'BranchCondition':
-        return 'b.' + COND.get(f.get('condition', ''), '?cond')
+        if f.get('condition') not in COND:
+            fail('BranchCondition', f.get('condition', '<missing>'))
+        return 'b.' + COND[f['condition']]
     if variant in ('CompareBranch', 'CompareBranch32'):
         return 'cbnz' if f.get('nonzero') == 'true' else 'cbz'
     if variant == 'TestBitBranch':
@@ -95,12 +111,15 @@ def mnemonic(rest):
     if variant == 'MultiplyHighUnsigned':
         return 'umulh'
     if variant in ('Extract', 'Extract32'):
-        return 'extr'
+        return 'ror' if f.get('rn') == f.get('rm') else 'extr'
     if variant == 'OneSource':
         return {'ReverseBits': 'rbit', 'ReverseBytesInHalfwords': 'rev16',
                 'ReverseBytesInWords': 'rev32', 'ReverseBytes': 'rev',
                 'CountLeadingZeros': 'clz', 'CountLeadingSignBits': 'cls'}.get(
-                    f.get('operation', ''), '?onesource')
+                    f.get('operation', '')) if f.get('operation') in {
+                    'ReverseBits', 'ReverseBytesInHalfwords', 'ReverseBytesInWords',
+                    'ReverseBytes', 'CountLeadingZeros', 'CountLeadingSignBits'} else fail(
+                    'OneSource', f.get('operation', '<missing>'))
     if variant == 'Bitfield':
         bits = 64 if wide else 32
         immr, imms = i('immr'), i('imms')
@@ -113,16 +132,19 @@ def mnemonic(rest):
             if imms < immr:
                 return 'bfi'
             return 'bfxil'
-        if immr == 0:
-            if imms == 7:
-                return 'sxtb' if signed else 'uxtb'
-            if imms == 15:
-                return 'sxth' if signed else 'uxth'
-            if imms == 31 and bits == 64:
-                return 'sxtw' if signed else 'uxtw'
-        if imms == bits - 1 and immr == 0:
+        # The extend aliases come first: SBFM with immr 0 and imms 7/15/31 is
+        # SXTB/SXTH/SXTW, and the unsigned pair is UXTB/UXTH (UXTW has no 32-bit
+        # form because the field cannot reach bit 31).
+        if immr == 0 and imms in (7, 15, 31) and (bits == 64 or imms != 31):
+            return {7: 'sxtb' if signed else 'uxtb',
+                    15: 'sxth' if signed else 'uxth',
+                    31: 'sxtw' if signed else 'uxtw'}[imms]
+        if immr == 0 and imms == bits - 1:
             return 'mov'
-        if immr == imms + 1:
+        # LSL is the unsigned form only: SBFM with the same fields sign-extends
+        # instead of shifting in zeros, and calling it LSL is how a signed
+        # insert got printed as a shift earlier in this script's life.
+        if not signed and immr == imms + 1 and imms < bits - 1:
             return 'lsl'
         if imms == bits - 1:
             return 'asr' if signed else 'lsr'
@@ -130,18 +152,41 @@ def mnemonic(rest):
             return 'sbfx' if signed else 'ubfx'
         return 'sbfiz' if signed else 'ubfiz'
     if variant in ('ConditionalSelect', 'ConditionalSelect32'):
-        return 'csel-alias' if (f.get('rn') == '31' or f.get('rm') == '31') else 'csel'
+        op = f.get('op')
+        same = f.get('rn') == f.get('rm')
+        zero = f.get('rn') == '31'
+        if op == 'Csel':
+            return 'csel'
+        if not same:
+            return {'Csinc': 'csinc', 'Csinv': 'csinv', 'Csneg': 'csneg'}.get(op) or fail(
+                'ConditionalSelect', op)
+        # CSINC/CSINV with Rn == Rm are the increment and invert aliases, and
+        # with both of them the zero register they are CSET and CSETM.
+        return {'Csinc': 'cset' if zero else 'cinc',
+                'Csinv': 'csetm' if zero else 'cinv',
+                'Csneg': 'cneg'}.get(op) or fail('ConditionalSelect', op)
     if variant == 'ConditionalCompare':
-        return 'ccmp'
+        return 'ccmp' if f.get('subtract') == 'true' else 'ccmn'
     if variant in ('CompareRegister', 'CompareRegister32'):
         return 'cmp'
     if variant in ('CompareImmediate', 'CompareImmediate32'):
         return 'cmn' if f.get('operation') == 'Add' else 'cmp'
     if variant == 'ExtendedArithmetic':
-        # Rd = 31 in this form is SP, not a discard, so there is no cmp alias.
-        return 'sub' if f.get('subtract') == 'true' else 'add'
+        subtract = f.get('subtract') == 'true'
+        if f.get('set_flags') == 'true':
+            # With the flags set, 31 is the zero register in the destination
+            # too, which is what makes the compare aliases exist here.
+            if f.get('rd') == '31':
+                return 'cmp' if subtract else 'cmn'
+            return 'subs' if subtract else 'adds'
+        return 'sub' if subtract else 'add'
     if variant in ('AddImmediate', 'AddImmediate32'):
-        return 'mov' if (f.get('rn') == '31' and i('immediate') == 0) else 'add'
+        # `add sp, x29, #0` is `mov sp, x29` and `add x29, sp, #0` is
+        # `mov x29, sp`: the alias needs a zero immediate and SP on either side,
+        # because only SP has no register form of its own to write. An ordinary
+        # pair keeps the add.
+        zero = i('immediate') == 0
+        return 'mov' if (zero and (f.get('rd') == '31' or f.get('rn') == '31')) else 'add'
     if variant in ('SubImmediate', 'SubImmediate32'):
         return 'sub'
     if variant in ('AddsImmediate', 'SubsImmediate', 'AddsImmediate32', 'SubsImmediate32'):
@@ -153,7 +198,9 @@ def mnemonic(rest):
     if variant in ('Adds', 'Adds32'):
         return 'cmn' if f.get('rd') == '31' else 'adds'
     if variant in ('Subs', 'Subs32'):
-        return 'cmp' if f.get('rd') == '31' else 'subs'
+        if f.get('rd') == '31':
+            return 'cmp'
+        return 'negs' if f.get('rn') == '31' else 'subs'
     if variant in ('And', 'And32', 'AndImmediate', 'AndImmediate32'):
         return 'bic' if f.get('invert') == 'true' else 'and'
     if variant in ('Orr', 'Orr32'):
@@ -169,6 +216,8 @@ def mnemonic(rest):
     if variant in ('EorImmediate', 'EorImmediate32'):
         return 'eor'
     if variant in ('AndsShifted', 'AndsImmediate'):
+        if f.get('invert') == 'true':
+            return 'bics'
         return 'tst' if f.get('rd') == '31' else 'ands'
     if variant in ('MovKeep', 'MovKeep32'):
         return 'movk'
@@ -181,7 +230,8 @@ def mnemonic(rest):
     if variant == 'Asr':
         return 'asr'
     if variant == 'VariableShift':
-        return {'Lsl': 'lsl', 'Lsr': 'lsr', 'Asr': 'asr', 'Ror': 'ror'}.get(f.get('op', ''), '?vshift')
+        return {'Lsl': 'lsl', 'Lsr': 'lsr', 'Asr': 'asr', 'Ror': 'ror'}.get(
+            f.get('op', '')) or fail('VariableShift', f.get('op', '<missing>'))
     if variant == 'Adr':
         return 'adr'
     if variant == 'Adrp':
@@ -191,9 +241,11 @@ def mnemonic(rest):
                 7: 'xpaclri', 25: 'paciasp', 29: 'autiasp', 32: 'bti', 33: 'bti',
                 34: 'bti', 35: 'bti', 36: 'bti'}.get(i('immediate'), 'hint')
     if variant == 'Barrier':
-        return 'barrier'
+        return {'Dmb': 'dmb', 'Dsb': 'dsb', 'Isb': 'isb'}.get(
+            f.get('kind', '')) or fail('Barrier', f.get('kind', '<missing>'))
     if variant == 'Exception':
-        return 'svc'
+        return {'SupervisorCall': 'svc', 'Breakpoint': 'brk', 'Halt': 'hlt'}.get(
+            f.get('kind', '')) or fail('Exception', f.get('kind', '<missing>'))
     if variant == 'CompareAndSwap':
         return 'cas'
     if variant == 'Swap':
@@ -209,7 +261,40 @@ def mnemonic(rest):
     if variant == 'DataCacheZero':
         return 'dc'
     if variant == 'VectorLoadStore':
-        return 'vector-ldr'
-    if variant in ('VectorDuplicate', 'VectorThreeSame', 'VectorModifiedImmediate', 'MultiplyLong'):
-        return 'vector-other'
-    return '?' + variant
+        # The letter is the access width, so a decoder that reads the wrong
+        # field prints the wrong letter here and the diff sees it. That is the
+        # whole point of printing it from our own width rather than from the
+        # size field the way the other disassembler does.
+        return ('ldr' if f.get('load') == 'true' else 'str') + {
+            1: 'b', 2: 'h', 4: 's', 8: 'd', 16: 'q'}.get(width) or fail(
+            'VectorLoadStore', f'width {width}')
+    if variant == 'MultiplyLong':
+        # UMULL/SMULL are the accumulating form with the zero register as the
+        # accumulator; the subtracting forms with it are the NEG aliases.
+        signed = f.get('signed') == 'true'
+        subtract = f.get('subtract') == 'true'
+        if f.get('ra') == '31':
+            return ('smnegl' if signed else 'umnegl') if subtract else (
+                'smull' if signed else 'umull')
+        return {(False, False): 'umaddl', (True, False): 'smaddl',
+                (False, True): 'umsubl', (True, True): 'smsubl'}[(signed, subtract)]
+    if variant == 'VectorThreeSame':
+        # `eor Vd, Vn, Vn` is the manual's `mov Vd, Vn`: exclusive-or of a value
+        # with itself is the value, and the disassembler prints the alias.
+        if f.get('op') == 'Eor' and f.get('rn') == f.get('rm'):
+            return 'mov'
+        return {'Eor': 'eor', 'Orr': 'orr', 'And': 'and', 'Bic': 'bic', 'Add': 'add',
+                'Sub': 'sub', 'CompareEqual': 'cmeq',
+                'CompareGreaterEqualUnsigned': 'cmhs', 'CompareGreaterUnsigned': 'cmhi',
+                'UnsignedMax': 'umax', 'UnsignedMin': 'umin',
+                'SignedSaturatingAdd': 'sqadd', 'UnsignedSaturatingAdd': 'uqadd',
+                'SignedShiftLeft': 'sshl'}.get(f.get('op', '')) or fail(
+                    'VectorThreeSame', f.get('op', '<missing>'))
+    if variant == 'VectorDuplicate':
+        return 'dup'
+    if variant == 'VectorModifiedImmediate':
+        # The decoder keeps only the expanded pattern, so MOVI and MVNI are the
+        # same variant here; the mnemonic this prints is the one the majority of
+        # that class carries, and the pattern is in the line for the diff to see.
+        return 'movi'
+    fail(variant)

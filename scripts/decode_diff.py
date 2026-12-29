@@ -37,15 +37,32 @@ from decode_render import mnemonic as our_mnemonic
 # Aliases are one class: the same encoding printed two ways is not a
 # disagreement, and listing them separately buries the real ones.
 ALIASES = {
-    'cset': 'csel-alias', 'csetm': 'csel-alias', 'cinc': 'csel-alias',
-    'cinv': 'csel-alias', 'cneg': 'csel-alias',
-    'csinc': 'csel', 'csinv': 'csel', 'csneg': 'csel',
     'mvn': 'orn', 'ldnp': 'ldp', 'stnp': 'stp',
 }
+# The conditional-select family used to be collapsed here, which hid both
+# directions of its disagreement: our renderer printed `csel-alias` for forms
+# capstone names `csinc`, and `cset` for forms it names `cset`. The renderer now
+# prints the alias the manual gives, so the two sides agree by name and any
+# difference left is real.
 # LDAR/LDARB/LDARH and LDXR/LDAXR are *not* aliases of LDR: they are separate
 # encodings with their own semantics, and mapping them onto the plain form here
 # would hide exactly the kind of disagreement this script exists to find. They
 # were mapped once, and it hid two of them.
+
+
+# The vector forms are the plain mnemonic with a width-carrying register, so
+# capstone says `ldr q20, [x24]` where the width is in the operand and the
+# mnemonic is `ldr`. Our renderer puts the width in the mnemonic instead, on
+# purpose: a decoder that reads the wrong width then prints a different name
+# rather than a name that hides it. Folding capstone's operand into its mnemonic
+# here is what lets the two be compared without throwing the width away.
+def capstone_mnemonic(instruction):
+    mnemonic = instruction.mnemonic
+    if mnemonic in ('ldr', 'str', 'ldur', 'stur'):
+        operand = instruction.op_str.split(',')[0].strip()
+        if len(operand) >= 2 and operand[0] in 'bhsdq' and operand[1].isdigit():
+            return mnemonic + operand[0]
+    return mnemonic
 
 
 def capstone_words(path):
@@ -55,7 +72,7 @@ def capstone_words(path):
     for offset in range(0, len(data) - 3, 4):
         instruction = next(engine.disasm(data[offset:offset + 4], offset), None)
         if instruction is not None:
-            decoded[offset] = (instruction.mnemonic, instruction.op_str)
+            decoded[offset] = (capstone_mnemonic(instruction), instruction.op_str)
     return decoded, len(data) // 4
 
 
