@@ -814,38 +814,39 @@ impl TranslationRuntime {
             }
             if self.map.body_at(outcome.next).is_none() {
                 // The chain may enter only an address the map names as a body.
-                // Two different cases arrive here and they keep the two fault
-                // identities they had before the loop existed:
+                // Two different cases arrive here, and they are two different
+                // facts about the address rather than two ways of saying it
+                // failed:
                 //
                 // - an address outside every mapped region, which is what a call
                 //   to an address the image does not hold has always been: the
-                //   refusal names it, and the fault is `CALL_TARGET_FAULT`;
-                // - an address inside a region that no body starts at, which is a
-                //   return the guest computed wrongly: the branch-target fault.
-                //   Translating from there would run a plausible wrong program.
-                if self.map.region_of(outcome.next).is_none() {
-                    let error = self.block_for(outcome.next).err().unwrap_or(
+                //   refusal names it and says it is outside the image;
+                // - an address inside a region that no body starts at, which a
+                //   computed branch can land on: the refusal names it and says
+                //   it is inside the image but not where a body starts.
+                //
+                // Neither is a memory fault. Nothing read either address, and a
+                // run that reports one is a wrong answer about what went wrong.
+                // Translating from the middle of a region would be worse: it
+                // would run a plausible wrong program.
+                let error = if self.map.region_of(outcome.next).is_none() {
+                    self.block_for(outcome.next).err().unwrap_or(
                         TranslationError::CallTargetOutsideImage {
                             target: outcome.next,
                         },
-                    );
-                    *self.refusal.lock().expect("refusal lock") = Some(error);
-                    context.fault = CALL_TARGET_FAULT;
-                    context.fault_address = outcome.next;
-                    context.fault_address_valid = 1;
-                    return Err(EngineError::CallTarget {
+                    )
+                } else {
+                    TranslationError::NoBodyAtAddress {
                         target: outcome.next,
-                        refusal: self.refusal(),
-                    });
-                }
-                // A branch to an address inside a region that no body starts at:
-                // the address is what the caller needs, and it is the address the
-                // guest branched to rather than the one it came from.
-                context.fault = crate::GUEST_MEMORY_FAULT;
+                    }
+                };
+                *self.refusal.lock().expect("refusal lock") = Some(error);
+                context.fault = CALL_TARGET_FAULT;
                 context.fault_address = outcome.next;
                 context.fault_address_valid = 1;
-                return Err(EngineError::GuestMemory {
-                    address: Some(outcome.next),
+                return Err(EngineError::CallTarget {
+                    target: outcome.next,
+                    refusal: self.refusal(),
                 });
             }
             target = outcome.next;
@@ -1155,10 +1156,23 @@ mod tests {
             .call(0x4000, &mut context)
             .expect_err("this run faults");
         assert_ne!(context.fault, 0, "the entry was refused");
+        // The classification here moved on 29 December 2026, and the intent of
+        // this test did not. It used to assert `refusal() == None`, reading
+        // "no refusal" as "a branch-target fault rather than a translator
+        // refusal". That reading put two different things in one word: an
+        // address that is not a place execution may enter, and a body that was
+        // examined and refused. The second is a translator refusal; the first
+        // is a rejected target, and it now carries why it was rejected, which
+        // is what lets a caller tell a bad target from a bad address in memory.
+        //
+        // So the assertion is on which rejection it is, by variant:
+        // `NoBodyAtAddress` for a target inside a region that no body starts at,
+        // `CallTargetOutsideImage` for a target outside every region, and the
+        // translator's own error for a body that was examined and refused.
         assert_eq!(
             runtime.refusal(),
-            None,
-            "as a branch-target fault rather than a translator refusal"
+            Some(TranslationError::NoBodyAtAddress { target: 0x5004 }),
+            "a rejected target that says why, not a body that was refused"
         );
         assert_eq!(
             context.fault_address, 0x5004,
@@ -5792,11 +5806,17 @@ mod tests {
         let error = runtime
             .resume(0x1008, &mut returned)
             .expect_err("a guest-computed mid-body return is refused");
+        // The refusal is the same refusal it always was; what changed on
+        // 29 December 2026 is that it no longer describes itself as a memory
+        // fault. Nothing read 0x1004 - the guest returned to it - so
+        // `GuestMemory` was the wrong reason, and this assertion had pinned the
+        // wrong reason along with the right refusal.
         assert!(
             matches!(
                 error,
-                EngineError::GuestMemory {
-                    address: Some(0x1004)
+                EngineError::CallTarget {
+                    target: 0x1004,
+                    refusal: Some(TranslationError::NoBodyAtAddress { target: 0x1004 }),
                 }
             ),
             "the refusal names the address the guest returned to, which is x30: {error}"
@@ -6355,6 +6375,39 @@ mod tests {
             "a refusal is not cached"
         );
         assert_eq!(runtime.translations(), 0);
+    }
+
+    #[test]
+    fn a_branch_into_the_middle_of_a_region_names_the_address_and_is_not_a_memory_fault() {
+        // A computed branch can land on any address, including one inside a
+        // region that no body starts at. Nothing reads memory there, so the run
+        // must not report a memory fault at an address nothing touched: the
+        // address itself is the fact, and it is what the caller gets.
+        //
+        // `movz x1, #0x1004; br x1` in a region of eight bytes at 0x1000, so the
+        // branch lands four bytes into that region.
+        const INTO_THE_MIDDLE: [u32; 2] = [0xd282_0081, 0xd61f_0020];
+        let runtime = TranslationRuntime::new(map_of(0x1000, &INTO_THE_MIDDLE));
+        let mut memory = GuestMemory::new().expect("guest memory");
+        let mut context = context(&mut memory);
+        let error = runtime
+            .call(0x1000, &mut context)
+            .expect_err("this run faults");
+        assert!(
+            matches!(error, EngineError::CallTarget { .. }),
+            "an address inside a region that no body starts at is a refused call target: {error}"
+        );
+        assert_eq!(context.fault, CALL_TARGET_FAULT);
+        assert_eq!(
+            runtime.refusal(),
+            Some(TranslationError::NoBodyAtAddress { target: 0x1004 }),
+            "the refusal names the address the branch computed"
+        );
+        assert_eq!(
+            runtime.cached_addresses(),
+            vec![0x1000],
+            "the middle of a region is never translated"
+        );
     }
 
     /// A PLT-shaped stub: `adrp x16, #0x3000; add x16, x16, #0x18; ldr x17,
