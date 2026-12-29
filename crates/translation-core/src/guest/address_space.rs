@@ -42,16 +42,16 @@ static FREE: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
 pub fn reserve(span: u64) -> Option<Reservation> {
     let size = span.max(1).div_ceil(WINDOW) * WINDOW;
     // A returned window of the right size is used before the bump pointer moves.
-    if let Ok(mut free) = FREE.lock() {
-        if let Some(index) = free.iter().position(|&(_, held)| held >= size) {
-            let (base, held) = free[index];
-            if held == size {
-                free.remove(index);
-            } else {
-                free[index] = (base + size, held - size);
-            }
-            return Some(Reservation { base, size });
+    if let Ok(mut free) = FREE.lock()
+        && let Some(index) = free.iter().position(|&(_, held)| held >= size)
+    {
+        let (base, held) = free[index];
+        if held == size {
+            free.remove(index);
+        } else {
+            free[index] = (base + size, held - size);
         }
+        return Some(Reservation { base, size });
     }
     loop {
         let current = NEXT.load(Ordering::Relaxed);
