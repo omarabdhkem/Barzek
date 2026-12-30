@@ -1260,6 +1260,12 @@ pub enum Arm64Instruction {
         /// Whether the encoding writes the advanced base back (`[Xn], #16`) or
         /// leaves the base alone (`[Xn]`).
         writeback: bool,
+        /// For the post-index form, the register whose value the base advances
+        /// by (`[Xn], Xm`), or `None` when the encoding advances by the fixed
+        /// amount in `bytes`. The manual's two encodings are "No offset" and
+        /// "Post-index", and the post-index one is immediate when `Rm` is 31 and
+        /// a register otherwise.
+        index: Option<u8>,
     },
     /// `CMEQ Vd.16B, Vn.16B, #0`: every lane becomes all ones where the source
     /// lane is zero and all zeros where it is not.
@@ -3177,16 +3183,29 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
     // separates them - and leave only `Rn` and `Rt` free, so any other
     // arrangement in the space falls through to the refusal instead of being
     // read as one of these.
-    if word & 0xffff_fc00 == 0x4c40_7000 || word & 0xffff_fc00 == 0x4cdf_7000 {
+    // The post-index mask leaves bits 20..16 free, because that field is `Rm`:
+    // 31 is the immediate form and any other register is the register form.
+    if word & 0xffff_fc00 == 0x4c40_7000 || word & 0xffe0_fc00 == 0x4cc0_7000 {
         let rn = ((word >> 5) & 0x1f) as u8;
         let rt = (word & 0x1f) as u8;
         let writeback = (word >> 23) & 1 == 1;
+        // In the post-index encoding bits 20..16 are `Rm`: 31 means the
+        // immediate form, which advances by the bytes moved, and any other
+        // register means the base advances by that register's value.
+        let rm = ((word >> 16) & 0x1f) as u8;
+        let index = if writeback && rm != 31 {
+            check_gpr_or_zero(rm, offset)?;
+            Some(rm)
+        } else {
+            None
+        };
         check_gpr_or_sp(rn, offset)?;
         return Ok(Arm64Instruction::VectorLoadStructure {
             rt,
             rn,
             bytes: 16,
             writeback,
+            index,
         });
     }
 

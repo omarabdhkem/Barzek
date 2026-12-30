@@ -913,6 +913,7 @@ impl ReferenceInterpreter {
                     rn,
                     bytes,
                     writeback,
+                    index,
                 } => {
                     let base = read_sp_register(&registers, sp, rn);
                     let low = memory.read_width(base, 8)?;
@@ -925,7 +926,14 @@ impl ReferenceInterpreter {
                     // when the encoding asked for it: bit 23 of the word is the
                     // writeback, and `LD1 {Vt.16B}, [Xn]` leaves the base alone.
                     if writeback {
-                        write_sp_register(&mut registers, &mut sp, rn, base + u64::from(bytes));
+                        // The post-index form advances by the immediate when the
+                        // encoding names no register, and by that register's
+                        // value when it does.
+                        let advance = match index {
+                            Some(rm) => read_zero_register(&registers, rm),
+                            None => u64::from(bytes),
+                        };
+                        write_sp_register(&mut registers, &mut sp, rn, base.wrapping_add(advance));
                     }
                     next_pc
                 }

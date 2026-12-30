@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 82;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 83;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -3819,7 +3819,8 @@ impl Encoder {
                 rn,
                 bytes,
                 writeback,
-            } => self.lower_vector_load_structure(rt, rn, bytes, writeback),
+                index,
+            } => self.lower_vector_load_structure(rt, rn, bytes, writeback, index),
             Arm64Instruction::NarrowShift { rd, rn, shift } => {
                 self.lower_vector_narrow_shift(rd, rn, shift)
             }
@@ -4156,7 +4157,14 @@ impl Encoder {
     /// untouched rather than half written. The writeback happens only after the
     /// load succeeded: an access that faulted must not have moved the guest's
     /// pointer, because a fault ends the run rather than retrying it.
-    fn lower_vector_load_structure(&mut self, rt: u8, rn: u8, bytes: u8, writeback: bool) {
+    fn lower_vector_load_structure(
+        &mut self,
+        rt: u8,
+        rn: u8,
+        bytes: u8,
+        writeback: bool,
+        index: Option<u8>,
+    ) {
         let base_disp = if rn == 31 {
             SP_OFFSET
         } else {
@@ -4174,7 +4182,15 @@ impl Encoder {
         }
         if writeback {
             self.load_frame(R11, base_disp);
-            self.add_immediate(R11, i32::from(bytes));
+            match index {
+                // The register form advances by the register's value, which the
+                // load frame holds in its own slot.
+                Some(rm) => {
+                    self.load_frame(RAX, register_offset(rm as usize));
+                    self.alu_register(0x03, R11, RAX); // add r11, rax
+                }
+                None => self.add_immediate(R11, i32::from(bytes)),
+            }
             self.store_stack_or_register(rn, R11);
         }
     }

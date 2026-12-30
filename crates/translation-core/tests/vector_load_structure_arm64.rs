@@ -31,6 +31,14 @@ const WORDS: [u32; 3] = [0x4c40_7041, 0x3d80_0061, 0xd65f_03c0];
 /// `ld1 {v1.16b}, [x2], #16; str q1, [x3]; ret` - the post-index form.
 const POST_INDEX_WORDS: [u32; 3] = [0x4cdf_7041, 0x3d80_0061, 0xd65f_03c0];
 
+/// `ld1 {v1.16b}, [x2], x3; str q1, [x4]; ret` - the post-index register form.
+/// `Rm` is 3, so the base advances by `x3` rather than by sixteen.
+const REGISTER_INDEX_WORDS: [u32; 3] = [0x4cc3_7041, 0x3d80_0081, 0xd65f_03c0];
+
+/// The advance the register form is given, which is deliberately not sixteen so
+/// a lowering that advanced by the fixed amount would be visible.
+const REGISTER_ADVANCE: u64 = 40;
+
 fn bytes(words: &[u32]) -> Vec<u8> {
     words.iter().flat_map(|word| word.to_le_bytes()).collect()
 }
@@ -71,6 +79,38 @@ fn translated(memory: &mut GuestMemory, words: &[u32]) -> (u64, u64) {
         .call(BODY, &mut context)
         .expect("the translated body returns");
     (context.registers[2], context.registers[3])
+}
+
+fn translated_register(memory: &mut GuestMemory) -> (u64, u64) {
+    let mut map = CodeMap::new();
+    map.insert(BODY, bytes(&REGISTER_INDEX_WORDS))
+        .expect("the body maps");
+    let runtime = TranslationRuntime::new(map);
+    let mut context = GuestContext::entered_at(BODY);
+    context.registers = [0; 31];
+    context.registers[2] = SOURCE;
+    context.registers[3] = REGISTER_ADVANCE;
+    context.registers[4] = DESTINATION;
+    context.sp = memory.stack_pointer();
+    context.steps = MAX_EXECUTION_STEPS as u64;
+    context.memory = memory;
+    runtime
+        .call(BODY, &mut context)
+        .expect("the translated body returns");
+    (context.registers[2], context.registers[4])
+}
+
+fn interpreted_register(memory: &mut GuestMemory) -> (u64, u64) {
+    let plan = ReferenceInterpreter::compile_at(&bytes(&REGISTER_INDEX_WORDS), BODY)
+        .expect("the body compiles");
+    let state = plan
+        .execute_with_state(
+            [0, 0, SOURCE, REGISTER_ADVANCE, DESTINATION, 0],
+            memory,
+            MAX_EXECUTION_STEPS,
+        )
+        .expect("the interpreter runs the body");
+    (state.registers[2], state.registers[4])
 }
 
 fn interpreted(memory: &mut GuestMemory, words: &[u32]) -> (u64, u64) {
@@ -183,4 +223,40 @@ fn the_other_arrangements_are_refused_rather_than_read_as_this_one() {
         text.contains("0xc407041") || text.contains("0x0c407041"),
         "the refusal names the word: {text}"
     );
+}
+
+#[test]
+fn the_register_form_advances_the_base_by_the_register() {
+    // `LD1 {Vt.16B}, [Xn], Xm`: the same post-index encoding as the immediate
+    // form, with `Rm` naming a register instead of 31. The manual gives the two
+    // as one encoding split on `Rm`, so a lowering that treats them as one form
+    // and always advances by the element count is wrong in exactly the way the
+    // writeback bug was wrong - silently, and only where the two differ.
+    for (name, run) in [
+        (
+            "translator",
+            translated_register as fn(&mut GuestMemory) -> (u64, u64),
+        ),
+        (
+            "interpreter",
+            interpreted_register as fn(&mut GuestMemory) -> (u64, u64),
+        ),
+    ] {
+        let mut memory = sandbox();
+        let (x2, x4) = run(&mut memory);
+        assert_eq!(
+            destination(&memory),
+            pattern(),
+            "{name}: the sixteen bytes moved in order"
+        );
+        assert_eq!(
+            x2,
+            SOURCE + REGISTER_ADVANCE,
+            "{name}: the base advanced by the register, not by sixteen"
+        );
+        assert_eq!(
+            x4, DESTINATION,
+            "{name}: the store's base is not written back"
+        );
+    }
 }

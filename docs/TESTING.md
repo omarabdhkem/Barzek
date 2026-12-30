@@ -229,6 +229,17 @@ Each body gets this treatment as it is landed, not as a retrofit at the end.
 `strnlen` has the same shape and its three `maxlen` cases may all sit in one
 path; that is worth checking rather than assuming.
 
+The same habit has a third failure, and it is about pages rather than tests: **a
+page written from a disassembler's mnemonic invents forms the manual does not
+have.** Three times now a milestone page has described an architecture that does
+not exist - `DUP`'s element and general forms as one arm, the pre- and post-index
+pair as one encoding, and "the structure load's offset and register-offset forms"
+for a family whose manual has exactly two encodings, "No offset" and
+"Post-index", and no immediate-offset form at all. Each sentence was true of the
+mnemonic and false of the encoding. The check is the encoding table: the field
+layout on the instruction's own Arm page, read before the arm is written, rather
+than the name the disassembler prints.
+
 The sharpest form of that failure is a wrong answer that is a legitimate answer.
 `strnlen` returns `maxlen` when no terminator appears within it, so a scan that
 starts sixteen bytes too far along returns the bound instead of the length - a
