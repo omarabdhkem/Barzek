@@ -97,12 +97,21 @@ pub enum TranslationError {
         /// Resolved target address in bytes.
         target: i64,
     },
-    /// A direct call or branch whose target is outside every mapped region.
+    /// A direct call or branch whose target no region of the code map covers.
     ///
     /// The contract refuses this by name rather than executing it: the address
-    /// is known to be outside the image at translation time, so it is a value
-    /// the caller can act on, not a panic and not a jump.
-    #[error("call or branch to {target:#x}, which is outside every mapped region of the image")]
+    /// is known to be outside the map at translation time, so it is a value the
+    /// caller can act on, not a panic and not a jump.
+    ///
+    /// The sentence says the **map** and not the loader on purpose. A loader can
+    /// have placed every segment of an image exactly where the file asked and
+    /// still leave an address uncovered here, because the map is built from the
+    /// bodies the image names - its symbols and its unwind tables - and an image
+    /// that names none has no regions. Saying "outside every mapped region of the
+    /// image" sent a reader to the loader, which was innocent, and cost a round
+    /// trip to tell a mapping bug from a discovery gap. Those are different
+    /// defects with different fixes: this one is discovery.
+    #[error("call or branch to {target:#x}, which no region of the code map covers")]
     CallTargetOutsideImage {
         /// The address the call or branch names.
         target: u64,
