@@ -214,7 +214,7 @@ def main(argv):
         return 0
     returned = struct.unpack("<Q", run.stdout[:8])[0]
     region = run.stdout[8:8 + INPUT_SIZE]
-    print("returned x0=%#x region=%#x" % (returned, digest(region)))
+    print("returned x0=%#x region=%#x bytes=%s" % (returned, digest(region), region.hex()))
     return 0
 
 

@@ -114,7 +114,13 @@ fn main() {
             }
         }
         match enter(&runtime, address) {
-            Ok((returned, digest)) => println!("returned x0={returned:#x} region={digest:#x}"),
+            Ok((returned, digest, region)) => println!(
+                "returned x0={returned:#x} region={digest:#x} bytes={}",
+                region
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect::<String>()
+            ),
             Err(reason) => println!("faulted {reason}"),
         }
         return;
@@ -196,12 +202,16 @@ fn main() {
             // process is a bucket here, not the end of the run. The child prints
             // one line and exits; a signal is the crash bucket.
             match run_in_a_child(&manifest, function.address, depth) {
-                ChildOutcome::Returned { returned, region } => {
+                ChildOutcome::Returned {
+                    returned,
+                    region,
+                    bytes,
+                } => {
                     tally.returned += 1;
                     *tally.returned_digests.entry(region).or_default() += 1;
                     if let Some(script) = oracle.as_deref() {
                         match oracle_answer(script, &manifest, function.address, depth) {
-                            Some((reference_x0, reference_region))
+                            Some((reference_x0, reference_region, reference_bytes))
                                 if same_answer(
                                     returned,
                                     region,
@@ -212,13 +222,13 @@ fn main() {
                             {
                                 tally.matched += 1
                             }
-                            Some((reference_x0, reference_region)) => {
+                            Some((reference_x0, reference_region, reference_bytes)) => {
                                 tally.mismatched += 1;
                                 if tally.mismatch_names.len() < 6 {
                                     tally.mismatch_names.push(format!(
-                                        "{}: engine x0={returned:#x} region={region:#x}, \
-                                         qemu x0={reference_x0:#x} region={reference_region:#x}",
-                                        function.name
+                                        "{}: x0 engine {returned:#x} qemu {reference_x0:#x}, {}",
+                                        function.name,
+                                        first_difference(&bytes, &reference_bytes)
                                     ));
                                 }
                             }
@@ -491,7 +501,11 @@ fn unit_at_depth<'a>(
 
 /// What one child process reported.
 enum ChildOutcome {
-    Returned { returned: u64, region: u64 },
+    Returned {
+        returned: u64,
+        region: u64,
+        bytes: Vec<u8>,
+    },
     Faulted(String),
     Crashed(String),
 }
@@ -516,9 +530,13 @@ fn run_in_a_child(manifest: &str, address: u64, depth: usize) -> ChildOutcome {
     let text = String::from_utf8_lossy(&output.stdout);
     let line = text.lines().next().unwrap_or("").trim().to_owned();
     if let Some(rest) = line.strip_prefix("returned ")
-        && let Some((returned, region)) = parse_answer(rest)
+        && let Some((returned, region, bytes)) = parse_answer(rest)
     {
-        return ChildOutcome::Returned { returned, region };
+        return ChildOutcome::Returned {
+            returned,
+            region,
+            bytes,
+        };
     }
     if let Some(rest) = line.strip_prefix("faulted ") {
         return ChildOutcome::Faulted(rest.to_owned());
@@ -568,25 +586,55 @@ fn same_answer(
     false
 }
 
-/// Parse `x0=0x.. region=0x..` into the two values.
-fn parse_answer(text: &str) -> Option<(u64, u64)> {
+/// Parse `x0=0x.. region=0x.. bytes=<hex>` into the answer.
+fn parse_answer(text: &str) -> Option<(u64, u64, Vec<u8>)> {
     let mut returned = None;
     let mut region = None;
+    let mut bytes = Vec::new();
     for field in text.split_whitespace() {
         let (name, value) = field.split_once('=')?;
-        let value = u64::from_str_radix(value.trim_start_matches("0x"), 16).ok()?;
         match name {
-            "x0" => returned = Some(value),
-            "region" => region = Some(value),
+            "bytes" => {
+                bytes = value
+                    .as_bytes()
+                    .chunks(2)
+                    .filter_map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
+                    .collect();
+            }
+            "x0" => returned = Some(u64::from_str_radix(value.trim_start_matches("0x"), 16).ok()?),
+            "region" => {
+                region = Some(u64::from_str_radix(value.trim_start_matches("0x"), 16).ok()?)
+            }
             _ => return None,
         }
     }
-    Some((returned?, region?))
+    Some((returned?, region?, bytes))
+}
+
+/// Where the two regions first differ, with both bytes: a digest is a hash of a
+/// difference, and the offset is what localizes it.
+fn first_difference(engine: &[u8], reference: &[u8]) -> String {
+    if engine.is_empty() || reference.is_empty() {
+        return "region bytes not compared".to_owned();
+    }
+    for (offset, (left, right)) in engine.iter().zip(reference.iter()).enumerate() {
+        if left != right {
+            return format!(
+                "first differing byte at {offset:#x}: engine {left:#04x}, qemu {right:#04x}"
+            );
+        }
+    }
+    "regions equal".to_owned()
 }
 
 /// Ask the qemu leg what the same function answers, or `None` when it cannot
 /// answer at all - which is a bucket of its own, not a mismatch.
-fn oracle_answer(script: &str, manifest: &str, address: u64, depth: usize) -> Option<(u64, u64)> {
+fn oracle_answer(
+    script: &str,
+    manifest: &str,
+    address: u64,
+    depth: usize,
+) -> Option<(u64, u64, Vec<u8>)> {
     let output = std::process::Command::new("python3")
         .arg(script)
         .arg(manifest)
@@ -597,18 +645,7 @@ fn oracle_answer(script: &str, manifest: &str, address: u64, depth: usize) -> Op
     let text = String::from_utf8_lossy(&output.stdout);
     let line = text.lines().next().unwrap_or("").trim();
     let rest = line.strip_prefix("returned ")?;
-    let mut returned = None;
-    let mut region = None;
-    for field in rest.split_whitespace() {
-        let (name, value) = field.split_once('=')?;
-        let value = u64::from_str_radix(value.trim_start_matches("0x"), 16).ok()?;
-        match name {
-            "x0" => returned = Some(value),
-            "region" => region = Some(value),
-            _ => return None,
-        }
-    }
-    Some((returned?, region?))
+    parse_answer(rest)
 }
 
 /// The cause the translator named, as one line, so the refusal rows stay a
@@ -626,7 +663,7 @@ fn cause_of(error: &translation_core::TranslationError) -> String {
 
 /// Enter `address` with the fixed input set and return a digest of what came
 /// back: the return value and the input region's bytes after the call.
-fn enter(runtime: &TranslationRuntime, address: u64) -> Result<(u64, u64), String> {
+fn enter(runtime: &TranslationRuntime, address: u64) -> Result<(u64, u64, Vec<u8>), String> {
     let mut memory = GuestMemory::new().map_err(|error| format!("guest memory: {error}"))?;
     let pattern: Vec<u8> = (0..INPUT_SIZE)
         .map(|index| ((index * 37 + 11) & 0xff) as u8)
@@ -661,7 +698,7 @@ fn enter(runtime: &TranslationRuntime, address: u64) -> Result<(u64, u64), Strin
         .find(|(base, _)| *base == INPUT_BASE)
         .map(|(_, bytes)| bytes.to_vec())
         .unwrap_or_default();
-    Ok((returned, digest(&region)))
+    Ok((returned, digest(&region), region))
 }
 
 /// FNV-1a over the return value and the region, so both sides of a comparison
