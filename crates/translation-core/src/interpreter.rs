@@ -888,6 +888,8 @@ impl ReferenceInterpreter {
                     let lanes = if q { 16 / size } else { 8 / size };
                     let left = memory.vector_register(rn as usize);
                     let right = memory.vector_register(rm as usize);
+                    // BIT reads the destination as well as writing it.
+                    let destination = memory.vector_register(rd as usize);
                     let mut out = [0u8; 16];
                     for lane in 0..lanes {
                         let start = (lane * size) as usize;
@@ -899,6 +901,10 @@ impl ReferenceInterpreter {
                             crate::arm64::VectorOperation::Orr => a | b,
                             crate::arm64::VectorOperation::And => a & b,
                             crate::arm64::VectorOperation::Bic => a & !b,
+                            crate::arm64::VectorOperation::Bit => {
+                                let d = read_lane(&destination[start..end]);
+                                (d & !b) | (a & b)
+                            }
                             crate::arm64::VectorOperation::Add => a.wrapping_add(b),
                             crate::arm64::VectorOperation::Sub => a.wrapping_sub(b),
                             crate::arm64::VectorOperation::CompareEqual => {

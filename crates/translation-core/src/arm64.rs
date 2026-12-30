@@ -65,6 +65,12 @@ pub enum VectorOperation {
     And,
     /// `BIC Vd, Vn, Vm`: and with the complement of the second source.
     Bic,
+    /// `BIT Vd, Vn, Vm`: insert each bit of the first source into the
+    /// destination where the second source's bit is one, leaving the rest.
+    ///
+    /// Three operands, not two: the destination is also an input, which is why
+    /// it is here and not in a two-source table.
+    Bit,
     /// `ADD Vd, Vn, Vm`: element-wise addition.
     Add,
     /// `SUB Vd, Vn, Vm`: element-wise subtraction.
@@ -3083,6 +3089,9 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
             (1, 0b00011, 0b00) => VectorOperation::Eor,
             (0, 0b00011, 0b10) => VectorOperation::Orr,
             (0, 0b00011, 0b01) => VectorOperation::Bic,
+            // `size` 10 with U 1 is BIT, the third operand of which is the
+            // destination itself: `Vd = (Vd & ~Vm) | (Vn & Vm)`.
+            (1, 0b00011, 0b10) => VectorOperation::Bit,
             // CMHS is the unsigned form at every size. The signed CMGE beside it
             // has no variant in the enum yet, so it refuses below rather than
             // borrowing the unsigned one.

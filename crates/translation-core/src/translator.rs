@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 74;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 75;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -1470,7 +1470,8 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
                     | arm64::VectorOperation::Orr
                     | arm64::VectorOperation::And
                     | arm64::VectorOperation::Add
-                    | arm64::VectorOperation::Sub,
+                    | arm64::VectorOperation::Sub
+                    | arm64::VectorOperation::Bit,
                 ..
             }
             // These three have a lowerable form only at the element sizes named:
@@ -5097,6 +5098,19 @@ impl Encoder {
         if !opcode.is_empty() {
             self.code.extend_from_slice(opcode);
             self.code.push(0xc1);
+        } else if op == Op::Bit {
+            // `BIT` is the one three-same operation whose destination is also an
+            // operand, so it is not one host opcode. With `xmm0` = Vn and
+            // `xmm1` = Vm: `xmm2` = Vd, `xmm3` = Vm; then
+            //   xmm0 = Vn & Vm           (pand)
+            //   xmm3 = ~Vm & Vd          (pandn)
+            //   xmm0 = xmm0 | xmm3       (por)
+            // which is the manual's `(Vd & ~Vm) | (Vn & Vm)` per bit.
+            self.vector_load(rd, 2);
+            self.code.extend_from_slice(&[0x66, 0x0f, 0x6f, 0xd9]); // movdqa xmm3, xmm1
+            self.code.extend_from_slice(&[0x66, 0x0f, 0xdb, 0xc1]); // pand xmm0, xmm1
+            self.code.extend_from_slice(&[0x66, 0x0f, 0xdf, 0xda]); // pandn xmm3, xmm2
+            self.code.extend_from_slice(&[0x66, 0x0f, 0xeb, 0xc3]); // por xmm0, xmm3
         }
         self.vector_store(rd, 0, q);
     }
