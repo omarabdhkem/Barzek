@@ -41,7 +41,7 @@ So the order is decided by that gap rather than by the addresses. **The smallest
 
 **Step 4 is not eight instructions, and it is not all Advanced SIMD.** The two bodies carry eight words that refuse, and four of them are **scalar floating-point load and store at `S` width** - `0xbd000000` and `0xbc237800` at `0xa3d00+0x54` and `+0x58`, and two `STUR` forms at `+0x5c` and `+0x60` - not vector forms at all. A step labelled Advanced SIMD that quietly swallowed them would claim SIMD coverage it does not have and hide scalar coverage it does. What those eight words actually need is **two addressing shapes**: the unscaled immediate form (`LDUR`/`STUR`, no writeback) and the register offset form, each parameterised by width. Two implementations close eight words. "Eight refusing words" reads as eight pieces of work, and it is not.
 | 5 | the specimen that was withdrawn comes back: `netname2host` calls `strncpy`, and the pair matches qemu - **met at `m6-simd-shapes`** | a differential that calls `netname2host` with all six bodies mapped at their own addresses, compared with qemu on the return value and the buffer's bytes; `crates/translation-core/tests/netname2host_arm64.rs` holds both backends to qemu's answer for the name `"1.2.3.4.example.com@x"` and a length of 32 |
-| 6 | the four are measured where they are claimed | the census prints the four as lowering at the head being claimed, with the commit in the same line, and the two unnamed ones are counted by address rather than by name because they have none |
+| 6 | the four are measured where they are claimed - **met at `fbc1ad1`** | the census prints the four as lowering at the head being claimed, with the commit in the same line, and the two unnamed ones are counted by address rather than by name because they have none: `0x9d8c0` refuses 0 of 43 words, `0x9fd00` 0 of 46, `0xa3300` 0 of 79, `0xa3d00` 0 of 72, and `0x133e00` 0 of 35 with the other five bodies present. The corpus-wide count below is the same measurement taken where it cannot be flattered by the fixture |
 
 **Why step 1 is a pin and still first.** It is not a gap: the file exists and the boundary works. It is first because every step after it writes through that file, and because a boundary that silently stops working is the exact defect this project has already had once - the repair's second step found the entry stub zeroing `sp`, one backend running while the other faulted. A pin costs one row and keeps the milestone honest about where its work starts, which is the decoder at step 2.
 
@@ -94,6 +94,35 @@ The host is x86-64. A 128-bit guest register can be lowered lane by lane into in
 - A row is signed only at a head whose tests are green, and the verdict comes before the merge.
 - The corpus list is closed before any measurement; nothing here adds a library to it.
 - A test that skips is not a green, and a differential that agrees with itself is not a comparison: the four bodies are compared with `qemu-aarch64`, not with the interpreter alone.
+
+## The census at the head being claimed
+
+`crates/proxy-bridge/examples/lower_gap_census.rs` answers one question over a
+manifest from `scripts/blocker-report.py`: is there any word the decoder accepts
+and the lowering refuses? Each distinct word is offered to the translator as a
+two-word body, the same shape the registry guard uses, and only a `NotLowered`
+refusal counts - a branch whose target leaves a two-word body is not a lowering
+gap, and counting it as one would have reported 11,897 of them.
+
+At `fbc1ad1`, over the five pinned libraries:
+
+| library | words | distinct | decode | lower | decode but do not lower |
+| --- | --- | --- | --- | --- | --- |
+| libc.so.6 | 141,048 | 32,265 | 32,170 | 20,273 | 0 |
+| libsqlite3.so.0 | 109,625 | - | - | - | 0 |
+| libstdc++.so.6 | 227,035 | - | - | - | 0 |
+| libssl.so.3 | 26,886 | - | - | - | 0 |
+| libz.so.1.3.1 | 10,335 | - | - | - | 4 |
+| all five | 514,929 | 100,788 | 100,553 | 53,434 | 4 |
+
+The four are one form, `CMHS Vd.4S, Vn.4S, Vm.4S` (`0x6eb63c21`, `0x6eb63e94`,
+`0x6ebc3c00`, `0x6ebc3f5a`), each appearing once in zlib. The decoder carries
+the three-same family and the lowering does not emit this size-and-op pair, so
+the word is exactly the case the two-layer refusal exists for, and the refusal
+already says the right thing: `decodes, but this translator has no lowering for
+it`. The scoped claim this replaces - 8 KiB around the four string bodies - is
+now a statement about 514,929 words: outside that one zlib form, there is no word
+in the corpus that the engine reads and will not emit.
 
 ## Open items
 

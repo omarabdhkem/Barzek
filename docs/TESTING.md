@@ -229,6 +229,15 @@ Each body gets this treatment as it is landed, not as a retrofit at the end.
 `strnlen` has the same shape and its three `maxlen` cases may all sit in one
 path; that is worth checking rather than assuming.
 
+The sharpest form of that failure is a wrong answer that is a legitimate answer.
+`strnlen` returns `maxlen` when no terminator appears within it, so a scan that
+starts sixteen bytes too far along returns the bound instead of the length - a
+value the function is allowed to return, on an input where it is wrong. Nothing
+faults, nothing looks odd, and the bug would have shipped as `strnlen` returning
+the bound slightly too often. That is why the tests here are shaped the way they
+are: an answer is checked against the architecture's definition, not against
+whether it looks like something the function could say.
+
 Two lessons from the same week belong to the same rule. **"Both backends
 agree" is not evidence** when both were built from one reading - the `DUP`,
 `lsl`/`ubfm` and structure-load bugs were all agreed on by the interpreter and
