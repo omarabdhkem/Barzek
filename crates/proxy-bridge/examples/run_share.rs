@@ -584,6 +584,12 @@ fn loaded_map_counts(
         .map_zeroed(THREAD_POINTER, 4096)
         .map_err(|error| format!("mapping the thread pointer region: {error}"))?;
 
+    println!(
+        "input set hash: {:016x} (x0..x7 {:?}, region {INPUT_SIZE} bytes)",
+        fnv_of_input_set(&input_set),
+        input_set
+    );
+
     println!("\nunit: the loader's own map (every symbol and every FDE start)");
     let mut lowered = 0;
     let mut refused: BTreeMap<String, usize> = BTreeMap::new();
@@ -644,7 +650,7 @@ fn loaded_map_counts(
                 if examples.len() < 5 {
                     examples.push(format!("{}: {reason}", function.name));
                 }
-                let key = classify_fault(&reason, loaded.base(), library.bytes.len() as u64);
+                let key = classify_fault(&reason);
                 *fault_reasons.entry(key).or_default() += 1;
             }
         }
@@ -680,7 +686,7 @@ fn loaded_map_counts(
 /// Group a fault by what killed it rather than by which function it killed: the
 /// class of address a memory fault touched, or the refusal it carried. A list of
 /// function names is not a breakdown.
-fn classify_fault(reason: &str, image_base: u64, image_length: u64) -> String {
+fn classify_fault(reason: &str) -> String {
     let Some(rest) = reason.strip_prefix("fault on a guest memory access at ") else {
         if reason.contains("raised an exception") {
             return "the guest raised an exception (an svc, which the engine surfaces rather than issues)".to_owned();
@@ -693,25 +699,64 @@ fn classify_fault(reason: &str, image_base: u64, image_length: u64) -> String {
         }
         return reason.to_owned();
     };
+    // The caller attaches where the address falls against the regions the guest
+    // was actually given, in square brackets: arithmetic against the map, not a
+    // judgement about what the function meant to do.
+    if let Some((_, class)) = rest.split_once('[')
+        && let Some((class, _)) = class.split_once(']')
+    {
+        return format!("a guest memory access {class}");
+    }
     // The reason reads `... at 0xADDR, at 0xPC`; the comma is part of the text.
     let text = rest.split_whitespace().next().unwrap_or("");
     let text = text.trim_end_matches(',');
     let parsed = u64::from_str_radix(text.trim_start_matches("0x"), 16);
     let Ok(address) = parsed else {
-        return format!("a guest memory access to an address the reason did not name ({reason})");
+        // A parser that cannot parse must fail, not default: a failed parse
+        // counted as zero produced 1,597 null pointers out of a comma.
+        return "a guest memory access whose address did not parse (a harness parser failure, not a fault class)".to_owned();
     };
-    let class = if address == 0 {
-        "address 0x0 (a null pointer)".to_owned()
-    } else if address >= image_base && address < image_base + image_length {
-        "an address inside the library's own image".to_owned()
-    } else if address >= INPUT_BASE && address < INPUT_BASE + INPUT_SIZE as u64 {
-        "an address inside the harness's input region".to_owned()
-    } else if address < 0x1000 {
-        "an address below the first page".to_owned()
-    } else {
-        "an address outside every mapped region".to_owned()
-    };
-    format!("a guest memory access to {class}")
+    format!("a guest memory access at {address:#x}, with no region class attached")
+}
+
+/// A stable hash of the input set, so the arguments are pinned with the corpus
+/// rather than remembered.
+fn fnv_of_input_set(input_set: &[u64; 8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for value in input_set
+        .iter()
+        .chain(std::iter::once(&(INPUT_SIZE as u64)))
+    {
+        for byte in value.to_le_bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    hash
+}
+
+/// Where an address falls against the regions the guest was given. Pure
+/// arithmetic over the spans, so it needs no argument about intent.
+fn where_the_address_falls(address: u64, spans: &[(u64, u64)]) -> String {
+    if address == 0 {
+        return "at address 0x0".to_owned();
+    }
+    if address < 0x1000 {
+        return "below the first page".to_owned();
+    }
+    if (INPUT_BASE..INPUT_BASE + INPUT_SIZE as u64).contains(&address) {
+        return "inside the input region".to_owned();
+    }
+    if (THREAD_POINTER..THREAD_POINTER + 4096).contains(&address) {
+        return "inside the thread pointer's page".to_owned();
+    }
+    if spans
+        .iter()
+        .any(|(start, end)| address >= *start && address < *end)
+    {
+        return "inside a region the guest was given".to_owned();
+    }
+    "in none of the regions the guest was given".to_owned()
 }
 
 /// What one child process reported.
@@ -914,17 +959,24 @@ fn enter(
     // dereference, which is one environment variable and one experiment away from
     // being told apart from a translation defect.
     context.thread_pointer = THREAD_POINTER;
+    let spans: Vec<(u64, u64)> = memory
+        .regions()
+        .map(|(base, bytes)| (base, base + bytes.len() as u64))
+        .collect();
     context.memory = &mut memory;
     context.steps = MAX_EXECUTION_STEPS as u64;
 
     let returned = match runtime.call(address, &mut context) {
         Ok(value) => value,
         Err(EngineError::GuestMemory { address, pc }) => {
-            return Err(match (address, pc) {
-                (Some(address), Some(pc)) => {
-                    format!("fault on a guest memory access at {address:#x}, at {pc:#x}")
+            let class = address.map(|address| where_the_address_falls(address, &spans));
+            return Err(match (address, pc, class) {
+                (Some(address), Some(pc), Some(class)) => {
+                    format!("fault on a guest memory access at {address:#x}, at {pc:#x} [{class}]")
                 }
-                (Some(address), None) => format!("fault on a guest memory access at {address:#x}"),
+                (Some(address), None, Some(class)) => {
+                    format!("fault on a guest memory access at {address:#x} [{class}]")
+                }
                 _ => "fault on a guest memory access".to_owned(),
             });
         }
