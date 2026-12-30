@@ -696,7 +696,7 @@ impl ReferenceInterpreter {
                     // `imms < immr` is `BFI`, whose field goes to bit
                     // `datasize - immr` and whose mask is the ones rotated right
                     // by `immr`. The rotation of the source above serves both.
-                    let mask = if op == crate::arm64::BitfieldOperation::Insert && imms < immr {
+                    let mask = if imms < immr {
                         if wide {
                             ones.rotate_right(u32::from(immr) % 64)
                         } else {
