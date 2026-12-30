@@ -895,7 +895,12 @@ impl ReferenceInterpreter {
                     memory.set_vector_register(rd as usize, out);
                     next_pc
                 }
-                I::VectorLoadStructure { rt, rn, bytes } => {
+                I::VectorLoadStructure {
+                    rt,
+                    rn,
+                    bytes,
+                    writeback,
+                } => {
                     let base = read_sp_register(&registers, sp, rn);
                     let low = memory.read_width(base, 8)?;
                     let high = memory.read_width(base + 8, 8)?;
@@ -903,8 +908,12 @@ impl ReferenceInterpreter {
                     value[..8].copy_from_slice(&low.to_le_bytes());
                     value[8..].copy_from_slice(&high.to_le_bytes());
                     memory.set_vector_register(rt as usize, value);
-                    // The base advances only after the load succeeded.
-                    write_sp_register(&mut registers, &mut sp, rn, base + u64::from(bytes));
+                    // The base advances only after the load succeeded, and only
+                    // when the encoding asked for it: bit 23 of the word is the
+                    // writeback, and `LD1 {Vt.16B}, [Xn]` leaves the base alone.
+                    if writeback {
+                        write_sp_register(&mut registers, &mut sp, rn, base + u64::from(bytes));
+                    }
                     next_pc
                 }
                 I::VectorModifiedImmediate { rd, q, pattern } => {

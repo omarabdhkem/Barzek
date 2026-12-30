@@ -1237,20 +1237,29 @@ pub enum Arm64Instruction {
         shift: u8,
     },
     /// `LD1 {Vt.16B}, [Xn], #16`: load one sixteen-byte structure and advance
-    /// the base by sixteen.
+    /// the base by sixteen when the encoding says so.
     ///
-    /// Only this form is decoded. The rest of the family - other arrangements,
-    /// more than one register, and the no-writeback form - move different
-    /// numbers of bytes into different lanes, and a wrong arrangement here is a
-    /// plausible wrong value rather than a fault, so each stays refused until it
-    /// has its own test.
+    /// The two forms are `LD1 {Vt.16B}, [Xn]` and `LD1 {Vt.16B}, [Xn], #16`,
+    /// which differ in one bit: bit 23 is the writeback, and a decoder that
+    /// reads the plain form as the post-index one advances the base sixteen
+    /// bytes the program never asked it to advance. That is silent in a body
+    /// that drops the base afterwards and wrong in one that reuses it as the
+    /// aligned base of a loop, which is what glibc's `strchr` does.
+    ///
+    /// The rest of the family - other arrangements, more than one register, and
+    /// the offset forms - move different numbers of bytes into different lanes,
+    /// and a wrong arrangement here is a plausible wrong value rather than a
+    /// fault, so each stays refused until it has its own test.
     VectorLoadStructure {
         /// The vector register the sixteen bytes land in.
         rt: u8,
         /// Base address register (`Xn` or `SP`).
         rn: u8,
-        /// Bytes moved, and the amount the base advances by.
+        /// Bytes moved.
         bytes: u8,
+        /// Whether the encoding writes the advanced base back (`[Xn], #16`) or
+        /// leaves the base alone (`[Xn]`).
+        writeback: bool,
     },
     /// `CMEQ Vd.16B, Vn.16B, #0`: every lane becomes all ones where the source
     /// lane is zero and all zeros where it is not.
@@ -3161,17 +3170,24 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         return Ok(Arm64Instruction::NarrowShift { rd, rn, shift });
     }
 
-    // Advanced SIMD load multiple structures, the one form glibc's string
-    // routines use: `LD1 {Vt.16B}, [Xn], #16`. The mask fixes every field of
-    // that encoding - the 16-byte arrangement, one register, the post-index
-    // writeback - and leaves only `Rn` and `Rt` free, so any other arrangement
-    // in the space falls through to the refusal instead of being read as this
-    // one.
-    if word & 0xffff_fc00 == 0x4c40_7000 {
+    // Advanced SIMD load multiple structures, the two forms glibc's string
+    // routines use: `LD1 {Vt.16B}, [Xn]` and `LD1 {Vt.16B}, [Xn], #16`. The
+    // masks fix every field of both encodings - the 16-byte arrangement, one
+    // register, and bit 23, which is the writeback and the only bit that
+    // separates them - and leave only `Rn` and `Rt` free, so any other
+    // arrangement in the space falls through to the refusal instead of being
+    // read as one of these.
+    if word & 0xffff_fc00 == 0x4c40_7000 || word & 0xffff_fc00 == 0x4cdf_7000 {
         let rn = ((word >> 5) & 0x1f) as u8;
         let rt = (word & 0x1f) as u8;
+        let writeback = (word >> 23) & 1 == 1;
         check_gpr_or_sp(rn, offset)?;
-        return Ok(Arm64Instruction::VectorLoadStructure { rt, rn, bytes: 16 });
+        return Ok(Arm64Instruction::VectorLoadStructure {
+            rt,
+            rn,
+            bytes: 16,
+            writeback,
+        });
     }
 
     // Advanced SIMD modified immediate: `MOVI`/`MVNI` against a pattern the

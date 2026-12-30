@@ -175,3 +175,47 @@ two 128-bit pairs, `ldp q0, q1, [x1]` and `ldp q2, q3, [x4, #-32]`, and the
 lowering dropped the offset in the plain offset form - so the second pair read
 and wrote at the base instead of at `base - 32`, and the copy came out with its
 head right and its tail short.
+
+## `strncpy`
+
+`strncpy.aarch64.bin` (104 bytes). It computes `strnlen(src, n)`, copies that
+many bytes with the body at `0xa3300`, and pads the destination with zeros out to
+`n` with the body at `0xa3d00`.
+
+- Symbol: `strncpy@@GLIBC_2.17`, vaddr `0x9fbe0`, 104 bytes, the region the
+  object's `.eh_frame` gives it (`0x9fbe0..0x9fc48`).
+- Extraction:
+  ```
+  dd if=libc.so.6 of=strncpy.aarch64.bin bs=1 skip=$((0x9fbe0)) count=104
+  ```
+- Digest: `de98e70bee1a688c6a2ec26c387ba1aab7dc76215472279420b5cb5fd05a0b84`.
+
+## `netname2host`, the step-5 specimen
+
+`netname2host.aarch64.bin` (140 bytes). This is the specimen
+`docs/MILESTONE-CORPUS-RUNS.md` withdrew on its first day: it lowers on its own,
+and it could not run until its callees could. It calls `strchr` twice - once for
+the `.` that separates the network from the host, once for the `@` that ends it -
+and then `strncpy`.
+
+- Symbol: `netname2host@GLIBC_2.17`, vaddr `0x133e00`, 140 bytes, the region the
+  object's `.eh_frame` gives it (`0x133e00..0x133e8c`).
+- Extraction:
+  ```
+  dd if=libc.so.6 of=netname2host.aarch64.bin bs=1 skip=$((0x133e00)) count=140
+  ```
+- Digest: `c28e17c88e9c3cf6670a98cf8d3093b7f4b9c607554eb0eb1030dce63f03ebf8`.
+
+It needs all six fixtures: this body, `strchr`, `strncpy`, `strnlen`, and the two
+unnamed bodies at `0xa3300` and `0xa3d00`, each at the address the object gives
+it, because every `bl` inside them is a displacement to that address. The
+expected answers are qemu's, from `scripts/netname2host-oracle-caller.py`, which
+places the six in a sparse image and runs the same call: the name
+`"1.2.3.4.example.com@x"` and a length of 32 answer 1, with the host buffer
+holding `"2.3.4.example.com"`, zeros out to 32 because `strncpy` pads, a zero at
+index 32 that the body writes itself, and everything past that untouched.
+
+Two caller details cost a run each and are worth repeating: the name buffer has
+to be writable, because the body writes a NUL through the pointer `strchr`
+returns for the `@`; and the region has to be longer than the string, because
+`strchr` and `strnlen` load a whole vector from the aligned address.

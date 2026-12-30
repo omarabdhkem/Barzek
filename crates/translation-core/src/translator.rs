@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 81;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 82;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -3814,9 +3814,12 @@ impl Encoder {
                 load,
                 (extend, shift),
             ),
-            Arm64Instruction::VectorLoadStructure { rt, rn, bytes } => {
-                self.lower_vector_load_structure(rt, rn, bytes)
-            }
+            Arm64Instruction::VectorLoadStructure {
+                rt,
+                rn,
+                bytes,
+                writeback,
+            } => self.lower_vector_load_structure(rt, rn, bytes, writeback),
             Arm64Instruction::NarrowShift { rd, rn, shift } => {
                 self.lower_vector_narrow_shift(rd, rn, shift)
             }
@@ -4153,7 +4156,7 @@ impl Encoder {
     /// untouched rather than half written. The writeback happens only after the
     /// load succeeded: an access that faulted must not have moved the guest's
     /// pointer, because a fault ends the run rather than retrying it.
-    fn lower_vector_load_structure(&mut self, rt: u8, rn: u8, bytes: u8) {
+    fn lower_vector_load_structure(&mut self, rt: u8, rn: u8, bytes: u8, writeback: bool) {
         let base_disp = if rn == 31 {
             SP_OFFSET
         } else {
@@ -4169,9 +4172,11 @@ impl Encoder {
             self.code
                 .extend_from_slice(&[0x49, 0x89, 0x42, (half * 8) as u8]); // mov [r10+half*8], rax
         }
-        self.load_frame(R11, base_disp);
-        self.add_immediate(R11, i32::from(bytes));
-        self.store_stack_or_register(rn, R11);
+        if writeback {
+            self.load_frame(R11, base_disp);
+            self.add_immediate(R11, i32::from(bytes));
+            self.store_stack_or_register(rn, R11);
+        }
     }
 
     /// `SHRN Vd.8B, Vn.8H, #shift`: eight 16-bit lanes shifted right and

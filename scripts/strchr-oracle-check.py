@@ -11,8 +11,8 @@ needle answered the terminator until the general `DUP` form was decoded as the
 element one.
 
 Inputs:
-  <answers.bin>   three little-endian u64 from the qemu caller, one per needle
-                  in the order the caller searches them: the offset from the
+  <answers.bin>   one little-endian u64 per case from the qemu caller, in the
+                  order the caller searches them: the offset from that case's
                   haystack, or u64::MAX when the byte is absent. The caller
                   reports offsets rather than addresses because the engine's
                   haystack is at a fixed guest address and qemu's is wherever
@@ -29,8 +29,13 @@ import sys
 
 u64_MAX = (1 << 64) - 1
 
+# One case per branch the body has: a match in the first vector, a match in a
+# later vector, the last byte, absent, and an empty string.
+CASES = 6
+
 ENGINE_LINE = re.compile(
-    r"engine needle (0x[0-9a-f]+): translator (0x[0-9a-f]+) interpreter (0x[0-9a-f]+)"
+    r"engine case (\d+) needle (0x[0-9a-f]+): translator (0x[0-9a-f]+) "
+    r"interpreter (0x[0-9a-f]+)"
 )
 BASE_LINE = re.compile(r"engine haystack (0x[0-9a-f]+)")
 
@@ -39,9 +44,9 @@ def main() -> int:
     if len(sys.argv) != 3:
         raise SystemExit(__doc__)
     data = open(sys.argv[1], "rb").read()
-    if len(data) != 3 * 8:
-        raise SystemExit(f"{sys.argv[1]}: expected 24 bytes, found {len(data)}")
-    qemu = struct.unpack("<3Q", data)
+    if len(data) != CASES * 8:
+        raise SystemExit(f"{sys.argv[1]}: expected {CASES * 8} bytes, found {len(data)}")
+    qemu = struct.unpack(f"<{CASES}Q", data)
     engine = {}
     base = None
     for line in open(sys.argv[2]):
@@ -50,18 +55,18 @@ def main() -> int:
             base = int(match.group(1), 16)
         match = ENGINE_LINE.search(line)
         if match:
-            engine[int(match.group(1), 16)] = (
+            engine[int(match.group(1))] = (
                 int(match.group(2), 16),
                 int(match.group(3), 16),
+                int(match.group(4), 16),
             )
     if base is None:
         raise SystemExit(f"{sys.argv[2]}: no haystack base in the engine output")
-    needles = (0x68, 0x64, 0x7A)
-    if sorted(engine) != sorted(needles):
-        raise SystemExit(f"{sys.argv[2]}: expected three cases, found {sorted(engine)}")
+    if sorted(engine) != list(range(CASES)):
+        raise SystemExit(f"{sys.argv[2]}: expected {CASES} cases, found {sorted(engine)}")
     failed = 0
-    for needle, want in zip(needles, qemu):
-        translated, interpreted = engine[needle]
+    for index, want in enumerate(qemu):
+        needle, translated, interpreted = engine[index]
         # The engine answers an address, the caller an offset; a null pointer on
         # the engine's side is the caller's u64::MAX.
         offset = (
