@@ -304,16 +304,37 @@ impl ReferenceInterpreter {
         mnemonic: &'static str,
         register: u8,
     ) -> Result<usize, TranslationError> {
-        let base = self.guest_address;
-        let end = base + (self.instructions.len() as u64) * 4;
-        if target % 4 != 0 || target < base || target >= end {
+        if target % 4 != 0 {
             return Err(TranslationError::IndirectCallOutsideBody {
                 mnemonic,
                 register,
                 target,
             });
         }
-        Ok(usize::try_from((target - base) / 4).unwrap_or(usize::MAX))
+        // A unit's bodies are not contiguous, so the address cannot be turned
+        // into an index by subtracting the entry: each body is looked up by the
+        // range it covers. A single body is the one-body case of the same
+        // arithmetic, which is what this used to do for both.
+        let bodies: Vec<(usize, u64)> = match &self.unit_bodies {
+            Some(bodies) => bodies.clone(),
+            None => vec![(0, self.guest_address)],
+        };
+        for (position, (first, base)) in bodies.iter().enumerate() {
+            let length = match bodies.get(position + 1) {
+                Some((next, _)) => next - first,
+                None => self.instructions.len() - first,
+            };
+            let end = base + (length as u64) * 4;
+            if target >= *base && target < end {
+                let index = first + usize::try_from((target - base) / 4).unwrap_or(0);
+                return Ok(index);
+            }
+        }
+        Err(TranslationError::IndirectCallOutsideBody {
+            mnemonic,
+            register,
+            target,
+        })
     }
 
     /// Execute with six System V integer arguments and an explicit step budget.
