@@ -47,11 +47,13 @@ fn a_word_the_decoder_does_not_know_reads_differently_from_one_it_cannot_emit() 
     // The translator's refusal, asserted on the error itself rather than through
     // a word. It used to be shown with a live example - the 128-bit pair, then
     // the 64-bit pair, then `sqadd` - and each of those became lowerable as the
-    // engine grew, which is the point of the engine growing. There is no word in
-    // the corpus that the decoder accepts and the translator refuses today: a
-    // scan of 8 KiB of libc text around the string bodies finds none. So the
-    // second half is built from the error, and the day a decoded-but-unlowered
-    // word exists again the live form can come back.
+    // engine grew, which is the point of the engine growing. In the 8 KiB of
+    // libc text around the string bodies - the window this was checked in, not
+    // the corpus - every word the decoder accepts is lowered, so there is no
+    // example to hand there. That says nothing about the other 9,325 functions;
+    // the corpus-wide count is a separate measurement and has not been taken.
+    // So the second half is built from the error, and the day a
+    // decoded-but-unlowered word turns up the live form can come back.
     let not_lowered = TranslationError::NotLowered {
         word: 0x4e26_6c20,
         offset: 0,
