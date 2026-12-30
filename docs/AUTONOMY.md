@@ -87,6 +87,27 @@ scoreboard repeats it beside the number - which is how the population above beca
 visible at all: once the tool said what it had built, the calls it still refused
 could be counted by where they went.
 
+**A parser that cannot parse must fail, not default.** On 30 December the fault
+classifier read `fault on a guest memory access at 0xADDR, at 0xPC`, kept the
+trailing comma, failed to parse the address, and counted the failure as zero. The
+run reported 1,597 null-pointer faults out of a punctuation mark, and the number
+was plausible enough that the director built a hypothesis on it and the writer
+built a plan on it. That is the worst kind of wrong number: not obviously broken,
+confidently wrong. The classifier now returns a bucket of its own for an address it
+could not parse - "a harness parser failure, not a fault class" - so the next one
+shows up as its own line instead of hiding inside a real cause, and a fallback
+value in a measurement is treated as a defect in the instrument rather than a
+convenience.
+
+**Where an address falls is arithmetic, not a judgement.** Every memory fault is
+classified against the regions the guest was actually given - the image, the input
+region, the stack, the thread pointer's page - and the class is attached to the
+fault where the memory is still in hand. A fault in a region the guest has is the
+harness's boundary made visible; only a fault in none of them can be the engine's.
+The same rule applies one level up: the input set is hashed and printed beside the
+corpus identity, because a fixed argument set that can change silently is the
+corpus pin's failure in a different place.
+
 ## 1. The queue
 
 In order. "Next action" is one line a person could start on; "done" is what a
