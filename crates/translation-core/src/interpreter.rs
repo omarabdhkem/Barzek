@@ -795,6 +795,19 @@ impl ReferenceInterpreter {
                         offset: pc * 4,
                     });
                 }
+                I::NarrowShift { rd, rn, shift } => {
+                    // Each destination byte is the low byte of one 16-bit lane
+                    // shifted right, and the upper half of the destination is
+                    // cleared because SHRN writes only the lower half.
+                    let source = memory.vector_register(rn as usize);
+                    let mut out = [0u8; 16];
+                    for lane in 0..8usize {
+                        let wide = u16::from_le_bytes([source[lane * 2], source[lane * 2 + 1]]);
+                        out[lane] = (wide >> shift) as u8;
+                    }
+                    memory.set_vector_register(rd as usize, out);
+                    next_pc
+                }
                 I::VectorLoadStructure { rt, rn, bytes } => {
                     let base = read_sp_register(&registers, sp, rn);
                     let low = memory.read_width(base, 8)?;

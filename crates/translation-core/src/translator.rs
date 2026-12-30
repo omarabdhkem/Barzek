@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 71;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 72;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -1183,6 +1183,7 @@ fn discover_unit_blocks(
             Arm64Instruction::VectorThreeSame { .. }
             | Arm64Instruction::VectorModifiedImmediate { .. }
             | Arm64Instruction::VectorDuplicate { .. }
+            | Arm64Instruction::NarrowShift { .. }
             | Arm64Instruction::VectorLoadStructure { .. }
             | Arm64Instruction::VectorLoadStore { .. } => {
                 if index + 1 < len {
@@ -1452,6 +1453,7 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
                 ..
             }
             | Arm64Instruction::VectorLoadStructure { .. }
+            | Arm64Instruction::NarrowShift { .. }
             // The 128-bit vector pair, offset form only: the image's class is
             // this one, and the indexed forms need the writeback the lowerer
             // does not do yet.
@@ -1693,6 +1695,7 @@ fn discover_basic_blocks(
             Arm64Instruction::VectorThreeSame { .. }
             | Arm64Instruction::VectorModifiedImmediate { .. }
             | Arm64Instruction::VectorDuplicate { .. }
+            | Arm64Instruction::NarrowShift { .. }
             | Arm64Instruction::VectorLoadStructure { .. }
             | Arm64Instruction::VectorLoadStore { .. } => {
                 if index + 1 < len {
@@ -3760,6 +3763,9 @@ impl Encoder {
             Arm64Instruction::VectorLoadStructure { rt, rn, bytes } => {
                 self.lower_vector_load_structure(rt, rn, bytes)
             }
+            Arm64Instruction::NarrowShift { rd, rn, shift } => {
+                self.lower_vector_narrow_shift(rd, rn, shift)
+            }
             Arm64Instruction::VectorThreeSame {
                 rd,
                 rn,
@@ -4059,6 +4065,32 @@ impl Encoder {
         self.load_frame(R11, base_disp);
         self.add_immediate(R11, i32::from(bytes));
         self.store_stack_or_register(rn, R11);
+    }
+
+    /// `SHRN Vd.8B, Vn.8H, #shift`: eight 16-bit lanes shifted right and
+    /// truncated to eight bytes, with the destination's upper half cleared.
+    ///
+    /// Lane by lane over the two vector registers, because that is the lowering
+    /// this milestone chose and it can be checked against the manual's loop:
+    /// `result[e] = RShr(src[e], shift)` truncated to a byte. No host vector
+    /// instruction is involved, so a wrong lane is a wrong byte rather than a
+    /// wrong result the host happened to arrange differently.
+    fn lower_vector_narrow_shift(&mut self, rd: u8, rn: u8, shift: u8) {
+        debug_assert!((1..=8).contains(&shift), "the shift the decoder accepts");
+        self.vector_address_into(R10, rn);
+        self.vector_address_into(R9, rd);
+        for lane in 0..8u8 {
+            // movzx eax, word [r10 + 2*lane]
+            self.code
+                .extend_from_slice(&[0x41, 0x0f, 0xb7, 0x42, lane * 2]);
+            // shr eax, shift
+            self.code.extend_from_slice(&[0xc1, 0xe8, shift]);
+            // mov [r9 + lane], al
+            self.code.extend_from_slice(&[0x41, 0x88, 0x41, lane]);
+        }
+        // mov qword [r9 + 8], 0: SHRN writes the lower half and clears the rest.
+        self.code
+            .extend_from_slice(&[0x49, 0xc7, 0x41, 0x08, 0, 0, 0, 0]);
     }
 
     /// The variable shifts: `LSLV`, `LSRV`, `ASRV` and `RORV` at both widths.

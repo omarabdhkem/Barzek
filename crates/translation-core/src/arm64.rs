@@ -1207,6 +1207,16 @@ pub enum Arm64Instruction {
         /// Bytes moved, and the amount the base advances by.
         bytes: u8,
     },
+    /// `SHRN Vd.8B, Vn.8H, #shift`: shift each 16-bit lane right and keep the
+    /// low eight bits, then clear the upper half of the destination.
+    NarrowShift {
+        /// Destination vector register, the narrow side.
+        rd: u8,
+        /// Source vector register, the wide side.
+        rn: u8,
+        /// Bits to shift right, 1 to 8.
+        shift: u8,
+    },
     /// `DUP Vd.<T>, Vn.<T>[index]`: broadcast one element of a vector register
     /// into every lane of the destination. This is how a memset gets its fill
     /// byte into all sixteen lanes.
@@ -2927,6 +2937,22 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
                 width,
             });
         }
+    }
+
+    // `SHRN Vd.8B, Vn.8H, #shift`, the narrowing shift glibc's string routines
+    // use. The mask fixes every field of this one arrangement - `Q` 0, `U` 0,
+    // `immh` 0001 (source 8H, destination 8B) and the SHRN opcode - and leaves
+    // only `immb`'s three bits, `Rn` and `Rd` free. The other arrangements
+    // narrow between different widths, and a width read one row out moves the
+    // wrong bits into the wrong lanes with no fault.
+    //
+    // The immediate is seven bits, `immh:immb`; with `immh` fixed at 0001 the
+    // shift is `16 - (8 + immb)`.
+    if word & 0xfff8_fc00 == 0x0f08_8400 {
+        let rn = ((word >> 5) & 0x1f) as u8;
+        let rd = (word & 0x1f) as u8;
+        let shift = 8 - ((word >> 16) & 0x7) as u8;
+        return Ok(Arm64Instruction::NarrowShift { rd, rn, shift });
     }
 
     // Advanced SIMD load multiple structures, the one form glibc's string
