@@ -150,6 +150,22 @@ pub enum UnsupportedDetail {
     Fixups(Vec<RefusedFixup>),
 }
 
+/// One `R_AARCH64_IRELATIVE` fixup whose slot has to be filled by running the
+/// resolver the addend names.
+///
+/// The loader cannot run it: it maps and applies, and a resolver is guest code.
+/// So the slot is recorded here, left holding the resolver's own address, and
+/// resolved eagerly by whoever holds the engine immediately after the load -
+/// never lazily, because a slot still pending when something calls through it
+/// is a state the engine should not have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PendingIfunc {
+    /// The guest address of the slot the resolved address is written to.
+    pub slot: u64,
+    /// The guest address of the resolver that chooses the implementation.
+    pub resolver: u64,
+}
+
 /// One relocation fixup the loader refused.
 ///
 /// The message is the line a single refusal printed, so a reader who has seen
@@ -345,7 +361,8 @@ impl LoadedLibrary {
         // so an import it does not define is refused by name rather than bound
         // to zero.
         let mut refusals = Vec::new();
-        let plan = plan_relocations(&object, &[&object], &mut refusals)?;
+        let mut pending = Vec::new();
+        let plan = plan_relocations(&object, &[&object], &mut refusals, &mut pending)?;
         if !refusals.is_empty() {
             return Err(ElfError::Unsupported(UnsupportedDetail::Fixups(refusals)));
         }
@@ -757,6 +774,25 @@ impl LoadedLibrary {
         memory.map_region(self.base, self.image.to_vec())
     }
 
+    /// Write one word of this object's image at a guest address, so a fixup
+    /// the engine performs after the load (an ifunc slot) is part of the image
+    /// the next map sees rather than a value only one memory holds.
+    pub(crate) fn write_word(&mut self, address: u64, value: u64) -> Result<(), ElfError> {
+        let offset = address.checked_sub(self.base).ok_or_else(|| {
+            ElfError::Malformed(format!("{address:#x} is below this object's base"))
+        })? as usize;
+        let end = offset
+            .checked_add(8)
+            .ok_or_else(|| ElfError::Malformed("ifunc slot offset overflow".into()))?;
+        if end > self.image.len() {
+            return Err(ElfError::Malformed(format!(
+                "{address:#x} is outside this object's image"
+            )));
+        }
+        self.image[offset..end].copy_from_slice(&value.to_le_bytes());
+        Ok(())
+    }
+
     /// The loaded image, as the guest sees it: `base` plus this buffer's
     /// offsets, with the relocations this loader applied already in place.
     ///
@@ -1161,6 +1197,8 @@ struct Planning<'a> {
     scope: &'a [&'a RawObject],
     /// Every fixup refused so far, across the whole set.
     refusals: &'a mut Vec<RefusedFixup>,
+    /// Every ifunc slot this load has to resolve once the engine is available.
+    pending: &'a mut Vec<PendingIfunc>,
     /// Where this object's thread-local block starts, relative to the thread
     /// pointer.
     tls_offset: u64,
@@ -1170,6 +1208,7 @@ fn plan_relocations(
     object: &RawObject,
     scope: &[&RawObject],
     refusals: &mut Vec<RefusedFixup>,
+    pending: &mut Vec<PendingIfunc>,
 ) -> Result<Vec<(usize, u64, bool)>, ElfError> {
     // Where this object's thread-local block starts, relative to the thread
     // pointer. `TLS_TPREL64` is applied as this offset plus the entry's addend.
@@ -1186,6 +1225,7 @@ fn plan_relocations(
                 tables,
                 scope,
                 refusals,
+                pending,
                 tls_offset,
             },
         )?);
@@ -1201,6 +1241,7 @@ fn plan_relocations(
                     tables,
                     scope,
                     refusals,
+                    pending,
                     tls_offset,
                 },
             )?),
@@ -1285,6 +1326,7 @@ fn plan_rela_table(
         tables,
         scope,
         refusals,
+        pending,
         tls_offset,
     } = planning;
     let tables = *tables;
@@ -1325,6 +1367,7 @@ fn plan_rela_table(
             },
             tables,
             scope,
+            pending,
             tls_offset,
         ) {
             Ok(value) => value,
@@ -1377,6 +1420,7 @@ fn relocation_value(
     entry: RelocationEntry,
     tables: RelocationTables,
     scope: &[&RawObject],
+    pending: &mut Vec<PendingIfunc>,
     tls_offset: u64,
 ) -> Result<u64, ElfError> {
     let RelocationEntry {
@@ -1403,11 +1447,17 @@ fn relocation_value(
         R_AARCH64_TLS_TPREL64 => tls_offset.checked_add(addend).ok_or_else(|| {
             ElfError::Malformed("thread-local offset overflows the address space".into())
         }),
+        // The addend names the resolver, which is guest code: record the slot
+        // and leave the resolver's address in it until the engine runs it.
         R_AARCH64_IRELATIVE => {
-            let symbol = relocation_symbol_name(image, tables, symbol_index, offset)?;
-            Err(ElfError::unsupported(format!(
-                "unsupported relocation R_AARCH64_IRELATIVE ({kind}) for symbol `{symbol}` at offset 0x{offset:x}"
-            )))
+            let resolver = base.checked_add(addend).ok_or_else(|| {
+                ElfError::Malformed("ifunc resolver address overflows the address space".into())
+            })?;
+            let slot = base.checked_add(offset).ok_or_else(|| {
+                ElfError::Malformed("ifunc slot address overflows the address space".into())
+            })?;
+            pending.push(PendingIfunc { slot, resolver });
+            Ok(resolver)
         }
         other => {
             let symbol = relocation_symbol_name(image, tables, symbol_index, offset)?;
@@ -1673,6 +1723,34 @@ pub struct Import {
     pub address: Option<u64>,
 }
 
+/// The engine's declaration of what AArch64 capabilities it can run, written
+/// into `_rtld_global_ro`'s hardware-capability word before any ifunc resolver
+/// executes.
+///
+/// One constant, not a computed value: it is the engine's statement about
+/// itself, and a computed word would drift from what the decoder can actually
+/// do. Zero is the honest starting point - Advanced SIMD is mandatory on
+/// AArch64, so a zero word does not let the engine opt out of it, and every
+/// optional extension (SVE and the rest) is withheld because the decoder does
+/// not implement it. This constant moves when the decoder does, and the SIMD
+/// milestone is what moves it.
+pub const ENGINE_HWCAP: u64 = 0;
+
+/// Where the hardware-capability word sits in `_rtld_global_ro`, which is the
+/// struct glibc's ifunc resolvers read it from.
+const RTLD_GLOBAL_RO_HWCAP_OFFSET: u64 = 0x70;
+
+/// One ifunc slot, after its resolver ran.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResolvedIfunc {
+    /// The guest address of the slot.
+    pub slot: u64,
+    /// The guest address of the resolver that chose the implementation.
+    pub resolver: u64,
+    /// The address the resolver returned, now in the slot.
+    pub resolved: u64,
+}
+
 /// The object the caller asked for, and the objects its `DT_NEEDED` names.
 ///
 /// Dependencies are loaded by soname from the directory the caller names and
@@ -1683,6 +1761,9 @@ pub struct Import {
 /// milestone reports.
 pub struct LibrarySet {
     objects: Vec<LoadedLibrary>,
+    /// Ifunc slots whose resolvers have not run yet. The loader cannot run
+    /// them; the engine resolves them immediately after the load.
+    pending_ifunc: Vec<PendingIfunc>,
 }
 
 impl std::fmt::Debug for LibrarySet {
@@ -1745,6 +1826,8 @@ impl LibrarySet {
                 queue.push_back((at, depth + 1));
             }
         }
+        let mut refusals: Vec<RefusedFixup> = Vec::new();
+        let mut pending: Vec<PendingIfunc> = Vec::new();
         if apply {
             // Every object is planned before the refusals are judged, so the
             // error names every refused fixup in the set rather than the first
@@ -1762,12 +1845,16 @@ impl LibrarySet {
                     next_offset = next_offset.saturating_add(tls.memory_size);
                 }
             }
-            let mut refusals = Vec::new();
             let plans = {
                 let scope: Vec<&RawObject> = objects.iter().collect();
                 let mut plans = Vec::with_capacity(objects.len());
                 for object in &objects {
-                    plans.push(plan_relocations(object, &scope, &mut refusals)?);
+                    plans.push(plan_relocations(
+                        object,
+                        &scope,
+                        &mut refusals,
+                        &mut pending,
+                    )?);
                 }
                 plans
             };
@@ -1781,7 +1868,104 @@ impl LibrarySet {
         }
         Ok(Self {
             objects: objects.into_iter().map(RawObject::into_library).collect(),
+            pending_ifunc: pending,
         })
+    }
+
+    /// Run every recorded ifunc resolver and write what it returns into its
+    /// slot, eagerly, immediately after the load.
+    ///
+    /// The resolvers are ordinary guest code: they go through the same code
+    /// map, the same translator and the same runtime as everything else, so a
+    /// resolver that faults says so in the guest's own language. Before any of
+    /// them runs, the engine writes [`ENGINE_HWCAP`] into `_rtld_global_ro`,
+    /// because that word is what decides which implementation a slot ends up
+    /// holding - and it has to describe the engine, not the host.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ElfError`] when the set holds no `_rtld_global_ro` (a set with
+    /// an ifunc and no dynamic linker to read capabilities from), or when a
+    /// resolver faults.
+    pub fn resolve_ifuncs(&mut self) -> Result<Vec<ResolvedIfunc>, ElfError> {
+        if self.pending_ifunc.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut memory = GuestMemory::new().map_err(|error| {
+            ElfError::Malformed(format!("guest memory for the resolvers: {error}"))
+        })?;
+        for object in &self.objects {
+            object.map_into(&mut memory).map_err(|error| {
+                ElfError::Malformed(format!("mapping an object for the resolvers: {error}"))
+            })?;
+        }
+        // The capability word first: a resolver that ran before it was written
+        // would select on whatever the image happened to hold.
+        let global_ro = self
+            .objects
+            .iter()
+            .find_map(|object| object.symbol("_rtld_global_ro").ok().map(|s| s.address))
+            .ok_or_else(|| {
+                ElfError::Malformed(
+                    "an ifunc resolver reads _rtld_global_ro, which this set does not hold".into(),
+                )
+            })?;
+        memory
+            .write_u64(global_ro + RTLD_GLOBAL_RO_HWCAP_OFFSET, ENGINE_HWCAP)
+            .map_err(|error| {
+                ElfError::Malformed(format!("writing the capability word: {error}"))
+            })?;
+
+        let mut resolved = Vec::with_capacity(self.pending_ifunc.len());
+        for pending in self.pending_ifunc.clone() {
+            let owner = self
+                .objects
+                .iter()
+                .position(|object| {
+                    pending.resolver >= object.base()
+                        && pending.resolver < object.base() + object.image().len() as u64
+                })
+                .ok_or_else(|| {
+                    ElfError::Malformed(format!(
+                        "ifunc resolver {:#x} is in no loaded object",
+                        pending.resolver
+                    ))
+                })?;
+            let map = crate::guest::code_map::code_map_for(&self.objects[owner])?;
+            let runtime = crate::TranslationRuntime::new(map);
+            let mut context = crate::GuestContext::entered_at(pending.resolver);
+            context.sp = memory.stack_pointer();
+            context.memory = &mut memory;
+            context.steps = crate::MAX_EXECUTION_STEPS as u64;
+            let value = runtime
+                .call(pending.resolver, &mut context)
+                .map_err(|error| {
+                    ElfError::Malformed(format!(
+                        "the ifunc resolver at {:#x} faulted: {error}",
+                        pending.resolver
+                    ))
+                })?;
+            // The slot in the image, so the next map sees what was resolved,
+            // and the slot in the memory this resolution ran against.
+            self.objects[owner].write_word(pending.slot, value)?;
+            memory
+                .write_u64(pending.slot, value)
+                .map_err(|error| ElfError::Malformed(format!("writing an ifunc slot: {error}")))?;
+            resolved.push(ResolvedIfunc {
+                slot: pending.slot,
+                resolver: pending.resolver,
+                resolved: value,
+            });
+        }
+        Ok(resolved)
+    }
+    /// The ifunc slots this load recorded, in the order they were planned.
+    ///
+    /// Empty for a set with no `R_AARCH64_IRELATIVE` fixup. A non-empty list is
+    /// the loader saying "these need the engine": resolving them is the
+    /// caller's job, immediately after the load and before anything runs.
+    pub fn pending_ifunc(&self) -> &[PendingIfunc] {
+        &self.pending_ifunc
     }
 
     /// The object the caller asked for.
@@ -2331,7 +2515,7 @@ mod tests {
     fn reports_every_refused_fixup_in_one_error() {
         let bytes = build_elf(
             &[
-                (0x400, R_AARCH64_IRELATIVE, 1, 0),
+                (0x400, 0x9abc, 1, 0),
                 (0x408, 0x1234, 1, 0),
                 (0x410, 0x5678, 1, 0),
             ],
@@ -2339,8 +2523,8 @@ mod tests {
         );
         let message = LoadedLibrary::from_bytes(&bytes).unwrap_err().to_string();
         let first = message
-            .find("R_AARCH64_IRELATIVE")
-            .unwrap_or_else(|| panic!("the IRELATIVE refusal must be named, got `{message}`"));
+            .find("unsupported relocation type 39612")
+            .unwrap_or_else(|| panic!("the first refusal must be named, got `{message}`"));
         let second = message
             .find("unsupported relocation type 4660")
             .unwrap_or_else(|| panic!("the unknown type must be named, got `{message}`"));
@@ -2370,11 +2554,11 @@ mod tests {
 
     #[test]
     fn a_single_refusal_reads_as_it_did() {
-        let bytes = build_elf(&[(0x400, R_AARCH64_IRELATIVE, 1, 0)], &[]);
+        let bytes = build_elf(&[(0x400, 0x1234, 1, 0)], &[]);
         let message = LoadedLibrary::from_bytes(&bytes).unwrap_err().to_string();
         assert_eq!(
             message,
-            "unsupported ELF image: unsupported relocation R_AARCH64_IRELATIVE (1032) for \
+            "unsupported ELF image: unsupported relocation type 4660 for \
              symbol `add` at offset 0x400",
             "one refusal prints the message it always printed, with no count line"
         );
@@ -2394,23 +2578,25 @@ mod tests {
         );
     }
 
+    /// An ifunc slot is not a refusal any more: the loader records it and
+    /// leaves the resolver's own address in it until the engine runs it. This
+    /// test is the single-object path, which has no engine, so all it can say
+    /// is that the slot holds the resolver - the set loader's test is the one
+    /// that runs the resolver and checks what the slot holds afterwards.
     #[test]
-    fn refuses_irelative_by_name() {
+    fn an_irelative_fixup_is_recorded_rather_than_refused() {
         let bytes = build_elf(&[(0x400, R_AARCH64_IRELATIVE, 2, 0x200)], &[]);
-        let message = LoadedLibrary::from_bytes(&bytes).unwrap_err().to_string();
-        assert!(
-            message.contains("R_AARCH64_IRELATIVE (1032)") && message.contains("0x400"),
-            "the error must name the type and the offset, got `{message}`"
-        );
-        assert!(
-            message.contains("`missing`"),
-            "the error must name the symbol the relocation applies to, got `{message}`"
+        let library = LoadedLibrary::from_bytes(&bytes).expect("an ifunc slot is not a refusal");
+        assert_eq!(
+            word_at_offset(&library, 0x400),
+            library.base() + 0x200,
+            "until the engine resolves it, the slot holds the resolver's address"
         );
     }
 
     #[test]
     fn refuses_an_unnamed_relocation_without_inventing_a_symbol() {
-        let bytes = build_elf(&[(0x400, R_AARCH64_IRELATIVE, 0, 0x200)], &[]);
+        let bytes = build_elf(&[(0x400, 0x1234, 0, 0x200)], &[]);
         let message = LoadedLibrary::from_bytes(&bytes).unwrap_err().to_string();
         assert!(
             message.contains("`<none>`"),
@@ -2720,7 +2906,7 @@ mod binding_tests {
                 soname: Some("libdep.so.1"),
                 needed: &[],
                 symbols: &[("", 0, 0, 0, 0), ("dep_data", 0x11, 1, 0x200, 8)],
-                rela: &[(0x400, R_AARCH64_IRELATIVE, 1, 0)],
+                rela: &[(0x400, 0x1234, 1, 0)],
                 version: None,
                 hidden: &[],
             }),
@@ -2732,7 +2918,7 @@ mod binding_tests {
                 soname: None,
                 needed: &["libdep.so.1"],
                 symbols: &[("", 0, 0, 0, 0), ("root_fn", 0x12, 1, 0x200, 8)],
-                rela: &[(0x400, R_AARCH64_IRELATIVE, 1, 0)],
+                rela: &[(0x400, 0x5678, 1, 0)],
                 version: None,
                 hidden: &[],
             }),
@@ -2743,10 +2929,10 @@ mod binding_tests {
             .unwrap_err()
             .to_string();
         let root = message
-            .find("R_AARCH64_IRELATIVE")
+            .find("unsupported relocation type 22136")
             .unwrap_or_else(|| panic!("the root's refusal must be named, got `{message}`"));
         let dependency = message
-            .find("0x400")
+            .find("unsupported relocation type 4660")
             .unwrap_or_else(|| panic!("the dependency's refusal must be named, got `{message}`"));
         assert!(
             root < dependency,
@@ -2863,40 +3049,84 @@ mod binding_tests {
         }
     }
 
-    /// The pin #218's first acceptance names: `libc.so.6` does not load at this
-    /// head, and the error says why by type and by symbol. The commit that makes
-    /// libc load moves this test to assert a successful load, so the expectation
-    /// moves deliberately rather than a comment quietly going stale.
+    /// The pinned libc loads, and its two ifunc slots resolve.
+    ///
+    /// This is the **set** loader's contract, not the single-object one: libc
+    /// imports 25 symbols from `ld-linux-aarch64.so.1`, so only the loader that
+    /// follows `DT_NEEDED` can bind them, and one of those imports is
+    /// `_rtld_global_ro`, the struct the resolvers read their capability word
+    /// from.
+    ///
+    /// What the slots hold afterwards is the address of the implementation the
+    /// engine's capability word selects - that is the whole of what resolution
+    /// means. What the engine cannot yet do is run either implementation:
+    /// `memchr`'s selection refuses a word at `+0xc` (an Advanced SIMD
+    /// load/store), and `strlen`'s decodes but does not lower. Running them is
+    /// the SIMD milestone's work, and both addresses belong to its acceptance
+    /// set. This test does not claim otherwise.
     #[test]
-    fn libc_does_not_load_yet_and_says_why() {
+    fn libc_loads_and_its_ifunc_slots_resolve() {
         let path = std::path::Path::new("/tmp/libc6/usr/lib/aarch64-linux-gnu/libc.so.6");
         if !path.is_file() {
             eprintln!("skipped: the corpus object is not at {}", path.display());
             return;
         }
-        let error = LibrarySet::load(path, path.parent().unwrap())
-            .expect_err("libc.so.6 must not load at this head");
-        assert!(
-            matches!(error, ElfError::Unsupported(_)),
-            "the refusal is an unsupported image, not a malformed one: {error}"
-        );
-        let message = error.to_string();
-        // One run, every refusal: the counts are the issue's, and before #183
-        // establishing them took one run per refusal.
+        let mut set = LibrarySet::load(path, path.parent().unwrap())
+            .expect("libc loads once its ifunc slots are recorded rather than refused");
+        // The object, named by the loader's own digest of its bytes. The file
+        // is `sha256sum 8ca3645e66bacafe…` and `scripts/corpus.lock` pins the
+        // `.deb` it came out of (`0966fc3d…4f5`); three digests, three
+        // different objects, so the assertion is the one the loader computes.
+        let bytes = std::fs::read(path).expect("read the object");
+        let digest = ElfDigest::from_elf(&bytes);
         assert_eq!(
-            message.matches("R_AARCH64_TLS_TPREL64").count(),
-            0,
-            "the 14 TLS_TPREL64 fixups apply now, so none is refused: `{message}`"
+            &digest.as_bytes()[..4],
+            &[0xfc, 0x40, 0xe3, 0x8d],
+            "the object this was measured on is not the pinned one"
         );
+        assert_eq!(set.root().soname(), Some("libc.so.6"));
+        let base = set.root().base();
+        let image_len = set.root().image().len() as u64;
+        let pending: Vec<(u64, u64)> = set
+            .pending_ifunc()
+            .iter()
+            .map(|slot| (slot.slot, slot.resolver))
+            .collect();
+        assert_eq!(pending.len(), 2, "libc carries two IRELATIVE fixups");
         assert_eq!(
-            message.matches("R_AARCH64_IRELATIVE").count(),
-            2,
-            "libc carries 2 IRELATIVE fixups, got `{message}`"
+            pending
+                .iter()
+                .map(|(slot, _)| *slot - base)
+                .collect::<Vec<u64>>(),
+            vec![0x1afd40, 0x1afd48],
+            "memchr's and strlen's slots, at the object's own relocation offsets"
         );
-        assert!(
-            message.contains("the loader refuses 2 fixups in this set"),
-            "only the two IRELATIVE fixups are refused, got `{message}`"
-        );
+        for (_, resolver) in &pending {
+            assert!(
+                *resolver >= base && *resolver < base + image_len,
+                "each resolver is a body inside the object: {resolver:#x}"
+            );
+        }
+        let resolved = set.resolve_ifuncs().expect("both resolvers run");
+        assert_eq!(resolved.len(), 2);
+        for entry in &resolved {
+            assert_ne!(
+                entry.resolved, entry.resolver,
+                "the slot holds a choice, not the resolver it came from"
+            );
+            assert!(
+                entry.resolved >= base && entry.resolved < base + image_len,
+                "the chosen implementation is a body in this object: {:#x}",
+                entry.resolved
+            );
+            let offset = (entry.slot - base) as usize;
+            let stored =
+                u64::from_le_bytes(set.root().image()[offset..offset + 8].try_into().unwrap());
+            assert_eq!(
+                stored, entry.resolved,
+                "the image holds what the resolver returned, so the next map sees it"
+            );
+        }
     }
 
     /// A provider whose definition of `shared_data` is `STV_HIDDEN`.
