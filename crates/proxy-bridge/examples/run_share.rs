@@ -602,6 +602,9 @@ fn loaded_map_counts(
     let mut mismatch_names: Vec<String> = Vec::new();
     let mut fault_reasons: BTreeMap<String, usize> = BTreeMap::new();
     let mut examples: Vec<String> = Vec::new();
+    let mut qemu_faulted_too = 0;
+    let mut qemu_returned = 0;
+    let mut qemu_silent = 0;
     for function in &library.functions {
         let Ok(symbol) = loaded.symbol(&function.name) else {
             missing += 1;
@@ -652,6 +655,13 @@ fn loaded_map_counts(
                 }
                 let key = classify_fault(&reason);
                 *fault_reasons.entry(key).or_default() += 1;
+                if let Some(script) = oracle.as_deref() {
+                    match oracle_outcome(script, manifest, function.address, 0) {
+                        OracleOutcome::NoAnswer(_) => qemu_faulted_too += 1,
+                        OracleOutcome::Returned(..) => qemu_returned += 1,
+                        OracleOutcome::Unavailable => qemu_silent += 1,
+                    }
+                }
             }
         }
     }
@@ -679,6 +689,9 @@ fn loaded_map_counts(
             println!("    {name}");
         }
         println!("  not addressable by the harness: {not_addressable}");
+        println!("  of the faulted, qemu faulted too: {qemu_faulted_too}");
+        println!("  of the faulted, qemu returned: {qemu_returned}");
+        println!("  of the faulted, qemu gave no answer: {qemu_silent}");
     }
     Ok(())
 }
@@ -889,23 +902,48 @@ fn first_difference(engine: &[u8], reference: &[u8]) -> String {
 
 /// Ask the qemu leg what the same function answers, or `None` when it cannot
 /// answer at all - which is a bucket of its own, not a mismatch.
+/// How the reference engine ended a run, which is the question a fault asks.
+/// The oracle already says `no-answer <reason>` when qemu itself faults or exits
+/// non-zero, so a fault can be asked whether it is the code's or the harness's
+/// without any argument about which region an address falls in.
+enum OracleOutcome {
+    Returned(u64, u64, Vec<u8>),
+    NoAnswer(String),
+    Unavailable,
+}
+
+fn oracle_outcome(script: &str, manifest: &str, address: u64, depth: usize) -> OracleOutcome {
+    let Ok(output) = std::process::Command::new("python3")
+        .arg(script)
+        .arg(manifest)
+        .arg(format!("{address:#x}"))
+        .arg(depth.to_string())
+        .output()
+    else {
+        return OracleOutcome::Unavailable;
+    };
+    let text = String::from_utf8_lossy(&output.stdout);
+    let line = text.lines().next().unwrap_or("").trim();
+    if let Some(reason) = line.strip_prefix("no-answer ") {
+        return OracleOutcome::NoAnswer(reason.to_owned());
+    }
+    match line.strip_prefix("returned ").and_then(parse_answer) {
+        Some((x0, region, bytes)) => OracleOutcome::Returned(x0, region, bytes),
+        None => OracleOutcome::Unavailable,
+    }
+}
+
+/// The value-only form, for the comparison the returned path does.
 fn oracle_answer(
     script: &str,
     manifest: &str,
     address: u64,
     depth: usize,
 ) -> Option<(u64, u64, Vec<u8>)> {
-    let output = std::process::Command::new("python3")
-        .arg(script)
-        .arg(manifest)
-        .arg(format!("{address:#x}"))
-        .arg(depth.to_string())
-        .output()
-        .ok()?;
-    let text = String::from_utf8_lossy(&output.stdout);
-    let line = text.lines().next().unwrap_or("").trim();
-    let rest = line.strip_prefix("returned ")?;
-    parse_answer(rest)
+    match oracle_outcome(script, manifest, address, depth) {
+        OracleOutcome::Returned(x0, region, bytes) => Some((x0, region, bytes)),
+        _ => None,
+    }
 }
 
 /// The cause the translator named, as one line, so the refusal rows stay a
