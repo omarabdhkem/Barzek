@@ -16,7 +16,7 @@ Ranges read with `readelf --debug-dump=frames` against the object `scripts/corpu
 **The first 0x30 bytes of each body show what the four need**, and they need more than the one refusing word:
 
 - **the 128-bit load and store family** - the four words above: a structure load with a byte-wise arrangement, and a `Q`-width load and store. **The writeback forms are not one form and the order is not cosmetic:** `strchr+0x68` is `0x3cc20c41`, `ldr q1, [x2, #0x20]!`, a *pre*-index - the writeback happens before the access - while a structure load's increment is post. A lowering that assumes one order reads the wrong sixteen bytes and, worse, leaves the pointer where the other form would have put it;
-- **copy and immediate** - `dup v0.16b, w1` (`0x4e010c20`) and `movi` (`0x4f01e664`), which is how a byte pattern is broadcast across a vector. **`DUP` is split, and the split is the kind of thing that stops the first body and looks like a mystery:** the element form `DUP Vd.16B, Vn.B[index]` is decoded, and the general form `DUP Vd.16B, Wn` - the one at `strchr+0x8`, `0x4e010c20` - is not. A reader who finds the element form in the decoder and concludes `DUP` is supported will spend a day on it;
+- **copy and immediate** - `dup v0.16b, w1` (`0x4e010c20`) and `movi` (`0x4f01e664`), which is how a byte pattern is broadcast across a vector. **`DUP` has two forms and only one of them decoded, and the gap was the one that mattered:** the element form `DUP Vd.16B, Vn.B[index]` decoded, the general form `DUP Vd.16B, Wn` - the one at `strchr+0x8`, `0x4e010c20` - did not, and that is what stopped `strchr` first. `6ad9853` decodes both. The paragraph stays because the shape of the gap is the lesson, not the gap: a decoder that supports one form of an instruction reads as supporting the instruction, and the next reader will make the same mistake about the next family;
 - **a narrowing shift** - `0x0f0c8445` is `shrn v5.8b, v2.8h, #4` at `strchr+0x24` and `+0x88`, not a second `movi` form. It reads eight halfwords and writes eight bytes, which means the source and destination lane widths differ and a lowering has to say which of the two a value is in;
 - **the three-same logical and arithmetic family** - the `orr`/`bic` and `add`/`sub` opcodes, plus one shifted form (`0x4e209822`, `0x6e208c23`, `0x6ea41c62`);
 - **one scalar floating-point move**, `fmov x1, d5` (`0x9e6600a1`), which carries a vector's low lane back into an integer register - not Advanced SIMD, but in the same bodies and on the same path;
@@ -24,7 +24,7 @@ Ranges read with `readelf --debug-dump=frames` against the object `scripts/corpu
 
 ## What is already true, and why that decides the order
 
-The decoder refuses these words and the map now holds these bodies. That is the whole starting position, and it is different from the one the previous milestone started from: nothing here is discovery. `.eh_frame` gave `0xa3300` and `0xa3d00` their places in the map, the ifunc slots are resolved, and `jrand48_r` has run and matched qemu.
+The decoder refused these words when this page was written, and the map already held these bodies. Some of the words have since decoded - `DUP`'s general form at `6ad9853` - so what follows is the shape of the work, not a list of what is still red at every head; the head each claim is read at is named where the claim is made. That is the whole starting position, and it is different from the one the previous milestone started from: nothing here is discovery. `.eh_frame` gave `0xa3300` and `0xa3d00` their places in the map, the ifunc slots are resolved, and `jrand48_r` has run and matched qemu.
 
 **The vector register file already exists, and this page's first draft said it did not.** `GuestMemory` carries `vector_registers: [[u8; 16]; 32]` (`crates/translation-core/src/memory.rs`), so the file lives in the guest memory the block is handed, one per sandbox. A value written into `v0` survives a call boundary on both backends and two sandboxes do not share one; the test that proves it is green at `9c37be1`. The correction is here rather than quietly removed because a plan whose first step turned out to be already true is a plan that measured early, and that is cheaper than the alternative. What this milestone has to do with that file is pin it, not build it.
 
@@ -35,7 +35,7 @@ So the order is decided by that gap rather than by the addresses. **The smallest
 | # | what has to be true | decided by |
 | --- | --- | --- |
 | 1 | the vector file that exists stays a boundary: a value in `v0` survives a call boundary, both backends agree about it, and two sandboxes do not share one - already true, pinned so that it stays true | the test that proves it at `9c37be1` stays green at the head being claimed, and a second test writes a pattern into `v0`, stores it byte-wise, reads it back after a call on both backends and compares |
-| 2 | `strchr` translates and runs, and its answer is qemu's | the blocker report over the name prints `1 of 1 lower end to end`, and a differential over a table of haystack/needle pairs - found at the first byte, found at the last, and absent - returns qemu's value and qemu's pointer offset |
+| 2 | `strchr` translates and runs, and its answer is qemu's - **met at `5bfb0f5`** | the blocker report over the name prints `1 of 1 lower end to end`, and a differential over a table of haystack/needle pairs - found at the first byte, found at the last, and absent - returns qemu's value and qemu's pointer offset; `crates/translation-core/tests/strchr_arm64.rs` holds both backends to qemu's three answers |
 | 3 | `strnlen` translates and runs, and its answer is qemu's | the same shape, with the truncation case included: a length past `maxlen`, one exactly at it, and one under it, each compared with qemu |
 | 4 | `0xa3300` and `0xa3d00` translate and run, and their answers are qemu's | both bodies entered at their FDE start with arguments the caller builds, each compared with qemu on the return value and on the buffer it writes |
 | 5 | the specimen that was withdrawn comes back: `netname2host` calls `strncpy`, and the pair matches qemu | a differential that calls `netname2host` through the loader with a name and a buffer, compared with qemu on the return value and the buffer's bytes |
@@ -56,6 +56,8 @@ The host is x86-64. A 128-bit guest register can be lowered lane by lane into in
 **So this milestone is one operation bigger than the page first said**, and the page says so rather than letting the step count imply otherwise. The six steps stand; what grew is the work inside step 2, because `strchr` needs `umaxp` and `shrn` in addition to the four words in the table.
 
 **The guard that replaces the old prohibition, and it is the one that matters:** an exact lowering is asserted against the architecture's definition of the operation, never against the other backend. Two backends built from the same wrong idea agree with each other - this project has paid for that once already, with the `lsl`/`ubfm` mask that both backends dropped high bits with and only an architecture assertion caught.
+
+**The guard made the page's own argument before the page did.** The first `strchr` differential returned `0x2000000b` for all three needles - found at the first byte, found at the last, absent - while qemu answered `0`, `10` and absent. Every compare was against zero, and both backends agreed on it. What caught it was the expected values being qemu's; a differential that only required the two backends to agree would have called it green. That is this page's argument, made by the code at `6ad9853` before it was written here.
 
 ## What is deliberately not in it
 
@@ -86,17 +88,3 @@ The host is x86-64. A 128-bit guest register can be lowered lane by lane into in
 - A row is signed only at a head whose tests are green, and the verdict comes before the merge.
 - The corpus list is closed before any measurement; nothing here adds a library to it.
 - A test that skips is not a green, and a differential that agrees with itself is not a comparison: the four bodies are compared with `qemu-aarch64`, not with the interpreter alone.
-
-## Instruments
-
-- `crates/proxy-bridge/examples/disasm.rs` answers "what does the decoder make of
-  each word of this body": it prints the decoded instruction, or the decoder's
-  refusal, for every word from a base for a length.
-  `cargo run --release -p proxy-bridge --example disasm -- <image> <text-addr> <text-off> <addr> <len>`
-- `crates/proxy-bridge/examples/lower_census.rs` answers the second gate: "which
-  words does the translator refuse". The decoder and the translator refuse for
-  different reasons and a body can pass the first and fail the second, so a
-  census that only decodes says nothing about whether the body can run.
-  `cargo run --release -p proxy-bridge --example lower_census -- <body.bin> <base> <len>`
-  It was the tool that produced the `strnlen` line above - 0 refused of 46 words
-  at both gates - and the number in that commit message can be re-run with it.
