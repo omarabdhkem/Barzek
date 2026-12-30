@@ -44,17 +44,20 @@ fn a_word_the_decoder_does_not_know_reads_differently_from_one_it_cannot_emit() 
         "and it does not claim the translator refused something it never saw: {undecoded}"
     );
 
-    // The translator's refusal, on a word that is in the corpus: `cmhs v1.4s,
-    // v1.4s, v22.4s`, which appears once in zlib and nowhere in libc. The
-    // decoder carries the three-same family and the lowering does not emit this
-    // size-and-op pair, so the word is the live example this test used to lack.
-    // It was built from the error itself for a while, because in the 8 KiB of
-    // libc around the string bodies every word the decoder accepted was
-    // lowered; the corpus-wide count has since been taken and found four words
-    // in zlib, of which this is one.
-    let not_lowered = refusal(&[0x6eb6_3c21]);
+    // The translator's refusal, on a live word. This half lost its subject twice
+    // - once to the 8 KiB scope being too narrow to contain one, once to the
+    // corpus census's four words being lowered - and both times the reason was
+    // the engine growing, which is the right reason. It has one again, and the
+    // reason is worth stating: the corpus gap is closed (0 of 514,929 words
+    // across the five pinned libraries decode and refuse), but the unsigned
+    // compare is only lowered at byte and 32-bit lanes, so its 16- and 64-bit
+    // forms are decoded and refused. `cmhs v0.8h, v1.8h, v2.8h` is one of those.
+    // When the family is complete this example goes too, and the census is then
+    // the only guard on the property - which is the right place for it, because
+    // the property is about the corpus rather than about one word.
+    let not_lowered = refusal(&[0x6e62_3c20]);
     assert!(
-        not_lowered.contains("0x6eb63c21"),
+        not_lowered.contains("0x6e623c20"),
         "the translator's refusal names the word it read: {not_lowered}"
     );
     assert!(

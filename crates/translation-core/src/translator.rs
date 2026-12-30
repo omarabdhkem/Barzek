@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 83;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 84;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -1500,16 +1500,15 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
                 size: 1 | 2,
                 ..
             }
-            // The unsigned compare `a >= b`, byte lanes only. SSE2 has
-            // `pminub` and no unsigned 16-bit minimum, so the byte form is the
-            // one that can be lowered without going above SSE2 - and it is the
-            // form `strchr` uses. The wider forms, and the sibling comparisons
-            // the decoder does not carry yet, refuse until each has its own
-            // test rather than lowering to something right for bytes and wrong
-            // at the edge.
+            // The unsigned compare `a >= b` at byte and 32-bit lanes. The byte
+            // form is `pminub` plus `pcmpeqb`, which SSE2 has; the 32-bit form
+            // has no SSE2 unsigned minimum, so it is lowered lane by lane with a
+            // scalar compare and a `sbb`/`not` to build the mask. The 16- and
+            // 64-bit forms refuse until each has its own test rather than
+            // lowering to something right at one width and wrong at the edge.
             | Arm64Instruction::VectorThreeSame {
                 op: arm64::VectorOperation::CompareGreaterEqualUnsigned,
-                size: 1,
+                size: 1 | 4,
                 ..
             }
             | Arm64Instruction::Adr { .. }
@@ -5236,6 +5235,25 @@ impl Encoder {
         if !opcode.is_empty() {
             self.code.extend_from_slice(opcode);
             self.code.push(0xc1);
+        } else if op == Op::CompareGreaterEqualUnsigned && size == 4 {
+            // No SSE2 unsigned 32-bit minimum, so the comparison is done lane by
+            // lane in scalar registers. For each lane: load the two 32-bit
+            // values, `cmp` them unsigned, and turn the borrow into the mask the
+            // instruction defines - `sbb edx, edx` gives all ones when `a < b`,
+            // and `not` flips it, so the result is 0xffffffff where `a >= b` and
+            // zero elsewhere, which is what `CMHS` writes.
+            self.vector_address_into(R8, rd);
+            self.vector_address_into(R9, rn);
+            self.vector_address_into(R10, rm);
+            for lane in 0..4u8 {
+                let at = lane * 4;
+                self.code.extend_from_slice(&[0x41, 0x8b, 0x41, at]); // mov eax, [r9+at]
+                self.code.extend_from_slice(&[0x41, 0x8b, 0x4a, at]); // mov ecx, [r10+at]
+                self.code.extend_from_slice(&[0x39, 0xc8]); // cmp eax, ecx
+                self.code.extend_from_slice(&[0x19, 0xd2]); // sbb edx, edx
+                self.code.extend_from_slice(&[0xf7, 0xd2]); // not edx
+                self.code.extend_from_slice(&[0x41, 0x89, 0x50, at]); // mov [r8+at], edx
+            }
         } else if op == Op::CompareGreaterEqualUnsigned {
             // `a >= b` is `min(a, b) == b`, so it is two SSE2 instructions
             // rather than a compare the host does not have. `xmm0` holds the
@@ -5292,8 +5310,11 @@ impl Encoder {
         // The pairwise path wrote its lanes straight into the destination, so
         // storing `xmm0` afterwards would overwrite all sixteen with the first
         // source - which is what the first version of this did, and the test
-        // read as the source unchanged rather than as a wrong maximum.
-        if op != Op::UnsignedMaxPairwise {
+        // read as the source unchanged rather than as a wrong maximum. The
+        // 32-bit compare writes its lanes the same way, for the same reason.
+        let wrote_lanes_directly =
+            op == Op::UnsignedMaxPairwise || (op == Op::CompareGreaterEqualUnsigned && size == 4);
+        if !wrote_lanes_directly {
             self.vector_store(rd, 0, q);
         }
     }

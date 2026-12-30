@@ -5203,6 +5203,7 @@ mod tests {
             (0x6d41_0c22, "ldp d2, d3, [x1, #16]"),
             (0x2d40_0c22, "ldp s2, s3, [x1]"),
             (0x6e21_1c22, "eor v2.16b, v0.16b, v1.16b"),
+            (0x6ea2_3c20, "cmhs v0.4s, v1.4s, v2.4s"),
         ];
         for (word, name) in cases {
             crate::arm64::decode(*word, 0)
