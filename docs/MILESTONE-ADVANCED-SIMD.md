@@ -92,3 +92,18 @@ The host is x86-64. A 128-bit guest register can be lowered lane by lane into in
 - A row is signed only at a head whose tests are green, and the verdict comes before the merge.
 - The corpus list is closed before any measurement; nothing here adds a library to it.
 - A test that skips is not a green, and a differential that agrees with itself is not a comparison: the four bodies are compared with `qemu-aarch64`, not with the interpreter alone.
+
+## Open items
+
+- **Two refusals report a placeholder word.** The interpreter's arms for
+  `WriteSystemRegister` and `DataCacheZero` return `UnsupportedInstruction` with
+  `word: 0` and `offset: pc * 4` - a placeholder word, and an instruction index
+  scaled by four rather than a byte offset. A refusal that reports word 0 hides
+  whether the instruction exists at all, which is the distinction the two-layer
+  refusal was built to make. The pair arm had the same shape until it was
+  implemented.
+- **The 64-bit `ldp`/`stp d` pairs are refused by `is_supported`.** The vector
+  pair's offset bug was fixed at the 128-bit width the translator carries; the
+  64-bit form would have the same gap if it were widened without its own test.
+- **The `memset` and `memcpy` oracle callers have no CI job.** Both scripts are
+  committed and both ran locally against qemu; neither runs on a runner yet.

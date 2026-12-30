@@ -150,6 +150,31 @@ to the differentials. It is the only thing standing between this engine and a
 mistake the two paths make together. `tests/bitfield_insert_arm64.rs` states the
 rule in its own header: the interpreter is not a reference, the architecture is.
 
+That rule has now paid four times in one week, and it is worth reading as a
+pattern rather than as four accidents. Every one of these was written from the
+code it was watching, and every one of them held a bug in place:
+
+- the `lsl`/`ubfm` mask test, written from the lowering that rotated the mask
+  only for the insert form, so both backends agreed on a wrong answer;
+- the `DUP` decode assertion, which called the general form's word the element
+  form because the decoder had one arm for both;
+- the `DUP` interpreter test, which seeded a *vector* register where the
+  instruction reads a general one - the shape of the decoder's mistake rather
+  than of the instruction;
+- `the_indexed_vector_pair_writes_the_base_back_and_moves_the_elements`, which
+  asserted that `stp q0, q0, [x3, #32]` wrote at the base, because the lowering
+  dropped the offset in that form. That one was `memcpy`'s tail being cut short
+  above 32 bytes, in every program the engine would ever run.
+
+The question to ask of any assertion is where it came from. If the answer is
+"the code I just wrote", it is not yet a test of anything.
+
+A regression test for an address bug should read memory, not the round trip:
+**a consistently wrong address round-trips perfectly.** The pair's offset form
+writes and reads through the same wrong address if the offset is dropped, so the
+value comes back and the test passes; asserting the byte at the address the
+offset names, and that nothing landed at the base, is what fails.
+
 The same lesson arrives from the other side: **a test can pin a misunderstanding
 as firmly as it pins a requirement.** On 2026-12-30 glibc's `strchr` answered
 its terminator for every needle, on both backends, because the decoder had one

@@ -5093,6 +5093,44 @@ mod tests {
     }
 
     #[test]
+    fn every_variant_in_the_list_is_supported_and_lowered() {
+        // A new instruction variant has to reach three lists: `is_supported`,
+        // the lowering's dispatch, and the two block-worklist matches. Reaching
+        // the last three and missing the first leaves the word readable and
+        // un-emittable, and the symptom is a `NotLowered` refusal that looks
+        // exactly like the feature never having been written. That cost three
+        // separate runs in one week - the general `DUP`, the register-offset
+        // form, and the pair - and each time the census found it, not a test.
+        //
+        // This list is the registry: one word per variant, asserted to decode
+        // and to translate. A variant added to the dispatch without an entry in
+        // `is_supported` fails here, on the person who added it, rather than two
+        // commits later in a census. A variant added without a line here is not
+        // covered - so adding a variant means adding its word.
+        let cases: &[(u32, &str)] = &[
+            (0x4e01_0420, "dup v0.16b, v1.b[0]"),
+            (0x4e01_0c20, "dup v0.16b, w1"),
+            (0x4e20_9801, "cmeq v1.16b, v0.16b, #0"),
+            (0x0f0c_8422, "shrn v2.8b, v1.8h, #4"),
+            (0x4c40_7040, "ld1 {v0.16b}, [x2]"),
+            (0x3cc4_0c04, "ldr q4, [x0, #0x40]!"),
+            (0x3dc0_0020, "ldr q0, [x1]"),
+            (0x3cdf_0081, "ldur q1, [x4, #-0x10]"),
+            (0xbc23_7800, "str s0, [x0, x3, lsl #2]"),
+            (0xad40_0420, "ldp q0, q1, [x1]"),
+            (0x6e21_1c22, "eor v2.16b, v0.16b, v1.16b"),
+        ];
+        for (word, name) in cases {
+            crate::arm64::decode(*word, 0)
+                .unwrap_or_else(|error| panic!("{name} (0x{word:08x}) does not decode: {error}"));
+            let runtime = TranslationRuntime::new(map_of(0x1000, &[*word, 0xd65f_03c0]));
+            if let Err(error) = runtime.translates(0x1000) {
+                panic!("{name} (0x{word:08x}) decodes and is not lowered: {error}");
+            }
+        }
+    }
+
+    #[test]
     fn the_128_bit_pair_applies_its_offset_in_the_plain_offset_form() {
         // `stp q2, q3, [x1, #-32]` then `ldp q0, q1, [x1, #-32]`. The offset is
         // the whole point: the lowering used to apply it only in the pre-index
