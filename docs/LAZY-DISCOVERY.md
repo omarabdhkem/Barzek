@@ -53,6 +53,13 @@ at whichever of these comes first:
    and the census records it as *capped* rather than complete - a body that ran to the cap is
    evidence that something is wrong with the target, not evidence that the body is long.
 
+   **And the cap is enforced at execution, not only used by the discoverer.** A body that reached
+   the cap has no valid end: if execution runs past it, it faults rather than falling through
+   into whatever bytes follow. Discovery without that is silent corruption dressed as progress -
+   the body would be entered, its tail would run, and the run would continue into data with
+   nothing recording that the boundary was invented. The cap is a property of the body, carried
+   with it, and the runtime is what enforces it.
+
 ## What the map must be able to say
 
 **A discovered body is discovered, not declared.** Every body the map holds today comes from
@@ -79,12 +86,20 @@ existing invariant - every address names at most one body - survives unchanged.
 ## Where the mutability lives
 
 `CodeMap` is immutable once built and `TranslationRuntime` owns it by value. That stays true.
-Discovery goes in an **overlay** owned by the runtime: a second table consulted after the declared
-map, holding only discovered bodies, with the same no-overlap rule against both tables.
+Discovery goes in an **overlay**: a second table consulted after the declared map, holding only
+discovered bodies, with the same no-overlap rule against both tables. The overlay is reached on a
+miss and only on a miss - a target nothing declared - which is already the rare path, so the
+second lookup costs nothing that matters.
 
 The alternative - mutating the map - would break the property that makes the map trustworthy:
 that it is a snapshot of what the image says. A reader who takes a map and counts its bodies
 should get the image's answer, not a number that depends on what happened to run.
+
+**The overlay is its own type, not a field of `TranslationRuntime`.** "What the image says" and
+"what the run found" are two objects with two lifetimes, which is the distinction `Provenance`
+exists to carry; a field inside the runtime hides that distinction, and a named type keeps it
+visible. A census that wants to hold both is the test of whether they are separate things, and it
+is.
 
 ## The overlap question
 
@@ -125,15 +140,29 @@ image to digest - it is a property of a run, and it must not outlive it.
   program went; that is its virtue for an emulator and its limit for a census.
 - It does not make a bad target safe. A target inside data decodes until a terminator or the cap,
   and the `UDF` change makes the words that are not instructions trap at execution rather than
-  refuse the body. The cap bounds the discovery; execution bounds the damage.
+  refuse the body. The cap bounds the discovery and traps at execution; between them, a bad target
+  costs a fault rather than a silent run into data.
 - It does not remove the need for the sweep on images where it is cheap and effective.
 
-## Open questions
+## What a second run looks like
 
-1. Does the overlay live in `TranslationRuntime` or in a type that wraps `CodeMap` and can be
-   handed to a census separately? The second is cleaner and the first is less churn.
-2. Should a capped body be entered at all, or refused? Entering it is the only way to learn
-   whether the run needed the rest of it.
-3. Does the census count discovered bodies separately, and if so does a coverage number that
-   includes them mean anything? My answer is that it must not: coverage is a statement about the
-   image, and discovered bodies are a statement about a run.
+A later run of the same image may discover a different set of bodies, because the program went
+somewhere else. **That is correct behaviour and must not be made to look like a cache
+inconsistency.** It follows from the same reasoning that keeps discovered bodies out of the
+persistent cache: that cache is keyed by an ELF digest and holds what the image determines, while
+a discovered body is determined by a run. Two runs disagreeing about discovered bodies is the
+mechanism working, not a defect - and it is said here because someone will otherwise file it as a
+bug and "fix" it by pinning one run's discoveries into the image's cache.
+
+## Decided
+
+1. **The overlay is its own type**, wrapping `CodeMap` rather than living in a field of
+   `TranslationRuntime`, so that "what the image says" and "what the run found" have separate
+   objects and separate lifetimes.
+2. **A capped body is entered**, because entering it is the only way to learn whether the run
+   needed the rest of it - and the cap traps at execution, so the body cannot run past its
+   invented end.
+3. **Coverage excludes discovered bodies and the census reports them as their own number.** "How
+   much of the image" and "how much the run reached" are both worth knowing and are never added
+   together: one number that mixed them would move every time a program took a different path,
+   and the coverage figure would stop meaning anything.
