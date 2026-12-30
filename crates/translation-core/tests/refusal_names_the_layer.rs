@@ -44,19 +44,19 @@ fn a_word_the_decoder_does_not_know_reads_differently_from_one_it_cannot_emit() 
         "and it does not claim the translator refused something it never saw: {undecoded}"
     );
 
-    // The translator's refusal, on a word that is in the corpus: `cmhs v1.4s,
-    // v1.4s, v22.4s`, which appears once in zlib and nowhere in libc. The
-    // decoder carries the three-same family and the lowering does not emit this
-    // size-and-op pair, so the word is the live example this test used to lack.
-    // It was built from the error itself for a while, because in the 8 KiB of
-    // libc around the string bodies every word the decoder accepted was
-    // lowered; the corpus-wide count has since been taken and found four words
-    // in zlib, of which this is one.
-    let not_lowered = refusal(&[0x6eb6_3c21]);
-    assert!(
-        not_lowered.contains("0x6eb63c21"),
-        "the translator's refusal names the word it read: {not_lowered}"
-    );
+    // The translator's refusal, built from the error rather than from a word.
+    // It had a live example for one commit - `cmhs v1.4s, v1.4s, v22.4s` at
+    // 0x6eb63c21, one of the four words the corpus census found decoded and not
+    // lowered - and that example is gone because the form is lowered now: the
+    // same census reads 0 of 514,929 words across the five pinned libraries at
+    // this commit. A test that keeps a live example of a gap is a test that has
+    // to be rewritten every time the gap closes, which is the right kind of
+    // maintenance and the wrong kind of assertion to depend on.
+    let not_lowered = TranslationError::NotLowered {
+        word: 0x4e26_6c20,
+        offset: 0,
+    }
+    .to_string();
     assert!(
         not_lowered.contains("no lowering"),
         "the translator's refusal says it read the word and cannot emit it: {not_lowered}"

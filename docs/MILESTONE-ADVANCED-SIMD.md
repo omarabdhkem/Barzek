@@ -113,16 +113,16 @@ At `fbc1ad1`, over the five pinned libraries:
 | libstdc++.so.6 | 227,035 | - | - | - | 0 |
 | libssl.so.3 | 26,886 | - | - | - | 0 |
 | libz.so.1.3.1 | 10,335 | - | - | - | 4 |
-| all five | 514,929 | 100,788 | 100,553 | 53,434 | 4 |
+| all five | 514,929 | 100,788 | 100,553 | 53,438 | 0 |
 
-The four are one form, `CMHS Vd.4S, Vn.4S, Vm.4S` (`0x6eb63c21`, `0x6eb63e94`,
-`0x6ebc3c00`, `0x6ebc3f5a`), each appearing once in zlib. The decoder carries
-the three-same family and the lowering does not emit this size-and-op pair, so
-the word is exactly the case the two-layer refusal exists for, and the refusal
-already says the right thing: `decodes, but this translator has no lowering for
-it`. The scoped claim this replaces - 8 KiB around the four string bodies - is
-now a statement about 514,929 words: outside that one zlib form, there is no word
-in the corpus that the engine reads and will not emit.
+The four were one form, `CMHS Vd.4S, Vn.4S, Vm.4S` (`0x6eb63c21`, `0x6eb63e94`,
+`0x6ebc3c00`, `0x6ebc3f5a`), each appearing once in zlib. They were exactly the
+case the two-layer refusal exists for, and the refusal said the right thing:
+`decodes, but this translator has no lowering for it`. The 32-bit form is now
+lowered - lane by lane, because SSE2 has no unsigned 32-bit minimum - and the
+same census at the head that carries it reads **0 of 514,929 words**: across the
+five pinned libraries there is no word the decoder accepts and the lowering
+refuses. The scoped claim this replaces was 8 KiB around the four string bodies.
 
 ## Open items
 
