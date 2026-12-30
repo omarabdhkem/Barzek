@@ -1207,6 +1207,22 @@ pub enum Arm64Instruction {
         /// Bytes moved, and the amount the base advances by.
         bytes: u8,
     },
+    /// `LDR Qt, [Xn, #imm]!`: a 128-bit load whose base moves **before** the
+    /// access.
+    ///
+    /// Pre-index is the order that matters: the base is written with the
+    /// accessed address first and the load reads from it second, which is the
+    /// opposite of `LD1`'s post-index. A lowering that swapped them would load
+    /// from the old address and leave the base at the new one, and every later
+    /// access in the body would be a whole vector out.
+    VectorLoadPreIndex {
+        /// The vector register the sixteen bytes land in.
+        rt: u8,
+        /// Base address register (`Xn` or `SP`).
+        rn: u8,
+        /// Signed byte offset from the base.
+        offset: i64,
+    },
     /// `SHRN Vd.8B, Vn.8H, #shift`: shift each 16-bit lane right and keep the
     /// low eight bits, then clear the upper half of the destination.
     NarrowShift {
@@ -2939,6 +2955,22 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         }
     }
 
+    // Advanced SIMD load/store register, immediate pre-index: `size 111 V 00
+    // opc imm9 11 Rn Rt`. The mask fixes the 128-bit load (`opc` 11, `size` 00)
+    // and the pre-index bits 11:10, and leaves `imm9`, `Rn` and `Rt` free. The
+    // post-index and unsigned-offset forms of the same group have different
+    // bits there and refuse until each has its own test.
+    if word & 0xffc0_0c00 == 0x3cc0_0c00 {
+        let imm9 = ((word >> 12) & 0x1ff) as i64;
+        // Sign-extend the nine bits: the field is signed, so an offset above
+        // 0xff is negative.
+        let offset = (imm9 << 55) >> 55;
+        let rn = ((word >> 5) & 0x1f) as u8;
+        let rt = (word & 0x1f) as u8;
+        check_gpr_or_sp(rn, offset as usize)?;
+        return Ok(Arm64Instruction::VectorLoadPreIndex { rt, rn, offset });
+    }
+
     // `SHRN Vd.8B, Vn.8H, #shift`, the narrowing shift glibc's string routines
     // use. The mask fixes every field of this one arrangement - `Q` 0, `U` 0,
     // `immh` 0001 (source 8H, destination 8B) and the SHRN opcode - and leaves
@@ -4247,7 +4279,6 @@ mod tests {
         // wrong program, so these are refused until the vector form is modelled.
         for (word, name) in [
             (0x3c8b_c0b4u32, "stur q20, [x5, #0xbc]"),
-            (0x3cc4_0c04, "ldr q4, [x0, #0x40]!"),
             (0x3cbb_c8e8, "str q8, [x7, w27, sxtw]"),
         ] {
             assert!(
@@ -4255,6 +4286,25 @@ mod tests {
                 "{name} (0x{word:08x}) must be refused, not decoded as an integer access"
             );
         }
+        // `ldr q4, [x0, #0x40]!` has left that list because the vector form is
+        // now modelled, which is the condition the comment above set: "refused
+        // until the vector form is modelled". It still must not decode as an
+        // integer access, which is what this test is named for - so it is
+        // asserted as the vector load it is, at the width and with the writeback
+        // the encoding names. The other two words above did not move: `stur` and
+        // the `sxtw` register-offset form are still unmodelled, and their
+        // refusal is still true.
+        assert!(
+            matches!(
+                decode(0x3cc4_0c04, 0),
+                Ok(Arm64Instruction::VectorLoadPreIndex {
+                    rt: 4,
+                    rn: 0,
+                    offset: 0x40
+                })
+            ),
+            "ldr q4, [x0, #0x40]! is a 128-bit pre-index load, not an integer access"
+        );
         // The integer forms either side of them still decode, which is what says
         // the guard is the V bit and not the whole family.
         assert!(

@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 72;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 73;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -1184,6 +1184,7 @@ fn discover_unit_blocks(
             | Arm64Instruction::VectorModifiedImmediate { .. }
             | Arm64Instruction::VectorDuplicate { .. }
             | Arm64Instruction::NarrowShift { .. }
+            | Arm64Instruction::VectorLoadPreIndex { .. }
             | Arm64Instruction::VectorLoadStructure { .. }
             | Arm64Instruction::VectorLoadStore { .. } => {
                 if index + 1 < len {
@@ -1454,6 +1455,7 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             }
             | Arm64Instruction::VectorLoadStructure { .. }
             | Arm64Instruction::NarrowShift { .. }
+            | Arm64Instruction::VectorLoadPreIndex { .. }
             // The 128-bit vector pair, offset form only: the image's class is
             // this one, and the indexed forms need the writeback the lowerer
             // does not do yet.
@@ -1696,6 +1698,7 @@ fn discover_basic_blocks(
             | Arm64Instruction::VectorModifiedImmediate { .. }
             | Arm64Instruction::VectorDuplicate { .. }
             | Arm64Instruction::NarrowShift { .. }
+            | Arm64Instruction::VectorLoadPreIndex { .. }
             | Arm64Instruction::VectorLoadStructure { .. }
             | Arm64Instruction::VectorLoadStore { .. } => {
                 if index + 1 < len {
@@ -3766,6 +3769,9 @@ impl Encoder {
             Arm64Instruction::NarrowShift { rd, rn, shift } => {
                 self.lower_vector_narrow_shift(rd, rn, shift)
             }
+            Arm64Instruction::VectorLoadPreIndex { rt, rn, offset } => {
+                self.lower_vector_load_pre_index(rt, rn, offset)
+            }
             Arm64Instruction::VectorThreeSame {
                 rd,
                 rn,
@@ -4091,6 +4097,31 @@ impl Encoder {
         // mov qword [r9 + 8], 0: SHRN writes the lower half and clears the rest.
         self.code
             .extend_from_slice(&[0x49, 0xc7, 0x41, 0x08, 0, 0, 0, 0]);
+    }
+
+    /// `LDR Qt, [Xn, #imm]!`: the base moves first, then sixteen bytes are read
+    /// from the moved base into a vector register.
+    fn lower_vector_load_pre_index(&mut self, rt: u8, rn: u8, offset: i64) {
+        let base_disp = if rn == 31 {
+            SP_OFFSET
+        } else {
+            register_offset(rn as usize)
+        };
+        self.load_frame(R11, base_disp);
+        if offset != 0 {
+            self.add_immediate(R11, offset as i32);
+        }
+        // Pre-index: the guest's base is written before the access.
+        self.store_stack_or_register(rn, R11);
+        self.store_frame(HELPER_ADDRESS_SLOT, R11);
+        self.record_access_pc();
+        self.call_memory_helper16b(true);
+        self.vector_address_into(R10, rt);
+        for half in 0..2usize {
+            self.load_frame(RAX, SCRATCH_SLOT + half * 8);
+            self.code
+                .extend_from_slice(&[0x49, 0x89, 0x42, (half * 8) as u8]); // mov [r10+half*8], rax
+        }
     }
 
     /// The variable shifts: `LSLV`, `LSRV`, `ASRV` and `RORV` at both widths.

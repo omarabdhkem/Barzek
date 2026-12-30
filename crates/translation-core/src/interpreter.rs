@@ -795,6 +795,20 @@ impl ReferenceInterpreter {
                         offset: pc * 4,
                     });
                 }
+                I::VectorLoadPreIndex { rt, rn, offset } => {
+                    let base = read_sp_register(&registers, sp, rn);
+                    let address = add_signed(base, offset)?;
+                    // Pre-index: the base moves before the access, so a fault
+                    // leaves it where the architecture says it is.
+                    write_sp_register(&mut registers, &mut sp, rn, address);
+                    let low = memory.read_width(address, 8)?;
+                    let high = memory.read_width(address + 8, 8)?;
+                    let mut value = [0u8; 16];
+                    value[..8].copy_from_slice(&low.to_le_bytes());
+                    value[8..].copy_from_slice(&high.to_le_bytes());
+                    memory.set_vector_register(rt as usize, value);
+                    next_pc
+                }
                 I::NarrowShift { rd, rn, shift } => {
                     // Each destination byte is the low byte of one 16-bit lane
                     // shifted right, and the upper half of the destination is
