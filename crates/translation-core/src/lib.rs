@@ -7,6 +7,7 @@ pub mod arm64;
 pub mod backend;
 pub mod code_cache;
 pub mod code_map;
+pub mod discovery;
 pub mod error;
 pub mod exec_mem;
 pub mod guest;
