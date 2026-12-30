@@ -44,7 +44,7 @@ permissions:
 jobs:
   encodings:
     name: Encoding oracle
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     env:
       # The major version the fixtures are verified against. Changing this is a
       # deliberate act with a re-run of the check behind it, not a drift.
