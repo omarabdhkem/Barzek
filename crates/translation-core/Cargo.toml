@@ -21,10 +21,6 @@ tempfile.workspace = true
 [dev-dependencies]
 criterion.workspace = true
 tempfile.workspace = true
-# Benchmarks exercise the NativeBridge cold-start path through the bridge's
-# public API. Cargo permits this dev-dependency cycle because benchmarks are a
-# separate target.
-proxy-bridge = { path = "../proxy-bridge" }
 
 [[bench]]
 name = "translation_bench"
@@ -36,8 +32,4 @@ harness = false
 
 [[bench]]
 name = "algorithm_bench"
-harness = false
-
-[[bench]]
-name = "backend_comparison"
 harness = false

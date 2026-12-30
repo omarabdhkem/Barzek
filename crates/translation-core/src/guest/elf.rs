@@ -2371,23 +2371,10 @@ mod tests {
 
         // The behavioural half above compares `code_map_from_bodies` with a
         // builder that calls it, so it cannot fail for a divergence between the
-        // census and the loader. `tests/census_map.rs` is the guard that can: it
-        // runs both builders on one object and compares the maps. These two
-        // `contains` calls stay as the cheap second line, and they are the half
-        // that notices the census stopping calling the shared builder at all.
-        // The census example is the bridge's, not the engine's, so this test
-        // reaches across the workspace to the file it guards: the guard is about
-        // that example calling the shared builder, so it reads the example rather
-        // than a copy of it.
-        const EXAMPLE: &str = include_str!("../../../proxy-bridge/examples/real_coverage.rs");
-        assert!(
-            EXAMPLE.contains("code_map_from_function_rows"),
-            "the census has to build its map with the shared builder"
-        );
-        assert!(
-            !EXAMPLE.contains("map.insert(function.address"),
-            "the census must not insert one region per function of its own"
-        );
+        // census and the loader. `proxy-bridge/tests/census_map.rs` is the guard
+        // that can: it runs both builders on one object and compares the maps,
+        // and it is where the census example lives, so the engine does not have
+        // to read a consumer's source to guard a consumer's example.
     }
 
     #[test]
