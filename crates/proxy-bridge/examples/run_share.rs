@@ -1,0 +1,542 @@
+//! Measure how much of the pinned corpus the engine can enter and return from,
+//! at a set of call depths.
+//!
+//! This is the first half of the M6b harness (`docs/RELEASE_BOUNDARY.md`, row 8):
+//! the engine side. It enters every function the manifest names, at each depth
+//! asked for, with one fixed input set, and records what came back. **It does
+//! not compare with `qemu-aarch64` yet**, so nothing it prints is a correctness
+//! share: a function that returns here has returned, not returned the right
+//! answer. The output says so on its own line, and the buckets are printed
+//! separately so that a reader cannot mistake one for another.
+//!
+//! ```text
+//! cargo run --release -p proxy-bridge --example run_share -- \
+//!     --manifest /tmp/corpus/libc6.manifest --depths 0,1,2
+//! ```
+//!
+//! Depth is an input, not a constant: the unit is the function's own body plus
+//! the bodies of the functions its direct `bl` instructions reach, followed that
+//! far. Depth 0 is the function alone, depth 1 is the unit the coverage census
+//! has always used, and the curve over the depths is what row 3 reads.
+//!
+//! The input set is fixed and printed with the result: eight argument registers
+//! with one 4 KiB region of a known byte pattern behind the first two. It is
+//! deliberately dumb - a generator that tried to be clever would be measuring
+//! itself - and its weakness is the reason the third bucket exists: a function
+//! this input set cannot reach is counted as not addressed by the harness rather
+//! than as a pass or a failure.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use translation_core::arm64::{self, Arm64Instruction};
+use translation_core::guest::code_map::code_map_from_bodies;
+use translation_core::{
+    EngineError, GuestContext, GuestMemory, MAX_EXECUTION_STEPS, TranslationRuntime,
+};
+
+/// Where the harness maps its fixed input region.
+const INPUT_BASE: u64 = 0x40_0000_0000;
+/// How many bytes the input region holds.
+const INPUT_SIZE: usize = 4096;
+/// The argument registers, in AAPCS64 order. X0 and X1 point into the input
+/// region, X2 is its length, and the rest are zero so that a function reading an
+/// argument it was not given reads a value the run states.
+const ARGUMENTS: [u64; 8] = [
+    INPUT_BASE,
+    INPUT_BASE + 16,
+    INPUT_SIZE as u64,
+    0,
+    0,
+    0,
+    0,
+    0,
+];
+
+fn main() {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let Some(manifest) = flag_value(&arguments, "--manifest") else {
+        eprintln!("usage: run_share --manifest <manifest> [--depths 0,1,2]");
+        std::process::exit(2);
+    };
+    let depths: Vec<usize> = flag_value(&arguments, "--depths")
+        .map(|text| {
+            text.split(',')
+                .filter_map(|part| part.trim().parse().ok())
+                .collect()
+        })
+        .unwrap_or_else(|| vec![0, 1]);
+    let library = match read_manifest(Path::new(&manifest)) {
+        Ok(library) => library,
+        Err(message) => {
+            eprintln!("run_share: {message}");
+            std::process::exit(1);
+        }
+    };
+    let index = function_index(&library);
+    // Child mode: one function, one depth, one line on stdout. The parent runs
+    // every function this way so that a guest instruction which kills the
+    // process lands in a bucket instead of ending the measurement - the shape
+    // that hid `movi vD.2s` until the corpus met `copysignf`.
+    if let Some(address) = flag_value(&arguments, "--one") {
+        let address = parse_number(&address).unwrap_or_else(|| {
+            eprintln!("run_share: --one wants an address");
+            std::process::exit(2);
+        });
+        let depth = flag_value(&arguments, "--depth")
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0);
+        let Some(function) = library
+            .functions
+            .iter()
+            .find(|function| function.address == address)
+        else {
+            println!("no-body");
+            return;
+        };
+        let Some(code) = body_code(function, &library) else {
+            println!("no-body");
+            return;
+        };
+        let bodies = unit_at_depth(function, code, &library, &index, depth);
+        let Ok(map) = code_map_from_bodies(&bodies, &library.slots) else {
+            println!("refused code map");
+            return;
+        };
+        let runtime = TranslationRuntime::new(map);
+        if let Some(error) = runtime.translates(address).err() {
+            let alone = code_map_from_bodies(&[(address, code.to_vec())], &library.slots);
+            let alone_ok =
+                alone.is_ok_and(|alone| TranslationRuntime::new(alone).translates(address).is_ok());
+            if !alone_ok {
+                println!("refused {}", cause_of(&error));
+                return;
+            }
+        }
+        match enter(&runtime, address) {
+            Ok(digest) => println!("returned {digest:#x}"),
+            Err(reason) => println!("faulted {reason}"),
+        }
+        return;
+    }
+
+    let limit: usize = flag_value(&arguments, "--limit")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(usize::MAX);
+
+    // The corpus identity travels with every number this prints, so a share can
+    // be reproduced from the output alone.
+    println!("harness: run-share engine half (no qemu comparison)");
+    println!("library: {}", library.name);
+    println!("package: {}", library.package);
+    println!("deb_sha256: {}", library.deb_sha256);
+    println!("functions in manifest: {}", library.functions.len());
+    println!(
+        "translator_cache_version: {}",
+        translation_core::TRANSLATOR_CACHE_VERSION
+    );
+    println!(
+        "input set: x0={INPUT_BASE:#x} x1={:#x} x2={INPUT_SIZE} x3..x7=0, {INPUT_SIZE} bytes of pattern (i*37+11)&0xff",
+        INPUT_BASE + 16
+    );
+    println!("oracle: none - this run did not compare with qemu-aarch64");
+
+    for depth in depths {
+        let mut tally = Tally::default();
+        let started = std::time::Instant::now();
+        for function in library.functions.iter().take(limit) {
+            let Some(code) = body_code(function, &library) else {
+                tally.no_body += 1;
+                continue;
+            };
+            let bodies = unit_at_depth(function, code, &library, &index, depth);
+            let map = match code_map_from_bodies(&bodies, &library.slots) {
+                Ok(map) => map,
+                Err(error) => {
+                    *tally
+                        .refused
+                        .entry(format!("code map: {error}"))
+                        .or_default() += 1;
+                    continue;
+                }
+            };
+            tally.bodies += bodies.len();
+            if bodies.len() > 1 {
+                tally.multi_body_units += 1;
+            }
+            let runtime = TranslationRuntime::new(map);
+            let mut refusal = runtime.translates(function.address).err();
+            // The census offers a function twice - as a body of its own and as a
+            // unit with its callees - and counts it lowered when either is
+            // accepted. This does the same, so the two instruments agree on what
+            // "lowered" means.
+            if refusal.is_some() {
+                let alone =
+                    code_map_from_bodies(&[(function.address, code.to_vec())], &library.slots);
+                if let Ok(alone) = alone
+                    && TranslationRuntime::new(alone)
+                        .translates(function.address)
+                        .is_ok()
+                {
+                    refusal = None;
+                }
+            }
+            if let Some(error) = refusal {
+                *tally.refused.entry(cause_of(&error)).or_default() += 1;
+                continue;
+            }
+            tally.lowered += 1;
+            // Entered in a child process: a guest instruction that kills the
+            // process is a bucket here, not the end of the run. The child prints
+            // one line and exits; a signal is the crash bucket.
+            match run_in_a_child(&manifest, function.address, depth) {
+                ChildOutcome::Returned(digest) => {
+                    tally.returned += 1;
+                    *tally.returned_digests.entry(digest).or_default() += 1;
+                }
+                ChildOutcome::Faulted(reason) => {
+                    tally.faulted += 1;
+                    *tally.faulted_reasons.entry(reason).or_default() += 1;
+                }
+                ChildOutcome::Crashed(signal) => {
+                    tally.crashed += 1;
+                    *tally.crashed_examples.entry(signal.clone()).or_default() += 1;
+                    if tally.crash_names.len() < 10 {
+                        tally
+                            .crash_names
+                            .push(format!("{} ({signal})", function.name));
+                    }
+                }
+            }
+        }
+        println!("\ndepth {depth}:");
+        println!(
+            "  functions offered: {} of {} (limit {limit})",
+            library.functions.len().min(limit),
+            library.functions.len()
+        );
+        println!("  elapsed: {:.1}s", started.elapsed().as_secs_f64());
+        println!("  lowered: {}", tally.lowered);
+        println!("  refused: {}", tally.refused.values().sum::<usize>());
+        for (cause, count) in &tally.refused {
+            println!("    {count:5}  {cause}");
+        }
+        println!("  no body to offer: {}", tally.no_body);
+        println!("  entered and returned: {}", tally.returned);
+        println!("  entered and faulted: {}", tally.faulted);
+        println!(
+            "  killed the process (a guest write outside its own space): {}",
+            tally.crashed
+        );
+        for (signal, count) in &tally.crashed_examples {
+            println!("    {count:5}  {signal}");
+        }
+        if !tally.crash_names.is_empty() {
+            println!("    first: {}", tally.crash_names.join(", "));
+        }
+        for (reason, count) in tally.faulted_reasons.iter().take(5) {
+            println!("    {count:5}  {reason}");
+        }
+        println!(
+            "  bodies offered: {} across {} units, {} with more than one",
+            tally.bodies,
+            library.functions.len().min(limit),
+            tally.multi_body_units
+        );
+        println!(
+            "  distinct (x0, memory) results among the returned: {}",
+            tally.returned_digests.len()
+        );
+    }
+}
+
+/// One depth's counts, kept apart so no two of them can be added by accident.
+#[derive(Default)]
+struct Tally {
+    lowered: usize,
+    returned: usize,
+    faulted: usize,
+    no_body: usize,
+    crashed: usize,
+    crashed_examples: BTreeMap<String, usize>,
+    crash_names: Vec<String>,
+    refused: BTreeMap<String, usize>,
+    faulted_reasons: BTreeMap<String, usize>,
+    returned_digests: BTreeMap<u64, usize>,
+    bodies: usize,
+    multi_body_units: usize,
+}
+
+/// A function row from the manifest.
+struct FunctionRow {
+    /// Kept so a refusal can name the function it belongs to; the census prints
+    /// names, and a share without names cannot be checked against the report.
+    #[allow(dead_code)]
+    name: String,
+    address: u64,
+    offset: usize,
+    size: usize,
+}
+
+/// One shared object and the functions selected from it.
+struct LibraryImage {
+    name: String,
+    package: String,
+    deb_sha256: String,
+    bytes: Vec<u8>,
+    functions: Vec<FunctionRow>,
+    slots: Vec<(u64, u64)>,
+}
+
+/// Read the TSV manifest `scripts/blocker-report.py` writes.
+fn read_manifest(path: &Path) -> Result<LibraryImage, String> {
+    let text = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
+    let mut name = String::new();
+    let mut package = String::new();
+    let mut deb_sha256 = String::new();
+    let mut image_path: Option<PathBuf> = None;
+    let mut raw = Vec::new();
+    let mut slots = Vec::new();
+    for line in text.lines() {
+        if line.trim().is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let fields: Vec<&str> = line.split('\t').collect();
+        match fields.as_slice() {
+            ["library", value] => name = (*value).to_owned(),
+            ["package", value] => package = (*value).to_owned(),
+            ["deb_sha256", value] => deb_sha256 = (*value).to_owned(),
+            ["image", value] => image_path = Some(PathBuf::from(value)),
+            ["function", symbol, address, offset, size] => {
+                let address =
+                    parse_number(address).ok_or_else(|| format!("bad address: {line}"))?;
+                let offset = parse_number(offset).ok_or_else(|| format!("bad offset: {line}"))?;
+                let size = parse_number(size).ok_or_else(|| format!("bad size: {line}"))?;
+                raw.push((symbol.to_string(), address, offset as usize, size as usize));
+            }
+            ["slot", place, value, ..] => {
+                let place = parse_number(place).ok_or_else(|| format!("bad slot: {line}"))?;
+                let value = parse_number(value).ok_or_else(|| format!("bad slot value: {line}"))?;
+                slots.push((place, value));
+            }
+            _ => return Err(format!("unrecognised manifest line: {line}")),
+        }
+    }
+    let image_path = image_path.ok_or_else(|| "manifest has no image line".to_owned())?;
+    let bytes = std::fs::read(&image_path).map_err(|error| error.to_string())?;
+    Ok(LibraryImage {
+        name,
+        package,
+        deb_sha256,
+        bytes,
+        functions: raw
+            .into_iter()
+            .map(|(name, address, offset, size)| FunctionRow {
+                name,
+                address,
+                offset,
+                size,
+            })
+            .collect(),
+        slots,
+    })
+}
+
+fn parse_number(text: &str) -> Option<u64> {
+    match text.strip_prefix("0x") {
+        Some(hex) => u64::from_str_radix(hex, 16).ok(),
+        None => text.parse().ok(),
+    }
+}
+
+fn flag_value(arguments: &[String], name: &str) -> Option<String> {
+    let index = arguments.iter().position(|value| value == name)?;
+    arguments.get(index + 1).cloned()
+}
+
+/// The whole-instruction bytes of one function, or `None` when the row does not
+/// describe a body the translator could be given.
+fn body_code<'a>(function: &FunctionRow, library: &'a LibraryImage) -> Option<&'a [u8]> {
+    let end = function.offset.checked_add(function.size)?;
+    let code = library.bytes.get(function.offset..end)?;
+    if code.is_empty() || !code.len().is_multiple_of(4) {
+        return None;
+    }
+    Some(code)
+}
+
+/// Address to function index, so a `bl` target resolves without a scan.
+fn function_index(library: &LibraryImage) -> BTreeMap<u64, usize> {
+    let mut index = BTreeMap::new();
+    for (position, function) in library.functions.iter().enumerate() {
+        index.entry(function.address).or_insert(position);
+    }
+    index
+}
+
+/// The functions a direct `bl` in this code targets, in the same library.
+fn call_targets(code: &[u8], address: u64, index: &BTreeMap<u64, usize>) -> Vec<usize> {
+    let mut targets = Vec::new();
+    for (position, chunk) in code.as_chunks::<4>().0.iter().enumerate() {
+        let word = u32::from_le_bytes(*chunk);
+        let Ok(Arm64Instruction::BranchLink { displacement }) = arm64::decode(word, position * 4)
+        else {
+            continue;
+        };
+        let target = address as i64 + (position as i64) * 4 + displacement;
+        if target < 0 {
+            continue;
+        }
+        let Some(&callee) = index.get(&(target as u64)) else {
+            continue;
+        };
+        if !targets.contains(&callee) {
+            targets.push(callee);
+        }
+    }
+    targets
+}
+
+/// The unit at one depth: the function's body, then the bodies its direct calls
+/// reach, followed `depth` times.
+///
+/// Depth 0 is the function alone. Depth 1 is the unit the coverage census uses.
+/// A function reached at a shallower depth is not offered twice.
+fn unit_at_depth<'a>(
+    function: &FunctionRow,
+    code: &'a [u8],
+    library: &'a LibraryImage,
+    index: &BTreeMap<u64, usize>,
+    depth: usize,
+) -> Vec<(u64, Vec<u8>)> {
+    let mut bodies: Vec<(u64, Vec<u8>)> = vec![(function.address, code.to_vec())];
+    let mut seen: BTreeSet<u64> = BTreeSet::from([function.address]);
+    let mut frontier: Vec<usize> = call_targets(code, function.address, index);
+    for _ in 0..depth {
+        let mut next: Vec<usize> = Vec::new();
+        for callee in frontier {
+            let row = &library.functions[callee];
+            if !seen.insert(row.address) {
+                continue;
+            }
+            let Some(callee_code) = body_code(row, library) else {
+                continue;
+            };
+            bodies.push((row.address, callee_code.to_vec()));
+            next.extend(call_targets(callee_code, row.address, index));
+        }
+        frontier = next;
+        if frontier.is_empty() {
+            break;
+        }
+    }
+    bodies
+}
+
+/// What one child process reported.
+enum ChildOutcome {
+    Returned(u64),
+    Faulted(String),
+    Crashed(String),
+}
+
+/// Run one function in a child of this process and read its one-line answer.
+fn run_in_a_child(manifest: &str, address: u64, depth: usize) -> ChildOutcome {
+    let Ok(executable) = std::env::current_exe() else {
+        return ChildOutcome::Faulted("the harness cannot find itself".to_owned());
+    };
+    let output = std::process::Command::new(executable)
+        .arg("--manifest")
+        .arg(manifest)
+        .arg("--one")
+        .arg(format!("{address:#x}"))
+        .arg("--depth")
+        .arg(depth.to_string())
+        .output();
+    let output = match output {
+        Ok(output) => output,
+        Err(error) => return ChildOutcome::Faulted(format!("child did not start: {error}")),
+    };
+    let text = String::from_utf8_lossy(&output.stdout);
+    let line = text.lines().next().unwrap_or("").trim().to_owned();
+    if let Some(rest) = line.strip_prefix("returned ")
+        && let Ok(digest) = u64::from_str_radix(rest.trim_start_matches("0x"), 16)
+    {
+        return ChildOutcome::Returned(digest);
+    }
+    if let Some(rest) = line.strip_prefix("faulted ") {
+        return ChildOutcome::Faulted(rest.to_owned());
+    }
+    if let Some(rest) = line.strip_prefix("refused ") {
+        return ChildOutcome::Faulted(format!("refused {rest}"));
+    }
+    let signal = match output.status.code() {
+        Some(code) => format!("exit status {code}"),
+        None => "a signal with no exit status".to_owned(),
+    };
+    ChildOutcome::Crashed(signal)
+}
+
+/// The cause the translator named, as one line, so the refusal rows stay a
+/// table rather than a paragraph.
+fn cause_of(error: &translation_core::TranslationError) -> String {
+    let text = format!("{error}");
+    let text = text.split(':').next().unwrap_or(&text).trim().to_owned();
+    // A refusal that names a target address is one cause, not one cause per
+    // address: the address is the example, and the table is keyed by the cause.
+    match text.split_once(" to 0x") {
+        Some((head, _)) => format!("{head} to a target with no body in the unit"),
+        None => text,
+    }
+}
+
+/// Enter `address` with the fixed input set and return a digest of what came
+/// back: the return value and the input region's bytes after the call.
+fn enter(runtime: &TranslationRuntime, address: u64) -> Result<u64, String> {
+    let mut memory = GuestMemory::new().map_err(|error| format!("guest memory: {error}"))?;
+    let pattern: Vec<u8> = (0..INPUT_SIZE)
+        .map(|index| ((index * 37 + 11) & 0xff) as u8)
+        .collect();
+    memory
+        .map_region(INPUT_BASE, pattern)
+        .map_err(|error| format!("mapping the input region: {error}"))?;
+
+    let mut registers = [0u64; 31];
+    registers[..8].copy_from_slice(&ARGUMENTS);
+    let mut context = GuestContext::entered_at(address);
+    context.registers = registers;
+    context.sp = memory.stack_pointer();
+    context.memory = &mut memory;
+    context.steps = MAX_EXECUTION_STEPS as u64;
+
+    let returned = match runtime.call(address, &mut context) {
+        Ok(value) => value,
+        Err(EngineError::GuestMemory { address, pc }) => {
+            return Err(match (address, pc) {
+                (Some(address), Some(pc)) => {
+                    format!("fault on a guest memory access at {address:#x}, at {pc:#x}")
+                }
+                (Some(address), None) => format!("fault on a guest memory access at {address:#x}"),
+                _ => "fault on a guest memory access".to_owned(),
+            });
+        }
+        Err(error) => return Err(format!("fault: {error}")),
+    };
+    let region = memory
+        .regions()
+        .find(|(base, _)| *base == INPUT_BASE)
+        .map(|(_, bytes)| bytes.to_vec())
+        .unwrap_or_default();
+    Ok(digest(returned, &region))
+}
+
+/// FNV-1a over the return value and the region, so both sides of a comparison
+/// can compute it the same way.
+fn digest(returned: u64, region: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in returned.to_le_bytes().iter().chain(region.iter()) {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
