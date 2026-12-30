@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 86;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 87;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -3278,17 +3278,28 @@ impl Encoder {
                 self.load_operand(RAX, rm);
                 self.store_register_or_discard(rd, RAX);
             }
+            // Which of the two 31s is the stack pointer differs by family, and
+            // the manual is explicit: `AND (immediate)` takes SP in both the
+            // source and the destination, `ORR`/`EOR (immediate)` take SP only as
+            // the destination, and `ANDS (immediate)` takes neither.
             Arm64Instruction::AndImmediate { rd, rn, immediate } => {
-                self.lower_logical_immediate(0x23, rd, rn, immediate, true);
+                self.lower_logical_immediate(0x23, rd, rn, immediate, true, (true, true));
             }
             Arm64Instruction::OrrImmediate { rd, rn, immediate } => {
-                self.lower_logical_immediate(0x0b, rd, rn, immediate, true);
+                self.lower_logical_immediate(0x0b, rd, rn, immediate, true, (false, true));
             }
             Arm64Instruction::EorImmediate { rd, rn, immediate } => {
-                self.lower_logical_immediate(0x33, rd, rn, immediate, true);
+                self.lower_logical_immediate(0x33, rd, rn, immediate, true, (false, true));
             }
             Arm64Instruction::AndImmediate32 { rd, rn, immediate } => {
-                self.lower_logical_immediate(0x23, rd, rn, u64::from(immediate), false);
+                self.lower_logical_immediate(
+                    0x23,
+                    rd,
+                    rn,
+                    u64::from(immediate),
+                    false,
+                    (true, true),
+                );
             }
             Arm64Instruction::AndsImmediate {
                 rd,
@@ -3316,10 +3327,24 @@ impl Encoder {
                 wide,
             ),
             Arm64Instruction::OrrImmediate32 { rd, rn, immediate } => {
-                self.lower_logical_immediate(0x0b, rd, rn, u64::from(immediate), false);
+                self.lower_logical_immediate(
+                    0x0b,
+                    rd,
+                    rn,
+                    u64::from(immediate),
+                    false,
+                    (false, true),
+                );
             }
             Arm64Instruction::EorImmediate32 { rd, rn, immediate } => {
-                self.lower_logical_immediate(0x33, rd, rn, u64::from(immediate), false);
+                self.lower_logical_immediate(
+                    0x33,
+                    rd,
+                    rn,
+                    u64::from(immediate),
+                    false,
+                    (false, true),
+                );
             }
 
             Arm64Instruction::Exception { kind, immediate } => {
@@ -5758,12 +5783,26 @@ impl Encoder {
         self.store_byte_frame(NZCV_OFFSET, RAX);
     }
 
-    fn lower_logical_immediate(&mut self, opcode: u8, rd: u8, rn: u8, immediate: u64, wide: bool) {
+    fn lower_logical_immediate(
+        &mut self,
+        opcode: u8,
+        rd: u8,
+        rn: u8,
+        immediate: u64,
+        wide: bool,
+        stack_pointer: (bool, bool),
+    ) {
+        // `stack_pointer` says whether the source and the destination name the
+        // stack pointer when the field is 31. It used to say so for both, in every
+        // family, which made every `mov xD, #imm` - encoded as
+        // `orr xD, xzr, #imm` - answer `sp | immediate`. That is why libc's
+        // `sigfillset` stored a sigset with the stack address or'd into the mask
+        // and `pthread_attr_setstacksize` compared every size against
+        // `sp | 0x1ffff` and rejected them all.
         if wide {
-            // In the 64-bit forms register 31 is the stack pointer, not the zero
-            // register, so it is read and written through the context's `sp`
-            // field rather than a register slot.
-            if rn == 31 {
+            if rn == 31 && !stack_pointer.0 {
+                self.mov_imm64(RAX, 0);
+            } else if rn == 31 {
                 self.load_frame(RAX, SP_OFFSET);
             } else {
                 self.load_guest_value(rn);
@@ -5771,15 +5810,17 @@ impl Encoder {
             self.mov_imm64(R11, immediate);
             self.alu_register(opcode, RAX, R11);
         } else {
-            if rn == 31 {
+            if rn == 31 && !stack_pointer.0 {
                 self.mov_imm32(RAX, 0);
+            } else if rn == 31 {
+                self.load_frame(RAX, SP_OFFSET);
             } else {
                 self.load_operand32(RAX, rn);
             }
             self.mov_imm32(R11, immediate as u32);
             self.alu_register32(opcode, RAX, R11);
         }
-        if wide && rd == 31 {
+        if rd == 31 && stack_pointer.1 {
             self.store_frame(SP_OFFSET, RAX);
         } else {
             self.store_register_or_discard(rd, RAX);
