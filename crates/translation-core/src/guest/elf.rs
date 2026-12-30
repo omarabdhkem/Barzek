@@ -26,6 +26,15 @@ pub const EM_AARCH64: u16 = 183;
 /// ELF type for shared objects (`ET_DYN`).
 pub const ET_DYN: u16 = 3;
 
+/// ELF type for executables (`ET_EXEC`).
+///
+/// An executable is placed at the addresses its segments name, because its code
+/// was linked against them: a non-PIE image carries absolute addresses, so
+/// rebasing it into a window would move the image and leave the code pointing at
+/// the addresses it was linked for. A shared object is the opposite case, and
+/// keeps the window.
+pub const ET_EXEC: u16 = 2;
+
 pub(crate) const ELFCLASS64: u8 = 2;
 pub(crate) const ELFDATA2LSB: u8 = 1;
 pub(crate) const ELF_MAGIC: [u8; 4] = [0x7f, b'E', b'L', b'F'];
@@ -621,30 +630,61 @@ fn parse_object(bytes: &[u8]) -> Result<RawObject, ElfError> {
     let window = crate::guest::address_space::reserve(image_len as u64).ok_or_else(|| {
         ElfError::unsupported("the guest address space has no window left for another library")
     })?;
-    let base = window.base();
+    // An executable lives at the addresses it was linked for; a shared object
+    // lives wherever the loader puts it. `base` is what every symbol address and
+    // every fixup is computed against, so zero here means the image's own
+    // virtual addresses are the guest addresses - which is what a non-PIE
+    // program's own code assumes.
+    let executable = u16_at(bytes, 16)? == ET_EXEC;
+    let base = if executable { 0 } else { window.base() };
 
+    let static_image = dynamic.is_none();
     let dynamic_entries = match dynamic {
         Some(segment) => DynamicEntries::parse(bytes, &segment)?,
         None => DynamicEntries::default(),
     };
+    // A static executable has no dynamic section at all: nothing to bind, nothing
+    // to relocate, and no symbol table to bind from. That is a state, not a
+    // defect - the bodies it does have are named by its `.eh_frame`, which
+    // `code_map_for` reads from the file.
     let sections = SectionHeaders::parse(bytes, &header)?;
 
-    let symbol_table = dynamic_entries
+    let symbol_table = match dynamic_entries
         .symbol_table
         .or(sections.dynamic_symbol_table)
-        .ok_or_else(|| {
-            ElfError::unsupported("no dynamic symbol table (DT_SYMTAB or .dynsym) was found")
-        })?;
-    let string_table = dynamic_entries
+    {
+        Some(table) => table,
+        None if static_image => 0,
+        None => {
+            return Err(ElfError::unsupported(
+                "no dynamic symbol table (DT_SYMTAB or .dynsym) was found",
+            ));
+        }
+    };
+    let string_table = match dynamic_entries
         .string_table
         .or(sections.dynamic_string_table)
-        .ok_or_else(|| {
-            ElfError::unsupported("no dynamic string table (DT_STRTAB or .dynstr) was found")
-        })?;
-    let string_table_size = dynamic_entries
+    {
+        Some(table) => table,
+        None if static_image => 0,
+        None => {
+            return Err(ElfError::unsupported(
+                "no dynamic string table (DT_STRTAB or .dynstr) was found",
+            ));
+        }
+    };
+    let string_table_size = match dynamic_entries
         .string_table_size
         .or(sections.dynamic_string_table_size)
-        .ok_or_else(|| ElfError::unsupported("dynamic string table size is unknown"))?;
+    {
+        Some(size) => size,
+        None if static_image => 0,
+        None => {
+            return Err(ElfError::unsupported(
+                "dynamic string table size is unknown",
+            ));
+        }
+    };
     let symbol_count = match dynamic_entries.hash_table {
         Some(hash_address) => {
             let offset = guest_address_to_offset(hash_address, &image)?;
@@ -652,11 +692,18 @@ fn parse_object(bytes: &[u8]) -> Result<RawObject, ElfError> {
             // the number of dynamic symbols.
             u32_at(&image, offset + 4)? as usize
         }
-        None => sections.dynamic_symbol_count.ok_or_else(|| {
-            ElfError::unsupported(
-                "dynamic symbol count is unknown (no DT_HASH and no .dynsym section)",
-            )
-        })?,
+        // A static image may still carry a section-based symbol table - a
+        // non-stripped executable does - so a missing count is only an error
+        // when the image had a dynamic section and no way to size its symbols.
+        None => match sections.dynamic_symbol_count {
+            Some(count) => count,
+            None if static_image => 0,
+            None => {
+                return Err(ElfError::unsupported(
+                    "dynamic symbol count is unknown (no DT_HASH and no .dynsym section)",
+                ));
+            }
+        },
     };
 
     let symbol_table = guest_address_to_offset(symbol_table, &image)?;
@@ -1039,9 +1086,9 @@ impl Header {
             return Err(ElfError::unsupported("only little-endian ELF is supported"));
         }
         let kind = u16_at(bytes, 16)?;
-        if kind != ET_DYN {
+        if kind != ET_DYN && kind != ET_EXEC {
             return Err(ElfError::unsupported(format!(
-                "only ET_DYN shared objects are supported (e_type = {kind})"
+                "only ET_DYN and ET_EXEC are supported (e_type = {kind})"
             )));
         }
         let machine = u16_at(bytes, 18)?;
@@ -2387,6 +2434,47 @@ mod tests {
         assert!(
             !EXAMPLE.contains("map.insert(function.address"),
             "the census must not insert one region per function of its own"
+        );
+    }
+
+    #[test]
+    fn places_an_executable_at_the_addresses_it_was_linked_for() {
+        use crate::guest::images::{EXECUTABLE_BASE, executable_image};
+
+        let library = LoadedLibrary::from_bytes(&executable_image()).expect("an executable loads");
+        assert_eq!(
+            library.base(),
+            0,
+            "an executable is not rebased: its own virtual addresses are the guest addresses"
+        );
+
+        let symbols = library.symbols().expect("read the symbols");
+        let add = symbols
+            .iter()
+            .find(|symbol| symbol.name == "add")
+            .expect("the fixture defines add");
+        assert_eq!(
+            add.address,
+            EXECUTABLE_BASE + crate::guest::images::ADD,
+            "the symbol address is the linked address, not a window base plus it"
+        );
+        let image = executable_image();
+        // The fixture is a file, so the body sits at the file offset; the
+        // library's address for it is that offset plus the linked base.
+        let offset = usize::try_from(crate::guest::images::ADD).expect("the fixture offset fits");
+        assert_eq!(
+            library.code_for(add).expect("read the code"),
+            &image[offset..offset + add.size as usize],
+            "the body is found at the linked address"
+        );
+
+        // Every address in the object is at or above the linked base, which is
+        // what tells a fixed-address image from a rebased one.
+        assert!(
+            symbols
+                .iter()
+                .all(|symbol| symbol.address >= EXECUTABLE_BASE),
+            "no symbol sits below the base the executable was linked for"
         );
     }
 
