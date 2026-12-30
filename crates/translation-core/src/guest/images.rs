@@ -65,6 +65,44 @@ pub fn image() -> Vec<u8> {
     build(None)
 }
 
+/// The same object as a **static executable**: `ET_EXEC`, with its one
+/// `PT_LOAD` and every symbol at `EXECUTABLE_BASE` rather than at zero.
+///
+/// This is the shape a distribution's static binary has - linked for fixed
+/// addresses, with no dynamic section - and the loader must place it at those
+/// addresses rather than rebasing it into a window. The fixture proves the
+/// placement by its symbol addresses: if the loader rebased it, every address
+/// would be the window base plus the linked value instead of the value.
+pub fn executable_image() -> Vec<u8> {
+    let mut image = build(None);
+    put_u16(&mut image, 16, 2); // ET_EXEC
+    put_u64(&mut image, 24, EXECUTABLE_BASE + TEXT as u64); // e_entry
+    put_u64(&mut image, 80, EXECUTABLE_BASE); // p_vaddr
+    put_u64(&mut image, 88, EXECUTABLE_BASE); // p_paddr
+    for index in 0..7 {
+        let entry = DYNSYM + index * 24;
+        let value = u64::from_le_bytes(image[entry + 8..entry + 16].try_into().unwrap());
+        if value != 0 {
+            image[entry + 8..entry + 16].copy_from_slice(&(EXECUTABLE_BASE + value).to_le_bytes());
+        }
+    }
+    // Every address in a linked image moves together: the sections' own
+    // addresses as well as the symbols', because the loader finds `.dynsym` and
+    // `.dynstr` through the section headers' `sh_addr`.
+    for index in 0..5 {
+        let entry = SECTION_HEADERS + index * 64;
+        let address = u64::from_le_bytes(image[entry + 16..entry + 24].try_into().unwrap());
+        if address != 0 {
+            image[entry + 16..entry + 24]
+                .copy_from_slice(&(EXECUTABLE_BASE + address).to_le_bytes());
+        }
+    }
+    image
+}
+
+/// Where [`executable_image`]'s segments and symbols are linked.
+pub const EXECUTABLE_BASE: u64 = 0x40_0000;
+
 /// An object defining `add`, `stack_round_trip`, `sp_probe` and `load_const`,
 /// with `value` in its data at [`CONSTANT_OFFSET`].
 ///
