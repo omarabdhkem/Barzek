@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 77;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 78;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -1186,6 +1186,7 @@ fn discover_unit_blocks(
             Arm64Instruction::VectorThreeSame { .. }
             | Arm64Instruction::VectorModifiedImmediate { .. }
             | Arm64Instruction::VectorDuplicate { .. }
+            | Arm64Instruction::VectorDuplicateGeneral { .. }
             | Arm64Instruction::NarrowShift { .. }
             | Arm64Instruction::VectorCompareZero { .. }
             | Arm64Instruction::VectorLoadPreIndex { .. }
@@ -1450,6 +1451,7 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::Bitfield { .. }
             | Arm64Instruction::VectorModifiedImmediate { .. }
             | Arm64Instruction::VectorDuplicate { .. }
+            | Arm64Instruction::VectorDuplicateGeneral { .. }
             | Arm64Instruction::FpMove { .. }
             | Arm64Instruction::DataCacheZero { .. }
             | Arm64Instruction::ConditionalCompare { .. }
@@ -1716,6 +1718,7 @@ fn discover_basic_blocks(
             Arm64Instruction::VectorThreeSame { .. }
             | Arm64Instruction::VectorModifiedImmediate { .. }
             | Arm64Instruction::VectorDuplicate { .. }
+            | Arm64Instruction::VectorDuplicateGeneral { .. }
             | Arm64Instruction::NarrowShift { .. }
             | Arm64Instruction::VectorCompareZero { .. }
             | Arm64Instruction::VectorLoadPreIndex { .. }
@@ -3776,6 +3779,9 @@ impl Encoder {
                 size,
                 index,
             } => self.lower_vector_duplicate(rd, rn, q, size, index),
+            Arm64Instruction::VectorDuplicateGeneral { rd, rn, q, size } => {
+                self.lower_vector_duplicate_general(rd, rn, q, size)
+            }
             Arm64Instruction::VectorLoadStore {
                 rt,
                 rn,
@@ -4960,6 +4966,39 @@ impl Encoder {
         self.code.extend_from_slice(&[0x4c, 0x89, 0x18]);
         if q {
             self.code.extend_from_slice(&[0x4c, 0x89, 0x58, 0x08]);
+        }
+    }
+
+    /// `DUP Vd.<T>, Wn`: the general-register form of the broadcast.
+    ///
+    /// The only difference from the element form above is the source: this one
+    /// reads a `W`/`X` register, so the value is masked to the element size and
+    /// then multiplied by the repeating pattern, exactly as the element form
+    /// does once it has its lane.
+    fn lower_vector_duplicate_general(&mut self, rd: u8, rn: u8, q: bool, size: u8) {
+        self.load_operand(RAX, rn);
+        match size {
+            1 => self.code.extend_from_slice(&[0x0f, 0xb6, 0xc0]), // movzx eax, al
+            2 => self.code.extend_from_slice(&[0x0f, 0xb7, 0xc0]), // movzx eax, ax
+            4 => self.code.extend_from_slice(&[0x89, 0xc0]),       // mov eax, eax
+            _ => {}
+        }
+        let multiplier: u64 = match size {
+            1 => 0x0101_0101_0101_0101,
+            2 => 0x0001_0001_0001_0001,
+            4 => 0x0000_0001_0000_0001,
+            _ => 1,
+        };
+        if multiplier != 1 {
+            self.mov_imm64(R11, multiplier);
+            self.code.extend_from_slice(&[0x49, 0x0f, 0xaf, 0xc3]); // imul rax, r11
+        }
+        self.store_frame(TEMP_SLOT, RAX);
+        self.vector_address(rd);
+        self.load_frame(R11, TEMP_SLOT);
+        self.code.extend_from_slice(&[0x4c, 0x89, 0x18]); // mov [rax], r11
+        if q {
+            self.code.extend_from_slice(&[0x4c, 0x89, 0x58, 0x08]); // mov [rax+8], r11
         }
     }
 

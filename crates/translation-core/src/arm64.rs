@@ -1270,6 +1270,22 @@ pub enum Arm64Instruction {
         /// Which element of the source is broadcast.
         index: u8,
     },
+    /// `DUP Vd.<T>, Wn`: the general-register form of the same broadcast.
+    ///
+    /// The one difference that matters is where the value comes from: this form
+    /// reads a `W` (or `X`) register, not a vector lane. The decoder read `Rn`
+    /// as a vector register for both forms, which splatted an uninitialised
+    /// register and made `strchr` answer the terminator for every needle.
+    VectorDuplicateGeneral {
+        /// Destination register (`Vd`).
+        rd: u8,
+        /// Source register (`Rn`), a general-purpose one.
+        rn: u8,
+        /// `true` for the 128-bit form, `false` for the 64-bit one.
+        q: bool,
+        /// Element size in bytes: 1, 2, 4 or 8.
+        size: u8,
+    },
     /// An Advanced SIMD "three same" integer operation: one opcode, two source
     /// vector registers and a destination, element-wise.
     VectorThreeSame {
@@ -3049,14 +3065,17 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         return Err(TranslationError::UnsupportedInstruction { word, offset });
     }
 
-    // Advanced SIMD copy: `DUP Vd.<T>, Vn.<T>[index]`, the broadcast a memset
-    // uses to fill every lane with its byte. Bit 21 is clear here, which is what
-    // separates this group from the three-same one below.
-    if word & 0x9f20_0c00 == 0x0e00_0c00 && (word >> 21) & 1 == 0 {
+    // Advanced SIMD copy, element form: `DUP Vd.<T>, Vn.<T>[index]`, which
+    // reads one lane of a vector register. Bits 15-10 are `000001` here, so the
+    // mask carries bit 10 and the value does not: the general form below has
+    // `000011` there and its mask is the same one bit higher. The two forms read
+    // different register files, which is why they are two instructions.
+    if word & 0x9f20_0c00 == 0x0e00_0400 && (word >> 21) & 1 == 0 {
         let q = (word >> 30) & 1 == 1;
         let imm5 = (word >> 16) & 0x1f;
-        // imm5's lowest set bit selects the element size; the bits above it are
-        // the index.
+        if imm5 == 0 {
+            return Err(TranslationError::UnsupportedInstruction { word, offset });
+        }
         let size = imm5.trailing_zeros().min(3);
         let index = (imm5 >> (size + 1)) as u8;
         let rn = ((word >> 5) & 0x1f) as u8;
@@ -3067,6 +3086,31 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
             q,
             size: 1 << size,
             index,
+        });
+    }
+    // Advanced SIMD copy: `DUP Vd.<T>, Vn.<T>[index]`, the broadcast a memset
+    // uses to fill every lane with its byte. Bit 21 is clear here, which is what
+    // separates this group from the three-same one below.
+    if word & 0x9f20_0c00 == 0x0e00_0c00 && (word >> 21) & 1 == 0 {
+        let q = (word >> 30) & 1 == 1;
+        let imm5 = (word >> 16) & 0x1f;
+        // imm5's lowest set bit selects the element size. imm5 = 0 has no lowest
+        // set bit, so the word is unallocated rather than a copy of any size.
+        if imm5 == 0 {
+            return Err(TranslationError::UnsupportedInstruction { word, offset });
+        }
+        let size = imm5.trailing_zeros().min(3);
+        let rn = ((word >> 5) & 0x1f) as u8;
+        let rd = (word & 0x1f) as u8;
+        // This arm is the general form: `Rn` is a `W`/`X` register, not a vector
+        // lane, and the element size comes from imm5 with no index. Reading `Rn`
+        // as a vector register here is what made `strchr` splat an uninitialised
+        // register and answer the terminator for every needle.
+        return Ok(Arm64Instruction::VectorDuplicateGeneral {
+            rd,
+            rn,
+            q,
+            size: 1 << size,
         });
     }
 
@@ -3677,9 +3721,23 @@ mod tests {
         );
         // 0x4e010c20, the word the image holds at 0x264b30, is NOT this group:
         // bit 21 is clear, and with Q=1, imm5=1 and 000011 in bits 15-10 it is
-        // `dup v0.16b, w1` - the broadcast a memset uses to fill every lane.
+        // `dup v0.16b, w1` - the general-register broadcast a memset uses to
+        // fill every lane. This assertion called it the element form for as
+        // long as the decoder had one arm for both, so the two forms are pinned
+        // side by side here: 0x4e010420 is the element form (`dup v0.16b,
+        // v1.b[0]`, 000001 in bits 15-10) and reads a vector lane, and
+        // 0x4e010020 is neither (000000 there is `tbl`) and must not decode.
         assert_eq!(
             decode(0x4e01_0c20, 0).expect("dup decodes"),
+            Arm64Instruction::VectorDuplicateGeneral {
+                rd: 0,
+                rn: 1,
+                q: true,
+                size: 1,
+            }
+        );
+        assert_eq!(
+            decode(0x4e01_0420, 0).expect("dup element decodes"),
             Arm64Instruction::VectorDuplicate {
                 rd: 0,
                 rn: 1,
@@ -3688,6 +3746,14 @@ mod tests {
                 index: 0,
             }
         );
+        assert!(matches!(
+            decode(0x4e01_0020, 0),
+            Err(TranslationError::UnsupportedInstruction { .. })
+        ));
+        assert!(matches!(
+            decode(0x4e00_0c20, 0),
+            Err(TranslationError::UnsupportedInstruction { .. })
+        ));
         // The logical opcodes reuse the size field as part of the operation
         // selector: at size 00, U=0 is AND and U=1 is EOR. This assertion used
         // 0x4e21_1c20 - size 00, U=0 - and called it EOR, with a comment that

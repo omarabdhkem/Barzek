@@ -877,6 +877,25 @@ impl ReferenceInterpreter {
                     memory.set_vector_register(rd as usize, out);
                     next_pc
                 }
+                I::VectorDuplicateGeneral { rd, rn, q, size } => {
+                    // The general form broadcasts a general-purpose register,
+                    // not a vector lane: the low `size` bytes of `Rn` fill every
+                    // lane. Reading `Rn` as a vector register here is what made
+                    // `strchr` match its terminator for every needle.
+                    let value = registers[rn as usize].to_le_bytes();
+                    let mut out = [0u8; 16];
+                    let lanes = if q { 16 / size } else { 8 / size } as usize;
+                    for lane_index in 0..lanes {
+                        let at = lane_index * size as usize;
+                        out[at..at + size as usize].copy_from_slice(&value[..size as usize]);
+                    }
+                    if !q {
+                        let previous = memory.vector_register(rd as usize);
+                        out[8..].copy_from_slice(&previous[8..]);
+                    }
+                    memory.set_vector_register(rd as usize, out);
+                    next_pc
+                }
                 I::VectorThreeSame {
                     rd,
                     rn,
@@ -2404,20 +2423,25 @@ mod tests {
         // 0x4e21_1c22, which is size 00 with U=0 and therefore AND; EOR is the
         // same fields with U=1. The assertion never noticed because the decoder
         // called both of them EOR.
+        //
+        // This test seeded *vector* register 1 and read lane 0 back, which was
+        // the shape of the decoder's bug rather than of the instruction: the
+        // general form takes its byte from a `W` register. It now seeds `w1`,
+        // and the element form is checked beside it, where the lane is the
+        // source the manual names.
         let words: [u32; 3] = [0x4e01_0c20, 0x6e21_1c22, 0xd65f_03c0];
         let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
         let function = ReferenceInterpreter::compile_at(&bytes, 0x1000).expect("body");
         let mut memory = GuestMemory::new().expect("memory");
-        let mut source = [0u8; 16];
-        source[0] = 0xab;
-        memory.set_vector_register(1, source);
+        let mut registers = [0u64; 6];
+        registers[1] = 0xab;
         function
-            .execute_with_state([0; 6], &mut memory, 100)
+            .execute_with_state(registers, &mut memory, 100)
             .expect("the interpreter runs");
         assert_eq!(
             memory.vector_register(0),
             [0xab; 16],
-            "dup filled every lane with the byte in lane 0"
+            "dup filled every lane with the byte in w1"
         );
         assert_eq!(
             memory.vector_register(2),
