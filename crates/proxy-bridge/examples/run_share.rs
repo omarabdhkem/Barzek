@@ -43,18 +43,26 @@ const THREAD_POINTER: u64 = 0x40_0000_9000;
 const INPUT_BASE: u64 = 0x40_0000_0000;
 /// How many bytes the input region holds.
 const INPUT_SIZE: usize = 4096;
-/// The argument registers, in AAPCS64 order. X0 and X1 point into the input
-/// region, X2 is its length, and the rest are zero so that a function reading an
-/// argument it was not given reads a value the run states.
+/// The argument registers, in AAPCS64 order, set 2.
+///
+/// Set 1 gave X0 and X1 pointers into the input region, X2 its length, and zeros
+/// everywhere else. A zero argument is not a neutral value: a function that
+/// dereferences it faults, and 51 of the 53 sampled faults faulted under qemu on
+/// the same inputs, which means the set was asking for the fault. Set 2 gives
+/// every register a plausible value - five pointers into the mapped region, two
+/// sizes that are sizes, and a flag - so that a function which faults now is
+/// doing something the engine got wrong rather than something the harness asked
+/// for. Its hash is printed beside the corpus identity, because it is a different
+/// population and no number crosses from set 1 to set 2.
 const ARGUMENTS: [u64; 8] = [
-    INPUT_BASE,
-    INPUT_BASE + 16,
-    INPUT_SIZE as u64,
-    0,
-    0,
-    0,
-    0,
-    0,
+    INPUT_BASE + 0x100,
+    INPUT_BASE + 0x200,
+    0x40,
+    INPUT_BASE + 0x300,
+    0x10,
+    INPUT_BASE + 0x400,
+    1,
+    INPUT_BASE + 0x500,
 ];
 
 fn main() {
@@ -193,7 +201,7 @@ fn main() {
             &library,
             &oracle,
             input_set,
-            flag_value(&arguments, "--sample").is_some(),
+            arguments.iter().any(|value| value == "--sample"),
         ) {
             Ok(()) => {}
             Err(message) => println!("loaded map: {message}"),
@@ -608,6 +616,20 @@ fn loaded_map_counts(
     let mut not_addressable = 0;
     let mut missing = 0;
     let mut mismatch_names: Vec<String> = Vec::new();
+    if let Some(script) = oracle.as_deref() {
+        let probe = library
+            .functions
+            .first()
+            .map(|function| function.address)
+            .unwrap_or(0);
+        if let OracleOutcome::Unavailable = oracle_outcome(script, manifest, probe, 0) {
+            return Err(format!(
+                "the oracle {script} did not answer a known function at {probe:#x}: \
+                 refusing to measure, because a missing oracle and an agreeing corpus \
+                 look the same in the output"
+            ));
+        }
+    }
     let mut fault_reasons: BTreeMap<String, usize> = BTreeMap::new();
     let mut examples: Vec<String> = Vec::new();
     let mut qemu_faulted_too = 0;
@@ -615,6 +637,7 @@ fn loaded_map_counts(
     let mut qemu_silent = 0;
     let mut sampled_faults = 0;
     let mut qemu_fault_examples: Vec<String> = Vec::new();
+    let mut ours: Vec<String> = Vec::new();
     for function in &library.functions {
         let Ok(symbol) = loaded.symbol(&function.name) else {
             missing += 1;
@@ -678,7 +701,12 @@ fn loaded_map_counts(
                                 qemu_fault_examples.push(format!("{}: {reason}", function.name));
                             }
                         }
-                        OracleOutcome::Returned(..) => qemu_returned += 1,
+                        OracleOutcome::Returned(..) => {
+                            qemu_returned += 1;
+                            if ours.len() < 20 {
+                                ours.push(format!("{}: {reason}", function.name));
+                            }
+                        }
                         OracleOutcome::Unavailable => qemu_silent += 1,
                     }
                 }
@@ -715,6 +743,9 @@ fn loaded_map_counts(
         println!("  of the faulted, qemu gave no answer: {qemu_silent}");
         for example in &qemu_fault_examples {
             println!("    qemu also: {example}");
+        }
+        for name in &ours {
+            println!("    ours (qemu returned): {name}");
         }
     }
     Ok(())

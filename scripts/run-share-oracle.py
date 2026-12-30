@@ -93,7 +93,18 @@ def build(bodies, entry):
     code.append(subs_imm1(3, 3))
     code.append(b_ne(loop - len(code)))
     # the fixed input set, with any register the caller overrides.
-    fixed = {0: INPUT_BASE, 1: INPUT_BASE + 16, 2: INPUT_SIZE}
+    # Set 2, mirroring the harness: five pointers into the mapped region, two
+    # sizes and a flag. A zero argument asks a function to fault.
+    fixed = {
+        0: INPUT_BASE + 0x100,
+        1: INPUT_BASE + 0x200,
+        2: 0x40,
+        3: INPUT_BASE + 0x300,
+        4: 0x10,
+        5: INPUT_BASE + 0x400,
+        6: 1,
+        7: INPUT_BASE + 0x500,
+    }
     for register in range(8):
         code += mov_imm(register, OVERRIDES.get(register, fixed.get(register, 0)))
     # call the function through a register, as a guest would.
