@@ -946,7 +946,7 @@ fn sampled(address: u64) -> bool {
         hash ^= u64::from(byte);
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
-    hash % SAMPLE_MOD == 0
+    hash.is_multiple_of(SAMPLE_MOD)
 }
 
 fn oracle_outcome(script: &str, manifest: &str, address: u64, depth: usize) -> OracleOutcome {
