@@ -1,0 +1,82 @@
+# Advanced SIMD: the four string bodies glibc's vector code hides in
+
+**What this cannot do, stated first.** It does not move the corpus's coverage ratio. Four bodies out of 9,325 functions is four ten-thousandths of the pinned corpus, and every one of them is a string routine whose vector path is the fast path around a scalar loop that already lowers. After this milestone the project can say it decodes and lowers the four bodies that stand between `netname2host` and a working `strncpy`; it cannot say anything about SIMD in the corpus at large, where the vector code lives in `libstdc++` and `libssl`, and it cannot say anything about speed. A lane-by-lane lowering is correct or it is not, and this milestone is only about which.
+
+**The four addresses are the acceptance set**, named in `docs/MILESTONE-CORPUS-RUNS.md` when the specimen there was changed by measurement. Each refuses today on words in the Advanced SIMD encoding space, inside its first 0x30 bytes:
+
+| body | address | range (FDE) | bytes | refuses at | the word |
+| --- | --- | --- | --- | --- | --- |
+| `strchr` | `0x9d8c0` | `0x9d8c0..0x9d96c` | 172 | `+0xc` | `0x4c407041` - a structure load of 16 bytes, `ld1 {v1.16b}, [x2]` |
+| `strnlen` | `0x9fd00` | `0x9fd00..0x9fdb8` | 184 | `+0xc` | `0x4c407040` - the same shape, `ld1 {v0.16b}, [x2]` |
+| `strncpy`'s callee | `0xa3300` | `0xa3300..0xa343c` | 316 | `+0x28` | `0x3cdf0081` - a 128-bit load (`q` width) with a writeback addressing form |
+| `strncpy`'s callee | `0xa3d00` | `0xa3d00..0xa3e20` | 288 | `+0x2c` | `0x3ca36800` - a 128-bit store (`q` width) with a writeback addressing form |
+
+Ranges read with `readelf --debug-dump=frames` against the object `scripts/corpus.lock` pins (`.deb` sha256 `0966fc3d…4f5`), at `5c8a444`. The two unnamed bodies are FDE starts and have no symbol, which is why the map reaches them at all: that was the previous milestone's work, and this one starts from it.
+
+**The first 0x30 bytes of each body show what the four need**, and they need more than the one refusing word:
+
+- **the 128-bit load and store family** - the four words above: a structure load with a byte-wise arrangement, and a `Q`-width load and store with post-index writeback;
+- **copy and immediate** - `dup v0.16b, w1` (`0x4e010c20`), `movi` in two forms (`0x4f01e664`, `0x0f0c8445`), which is how a byte pattern is broadcast across a vector. **`DUP` is split, and the split is the kind of thing that stops the first body and looks like a mystery:** the element form `DUP Vd.16B, Vn.B[index]` is decoded, and the general form `DUP Vd.16B, Wn` - the one at `strchr+0x8`, `0x4e010c20` - is not. A reader who finds the element form in the decoder and concludes `DUP` is supported will spend a day on it;
+- **the three-same logical and arithmetic family** - the `orr`/`bic` and `add`/`sub` opcodes, plus one shifted form (`0x4e209822`, `0x6e208c23`, `0x6ea41c62`);
+- **one scalar floating-point move**, `fmov x1, d5` (`0x9e6600a1`), which carries a vector's low lane back into an integer register - not Advanced SIMD, but in the same bodies and on the same path.
+
+## What is already true, and why that decides the order
+
+The decoder refuses these words and the map now holds these bodies. That is the whole starting position, and it is different from the one the previous milestone started from: nothing here is discovery. `.eh_frame` gave `0xa3300` and `0xa3d00` their places in the map, the ifunc slots are resolved, and `jrand48_r` has run and matched qemu.
+
+**The vector register file already exists, and this page's first draft said it did not.** `GuestMemory` carries `vector_registers: [[u8; 16]; 32]` (`crates/translation-core/src/memory.rs`), so the file lives in the guest memory the block is handed, one per sandbox. A value written into `v0` survives a call boundary on both backends and two sandboxes do not share one; the test that proves it is green at `9c37be1`. The correction is here rather than quietly removed because a plan whose first step turned out to be already true is a plan that measured early, and that is cheaper than the alternative. What this milestone has to do with that file is pin it, not build it.
+
+So the order is decided by that gap rather than by the addresses. **The smallest body is `strchr` at 172 bytes**, and it is also the only one of the four that a test can name: it is an exported symbol, so the differential can call it by name and compare against qemu without going through `strncpy` first. It goes first, and the two unnamed bodies go last.
+
+## The gate: six steps, and the test that decides each
+
+| # | what has to be true | decided by |
+| --- | --- | --- |
+| 1 | the vector file that exists stays a boundary: a value in `v0` survives a call boundary, both backends agree about it, and two sandboxes do not share one - already true, pinned so that it stays true | the test that proves it at `9c37be1` stays green at the head being claimed, and a second test writes a pattern into `v0`, stores it byte-wise, reads it back after a call on both backends and compares |
+| 2 | `strchr` translates and runs, and its answer is qemu's | the blocker report over the name prints `1 of 1 lower end to end`, and a differential over a table of haystack/needle pairs - found at the first byte, found at the last, and absent - returns qemu's value and qemu's pointer offset |
+| 3 | `strnlen` translates and runs, and its answer is qemu's | the same shape, with the truncation case included: a length past `maxlen`, one exactly at it, and one under it, each compared with qemu |
+| 4 | `0xa3300` and `0xa3d00` translate and run, and their answers are qemu's | both bodies entered at their FDE start with arguments the caller builds, each compared with qemu on the return value and on the buffer it writes |
+| 5 | the specimen that was withdrawn comes back: `netname2host` calls `strncpy`, and the pair matches qemu | a differential that calls `netname2host` through the loader with a name and a buffer, compared with qemu on the return value and the buffer's bytes |
+| 6 | the four are measured where they are claimed | the census prints the four as lowering at the head being claimed, with the commit in the same line, and the two unnamed ones are counted by address rather than by name because they have none |
+
+**Why step 1 is a pin and still first.** It is not a gap: the file exists and the boundary works. It is first because every step after it writes through that file, and because a boundary that silently stops working is the exact defect this project has already had once - the repair's second step found the entry stub zeroing `sp`, one backend running while the other faulted. A pin costs one row and keeps the milestone honest about where its work starts, which is the decoder at step 2.
+
+**Why the two unnamed bodies come last.** They are the largest (316 and 288 bytes), they have no symbol, and their first 0x30 bytes already mix the load/store family with integer work and a `movi`. They are the milestone's confirmation, not its start: if `strchr` and `strnlen` run and these two do not, the page has found a real limit and can say which words it is.
+
+**Why the withdrawn specimen returns only at step 5.** `netname2host` is 140 bytes of ordinary code; what stopped it was its callees. Putting it back at the end is the test that the four bodies are not four passing fixtures but a working string implementation: `netname2host` calls `strchr` twice and `strncpy` once, and `strncpy` calls `strnlen` and reaches both unnamed bodies.
+
+## What the lowering is, and the claim it does not make
+
+The host is x86-64. A 128-bit guest register can be lowered lane by lane into integer code, or mapped onto the host's own vector registers. **This milestone takes the first and says so**, because it is the one that can be checked word by word against the architecture and does not depend on the host's instruction set matching the guest's arrangement rules. The consequence is stated rather than hidden: a lane-by-lane `strchr` will be slower than the scalar loop it replaces, and **no speed claim is made or implied by this milestone**. Speed is the register allocator's and the harness's business, in that order, and neither is here.
+
+What that means for the gate: an instruction whose meaning cannot be expressed lane by lane without a lane-crossing operation - a reduction, a table lookup, a `tbl`, a pairwise add - is **named and refused**, not approximated. The four bodies in the acceptance set do not need one in their first 0x30 bytes; if a later byte in one of them does, the milestone reports which instruction and which body rather than widening the lowering to make the count pass.
+
+## What is deliberately not in it
+
+- **SIMD beyond these four bodies.** No corpus-wide vector coverage, no `libstdc++`'s or `libssl`'s vector code, and no new number for the decoder's share of the corpus. The four are the acceptance set and nothing else is measured by this page.
+- **The IR.** Still deferred, still not gestured at. Nothing here depends on it.
+- **The run-share harness.** What share of the corpus runs is a different measurement; four bodies is not a share.
+- **Speed, and the register allocator.** Stated above: the lowering is chosen for correctness, and the cost of that choice is not measured here.
+- **Any release.** No tag, no beta, no date, no gate written as if a tag existed. When the release happens is the owner's decision and this page does not make it.
+- **The Android bridge.** Nothing here touches `proxy-bridge`.
+
+## What would stop this rather than let it land unmeasured
+
+- **The vector register file is a layout change, and the stubs write the context at fixed offsets.** A new field in `GuestContext` is not only a new field: the bridge's stubs address the context by number, `GUEST_CONTEXT_SIZE` and the prologue's frame arithmetic are derived from it, and every one of those is a place where a size that moved is silently a different field. That is not hypothetical - a change that reordered two fields moved `fault_address_valid` and `pc` under the stubs, and what caught it was `the_stubs_field_offsets_are_the_contexts_field_offsets` (`crates/proxy-bridge/src/abi_bridge.rs`) comparing each stub offset against `offset_of!` for the field it claims to write. `frame_slots_match_the_guest_context_layout` (`crates/translation-core/src/translator.rs`) is the same guard on the translator's side. **Both stay green through this milestone, and a step that adds the vector file is not done until they do** - a step that adds fields and skips them is a green that means nothing.
+- **If a lane-by-lane lowering cannot express an instruction the four bodies actually use**, the milestone stops at that instruction, names it with its address and the body it is in, and comes back as a question. The failure to avoid is a lowering that produces a plausible wrong lane and a differential that agrees with it because both backends were built from the same wrong idea - this project has already paid for that once, with the `lsl`/`ubfm` mask that both backends agreed on and the architecture assertion caught.
+- **If qemu cannot run a body the engine runs**, the comparison is not skipped silently: the test says which side it could not run, and the census line says the same.
+- **If the four bodies turn out to need an instruction from outside Advanced SIMD** - `SVE`, `SME`, or a system register the engine does not carry - that is named as out of scope in the same breath, not lowered partially.
+
+## How this relates to the pages around it
+
+- `docs/MILESTONE-CORPUS-RUNS.md` names this milestone and its acceptance set; that page owns the specimen and the funnel that chose it. This page owns the four bodies and the decoder work.
+- `docs/COVERAGE.md` owns the corpus numbers, and the scoreboard owns their current values. This page quotes neither: it names the four addresses and the head they were read at.
+- #217 (the CI job that certifies rows at the tagged head) is not built by this milestone. The census line in step 6 is the same requirement, and the issue still owns the job's design.
+
+## Constraints
+
+- Every number carries the commit it was measured at and the command that produced it, in the same sentence.
+- Nothing here may depend on a codespace being started.
+- A row is signed only at a head whose tests are green, and the verdict comes before the merge.
+- The corpus list is closed before any measurement; nothing here adds a library to it.
+- A test that skips is not a green, and a differential that agrees with itself is not a comparison: the four bodies are compared with `qemu-aarch64`, not with the interpreter alone.
