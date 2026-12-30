@@ -11,7 +11,8 @@
 //! carry through the three shorts rather than a single step from a constant.
 
 use translation_core::{
-    CodeMap, GuestContext, GuestMemory, MAX_EXECUTION_STEPS, TranslationRuntime,
+    CodeMap, GuestContext, GuestMemory, MAX_EXECUTION_STEPS, ReferenceInterpreter,
+    TranslationRuntime,
 };
 
 const ITERATE: &[u8] = include_bytes!("fixtures/libc/drand48_iterate.aarch64.bin");
@@ -71,6 +72,29 @@ fn call(runtime: &TranslationRuntime, memory: &mut GuestMemory, state: u64) -> R
     }
 }
 
+/// The same call through the reference interpreter, which follows the `bl` into
+/// the second body when both are compiled as one unit.
+fn interpreted_call(memory: &mut GuestMemory, state: u64) -> Run {
+    memory
+        .write_u64(STATE, state)
+        .expect("the state word writes");
+    let plan =
+        ReferenceInterpreter::compile_unit(&[(ITERATE_AT, ITERATE), (JRAND_AT, JRAND)], JRAND_AT)
+            .expect("the interpreter compiles both bodies as one unit");
+    let out = plan
+        .execute_with_state(
+            [STATE, BUFFER, RESULT, 0, 0, 0],
+            memory,
+            MAX_EXECUTION_STEPS,
+        )
+        .expect("the interpreter runs the body and its callee");
+    Run {
+        returned: out.registers[0],
+        result: memory.read_u64(RESULT).expect("the result word reads") as i64,
+        state: memory.read_u64(STATE).expect("the state word reads") & 0xffff_ffff_ffff,
+    }
+}
+
 fn fixtures() -> (GuestMemory, TranslationRuntime) {
     let mut map = CodeMap::new();
     map.insert(ITERATE_AT, ITERATE.to_vec())
@@ -103,36 +127,110 @@ fn the_fixtures_are_the_bytes_they_say_they_are() {
     );
 }
 
+/// The whole answer of one call, as the numbers the test asserts.
+struct Answers {
+    returned: u64,
+    result: i64,
+    state: u64,
+}
+
+fn expected() -> [Answers; 2] {
+    [
+        Answers {
+            returned: 0,
+            result: 0x1902_d9ae,
+            state: 0x1902_d9ae_ca17,
+        },
+        Answers {
+            returned: 0,
+            result: 0x689e_f830,
+            state: 0x689e_f830_b5d6,
+        },
+    ]
+}
+
 #[test]
 fn glibcs_own_jrand48_r_answers_what_the_generator_says() {
+    // The two expected states are the generator's, not either backend's:
+    // X(0) = 0x123456789abc, X(n+1) = (0x5DEECE66D * X(n) + 0xB) mod 2^48, and
+    // the result is the top 32 bits of the new state.
+    let expected = expected();
+
+    // Both backends, because that is the convention every engine test keeps.
+    // It is not additional assurance here: both backends carried the same
+    // `lsl` bug, so their agreeing proves less than the pair agreeing
+    // elsewhere, and the qemu leg is the part of this that can be wrong
+    // independently.
     let (mut memory, runtime) = fixtures();
+    let mut translated = Vec::new();
+    let mut state = 0x1234_5678_9abc;
+    for _ in 0..2 {
+        let run = call(&runtime, &mut memory, state);
+        state = run.state;
+        translated.push(Answers {
+            returned: run.returned,
+            result: run.result,
+            state: run.state,
+        });
+    }
 
-    // X(0) = 0x1234_5678_9abc. glibc assembles the state as
-    // `xsubi[0] | xsubi[1] << 16 | xsubi[2] << 32`, so the shorts are the
-    // little-endian halves of that word.
-    let first = call(&runtime, &mut memory, 0x1234_5678_9abc);
-    assert_eq!(first.returned, 0, "jrand48_r returns 0 on success");
-    assert_eq!(
-        first.state, 0x1902_d9ae_ca17,
-        "the state after one step: (0x5DEECE66D * 0x123456789ABC + 0xB) mod 2^48"
-    );
-    assert_eq!(
-        first.result, 0x1902_d9ae,
-        "the result is the top 32 bits of the 48-bit state"
-    );
+    let mut interpreted = Vec::new();
+    let mut state = 0x1234_5678_9abc;
+    for _ in 0..2 {
+        let run = interpreted_call(&mut memory, state);
+        state = run.state;
+        interpreted.push(Answers {
+            returned: run.returned,
+            result: run.result,
+            state: run.state,
+        });
+    }
 
-    // The second call starts from the state the first one left and the buffer
-    // the first one wrote, which is the multiply path rather than the init path.
-    let second = call(&runtime, &mut memory, first.state);
-    assert_eq!(second.returned, 0, "jrand48_r returns 0 on success");
-    assert_eq!(
-        second.state, 0x689e_f830_b5d6,
-        "the state after two steps: (0x5DEECE66D * 0x1902D9AECA17 + 0xB) mod 2^48"
-    );
-    assert_eq!(
-        second.result, 0x689e_f830,
-        "the result is the top 32 bits of the 48-bit state"
-    );
+    for (index, (want, got)) in expected.iter().zip(translated.iter()).enumerate() {
+        assert_eq!(
+            (got.returned, got.result, got.state),
+            (want.returned, want.result, want.state),
+            "call {} through the translator",
+            index + 1
+        );
+    }
+    for (index, (want, got)) in expected.iter().zip(interpreted.iter()).enumerate() {
+        assert_eq!(
+            (got.returned, got.result, got.state),
+            (want.returned, want.result, want.state),
+            "call {} through the interpreter",
+            index + 1
+        );
+    }
+    for (index, (a, b)) in translated.iter().zip(interpreted.iter()).enumerate() {
+        assert_eq!(
+            (a.returned, a.result, a.state),
+            (b.returned, b.result, b.state),
+            "call {}: the two backends must agree",
+            index + 1
+        );
+    }
+}
+
+/// Print the same six numbers the qemu caller prints, so `scripts/jrand48-oracle-check.py`
+/// can compare the two sides. The test asserts them above; this only reports
+/// them, and it prints whether or not it is asked to, because a test's output
+/// is captured until something asks for it.
+#[test]
+fn report_the_answers_for_the_oracle_harness() {
+    let (mut memory, runtime) = fixtures();
+    let mut state = 0x1234_5678_9abc;
+    for index in 0..2 {
+        let run = call(&runtime, &mut memory, state);
+        state = run.state;
+        println!(
+            "engine call {}: returned {:#x} result {:#x} state {:#014x}",
+            index + 1,
+            run.returned,
+            run.result,
+            run.state
+        );
+    }
 }
 
 /// SHA-256, written out here so the fixture's digest does not pull a dependency
