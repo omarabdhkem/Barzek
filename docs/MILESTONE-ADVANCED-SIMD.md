@@ -16,13 +16,15 @@ Ranges read with `readelf --debug-dump=frames` against the object `scripts/corpu
 **The first 0x30 bytes of each body show what the four need**, and they need more than the one refusing word:
 
 - **the 128-bit load and store family** - the four words above: a structure load with a byte-wise arrangement, and a `Q`-width load and store with post-index writeback;
-- **copy and immediate** - `dup v0.16b, w1` (`0x4e010c20`), `movi` in two forms (`0x4f01e664`, `0x0f0c8445`), which is how a byte pattern is broadcast across a vector;
+- **copy and immediate** - `dup v0.16b, w1` (`0x4e010c20`), `movi` in two forms (`0x4f01e664`, `0x0f0c8445`), which is how a byte pattern is broadcast across a vector. **`DUP` is split, and the split is the kind of thing that stops the first body and looks like a mystery:** the element form `DUP Vd.16B, Vn.B[index]` is decoded, and the general form `DUP Vd.16B, Wn` - the one at `strchr+0x8`, `0x4e010c20` - is not. A reader who finds the element form in the decoder and concludes `DUP` is supported will spend a day on it;
 - **the three-same logical and arithmetic family** - the `orr`/`bic` and `add`/`sub` opcodes, plus one shifted form (`0x4e209822`, `0x6e208c23`, `0x6ea41c62`);
 - **one scalar floating-point move**, `fmov x1, d5` (`0x9e6600a1`), which carries a vector's low lane back into an integer register - not Advanced SIMD, but in the same bodies and on the same path.
 
 ## What is already true, and why that decides the order
 
-The decoder refuses these words and the map now holds these bodies. That is the whole starting position, and it is different from the one the previous milestone started from: nothing here is discovery. `.eh_frame` gave `0xa3300` and `0xa3d00` their places in the map, the ifunc slots are resolved, and `jrand48_r` has run and matched qemu. What is missing is that the engine has no vector register file at all: a translated block today has 31 integer registers, `sp`, `nzcv` and a thread pointer, and nowhere to put a `v` register.
+The decoder refuses these words and the map now holds these bodies. That is the whole starting position, and it is different from the one the previous milestone started from: nothing here is discovery. `.eh_frame` gave `0xa3300` and `0xa3d00` their places in the map, the ifunc slots are resolved, and `jrand48_r` has run and matched qemu.
+
+**The vector register file already exists, and this page's first draft said it did not.** `GuestMemory` carries `vector_registers: [[u8; 16]; 32]` (`crates/translation-core/src/memory.rs`), so the file lives in the guest memory the block is handed, one per sandbox. A value written into `v0` survives a call boundary on both backends and two sandboxes do not share one; the test that proves it is green at `9c37be1`. The correction is here rather than quietly removed because a plan whose first step turned out to be already true is a plan that measured early, and that is cheaper than the alternative. What this milestone has to do with that file is pin it, not build it.
 
 So the order is decided by that gap rather than by the addresses. **The smallest body is `strchr` at 172 bytes**, and it is also the only one of the four that a test can name: it is an exported symbol, so the differential can call it by name and compare against qemu without going through `strncpy` first. It goes first, and the two unnamed bodies go last.
 
@@ -30,14 +32,14 @@ So the order is decided by that gap rather than by the addresses. **The smallest
 
 | # | what has to be true | decided by |
 | --- | --- | --- |
-| 1 | a 128-bit value has a home: the guest's vector register file exists, is carried across a call boundary, and both backends agree about it | a fixture that writes a pattern into `v0`, stores it byte-wise, reads it back after a call and compares; the interpreter and the translator produce the same bytes, and a second thread gets its own |
+| 1 | the vector file that exists stays a boundary: a value in `v0` survives a call boundary, both backends agree about it, and two sandboxes do not share one - already true, pinned so that it stays true | the test that proves it at `9c37be1` stays green at the head being claimed, and a second test writes a pattern into `v0`, stores it byte-wise, reads it back after a call on both backends and compares |
 | 2 | `strchr` translates and runs, and its answer is qemu's | the blocker report over the name prints `1 of 1 lower end to end`, and a differential over a table of haystack/needle pairs - found at the first byte, found at the last, and absent - returns qemu's value and qemu's pointer offset |
 | 3 | `strnlen` translates and runs, and its answer is qemu's | the same shape, with the truncation case included: a length past `maxlen`, one exactly at it, and one under it, each compared with qemu |
 | 4 | `0xa3300` and `0xa3d00` translate and run, and their answers are qemu's | both bodies entered at their FDE start with arguments the caller builds, each compared with qemu on the return value and on the buffer it writes |
 | 5 | the specimen that was withdrawn comes back: `netname2host` calls `strncpy`, and the pair matches qemu | a differential that calls `netname2host` through the loader with a name and a buffer, compared with qemu on the return value and the buffer's bytes |
 | 6 | the four are measured where they are claimed | the census prints the four as lowering at the head being claimed, with the commit in the same line, and the two unnamed ones are counted by address rather than by name because they have none |
 
-**Why step 1 is not "add a vector register file".** A register file is not the claim; a value surviving a call boundary on both backends is. The repair's second step found the same class of defect - the entry stub zeroed `sp` and one backend ran while the other faulted - and a vector register that exists in the context and is not carried by one of the two backends would be the same defect in a new place.
+**Why step 1 is a pin and still first.** It is not a gap: the file exists and the boundary works. It is first because every step after it writes through that file, and because a boundary that silently stops working is the exact defect this project has already had once - the repair's second step found the entry stub zeroing `sp`, one backend running while the other faulted. A pin costs one row and keeps the milestone honest about where its work starts, which is the decoder at step 2.
 
 **Why the two unnamed bodies come last.** They are the largest (316 and 288 bytes), they have no symbol, and their first 0x30 bytes already mix the load/store family with integer work and a `movi`. They are the milestone's confirmation, not its start: if `strchr` and `strnlen` run and these two do not, the page has found a real limit and can say which words it is.
 
