@@ -41,7 +41,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use translation_core::guest::code_map::code_map_for;
-use translation_core::guest::elf::LoadedLibrary;
+use translation_core::guest::elf::{LibrarySet, LoadedLibrary};
 use translation_core::guest::images::{constant_image, image};
 use translation_core::{
     EngineError, GuestContext, GuestMemory, MAX_EXECUTION_STEPS, TranslationRuntime,
@@ -235,10 +235,23 @@ fn run(
     function: &str,
     arguments: [u64; MAX_ARGUMENTS],
 ) -> Result<u64, String> {
-    let library = LoadedLibrary::load(library_path)
+    // A library is loaded with its dependencies, not alone: libc imports 25
+    // symbols from `ld-linux-aarch64.so.1`, and one of them is the
+    // `_rtld_global_ro` its ifunc resolvers read the capability word from. The
+    // set is built from the object's own directory, which is the only place a
+    // dependency is looked for. An object with no `DT_NEEDED` entries loads as a
+    // set of one, so this is the same path for every library and the command
+    // line does not change.
+    let directory = library_path.parent().unwrap_or(Path::new("."));
+    let mut set = LibrarySet::load(library_path, directory)
         .map_err(|error| format!("{}: {error}", library_path.display()))?;
-    let memory = memory_with(&[&library])?;
-    call(&library, function, arguments, memory)
+    // Eagerly: a slot still pending when something calls through it is a state
+    // the engine should not have.
+    set.resolve_ifuncs()
+        .map_err(|error| format!("{}: resolving ifunc slots: {error}", library_path.display()))?;
+    let objects: Vec<&LoadedLibrary> = set.objects().iter().collect();
+    let memory = memory_with(&objects)?;
+    call(set.root(), function, arguments, memory)
 }
 
 /// Load both objects and print the constant each reads, with both resident.
