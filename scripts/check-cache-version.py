@@ -122,10 +122,14 @@ def version_at(revision):
 def without_constant(text):
     """The file with the version line blanked out.
 
-    The constant lives in the emitter, so a bump is itself a change to a lowering
-    file. Left in, rule 2 could never fire: every bump would look like a lowering
-    change. Blanking the line lets the two rules be about different things - the
-    code around the constant, and the constant.
+    THE TRAP, because the next person to touch this will reintroduce it: the
+    constant lives in the emitter, so a bump is itself a change to a lowering
+    file. Compare the file as it stands and every bump looks like a lowering
+    change, rule 2 can never fire, and the check quietly becomes "a lowering
+    change needs a bump" - which is the half of the rule that was already
+    followed. Blanking the version line before comparing is what lets the two
+    rules be about different things: the code around the constant, and the
+    constant. Do not remove this comparison because a test looked redundant.
     """
     return PATTERN.sub("pub const " + CONSTANT + ": u32 = <blanked>;", text)
 
