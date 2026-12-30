@@ -44,19 +44,22 @@ fn a_word_the_decoder_does_not_know_reads_differently_from_one_it_cannot_emit() 
         "and it does not claim the translator refused something it never saw: {undecoded}"
     );
 
-    // The translator's refusal, built from the error rather than from a word.
-    // It had a live example for one commit - `cmhs v1.4s, v1.4s, v22.4s` at
-    // 0x6eb63c21, one of the four words the corpus census found decoded and not
-    // lowered - and that example is gone because the form is lowered now: the
-    // same census reads 0 of 514,929 words across the five pinned libraries at
-    // this commit. A test that keeps a live example of a gap is a test that has
-    // to be rewritten every time the gap closes, which is the right kind of
-    // maintenance and the wrong kind of assertion to depend on.
-    let not_lowered = TranslationError::NotLowered {
-        word: 0x4e26_6c20,
-        offset: 0,
-    }
-    .to_string();
+    // The translator's refusal, on a live word. This half lost its subject twice
+    // - once to the 8 KiB scope being too narrow to contain one, once to the
+    // corpus census's four words being lowered - and both times the reason was
+    // the engine growing, which is the right reason. It has one again, and the
+    // reason is worth stating: the corpus gap is closed (0 of 514,929 words
+    // across the five pinned libraries decode and refuse), but the unsigned
+    // compare is only lowered at byte and 32-bit lanes, so its 16- and 64-bit
+    // forms are decoded and refused. `cmhs v0.8h, v1.8h, v2.8h` is one of those.
+    // When the family is complete this example goes too, and the census is then
+    // the only guard on the property - which is the right place for it, because
+    // the property is about the corpus rather than about one word.
+    let not_lowered = refusal(&[0x6e62_3c20]);
+    assert!(
+        not_lowered.contains("0x6e623c20"),
+        "the translator's refusal names the word it read: {not_lowered}"
+    );
     assert!(
         not_lowered.contains("no lowering"),
         "the translator's refusal says it read the word and cannot emit it: {not_lowered}"
