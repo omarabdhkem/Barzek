@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 73;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 74;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -1187,6 +1187,7 @@ fn discover_unit_blocks(
             | Arm64Instruction::VectorModifiedImmediate { .. }
             | Arm64Instruction::VectorDuplicate { .. }
             | Arm64Instruction::NarrowShift { .. }
+            | Arm64Instruction::VectorCompareZero { .. }
             | Arm64Instruction::VectorLoadPreIndex { .. }
             | Arm64Instruction::VectorLoadStructure { .. }
             | Arm64Instruction::VectorLoadStore { .. } => {
@@ -1459,6 +1460,7 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::VectorLoadStructure { .. }
             | Arm64Instruction::NarrowShift { .. }
             | Arm64Instruction::VectorLoadPreIndex { .. }
+            | Arm64Instruction::VectorCompareZero { .. }
             // The 128-bit vector pair, offset form only: the image's class is
             // this one, and the indexed forms need the writeback the lowerer
             // does not do yet.
@@ -1701,6 +1703,7 @@ fn discover_basic_blocks(
             | Arm64Instruction::VectorModifiedImmediate { .. }
             | Arm64Instruction::VectorDuplicate { .. }
             | Arm64Instruction::NarrowShift { .. }
+            | Arm64Instruction::VectorCompareZero { .. }
             | Arm64Instruction::VectorLoadPreIndex { .. }
             | Arm64Instruction::VectorLoadStructure { .. }
             | Arm64Instruction::VectorLoadStore { .. } => {
@@ -3775,6 +3778,9 @@ impl Encoder {
             Arm64Instruction::VectorLoadPreIndex { rt, rn, offset } => {
                 self.lower_vector_load_pre_index(rt, rn, offset)
             }
+            Arm64Instruction::VectorCompareZero { rd, rn } => {
+                self.lower_vector_compare_zero(rd, rn)
+            }
             Arm64Instruction::VectorThreeSame {
                 rd,
                 rn,
@@ -4124,6 +4130,28 @@ impl Encoder {
             self.load_frame(RAX, SCRATCH_SLOT + half * 8);
             self.code
                 .extend_from_slice(&[0x49, 0x89, 0x42, (half * 8) as u8]); // mov [r10+half*8], rax
+        }
+    }
+
+    /// `CMEQ Vd.16B, Vn.16B, #0`: sixteen lanes, each all ones where the source
+    /// lane is zero.
+    ///
+    /// Lane by lane: a byte compare, a set-if-equal and a negation, which turns
+    /// the 0/1 flag into the 0x00/0xff mask the architecture defines.
+    fn lower_vector_compare_zero(&mut self, rd: u8, rn: u8) {
+        self.vector_address_into(R10, rn);
+        self.vector_address_into(R9, rd);
+        for lane in 0..16u8 {
+            // movzx eax, byte [r10 + lane]
+            self.code.extend_from_slice(&[0x41, 0x0f, 0xb6, 0x42, lane]);
+            // test eax, eax
+            self.code.extend_from_slice(&[0x85, 0xc0]);
+            // sete al
+            self.code.extend_from_slice(&[0x0f, 0x94, 0xc0]);
+            // neg al: 0x01 becomes 0xff
+            self.code.extend_from_slice(&[0xf6, 0xd8]);
+            // mov [r9 + lane], al
+            self.code.extend_from_slice(&[0x41, 0x88, 0x41, lane]);
         }
     }
 

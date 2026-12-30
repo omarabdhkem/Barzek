@@ -795,6 +795,17 @@ impl ReferenceInterpreter {
                         offset: pc * 4,
                     });
                 }
+                I::VectorCompareZero { rd, rn } => {
+                    // Each lane is all ones when the source lane is zero and
+                    // zero otherwise, which is what the manual's loop says.
+                    let source = memory.vector_register(rn as usize);
+                    let mut out = [0u8; 16];
+                    for lane in 0..16usize {
+                        out[lane] = if source[lane] == 0 { 0xff } else { 0x00 };
+                    }
+                    memory.set_vector_register(rd as usize, out);
+                    next_pc
+                }
                 I::VectorLoadPreIndex { rt, rn, offset } => {
                     let base = read_sp_register(&registers, sp, rn);
                     let address = add_signed(base, offset)?;

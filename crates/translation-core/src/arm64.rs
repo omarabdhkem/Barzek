@@ -1207,6 +1207,14 @@ pub enum Arm64Instruction {
         /// Bytes moved, and the amount the base advances by.
         bytes: u8,
     },
+    /// `CMEQ Vd.16B, Vn.16B, #0`: every lane becomes all ones where the source
+    /// lane is zero and all zeros where it is not.
+    VectorCompareZero {
+        /// Destination vector register.
+        rd: u8,
+        /// Source vector register.
+        rn: u8,
+    },
     /// `LDR Qt, [Xn, #imm]!`: a 128-bit load whose base moves **before** the
     /// access.
     ///
@@ -2953,6 +2961,16 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
                 width,
             });
         }
+    }
+
+    // `CMEQ Vd.16B, Vn.16B, #0`, the compare-against-zero the string loops use
+    // to turn a lane into a mask. The mask fixes the 16-byte arrangement - `Q`
+    // 1 and `size` 00 - and every other field of the two-register form, so the
+    // other arrangements refuse until each has its own test.
+    if word & 0xffff_fc00 == 0x4e20_9800 {
+        let rn = ((word >> 5) & 0x1f) as u8;
+        let rd = (word & 0x1f) as u8;
+        return Ok(Arm64Instruction::VectorCompareZero { rd, rn });
     }
 
     // Advanced SIMD load/store register, immediate pre-index: `size 111 V 00
