@@ -38,6 +38,7 @@ the other validation steps on every pull request.
 - [Inter-function calls](./CALLS.md): the v1.1 M3 problem statement and the three kinds of call target.
 - [Bitfield](./BITFIELD.md): the v1.1 M3b specification, its pass number, and the arithmetic behind it.
 - [Thread-local storage](./TLS.md): the v1.1 M5 problem statement, the two models the corpus uses, and what the milestone leaves out.
+- [Lazy body discovery](./LAZY-DISCOVERY.md): the design for a map that grows at run time - the measurement that rules the linear sweep out for musl, the four things a discovered body ends at, provenance, the overlap rule in both orders, and where invalidation goes.
 - [Criteria](./CRITERIA.md): the two pass criteria that could not be checked as written, and what replaced them.
 - [Beta readiness](./BETA-READINESS.md): the nine things a `v1.1.0-beta` contains, each read against the tree at one commit - met, met with a caveat, or not met, with what would meet it and how far off it is.
 - [Testing](./TESTING.md): how to run the validation gates, the tests and the benchmarks.
