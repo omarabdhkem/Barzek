@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 76;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 77;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -1488,6 +1488,18 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
                 op: arm64::VectorOperation::SignedSaturatingAdd
                     | arm64::VectorOperation::UnsignedSaturatingAdd,
                 size: 1 | 2,
+                ..
+            }
+            // The unsigned compare `a >= b`, byte lanes only. SSE2 has
+            // `pminub` and no unsigned 16-bit minimum, so the byte form is the
+            // one that can be lowered without going above SSE2 - and it is the
+            // form `strchr` uses. The wider forms, and the sibling comparisons
+            // the decoder does not carry yet, refuse until each has its own
+            // test rather than lowering to something right for bytes and wrong
+            // at the edge.
+            | Arm64Instruction::VectorThreeSame {
+                op: arm64::VectorOperation::CompareGreaterEqualUnsigned,
+                size: 1,
                 ..
             }
             | Arm64Instruction::Adr { .. }
@@ -5099,6 +5111,18 @@ impl Encoder {
         if !opcode.is_empty() {
             self.code.extend_from_slice(opcode);
             self.code.push(0xc1);
+        } else if op == Op::CompareGreaterEqualUnsigned {
+            // `a >= b` is `min(a, b) == b`, so it is two SSE2 instructions
+            // rather than a compare the host does not have. `xmm0` holds the
+            // first source and `xmm1` the second.
+            //
+            // `xmm2` is the scratch: it takes the min (or max), is compared
+            // against the other operand, and the result is moved back into
+            // `xmm0` for the store that follows.
+            self.code.extend_from_slice(&[0x66, 0x0f, 0x6f, 0xd0]); // movdqa xmm2, xmm0
+            self.code.extend_from_slice(&[0x66, 0x0f, 0xda, 0xd1]); // pminub xmm2, xmm1
+            self.code.extend_from_slice(&[0x66, 0x0f, 0x74, 0xd1]); // pcmpeqb xmm2, xmm1
+            self.code.extend_from_slice(&[0x66, 0x0f, 0x6f, 0xc2]); // movdqa xmm0, xmm2
         } else if op == Op::UnsignedMaxPairwise {
             // Lane by lane rather than with a host pairwise opcode: each of the
             // sixteen output bytes is the larger of two named input bytes, the
