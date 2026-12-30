@@ -174,6 +174,14 @@ is easier". They are never pooled.
 
 **21,142 of 230,306 functions lower end to end (9.18%).**
 
+This is a **twenty-library block**, and the number is not a statement about a C
+library: `libLLVM.so.22.1` alone is 45,170 of the 230,306 functions, and the
+refusals there are dominated by vector and atomic instruction families. Measured
+on `libc.so.6` the same engine lowers **2,594 of 2,683 (96.7%)**. The two are
+different populations answering different questions; `docs/BETA-READINESS.md`
+carries both beside the 30.0% that counts functions which are entered and
+return, and no figure is ever quoted without its population and input set.
+
 | library | functions lowered | of | share |
 | --- | --- | --- | --- |
 | `libLLVM.so.22.1` | 2,836 | 45,170 | 6.3% |
