@@ -1,4 +1,4 @@
-# glibc `jrand48_r`, `__drand48_iterate`, `strchr` and `strnlen`, aarch64
+# glibc `jrand48_r`, `__drand48_iterate`, `strchr`, `strnlen` and `memset`, aarch64
 
 `jrand48_r.aarch64.bin` (68 bytes) and `drand48_iterate.aarch64.bin` (112
 bytes) are AArch64 machine code cut from the Debian arm64 build of glibc,
@@ -129,3 +129,22 @@ engine could see it.
 The expected answers are qemu's, from `scripts/strnlen-oracle-caller.py`, over
 `"hello world\0"` with `maxlen` 32, 11 and 4: a length past the terminator,
 exactly at it, and under it. qemu answers 11, 11 and 4.
+
+## The body at `0xa3d00`, which is `memset`
+
+`memset.aarch64.bin` (288 bytes). The milestone page calls it "`strncpy`'s
+callee" because it has no symbol of its own; the body itself says what it is:
+the first four instructions splat `w1` across a vector and compare `x2` against
+16, 64 and 4, and it stores sixteen bytes at a time. That is `memset`.
+
+- Symbol: none. It is the `bl` target `strncpy` reaches, at vaddr `0xa3d00`,
+  288 bytes, the region the object's `.eh_frame` gives it (`0xa3d00..0xa3e20`).
+- Extraction:
+  ```
+  dd if=libc.so.6 of=memset.aarch64.bin bs=1 skip=$((0xa3d00)) count=288
+  ```
+- Digest: `5bef648459c2b65e04ce51a3cb5c0e22c65bf9ad29d8ca05d753b12d657c3c16`.
+
+The expected answers are qemu's, from `scripts/memset-oracle-caller.py`: a
+64-byte aligned buffer filled with `0x5a` for 37 bytes. qemu returns the buffer
+itself and writes exactly 37 bytes, leaving the other 27 untouched.
