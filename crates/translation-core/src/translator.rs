@@ -832,7 +832,10 @@ fn translate_unit_inner(
             let word = u32::from_le_bytes(*chunk);
             let instruction = arm64::decode(word, offset)?;
             if !is_supported(instruction) {
-                return Err(TranslationError::UnsupportedInstruction { word, offset });
+                // The decoder read this word; this side will not emit it. The
+                // variant says which, because the two refusals have different
+                // next steps and used to be told apart only by the call stack.
+                return Err(TranslationError::NotLowered { word, offset });
             }
             instructions.push(instruction);
         }
