@@ -1,6 +1,6 @@
 {
   "name": "Barzek",
-  "image": "mcr.microsoft.com/devcontainers/rust:1-bookworm",
+  "image": "mcr.microsoft.com/devcontainers/rust:2-bookworm",
   "features": {
     "ghcr.io/devcontainers/features/java:1": {
       "version": "17"
