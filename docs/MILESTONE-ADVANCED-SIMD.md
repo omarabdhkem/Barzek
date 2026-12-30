@@ -86,3 +86,17 @@ The host is x86-64. A 128-bit guest register can be lowered lane by lane into in
 - A row is signed only at a head whose tests are green, and the verdict comes before the merge.
 - The corpus list is closed before any measurement; nothing here adds a library to it.
 - A test that skips is not a green, and a differential that agrees with itself is not a comparison: the four bodies are compared with `qemu-aarch64`, not with the interpreter alone.
+
+## Instruments
+
+- `crates/proxy-bridge/examples/disasm.rs` answers "what does the decoder make of
+  each word of this body": it prints the decoded instruction, or the decoder's
+  refusal, for every word from a base for a length.
+  `cargo run --release -p proxy-bridge --example disasm -- <image> <text-addr> <text-off> <addr> <len>`
+- `crates/proxy-bridge/examples/lower_census.rs` answers the second gate: "which
+  words does the translator refuse". The decoder and the translator refuse for
+  different reasons and a body can pass the first and fail the second, so a
+  census that only decodes says nothing about whether the body can run.
+  `cargo run --release -p proxy-bridge --example lower_census -- <body.bin> <base> <len>`
+  It was the tool that produced the `strnlen` line above - 0 refused of 46 words
+  at both gates - and the number in that commit message can be re-run with it.
