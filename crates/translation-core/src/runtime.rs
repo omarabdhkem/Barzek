@@ -669,7 +669,8 @@ impl TranslationRuntime {
             }),
             crate::translator::EXCEPTION_FAULT
             | crate::translator::BREAKPOINT_FAULT
-            | crate::translator::HALT_FAULT => Some(EngineError::Exception {
+            | crate::translator::HALT_FAULT
+            | crate::translator::UNDEFINED_FAULT => Some(EngineError::Exception {
                 code: context.fault,
                 immediate: context.exception,
                 pc: context.exception_pc,
@@ -876,7 +877,7 @@ impl TranslationRuntime {
 mod tests {
     use super::*;
     use crate::memory::GuestMemory;
-    use crate::translator::{BREAKPOINT_FAULT, EXCEPTION_FAULT, HALT_FAULT};
+    use crate::translator::{BREAKPOINT_FAULT, EXCEPTION_FAULT, HALT_FAULT, UNDEFINED_FAULT};
 
     const CALLEE: [u32; 2] = [0xd280_0f60, 0xd65f_03c0]; // movz x0, #123; ret
 
@@ -966,6 +967,62 @@ mod tests {
             assert_eq!(context.fault, code, "{name} has its own fault code");
             assert_ne!(context.fault, EXCEPTION_FAULT, "{name} is not an svc");
         }
+    }
+
+    #[test]
+    fn a_permanently_undefined_word_traps_instead_of_refusing_the_body() {
+        // `udf #0; ret`. A body that carries alignment padding ends in these
+        // words, and refusing the word refused the whole function: `__set_
+        // thread_area` in a musl static binary is twelve bytes of code in a
+        // sixteen-byte range, and every musl program stopped in startup because
+        // of the two zero words after its `ret`.
+        let words: [u32; 2] = [0x0000_0000, 0xd65f_03c0];
+        let runtime = TranslationRuntime::new(map_of(0x1000, &words));
+        let mut memory = GuestMemory::new().expect("guest memory");
+        let mut context = context(&mut memory);
+        let error = runtime
+            .call(0x1000, &mut context)
+            .expect_err("this run faults");
+        assert!(
+            matches!(error, EngineError::Exception { .. }),
+            "the word is the guest's own trap, not an engine defect: {error}"
+        );
+        assert_eq!(
+            context.fault, UNDEFINED_FAULT,
+            "a udf is its own fault code, not an svc and not a memory fault"
+        );
+        assert_eq!(context.exception, 0, "the immediate the encoding carries");
+
+        // The interpreter has to say the same thing about the same words, or the
+        // two paths disagree about what the architecture means.
+        let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let function = crate::interpreter::ReferenceInterpreter::compile_at(&bytes, 0x1000)
+            .expect("the interpreter takes the body");
+        let mut memory = GuestMemory::new().expect("guest memory");
+        match function.execute_with_state([0; 6], &mut memory, 100) {
+            Err(crate::error::TranslationError::GuestException { kind, immediate }) => {
+                assert_eq!(
+                    kind,
+                    crate::arm64::ExceptionKind::Undefined,
+                    "the interpreter calls it what the decoder calls it"
+                );
+                assert_eq!(immediate, 0);
+            }
+            other => panic!("the interpreter should trap on udf: {other:?}"),
+        }
+    }
+
+    /// `udf #7` carries its immediate, so a path that hardcodes zero fails.
+    #[test]
+    fn the_undefined_immediate_is_the_encodings_own() {
+        let runtime = TranslationRuntime::new(map_of(0x1000, &[0x0000_0007, 0xd65f_03c0]));
+        let mut memory = GuestMemory::new().expect("guest memory");
+        let mut context = context(&mut memory);
+        runtime
+            .call(0x1000, &mut context)
+            .expect_err("this run faults");
+        assert_eq!(context.fault, UNDEFINED_FAULT);
+        assert_eq!(context.exception, 7, "the immediate the encoding carries");
     }
 
     /// `mrs x0, tpidr_el0; ret`.
