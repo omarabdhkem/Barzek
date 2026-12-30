@@ -1,0 +1,222 @@
+#!/usr/bin/env python3
+"""Run one function of the pinned corpus under qemu and print what it answered.
+
+The other half of the run-share harness: the engine enters a function and
+digests what came back, this runs the same bytes under `qemu-aarch64-static`
+with the same input set and prints the same digest, so the two can be compared
+without either side trusting the other.
+
+No aarch64 toolchain is needed. The driver is hand-encoded and the ELF is
+written here - a single R|W|X PT_LOAD holding the function's body at its own
+address (shifted by a page-aligned amount, because the host's first pages are
+not mappable), the driver, the input pattern and a slot for `x0`. The driver
+mmaps the input region at the harness's fixed address, copies the pattern in,
+sets `x0..x7` to the harness's fixed input set, calls the function through a
+register, then writes `x0` and the region to stdout as raw bytes.
+
+Usage:
+    run-share-oracle.py <manifest> <address> <depth>
+prints one line: `returned <digest>` or `no-answer <reason>`.
+"""
+
+
+import os, struct, sys, subprocess, tempfile
+
+INPUT_BASE = 0x40_0000_0000
+INPUT_SIZE = 4096
+# Where the code is placed. Not 0x1000: qemu maps the guest image at the guest
+# address it names, and the host's first page is not mappable ("Error mapping
+# file: Operation not permitted"). Everything shifts together by a page-aligned
+# amount, so PC-relative addressing, adrp pages and `bl` displacements all mean
+# what they meant in the object.
+SEGMENT_BASE = 0x4000_0000
+STACK_BASE = 0x30_0000
+STACK_SIZE = 0x1_0000
+
+def movz(rd, imm16, shift=0):
+    return 0xd2800000 | ((shift // 16) << 21) | ((imm16 & 0xffff) << 5) | rd
+
+def movk(rd, imm16, shift=0):
+    return 0xf2800000 | ((shift // 16) << 21) | ((imm16 & 0xffff) << 5) | rd
+
+def mov_imm(rd, value):
+    value &= (1 << 64) - 1
+    out = [movz(rd, value & 0xffff)]
+    for shift in (16, 32, 48):
+        part = (value >> shift) & 0xffff
+        if part:
+            out.append(movk(rd, part, shift))
+    return out
+
+SVC = 0xd4000001
+def blr(rn): return 0xd63f0000 | (rn << 5)
+def ldrb_post(rt, rn): return 0x38401400 | (rn << 5) | rt
+def strb_post(rt, rn): return 0x38001400 | (rn << 5) | rt
+def subs_imm1(rd, rn): return 0xf1000400 | (rn << 5) | rd
+def b_ne(offset_words): return 0x54000000 | ((offset_words & 0x7ffff) << 5) | 0x1
+def str_x(rt, rn, off): return 0xf9000000 | ((off // 8) << 10) | (rn << 5) | rt
+RET = 0xd65f03c0
+
+def build(bodies, entry):
+    """bodies: list of (address, bytes). entry: the function's address."""
+    shift = SEGMENT_BASE - 0x1000
+    highest = max(addr + len(code) for addr, code in bodies)
+    driver_addr = (highest + 0xfff) & ~0xfff
+    code = []
+    # mmap the input region at a fixed address.
+    code += mov_imm(0, INPUT_BASE)
+    code += mov_imm(1, INPUT_SIZE)
+    code += mov_imm(2, 3)              # PROT_READ | PROT_WRITE
+    code += mov_imm(3, 0x32)           # MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED
+    code += mov_imm(4, (1 << 64) - 1)  # fd = -1
+    code += mov_imm(5, 0)
+    code += mov_imm(8, 222)            # mmap
+    code.append(SVC)
+    # mmap a stack, because a body that saves anything needs one.
+    code += mov_imm(0, STACK_BASE)
+    code += mov_imm(1, STACK_SIZE)
+    code += mov_imm(2, 3)
+    code += mov_imm(3, 0x32)
+    code += mov_imm(4, (1 << 64) - 1)
+    code += mov_imm(5, 0)
+    code += mov_imm(8, 222)
+    code.append(SVC)
+    code += mov_imm(9, STACK_BASE + STACK_SIZE - 16)
+    code.append(0x91000000 | (9 << 5) | 31)   # mov sp, x9  (add sp, x9, #0)
+    # copy the pattern into the region.
+    code += mov_imm(1, driver_addr + shift + 0x1000)  # pattern blob, page-aligned past the driver
+    code += mov_imm(2, INPUT_BASE)
+    code += mov_imm(3, INPUT_SIZE)
+    loop = len(code)
+    code.append(ldrb_post(4, 1))
+    code.append(strb_post(4, 2))
+    code.append(subs_imm1(3, 3))
+    code.append(b_ne(loop - len(code)))
+    # the fixed input set.
+    code += mov_imm(0, INPUT_BASE)
+    code += mov_imm(1, INPUT_BASE + 16)
+    code += mov_imm(2, INPUT_SIZE)
+    for register in range(3, 8):
+        code += mov_imm(register, 0)
+    # call the function through a register, as a guest would.
+    code += mov_imm(9, entry + shift)
+    code.append(blr(9))
+    # store x0, then write x0 and the region to stdout.
+    code += mov_imm(10, driver_addr + shift + 0x800)
+    code.append(str_x(0, 10, 0))
+    code += mov_imm(0, 1)
+    code += mov_imm(1, driver_addr + shift + 0x800)
+    code += mov_imm(2, 8)
+    code += mov_imm(8, 64)
+    code.append(SVC)
+    code += mov_imm(0, 1)
+    code += mov_imm(1, INPUT_BASE)
+    code += mov_imm(2, INPUT_SIZE)
+    code += mov_imm(8, 64)
+    code.append(SVC)
+    code += mov_imm(0, 0)
+    code += mov_imm(8, 93)
+    code.append(SVC)
+
+    driver = b"".join(struct.pack("<I", word) for word in code)
+    pattern = bytes(((index * 37 + 11) & 0xff) for index in range(INPUT_SIZE))
+
+    segment = bytearray(driver_addr + 0x2000 - 0x1000)
+    for address, body in bodies:
+        start = address + shift - SEGMENT_BASE
+        segment[start:start + len(body)] = body
+    start = driver_addr + shift - SEGMENT_BASE
+    segment[start:start + len(driver)] = driver
+    segment[start + 0x1000:start + 0x1000 + INPUT_SIZE] = pattern
+
+    # ELF64 header, one PT_LOAD, no sections.
+    entry_point = driver_addr + shift
+    ident = b"\x7fELF" + bytes([2, 1, 1, 0]) + b"\x00" * 8
+    header = ident + struct.pack("<HHIQQQIHHHHHH",
+                                 2, 0xb7, 1, entry_point, 64, 0, 0, 64, 56, 1, 0, 0, 0)
+    # The segment starts at file offset 0x1000, not 0: at offset 0 sit the
+    # headers, and a segment mapped from 0 would put the ELF magic at the entry
+    # point (which qemu duly executed as an illegal instruction).
+    phdr = struct.pack("<IIQQQQQQ", 1, 7, 0x1000, SEGMENT_BASE, SEGMENT_BASE,
+                       len(segment), len(segment), 0x1000)
+    padding = b"\x00" * (0x1000 - len(header) - len(phdr))
+    return header + phdr + padding + bytes(segment)
+
+QEMU = os.environ.get("QEMU_AARCH64", "qemu-aarch64-static")
+
+def digest(returned, region):
+    """FNV-1a over the return value and the region, as the harness computes it."""
+    hash = 0xcbf29ce484222325
+    for byte in struct.pack("<Q", returned) + region:
+        hash ^= byte
+        hash = (hash * 0x100000001b3) & ((1 << 64) - 1)
+    return hash
+
+
+def main(argv):
+    if len(argv) != 4:
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    manifest_path, address, depth = argv[1], int(argv[2], 16), int(argv[3])
+    image_path = None
+    for line in open(manifest_path):
+        if line.startswith("image\t"):
+            image_path = line.rstrip("\n").split("\t")[1]
+    if image_path is None:
+        print("no-answer the manifest names no image")
+        return 0
+    image = open(image_path, "rb").read()
+    rows = []
+    for line in open(manifest_path):
+        f = line.rstrip("\n").split("\t")
+        if f[0] == "function":
+            rows.append((f[1], int(f[2], 16), int(f[3], 16), int(f[4], 16)))
+    by_address = {row[1]: row for row in rows}
+    if address not in by_address:
+        print("no-answer the manifest names no function at that address")
+        return 0
+    bodies = []
+    entry_row = by_address[address]
+    bodies.append((entry_row[1], image[entry_row[2]:entry_row[2] + entry_row[3]]))
+    # callees to `depth`, by direct bl, same rule as the harness
+    frontier = [(entry_row[1], image[entry_row[2]:entry_row[2] + entry_row[3]])]
+    seen = {entry_row[1]}
+    for _ in range(depth):
+        nxt = []
+        for addr, code in frontier:
+            for i in range(0, len(code) - 3, 4):
+                word = struct.unpack_from("<I", code, i)[0]
+                if (word >> 26) == 0x25:
+                    imm = word & 0x3ffffff
+                    if imm & 0x2000000:
+                        imm -= 0x4000000
+                    target = addr + i + imm * 4
+                    if target in by_address and target not in seen:
+                        seen.add(target)
+                        row = by_address[target]
+                        body = image[row[2]:row[2] + row[3]]
+                        bodies.append((target, body))
+                        nxt.append((target, body))
+        frontier = nxt
+    with tempfile.TemporaryDirectory() as directory:
+        out = os.path.join(directory, "function.elf")
+        with open(out, "wb") as handle:
+            handle.write(build(bodies, address))
+        os.chmod(out, 0o755)
+        try:
+            run = subprocess.run([QEMU, out], capture_output=True, timeout=120)
+        except subprocess.TimeoutExpired:
+            print("no-answer qemu did not finish in 120s")
+            return 0
+    if run.returncode != 0 or len(run.stdout) < 8:
+        reason = run.stderr.decode("utf-8", "replace").strip().splitlines()
+        print("no-answer %s" % (reason[0] if reason else "qemu exited %d" % run.returncode))
+        return 0
+    returned = struct.unpack("<Q", run.stdout[:8])[0]
+    region = run.stdout[8:8 + INPUT_SIZE]
+    print("returned %#x" % digest(returned, region))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

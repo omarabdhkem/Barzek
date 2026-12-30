@@ -120,13 +120,19 @@ fn main() {
         return;
     }
 
+    let oracle = flag_value(&arguments, "--oracle");
     let limit: usize = flag_value(&arguments, "--limit")
         .and_then(|value| value.parse().ok())
         .unwrap_or(usize::MAX);
 
     // The corpus identity travels with every number this prints, so a share can
     // be reproduced from the output alone.
-    println!("harness: run-share engine half (no qemu comparison)");
+    match oracle.as_deref() {
+        Some(_) => println!(
+            "harness: run-share, engine against qemu-aarch64 - the share is of the functions \n             this fixed input set reached, and it is a lower bound on correctness, not a coverage claim"
+        ),
+        None => println!("harness: run-share engine half (no qemu comparison)"),
+    }
     println!("library: {}", library.name);
     println!("package: {}", library.package);
     println!("deb_sha256: {}", library.deb_sha256);
@@ -193,6 +199,21 @@ fn main() {
                 ChildOutcome::Returned(digest) => {
                     tally.returned += 1;
                     *tally.returned_digests.entry(digest).or_default() += 1;
+                    if let Some(script) = oracle.as_deref() {
+                        match oracle_answer(script, &manifest, function.address, depth) {
+                            Some(reference) if reference == digest => tally.matched += 1,
+                            Some(reference) => {
+                                tally.mismatched += 1;
+                                if tally.mismatch_names.len() < 5 {
+                                    tally.mismatch_names.push(format!(
+                                        "{}: engine {digest:#x}, qemu {reference:#x}",
+                                        function.name
+                                    ));
+                                }
+                            }
+                            None => tally.not_addressable += 1,
+                        }
+                    }
                 }
                 ChildOutcome::Faulted(reason) => {
                     tally.faulted += 1;
@@ -224,6 +245,17 @@ fn main() {
         println!("  no body to offer: {}", tally.no_body);
         println!("  entered and returned: {}", tally.returned);
         println!("  entered and faulted: {}", tally.faulted);
+        if oracle.is_some() {
+            println!("  matched qemu: {}", tally.matched);
+            println!("  mismatched qemu: {}", tally.mismatched);
+            for name in &tally.mismatch_names {
+                println!("    {name}");
+            }
+            println!(
+                "  not addressable by the harness (qemu gave no answer): {}",
+                tally.not_addressable
+            );
+        }
         println!(
             "  killed the process (a guest write outside its own space): {}",
             tally.crashed
@@ -260,6 +292,10 @@ struct Tally {
     crashed: usize,
     crashed_examples: BTreeMap<String, usize>,
     crash_names: Vec<String>,
+    matched: usize,
+    mismatched: usize,
+    not_addressable: usize,
+    mismatch_names: Vec<String>,
     refused: BTreeMap<String, usize>,
     faulted_reasons: BTreeMap<String, usize>,
     returned_digests: BTreeMap<u64, usize>,
@@ -475,6 +511,22 @@ fn run_in_a_child(manifest: &str, address: u64, depth: usize) -> ChildOutcome {
         None => "a signal with no exit status".to_owned(),
     };
     ChildOutcome::Crashed(signal)
+}
+
+/// Ask the qemu leg what the same function answers, or `None` when it cannot
+/// answer at all - which is a bucket of its own, not a mismatch.
+fn oracle_answer(script: &str, manifest: &str, address: u64, depth: usize) -> Option<u64> {
+    let output = std::process::Command::new("python3")
+        .arg(script)
+        .arg(manifest)
+        .arg(format!("{address:#x}"))
+        .arg(depth.to_string())
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let line = text.lines().next().unwrap_or("").trim();
+    let rest = line.strip_prefix("returned ")?;
+    u64::from_str_radix(rest.trim_start_matches("0x"), 16).ok()
 }
 
 /// The cause the translator named, as one line, so the refusal rows stay a
