@@ -3,9 +3,10 @@
 
     fetch-program.py <name> <directory> [--lock PATH]
 
-Downloads the `.deb` the row names, checks its size and SHA-256 against the
+Downloads the package the row names, checks its size and SHA-256 against the
 lock, unpacks it, and - for a program - checks the extracted binary's own
-SHA-256 too. A package checksum says nothing about the file inside it, so both
+SHA-256 too. The archive format is read from the URL: a Debian `.deb` is an `ar`
+archive holding a tarball, an Alpine `.apk` is a gzipped tar. A package checksum says nothing about the file inside it, so both
 are checked and neither is inferred from the other.
 
 Nothing here consults an index, a mirror or a "latest": the row is the pin, and
@@ -42,8 +43,12 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def unpack_deb(data, directory):
-    """Extract a `.deb`'s data member into `directory`."""
+def unpack(data, directory, url):
+    """Extract a package into `directory`, in the format its URL names."""
+    if url.endswith(".apk"):
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
+            archive.extractall(directory, filter="data")
+        return
     stream = io.BytesIO(data)
     assert stream.read(8) == b"!<arch>\n", "not an ar archive"
     payload = None
@@ -85,8 +90,8 @@ def main(argv):
         raise SystemExit(f"{wanted}: sha256 differs from the lock - refusing")
 
     os.makedirs(directory, exist_ok=True)
-    unpack_deb(data, directory)
-    print(f"{wanted} {row['version']}: .deb {row['size']} bytes, sha256 matches")
+    unpack(data, directory, row["url"])
+    print(f"{wanted} {row['version']}: package {row['size']} bytes, sha256 matches")
 
     if row["kind"] == "program" and row["member"] != "-":
         path = os.path.join(directory, row["member"].lstrip("./"))

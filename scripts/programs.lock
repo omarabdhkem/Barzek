@@ -6,10 +6,17 @@
 # engine, is measured on the programs. Neither harness invents its own list: this
 # is the list, and a number is only comparable to another number taken from it.
 #
-# Every row is a Debian package from the archive that built it, verified twice:
-# the `.deb` against the size and SHA-256 here, and - for a program - the
-# extracted binary against its own SHA-256, because a package's checksum says
-# nothing about the file inside it.
+# Every row is a package from the archive that built it, verified twice: the
+# package against the size and SHA-256 here, and - for a program - the extracted
+# binary against its own SHA-256, because a package's checksum says nothing about
+# the file inside it.
+#
+# Two archives, because two C libraries: Debian ships glibc and Alpine ships
+# musl, and a static binary from each exercises a different body-discovery path -
+# glibc keeps `.eh_frame` (1,796 FDE ranges on Debian's `busybox-static`), musl
+# barely does (20 on Alpine's, in 0x2e8 bytes of table, and 1 on a 6.1K program
+# built against it). The format is read from the URL: `.deb` is an `ar` archive
+# holding a tarball, `.apk` is a gzipped tar.
 #
 #   kind    library or program
 #   url     where the `.deb` comes from, spelled out rather than assembled
@@ -27,3 +34,4 @@ library	libsqlite3-0	3.46.1-7+deb13u2	https://deb.debian.org/debian/pool/main/s/
 library	libssl3t64	3.5.9-1~deb13u1	https://deb.debian.org/debian/pool/main/o/openssl/libssl3t64_3.5.9-1~deb13u1_arm64.deb	2775368	18edc2b123e8e81efcc14ea5502454b4505285aa9d3325c22315e9304acb25ca	libssl.so.3	-
 library	libstdc++6	14.2.0-19	https://deb.debian.org/debian/pool/main/g/gcc-14/libstdc++6_14.2.0-19_arm64.deb	637536	6669b0c52a2e7c6af9adfdabce3ff6e286065cdfbc7b85280862b5f799daebee	libstdc++.so.6	-
 program	busybox-static	1:1.35.0-4+deb12u1+b1	https://deb.debian.org/debian/pool/main/b/busybox/busybox-static_1.35.0-4+deb12u1+b1_arm64.deb	822236	732c9135564fc71337e0e05fb4da4d11e6c28c1834bce3e405e575afef2a52f5	bin/busybox	61781806ad3650b0b9d2b3fc6971e2bffdca967af1a95375abd0578bafff14fb
+program	busybox-static-musl	1.36.1-r31	https://dl-cdn.alpinelinux.org/alpine/v3.20/main/aarch64/busybox-static-1.36.1-r31.apk	659224	1d8e7a7fc2ed69bdb8eb7be9d962489c21a0f75b72d8a325437c8a09d4cfac70	bin/busybox.static	ebd2865edcab0b590c7d0edb70d3e782cbfb541e518a390ced3a3e186509bc7f
