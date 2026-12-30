@@ -420,6 +420,22 @@ quiet week from a stalled one: a report with nothing in line 1 and nothing in li
   things get a person in front of them. Learned twice on 26 December: once by
   deleting a branch to amend a commit, which closed an open pull request, and once by
   a lookup that matched the wrong row and deleted a live branch instead of a stray one.
+- **Changing the test when the test is the one that is right.** When a fix turns a
+  pinned test red, the first question is which of the two is right, and the answer
+  comes from the manual rather than from whichever is easier to change. On 30
+  December a fix took the stack pointer away from every logical-immediate family
+  and `the_stack_pointer_is_where_the_logical_immediate_form_writes_it` went red;
+  the test was right - `AND (immediate)` does write SP, `ORR`/`EOR` do not - and the
+  fix was made to ask each family instead. A test that fails after a fix is a
+  question about the fix, not an obstacle to it.
+- **Testing an encoding space by specimen when it is small enough to exhaust.** The
+  register-31 defect was invisible to two libc functions and to every fixture; the
+  exhaustive test over the bitmask immediates found **930 of 1,984** sixty-four-bit
+  and **961 of 992** thirty-two-bit encodings wrong - the common `mov xD, #imm`,
+  not a corner. Every immediate form in the decoder is a closed space of a few
+  thousand encodings, and each one deserves the same treatment, with the expected
+  value computed from the encoding fields in the test and never taken from the
+  decoder.
 - **Trusting a fixture that only ever takes one branch of an instruction.** A
   test that never takes the branch cannot fail on it. The Advanced SIMD milestone's
   vector fixtures wrote `MOVI` in its sixteen-byte form only, so the 64-bit form
