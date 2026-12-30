@@ -795,6 +795,18 @@ impl ReferenceInterpreter {
                         offset: pc * 4,
                     });
                 }
+                I::VectorLoadStructure { rt, rn, bytes } => {
+                    let base = read_sp_register(&registers, sp, rn);
+                    let low = memory.read_width(base, 8)?;
+                    let high = memory.read_width(base + 8, 8)?;
+                    let mut value = [0u8; 16];
+                    value[..8].copy_from_slice(&low.to_le_bytes());
+                    value[8..].copy_from_slice(&high.to_le_bytes());
+                    memory.set_vector_register(rt as usize, value);
+                    // The base advances only after the load succeeded.
+                    write_sp_register(&mut registers, &mut sp, rn, base + u64::from(bytes));
+                    next_pc
+                }
                 I::VectorModifiedImmediate { rd, q, pattern } => {
                     let mut out = [0u8; 16];
                     out[..8].copy_from_slice(&pattern.to_le_bytes());

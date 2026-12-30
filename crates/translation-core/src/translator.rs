@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 70;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 71;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -1183,6 +1183,7 @@ fn discover_unit_blocks(
             Arm64Instruction::VectorThreeSame { .. }
             | Arm64Instruction::VectorModifiedImmediate { .. }
             | Arm64Instruction::VectorDuplicate { .. }
+            | Arm64Instruction::VectorLoadStructure { .. }
             | Arm64Instruction::VectorLoadStore { .. } => {
                 if index + 1 < len {
                     worklist.push(index + 1);
@@ -1450,6 +1451,7 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
                 width: 1 | 2 | 4 | 8 | 16,
                 ..
             }
+            | Arm64Instruction::VectorLoadStructure { .. }
             // The 128-bit vector pair, offset form only: the image's class is
             // this one, and the indexed forms need the writeback the lowerer
             // does not do yet.
@@ -1691,6 +1693,7 @@ fn discover_basic_blocks(
             Arm64Instruction::VectorThreeSame { .. }
             | Arm64Instruction::VectorModifiedImmediate { .. }
             | Arm64Instruction::VectorDuplicate { .. }
+            | Arm64Instruction::VectorLoadStructure { .. }
             | Arm64Instruction::VectorLoadStore { .. } => {
                 if index + 1 < len {
                     worklist.push(index + 1);
@@ -3754,6 +3757,9 @@ impl Encoder {
                 load,
                 width,
             } => self.lower_vector_load_store(rt, rn, offset, load, width),
+            Arm64Instruction::VectorLoadStructure { rt, rn, bytes } => {
+                self.lower_vector_load_structure(rt, rn, bytes)
+            }
             Arm64Instruction::VectorThreeSame {
                 rd,
                 rn,
@@ -4024,6 +4030,35 @@ impl Encoder {
                 _ => self.code.extend_from_slice(&[0x49, 0x89, 0x02]), // mov [r10], rax
             }
         }
+    }
+
+    /// `LD1 {Vt.16B}, [Xn], #16`: sixteen bytes into a vector register, then the
+    /// base advances.
+    ///
+    /// The load goes through the sixteen-byte bridge, which reads byte by byte
+    /// and reports the first that faulted, so a fault leaves the register
+    /// untouched rather than half written. The writeback happens only after the
+    /// load succeeded: an access that faulted must not have moved the guest's
+    /// pointer, because a fault ends the run rather than retrying it.
+    fn lower_vector_load_structure(&mut self, rt: u8, rn: u8, bytes: u8) {
+        let base_disp = if rn == 31 {
+            SP_OFFSET
+        } else {
+            register_offset(rn as usize)
+        };
+        self.load_frame(R11, base_disp);
+        self.store_frame(HELPER_ADDRESS_SLOT, R11);
+        self.record_access_pc();
+        self.call_memory_helper16b(true);
+        self.vector_address_into(R10, rt);
+        for half in 0..2usize {
+            self.load_frame(RAX, SCRATCH_SLOT + half * 8);
+            self.code
+                .extend_from_slice(&[0x49, 0x89, 0x42, (half * 8) as u8]); // mov [r10+half*8], rax
+        }
+        self.load_frame(R11, base_disp);
+        self.add_immediate(R11, i32::from(bytes));
+        self.store_stack_or_register(rn, R11);
     }
 
     /// The variable shifts: `LSLV`, `LSRV`, `ASRV` and `RORV` at both widths.

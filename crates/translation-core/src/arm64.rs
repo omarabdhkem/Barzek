@@ -1191,6 +1191,22 @@ pub enum Arm64Instruction {
         /// Access width in bytes: 1 (B), 2 (H), 4 (S), 8 (D) or 16 (Q).
         width: u8,
     },
+    /// `LD1 {Vt.16B}, [Xn], #16`: load one sixteen-byte structure and advance
+    /// the base by sixteen.
+    ///
+    /// Only this form is decoded. The rest of the family - other arrangements,
+    /// more than one register, and the no-writeback form - move different
+    /// numbers of bytes into different lanes, and a wrong arrangement here is a
+    /// plausible wrong value rather than a fault, so each stays refused until it
+    /// has its own test.
+    VectorLoadStructure {
+        /// The vector register the sixteen bytes land in.
+        rt: u8,
+        /// Base address register (`Xn` or `SP`).
+        rn: u8,
+        /// Bytes moved, and the amount the base advances by.
+        bytes: u8,
+    },
     /// `DUP Vd.<T>, Vn.<T>[index]`: broadcast one element of a vector register
     /// into every lane of the destination. This is how a memset gets its fill
     /// byte into all sixteen lanes.
@@ -2911,6 +2927,19 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
                 width,
             });
         }
+    }
+
+    // Advanced SIMD load multiple structures, the one form glibc's string
+    // routines use: `LD1 {Vt.16B}, [Xn], #16`. The mask fixes every field of
+    // that encoding - the 16-byte arrangement, one register, the post-index
+    // writeback - and leaves only `Rn` and `Rt` free, so any other arrangement
+    // in the space falls through to the refusal instead of being read as this
+    // one.
+    if word & 0xffff_fc00 == 0x4c40_7000 {
+        let rn = ((word >> 5) & 0x1f) as u8;
+        let rt = (word & 0x1f) as u8;
+        check_gpr_or_sp(rn, offset)?;
+        return Ok(Arm64Instruction::VectorLoadStructure { rt, rn, bytes: 16 });
     }
 
     // Advanced SIMD modified immediate: `MOVI`/`MVNI` against a pattern the
