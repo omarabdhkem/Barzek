@@ -27,12 +27,14 @@ fn refusal(words: &[u32]) -> String {
 
 #[test]
 fn a_word_the_decoder_does_not_know_reads_differently_from_one_it_cannot_emit() {
-    // `str q8, [x7, w27, sxtw]`: the decoder refuses it, so the engine cannot
-    // read the instruction at all. This was `stur q20, [x5, #0xbc]` until the
-    // unscaled vector form was modelled, at which point that word became
-    // readable and the example had to be one the decoder still refuses. The
-    // vector register-offset form is that word.
-    let undecoded = refusal(&[0x3cbb_c8e8]);
+    // `0xbc231800`: a vector store whose `option` field is 000, which the
+    // architecture leaves unallocated, so the decoder refuses it and the engine
+    // cannot read the instruction at all. This example has moved twice as the
+    // vector forms landed - it was `stur q20, [x5, #0xbc]`, then
+    // `str q8, [x7, w27, sxtw]`, both of which are modelled now - and an
+    // unallocated encoding is the one example that cannot become readable by
+    // modelling something.
+    let undecoded = refusal(&[0xbc23_1800]);
     assert!(
         undecoded.contains("unsupported ARM64 instruction"),
         "the decoder's refusal says it cannot read the word: {undecoded}"
@@ -60,7 +62,7 @@ fn a_word_the_decoder_does_not_know_reads_differently_from_one_it_cannot_emit() 
 
     // The variants are the machine-readable half of the same distinction.
     assert!(matches!(
-        translation_core::arm64::decode(0x3cbb_c8e8, 0),
+        translation_core::arm64::decode(0xbc23_1800, 0),
         Err(TranslationError::UnsupportedInstruction { .. })
     ));
 }

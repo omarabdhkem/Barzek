@@ -3789,6 +3789,15 @@ impl Encoder {
                 load,
                 width,
             } => self.lower_vector_load_store(rt, rn, offset, load, width),
+            Arm64Instruction::VectorLoadStoreRegisterOffset { .. } => {
+                // Read by the decoder and not yet emitted: `is_supported`
+                // refuses this variant before the dispatch is reached, so this
+                // arm cannot run. It exists because the match covers every
+                // variant, and it panics rather than emitting nothing, because a
+                // lowering that silently emitted no code would be a wrong
+                // program instead of a refusal.
+                unreachable!("VectorLoadStoreRegisterOffset is refused by is_supported")
+            }
             Arm64Instruction::VectorLoadStructure { rt, rn, bytes } => {
                 self.lower_vector_load_structure(rt, rn, bytes)
             }

@@ -1211,6 +1211,31 @@ pub enum Arm64Instruction {
         /// Access width in bytes: 1 (B), 2 (H), 4 (S), 8 (D) or 16 (Q).
         width: u8,
     },
+    /// `LDR <T>t, [Xn, Xm{, extend}{, lsl #s}]` / `STR <T>t, [...]`: a vector
+    /// register moved to or from memory at an address built from a base and an
+    /// index register.
+    ///
+    /// The index is a general-purpose register and `31` is `xzr`, which the
+    /// architecture defines as a zero offset rather than as a real register:
+    /// reading it as one gives a plausible address built from a register that
+    /// holds nothing.
+    VectorLoadStoreRegisterOffset {
+        /// Destination or source register (`Rt`).
+        rt: u8,
+        /// Base register (`Rn`).
+        rn: u8,
+        /// Index register (`Rm`), `31` for `xzr`.
+        rm: u8,
+        /// Access width in bytes: 1, 2, 4, 8 or 16.
+        width: u8,
+        /// `true` for a load, `false` for a store.
+        load: bool,
+        /// How the index is extended to 64 bits.
+        extend: IndexExtend,
+        /// Bits to shift the index left: `log2(width)` when the `S` bit is set,
+        /// zero otherwise. The shift applies to the **index**, not the base.
+        shift: u8,
+    },
     /// `LD1 {Vt.16B}, [Xn], #16`: load one sixteen-byte structure and advance
     /// the base by sixteen.
     ///
@@ -3042,6 +3067,58 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         }
     }
 
+    // Advanced SIMD and FP load and store, register offset: `size 111 V 00 opc
+    // 1 Rm option S 10 Rn Rt`. Bit 21 is set here and clear in both immediate
+    // forms, and bits 11..10 are 10, which together are what separate this
+    // shape from the two above.
+    //
+    // `option` is the extension: 010 UXTW, 011 LSL, 110 SXTW, 111 SXTX, and the
+    // other four encodings are unallocated. `S` scales the **index** by the
+    // access width, so `str s0, [x0, x3, lsl #2]` is `x3 * 4` - a lowering that
+    // shifted the base instead would be right only when the index is zero.
+    //
+    // `Rm` of 31 is `xzr`, which means an offset of zero. It is accepted here
+    // and resolved in the backend, because reading `xzr` as a general register
+    // produces an address built from nothing.
+    if word & 0x3f20_0c00 == 0x3c20_0800 {
+        let size = (word >> 30) & 0x3;
+        let opc = (word >> 22) & 0x3;
+        let load = opc & 1 == 1;
+        let width: Option<u8> = match (size, opc >= 0b10) {
+            (_, false) => Some(1u8 << size),
+            (0, true) => Some(16),
+            _ => None,
+        };
+        let extend = match (word >> 13) & 0x7 {
+            0b010 => IndexExtend::Uxtw,
+            0b011 => IndexExtend::Lsl,
+            0b110 => IndexExtend::Sxtw,
+            0b111 => IndexExtend::Sxtx,
+            _ => return Err(TranslationError::UnsupportedInstruction { word, offset }),
+        };
+        if let Some(width) = width {
+            let shift = if (word >> 12) & 1 == 1 {
+                width.trailing_zeros() as u8
+            } else {
+                0
+            };
+            let rm = ((word >> 16) & 0x1f) as u8;
+            let rn = ((word >> 5) & 0x1f) as u8;
+            let rt = (word & 0x1f) as u8;
+            check_gpr_or_sp(rn, offset)?;
+            check_gpr_or_zero(rm, offset)?;
+            return Ok(Arm64Instruction::VectorLoadStoreRegisterOffset {
+                rt,
+                rn,
+                rm,
+                width,
+                load,
+                extend,
+                shift,
+            });
+        }
+    }
+
     // `CMEQ Vd.16B, Vn.16B, #0`, the compare-against-zero the string loops use
     // to turn a lane into a mask. The mask fixes the 16-byte arrangement - `Q`
     // 1 and `size` 00 - and every other field of the two-register form, so the
@@ -3685,6 +3762,54 @@ mod tests {
         // Size 3 with opc 2 or 3 is PRFM/PRFUM, not a load.
         assert!(decode(0xf89f_f000, 0).is_err(), "PRFM must be refused");
         assert!(decode(0xf89f_f800, 0).is_err(), "PRFUM must be refused");
+    }
+
+    #[test]
+    fn the_vector_register_offset_forms_decode_the_index_and_its_shift() {
+        // `STR (register, SIMD&FP)`, from the architecture's page: `size 111 V
+        // 00 opc 1 Rm option S 10 Rn Rt`. The two words below are the ones the
+        // milestone's second unnamed body holds.
+        let cases = [
+            // str s0, [x0, x3, lsl #2] - the shift is the access width, so it
+            // scales the *index* by four.
+            (
+                0xbc23_7800u32,
+                0u8,
+                0u8,
+                3u8,
+                4u8,
+                false,
+                IndexExtend::Lsl,
+                2u8,
+            ),
+            // str q0, [x0, x3] - no shift bit, so the index is used as it is.
+            (0x3ca3_6800, 0, 0, 3, 16, false, IndexExtend::Lsl, 0),
+            // str s0, [x0, xzr] - `Rm` 31 is `xzr`, a zero offset rather than a
+            // register, and the decoder keeps it as the field value so the
+            // backend can resolve it as zero.
+            (0xbc3f_6800, 0, 0, 31, 4, false, IndexExtend::Lsl, 0),
+        ];
+        for (word, rt, rn, rm, width, load, extend, shift) in cases {
+            assert_eq!(
+                decode(word, 0).unwrap_or_else(|error| panic!("0x{word:08x}: {error}")),
+                Arm64Instruction::VectorLoadStoreRegisterOffset {
+                    rt,
+                    rn,
+                    rm,
+                    width,
+                    load,
+                    extend,
+                    shift,
+                },
+                "0x{word:08x}"
+            );
+        }
+        // `option` 000 is unallocated: it must refuse rather than be read as
+        // some extension of the index.
+        assert!(matches!(
+            decode(0xbc23_1800, 0),
+            Err(TranslationError::UnsupportedInstruction { .. })
+        ));
     }
 
     #[test]
@@ -4496,9 +4621,22 @@ mod tests {
         );
         // `str q8, [x7, w27, sxtw]` has not moved: the vector register-offset
         // form is still unmodelled, and its refusal is still true.
-        assert!(
-            decode(0x3cbb_c8e8, 0).is_err(),
-            "str q8, [x7, w27, sxtw] (0x3cbbc8e8) must be refused, not decoded as an integer access"
+        // `str q8, [x7, w27, sxtw]` was the last word in that list, and the
+        // register-offset form is modelled now, so it has left it too. What the
+        // test was built to prevent is asserted directly: the word decodes as
+        // the vector store it is, with `sxtw` as its extension, and never as an
+        // integer access.
+        assert_eq!(
+            decode(0x3cbb_c8e8, 0).expect("str q8, [x7, w27, sxtw] decodes"),
+            Arm64Instruction::VectorLoadStoreRegisterOffset {
+                rt: 8,
+                rn: 7,
+                rm: 27,
+                width: 16,
+                load: false,
+                extend: IndexExtend::Sxtw,
+                shift: 0,
+            }
         );
         // `ldr q4, [x0, #0x40]!` has left that list because the vector form is
         // now modelled, which is the condition the comment above set: "refused

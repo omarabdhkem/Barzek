@@ -5093,6 +5093,59 @@ mod tests {
     }
 
     #[test]
+    fn the_vector_register_offset_form_scales_the_index_and_not_the_base() {
+        // `str s0, [x0, x3, lsl #2]` then the load back: the address is
+        // base + (index << 2), and a lowering that shifted the base instead
+        // would be right only when the index is zero, so the index here is not
+        // zero and the base is not aligned to the shift.
+        //
+        // The interpreter is the only backend that runs this yet: the translator
+        // refuses the word with `NotLowered`, which the test asserts rather than
+        // hides, because a decoder that reads a word the translator will not emit
+        // is the two-gate design and not a gap in the test.
+        let words: [u32; 3] = [0xbc23_7800, 0xbc63_7801, 0xd65f_03c0];
+        let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let mut memory = GuestMemory::new().expect("memory");
+        memory.map_region(0x8000, vec![0; 64]).expect("scratch");
+        let mut stored = [0u8; 16];
+        for (index, byte) in stored.iter_mut().enumerate() {
+            *byte = 0x40u8.wrapping_add(index as u8);
+        }
+        memory.set_vector_register(0, stored);
+        // x0 = 0x8004, x3 = 7: the address is 0x8004 + 28 = 0x8020.
+        let function =
+            crate::interpreter::ReferenceInterpreter::compile_at(&bytes, 0x1000).expect("body");
+        function
+            .execute_with_state([0x8004, 0, 0, 7, 0, 0], &mut memory, 100)
+            .expect("the interpreter runs");
+        assert_eq!(
+            memory.vector_register(1)[..4],
+            stored[..4],
+            "the word the guest stored at base + (index << 2)"
+        );
+        assert_eq!(
+            memory.vector_register(1)[4..],
+            [0u8; 12],
+            "the scalar load zeroed the rest"
+        );
+        // The same word through the translator is read and not emitted.
+        let mut memory = GuestMemory::new().expect("memory");
+        memory.map_region(0x8000, vec![0; 64]).expect("scratch");
+        let runtime = TranslationRuntime::new(map_of(0x1000, &words));
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        context.registers[0] = 0x8004;
+        context.registers[3] = 7;
+        let error = runtime
+            .call(0x1000, &mut context)
+            .expect_err("the translator does not emit this form yet");
+        assert!(
+            format!("{error}").contains("no lowering"),
+            "the refusal names the translator rather than the decoder: {error}"
+        );
+    }
+
+    #[test]
     fn the_unscaled_vector_forms_move_the_value_and_leave_the_base_alone() {
         // `LDUR`/`STUR (SIMD&FP)`: a signed byte offset and **no writeback at
         // all**. The pre-index form this engine already lowers moves the base,
