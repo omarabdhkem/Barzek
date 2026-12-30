@@ -428,6 +428,18 @@ quiet week from a stalled one: a report with nothing in line 1 and nothing in li
   the test was right - `AND (immediate)` does write SP, `ORR`/`EOR` do not - and the
   fix was made to ask each family instead. A test that fails after a fix is a
   question about the fix, not an obstacle to it.
+- **Measuring through an instrument that is not the production path.** An
+  instrument must run the path a real run takes, or it is measuring itself. On 30
+  December the run-share harness built its unit from the manifest's symbol rows
+  while a real run builds it from `code_map_for` - every symbol and every FDE start
+  whose body decodes to a terminator - and the same cause read **1,323 of 1,369**
+  never-entered functions through the instrument and **165 of 211** through the
+  production path. A thousand functions were being reported as a lowering gap that
+  the loader had already closed. Four instrument failures in one night: a leak test
+  that counted its own peer, a clock started before the slow work it was timing, an
+  oracle whose image sat at a different address from the engine's, and a unit that
+  was not the unit. When the two paths cannot be the same, the difference belongs
+  in the output next to the number.
 - **Testing an encoding space by specimen when it is small enough to exhaust.** The
   register-31 defect was invisible to two libc functions and to every fixture; the
   exhaustive test over the bitmask immediates found **930 of 1,984** sixty-four-bit
