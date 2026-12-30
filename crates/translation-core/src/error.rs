@@ -45,6 +45,26 @@ pub enum TranslationError {
         /// Byte offset of the instruction within the input.
         offset: usize,
     },
+    /// The decoder read this word and the reference interpreter does not
+    /// execute it.
+    ///
+    /// The third refusal, next to the decoder's and the translator's. It exists
+    /// because a reader who is told "unsupported instruction" about a word the
+    /// decoder accepts is sent to the decoder, which is the wrong file: the word
+    /// is understood, and the interpreter - not the decoder, not the translator -
+    /// is the side that stopped. Both of the instructions that reach it today
+    /// have a lowering, so the translated path runs them and the interpreter
+    /// does not, and a refusal that cannot say which side refused hides that
+    /// difference.
+    #[error(
+        "ARM64 instruction 0x{word:08x} at code offset {offset} decodes, but the reference interpreter does not execute it"
+    )]
+    NotExecuted {
+        /// The raw 32-bit instruction word the interpreter would not execute.
+        word: u32,
+        /// Byte offset of the instruction within the input.
+        offset: usize,
+    },
     /// The instruction is supported, but uses a register outside the
     /// documented subset.
     #[error("unsupported ARM64 register X{register} at code offset {offset}")]
