@@ -138,6 +138,60 @@ jobs:
           ORACLE_RANDOM_DUMP="$PWD/corpus.json" cargo test -p translation-core --test randomized_oracle dump_generated_sequences_for_oracle_harness --locked -- --nocapture
           python3 scripts/oracle-harness.py corpus.json
 
+  strchr-oracle:
+    name: glibc strchr against qemu
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          targets: aarch64-unknown-linux-gnu
+      - name: Install the aarch64 oracle
+        run: |
+          QEMU_ARCHIVE_SHA256=b5dd968d522fd5d615d27c77fb1ca0847455d0b8badd7492647e7ab674339247
+          curl -fsSL -o /tmp/qemu-aarch64-static.tar.gz \
+            https://github.com/multiarch/qemu-user-static/releases/download/v7.2.0-1/qemu-aarch64-static.tar.gz
+          echo "${QEMU_ARCHIVE_SHA256}  /tmp/qemu-aarch64-static.tar.gz" | sha256sum --check --strict
+          mkdir -p "$HOME/.local/bin"
+          tar xzf /tmp/qemu-aarch64-static.tar.gz -C "$HOME/.local/bin"
+          chmod +x "$HOME/.local/bin/qemu-aarch64-static"
+          "$HOME/.local/bin/qemu-aarch64-static" --version
+      - name: Run glibc's strchr through the engine, both backends
+        run: cargo test -p translation-core --test strchr_arm64 --locked
+      - name: Build the aarch64 caller around glibc's own code
+        run: |
+          # The caller takes the fixture itself, not the directory the way the
+          # jrand48 one does: this fixture is a single body with no callee.
+          python3 scripts/strchr-oracle-caller.py \
+            crates/translation-core/tests/fixtures/libc/strchr.aarch64.bin \
+            "$RUNNER_TEMP/strchr_caller.rs"
+          rustc --edition 2021 -O --target aarch64-unknown-linux-gnu -C panic=abort \
+            -C linker=rust-lld -C link-arg=-nostdlib -C link-arg=-no-pie \
+            -C relocation-model=static \
+            -o "$RUNNER_TEMP/strchr_caller" "$RUNNER_TEMP/strchr_caller.rs"
+      - name: Compare qemu's answers with the engine's
+        run: |
+          "$HOME/.local/bin/qemu-aarch64-static" "$RUNNER_TEMP/strchr_caller" > "$RUNNER_TEMP/qemu.bin"
+          cargo test -p translation-core --test strchr_arm64 \
+            report_the_answers_for_the_oracle_harness --locked -- --nocapture \
+            > "$RUNNER_TEMP/engine.txt" 2>&1
+          set +e
+          out=$(python3 scripts/strchr-oracle-check.py "$RUNNER_TEMP/qemu.bin" "$RUNNER_TEMP/engine.txt" 2>&1)
+          status=$?
+          set -e
+          {
+            echo '### qemu against the engine: glibc `strchr`'
+            echo ''
+            echo '```'
+            echo "$out"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "$out"
+          exit $status
+
   jrand48-oracle:
     name: glibc jrand48_r against qemu
     runs-on: ubuntu-latest

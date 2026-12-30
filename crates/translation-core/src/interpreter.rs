@@ -795,6 +795,56 @@ impl ReferenceInterpreter {
                         offset: pc * 4,
                     });
                 }
+                I::VectorCompareZero { rd, rn } => {
+                    // Each lane is all ones when the source lane is zero and
+                    // zero otherwise, which is what the manual's loop says.
+                    let source = memory.vector_register(rn as usize);
+                    let mut out = [0u8; 16];
+                    for lane in 0..16usize {
+                        out[lane] = if source[lane] == 0 { 0xff } else { 0x00 };
+                    }
+                    memory.set_vector_register(rd as usize, out);
+                    next_pc
+                }
+                I::VectorLoadPreIndex { rt, rn, offset } => {
+                    let base = read_sp_register(&registers, sp, rn);
+                    let address = add_signed(base, offset)?;
+                    // Pre-index: the base moves before the access, so a fault
+                    // leaves it where the architecture says it is.
+                    write_sp_register(&mut registers, &mut sp, rn, address);
+                    let low = memory.read_width(address, 8)?;
+                    let high = memory.read_width(address + 8, 8)?;
+                    let mut value = [0u8; 16];
+                    value[..8].copy_from_slice(&low.to_le_bytes());
+                    value[8..].copy_from_slice(&high.to_le_bytes());
+                    memory.set_vector_register(rt as usize, value);
+                    next_pc
+                }
+                I::NarrowShift { rd, rn, shift } => {
+                    // Each destination byte is the low byte of one 16-bit lane
+                    // shifted right, and the upper half of the destination is
+                    // cleared because SHRN writes only the lower half.
+                    let source = memory.vector_register(rn as usize);
+                    let mut out = [0u8; 16];
+                    for lane in 0..8usize {
+                        let wide = u16::from_le_bytes([source[lane * 2], source[lane * 2 + 1]]);
+                        out[lane] = (wide >> shift) as u8;
+                    }
+                    memory.set_vector_register(rd as usize, out);
+                    next_pc
+                }
+                I::VectorLoadStructure { rt, rn, bytes } => {
+                    let base = read_sp_register(&registers, sp, rn);
+                    let low = memory.read_width(base, 8)?;
+                    let high = memory.read_width(base + 8, 8)?;
+                    let mut value = [0u8; 16];
+                    value[..8].copy_from_slice(&low.to_le_bytes());
+                    value[8..].copy_from_slice(&high.to_le_bytes());
+                    memory.set_vector_register(rt as usize, value);
+                    // The base advances only after the load succeeded.
+                    write_sp_register(&mut registers, &mut sp, rn, base + u64::from(bytes));
+                    next_pc
+                }
                 I::VectorModifiedImmediate { rd, q, pattern } => {
                     let mut out = [0u8; 16];
                     out[..8].copy_from_slice(&pattern.to_le_bytes());
@@ -827,6 +877,64 @@ impl ReferenceInterpreter {
                     memory.set_vector_register(rd as usize, out);
                     next_pc
                 }
+                I::VectorDuplicateGeneral { rd, rn, q, size } => {
+                    // The general form broadcasts a general-purpose register,
+                    // not a vector lane: the low `size` bytes of `Rn` fill every
+                    // lane. Reading `Rn` as a vector register here is what made
+                    // `strchr` match its terminator for every needle.
+                    let value = registers[rn as usize].to_le_bytes();
+                    let mut out = [0u8; 16];
+                    let lanes = if q { 16 / size } else { 8 / size } as usize;
+                    for lane_index in 0..lanes {
+                        let at = lane_index * size as usize;
+                        out[at..at + size as usize].copy_from_slice(&value[..size as usize]);
+                    }
+                    if !q {
+                        let previous = memory.vector_register(rd as usize);
+                        out[8..].copy_from_slice(&previous[8..]);
+                    }
+                    memory.set_vector_register(rd as usize, out);
+                    next_pc
+                }
+                I::VectorThreeSame {
+                    rd,
+                    rn,
+                    rm,
+                    q,
+                    size,
+                    op: crate::arm64::VectorOperation::UnsignedMaxPairwise,
+                } => {
+                    // The pairwise form reads the concatenation of the two
+                    // sources - the second source's lanes first, the first
+                    // source's after them - and writes one lane per adjacent
+                    // pair. Exact, not approximated: every output lane is one
+                    // named input lane chosen by the manual's rule.
+                    let lanes = usize::from(if q { 16 / size } else { 8 / size });
+                    let right = memory.vector_register(rm as usize);
+                    let left = memory.vector_register(rn as usize);
+                    let pick = |index: usize| -> u64 {
+                        if index < lanes {
+                            let start = index * size as usize;
+                            read_lane(&right[start..start + size as usize])
+                        } else {
+                            let start = (index - lanes) * size as usize;
+                            read_lane(&left[start..start + size as usize])
+                        }
+                    };
+                    let mut out = [0u8; 16];
+                    for lane in 0..lanes {
+                        let at = lane * size as usize;
+                        write_lane(
+                            &mut out[at..at + size as usize],
+                            pick(lane * 2).max(pick(lane * 2 + 1)),
+                        );
+                    }
+                    if !q {
+                        out[8..].fill(0);
+                    }
+                    memory.set_vector_register(rd as usize, out);
+                    next_pc
+                }
                 I::VectorThreeSame {
                     rd,
                     rn,
@@ -838,6 +946,8 @@ impl ReferenceInterpreter {
                     let lanes = if q { 16 / size } else { 8 / size };
                     let left = memory.vector_register(rn as usize);
                     let right = memory.vector_register(rm as usize);
+                    // BIT reads the destination as well as writing it.
+                    let destination = memory.vector_register(rd as usize);
                     let mut out = [0u8; 16];
                     for lane in 0..lanes {
                         let start = (lane * size) as usize;
@@ -849,6 +959,16 @@ impl ReferenceInterpreter {
                             crate::arm64::VectorOperation::Orr => a | b,
                             crate::arm64::VectorOperation::And => a & b,
                             crate::arm64::VectorOperation::Bic => a & !b,
+                            // Handled by the arm above, which needs both halves
+                            // of the concatenation; this one keeps the match
+                            // exhaustive without giving it a second meaning.
+                            crate::arm64::VectorOperation::UnsignedMaxPairwise => {
+                                unreachable!("the pairwise form has its own arm")
+                            }
+                            crate::arm64::VectorOperation::Bit => {
+                                let d = read_lane(&destination[start..end]);
+                                (d & !b) | (a & b)
+                            }
                             crate::arm64::VectorOperation::Add => a.wrapping_add(b),
                             crate::arm64::VectorOperation::Sub => a.wrapping_sub(b),
                             crate::arm64::VectorOperation::CompareEqual => {
@@ -2303,20 +2423,25 @@ mod tests {
         // 0x4e21_1c22, which is size 00 with U=0 and therefore AND; EOR is the
         // same fields with U=1. The assertion never noticed because the decoder
         // called both of them EOR.
+        //
+        // This test seeded *vector* register 1 and read lane 0 back, which was
+        // the shape of the decoder's bug rather than of the instruction: the
+        // general form takes its byte from a `W` register. It now seeds `w1`,
+        // and the element form is checked beside it, where the lane is the
+        // source the manual names.
         let words: [u32; 3] = [0x4e01_0c20, 0x6e21_1c22, 0xd65f_03c0];
         let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
         let function = ReferenceInterpreter::compile_at(&bytes, 0x1000).expect("body");
         let mut memory = GuestMemory::new().expect("memory");
-        let mut source = [0u8; 16];
-        source[0] = 0xab;
-        memory.set_vector_register(1, source);
+        let mut registers = [0u64; 6];
+        registers[1] = 0xab;
         function
-            .execute_with_state([0; 6], &mut memory, 100)
+            .execute_with_state(registers, &mut memory, 100)
             .expect("the interpreter runs");
         assert_eq!(
             memory.vector_register(0),
             [0xab; 16],
-            "dup filled every lane with the byte in lane 0"
+            "dup filled every lane with the byte in w1"
         );
         assert_eq!(
             memory.vector_register(2),

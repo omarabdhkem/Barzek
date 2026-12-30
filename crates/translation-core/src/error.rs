@@ -17,11 +17,30 @@ pub enum TranslationError {
         /// The 16-bit immediate the instruction carried.
         immediate: u16,
     },
-    /// The input contained an ARM64 instruction outside the documented
-    /// supported subset.
+    /// The decoder does not know this word: the engine cannot read it.
+    ///
+    /// This is the decoder's refusal and only the decoder's. A word the decoder
+    /// accepted and the translator cannot emit is [`Self::NotLowered`], and the
+    /// two are separate variants on purpose: they send a reader to different
+    /// files, and a message that cannot tell them apart costs a morning.
     #[error("unsupported ARM64 instruction 0x{word:08x} at code offset {offset}")]
     UnsupportedInstruction {
         /// The raw 32-bit instruction word that was not accepted.
+        word: u32,
+        /// Byte offset of the instruction within the input.
+        offset: usize,
+    },
+    /// The decoder read this word and the translator has no lowering for it.
+    ///
+    /// Distinct from [`Self::UnsupportedInstruction`] because it is a different
+    /// problem with a different next step: the word is understood, the engine
+    /// simply cannot emit it yet. The refusal names the word, where it sits, and
+    /// which side refused it.
+    #[error(
+        "ARM64 instruction 0x{word:08x} at code offset {offset} decodes, but this translator has no lowering for it"
+    )]
+    NotLowered {
+        /// The raw 32-bit instruction word the translator would not emit.
         word: u32,
         /// Byte offset of the instruction within the input.
         offset: usize,

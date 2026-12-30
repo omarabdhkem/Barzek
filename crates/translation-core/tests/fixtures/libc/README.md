@@ -1,4 +1,4 @@
-# glibc `jrand48_r` and `__drand48_iterate`, aarch64
+# glibc `jrand48_r`, `__drand48_iterate` and `strchr`, aarch64
 
 `jrand48_r.aarch64.bin` (68 bytes) and `drand48_iterate.aarch64.bin` (112
 bytes) are AArch64 machine code cut from the Debian arm64 build of glibc,
@@ -84,3 +84,30 @@ X(2) = 0x689ef830b5d6   result 0x689ef830
 The test's first call finds `buffer->initialized` clear and takes the path that
 stores A and C; the second call is fed the state the first one left, finds the
 flag set, and takes the multiply path.
+
+## `strchr`, the Advanced SIMD milestone's specimen
+
+`strchr.aarch64.bin` (172 bytes) is the same kind of cut: glibc's own `strchr`,
+unaltered, from the same pinned object.
+
+- Symbol: `strchr@@GLIBC_2.17`, `FUNC WEAK DEFAULT`, vaddr `0x9d8c0`, size 172.
+- Extraction:
+  ```
+  dd if=libc.so.6 of=strchr.aarch64.bin bs=1 skip=$((0x9d8c0)) count=172
+  ```
+- Digest: `6c477a2825060331b29dd7f076e586102dc9cf31db1845f01a83df02438e76d8`,
+  asserted by `tests/strchr_arm64.rs`.
+- It is a leaf: no branch in the body leaves it, so it runs in one region.
+
+The expected answers are qemu's, from `scripts/strchr-oracle-caller.py` - the
+same bytes in a freestanding aarch64 program, searched for the first byte of
+`"hello world"`, the last, and a byte that is not there. The offsets are `0`,
+`10` and "absent".
+
+This fixture is why the differential exists. The engine's two backends agreed
+with each other on `HAYSTACK+11` - the terminator - for all three needles, and
+qemu disagreed on all three. The decoder had one arm for both forms of `DUP` and
+read the general form's `Rn` as a vector register, so the needle splat was an
+uninitialised register: every compare was against zero, and the loop's "found"
+was the NUL. Both backends were wrong in the same place, so nothing inside the
+engine could see it.

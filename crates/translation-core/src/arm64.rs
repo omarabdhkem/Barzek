@@ -65,6 +65,20 @@ pub enum VectorOperation {
     And,
     /// `BIC Vd, Vn, Vm`: and with the complement of the second source.
     Bic,
+    /// `UMAXP Vd, Vn, Vm`: the larger of each adjacent pair of elements in the
+    /// concatenation of the two sources.
+    ///
+    /// A pairwise operation, and exact rather than approximated: every output
+    /// lane is one named input lane chosen by a rule the manual states. The
+    /// concatenation is the second source first and the first source after it,
+    /// so the low half of the output comes from `Vm` and the high half from `Vn`.
+    UnsignedMaxPairwise,
+    /// `BIT Vd, Vn, Vm`: insert each bit of the first source into the
+    /// destination where the second source's bit is one, leaving the rest.
+    ///
+    /// Three operands, not two: the destination is also an input, which is why
+    /// it is here and not in a two-source table.
+    Bit,
     /// `ADD Vd, Vn, Vm`: element-wise addition.
     Add,
     /// `SUB Vd, Vn, Vm`: element-wise subtraction.
@@ -1191,6 +1205,56 @@ pub enum Arm64Instruction {
         /// Access width in bytes: 1 (B), 2 (H), 4 (S), 8 (D) or 16 (Q).
         width: u8,
     },
+    /// `LD1 {Vt.16B}, [Xn], #16`: load one sixteen-byte structure and advance
+    /// the base by sixteen.
+    ///
+    /// Only this form is decoded. The rest of the family - other arrangements,
+    /// more than one register, and the no-writeback form - move different
+    /// numbers of bytes into different lanes, and a wrong arrangement here is a
+    /// plausible wrong value rather than a fault, so each stays refused until it
+    /// has its own test.
+    VectorLoadStructure {
+        /// The vector register the sixteen bytes land in.
+        rt: u8,
+        /// Base address register (`Xn` or `SP`).
+        rn: u8,
+        /// Bytes moved, and the amount the base advances by.
+        bytes: u8,
+    },
+    /// `CMEQ Vd.16B, Vn.16B, #0`: every lane becomes all ones where the source
+    /// lane is zero and all zeros where it is not.
+    VectorCompareZero {
+        /// Destination vector register.
+        rd: u8,
+        /// Source vector register.
+        rn: u8,
+    },
+    /// `LDR Qt, [Xn, #imm]!`: a 128-bit load whose base moves **before** the
+    /// access.
+    ///
+    /// Pre-index is the order that matters: the base is written with the
+    /// accessed address first and the load reads from it second, which is the
+    /// opposite of `LD1`'s post-index. A lowering that swapped them would load
+    /// from the old address and leave the base at the new one, and every later
+    /// access in the body would be a whole vector out.
+    VectorLoadPreIndex {
+        /// The vector register the sixteen bytes land in.
+        rt: u8,
+        /// Base address register (`Xn` or `SP`).
+        rn: u8,
+        /// Signed byte offset from the base.
+        offset: i64,
+    },
+    /// `SHRN Vd.8B, Vn.8H, #shift`: shift each 16-bit lane right and keep the
+    /// low eight bits, then clear the upper half of the destination.
+    NarrowShift {
+        /// Destination vector register, the narrow side.
+        rd: u8,
+        /// Source vector register, the wide side.
+        rn: u8,
+        /// Bits to shift right, 1 to 8.
+        shift: u8,
+    },
     /// `DUP Vd.<T>, Vn.<T>[index]`: broadcast one element of a vector register
     /// into every lane of the destination. This is how a memset gets its fill
     /// byte into all sixteen lanes.
@@ -1205,6 +1269,22 @@ pub enum Arm64Instruction {
         size: u8,
         /// Which element of the source is broadcast.
         index: u8,
+    },
+    /// `DUP Vd.<T>, Wn`: the general-register form of the same broadcast.
+    ///
+    /// The one difference that matters is where the value comes from: this form
+    /// reads a `W` (or `X`) register, not a vector lane. The decoder read `Rn`
+    /// as a vector register for both forms, which splatted an uninitialised
+    /// register and made `strchr` answer the terminator for every needle.
+    VectorDuplicateGeneral {
+        /// Destination register (`Vd`).
+        rd: u8,
+        /// Source register (`Rn`), a general-purpose one.
+        rn: u8,
+        /// `true` for the 128-bit form, `false` for the 64-bit one.
+        q: bool,
+        /// Element size in bytes: 1, 2, 4 or 8.
+        size: u8,
     },
     /// An Advanced SIMD "three same" integer operation: one opcode, two source
     /// vector registers and a destination, element-wise.
@@ -2913,6 +2993,61 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         }
     }
 
+    // `CMEQ Vd.16B, Vn.16B, #0`, the compare-against-zero the string loops use
+    // to turn a lane into a mask. The mask fixes the 16-byte arrangement - `Q`
+    // 1 and `size` 00 - and every other field of the two-register form, so the
+    // other arrangements refuse until each has its own test.
+    if word & 0xffff_fc00 == 0x4e20_9800 {
+        let rn = ((word >> 5) & 0x1f) as u8;
+        let rd = (word & 0x1f) as u8;
+        return Ok(Arm64Instruction::VectorCompareZero { rd, rn });
+    }
+
+    // Advanced SIMD load/store register, immediate pre-index: `size 111 V 00
+    // opc imm9 11 Rn Rt`. The mask fixes the 128-bit load (`opc` 11, `size` 00)
+    // and the pre-index bits 11:10, and leaves `imm9`, `Rn` and `Rt` free. The
+    // post-index and unsigned-offset forms of the same group have different
+    // bits there and refuse until each has its own test.
+    if word & 0xffc0_0c00 == 0x3cc0_0c00 {
+        let imm9 = ((word >> 12) & 0x1ff) as i64;
+        // Sign-extend the nine bits: the field is signed, so an offset above
+        // 0xff is negative.
+        let offset = (imm9 << 55) >> 55;
+        let rn = ((word >> 5) & 0x1f) as u8;
+        let rt = (word & 0x1f) as u8;
+        check_gpr_or_sp(rn, offset as usize)?;
+        return Ok(Arm64Instruction::VectorLoadPreIndex { rt, rn, offset });
+    }
+
+    // `SHRN Vd.8B, Vn.8H, #shift`, the narrowing shift glibc's string routines
+    // use. The mask fixes every field of this one arrangement - `Q` 0, `U` 0,
+    // `immh` 0001 (source 8H, destination 8B) and the SHRN opcode - and leaves
+    // only `immb`'s three bits, `Rn` and `Rd` free. The other arrangements
+    // narrow between different widths, and a width read one row out moves the
+    // wrong bits into the wrong lanes with no fault.
+    //
+    // The immediate is seven bits, `immh:immb`; with `immh` fixed at 0001 the
+    // shift is `16 - (8 + immb)`.
+    if word & 0xfff8_fc00 == 0x0f08_8400 {
+        let rn = ((word >> 5) & 0x1f) as u8;
+        let rd = (word & 0x1f) as u8;
+        let shift = 8 - ((word >> 16) & 0x7) as u8;
+        return Ok(Arm64Instruction::NarrowShift { rd, rn, shift });
+    }
+
+    // Advanced SIMD load multiple structures, the one form glibc's string
+    // routines use: `LD1 {Vt.16B}, [Xn], #16`. The mask fixes every field of
+    // that encoding - the 16-byte arrangement, one register, the post-index
+    // writeback - and leaves only `Rn` and `Rt` free, so any other arrangement
+    // in the space falls through to the refusal instead of being read as this
+    // one.
+    if word & 0xffff_fc00 == 0x4c40_7000 {
+        let rn = ((word >> 5) & 0x1f) as u8;
+        let rt = (word & 0x1f) as u8;
+        check_gpr_or_sp(rn, offset)?;
+        return Ok(Arm64Instruction::VectorLoadStructure { rt, rn, bytes: 16 });
+    }
+
     // Advanced SIMD modified immediate: `MOVI`/`MVNI` against a pattern the
     // encoding carries as an eight-bit field plus a mode. The expansion is the
     // architecture's `AdvSIMDExpandImm`, and getting it half right produces
@@ -2930,14 +3065,17 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         return Err(TranslationError::UnsupportedInstruction { word, offset });
     }
 
-    // Advanced SIMD copy: `DUP Vd.<T>, Vn.<T>[index]`, the broadcast a memset
-    // uses to fill every lane with its byte. Bit 21 is clear here, which is what
-    // separates this group from the three-same one below.
-    if word & 0x9f20_0c00 == 0x0e00_0c00 && (word >> 21) & 1 == 0 {
+    // Advanced SIMD copy, element form: `DUP Vd.<T>, Vn.<T>[index]`, which
+    // reads one lane of a vector register. Bits 15-10 are `000001` here, so the
+    // mask carries bit 10 and the value does not: the general form below has
+    // `000011` there and its mask is the same one bit higher. The two forms read
+    // different register files, which is why they are two instructions.
+    if word & 0x9f20_0c00 == 0x0e00_0400 && (word >> 21) & 1 == 0 {
         let q = (word >> 30) & 1 == 1;
         let imm5 = (word >> 16) & 0x1f;
-        // imm5's lowest set bit selects the element size; the bits above it are
-        // the index.
+        if imm5 == 0 {
+            return Err(TranslationError::UnsupportedInstruction { word, offset });
+        }
         let size = imm5.trailing_zeros().min(3);
         let index = (imm5 >> (size + 1)) as u8;
         let rn = ((word >> 5) & 0x1f) as u8;
@@ -2948,6 +3086,31 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
             q,
             size: 1 << size,
             index,
+        });
+    }
+    // Advanced SIMD copy: `DUP Vd.<T>, Vn.<T>[index]`, the broadcast a memset
+    // uses to fill every lane with its byte. Bit 21 is clear here, which is what
+    // separates this group from the three-same one below.
+    if word & 0x9f20_0c00 == 0x0e00_0c00 && (word >> 21) & 1 == 0 {
+        let q = (word >> 30) & 1 == 1;
+        let imm5 = (word >> 16) & 0x1f;
+        // imm5's lowest set bit selects the element size. imm5 = 0 has no lowest
+        // set bit, so the word is unallocated rather than a copy of any size.
+        if imm5 == 0 {
+            return Err(TranslationError::UnsupportedInstruction { word, offset });
+        }
+        let size = imm5.trailing_zeros().min(3);
+        let rn = ((word >> 5) & 0x1f) as u8;
+        let rd = (word & 0x1f) as u8;
+        // This arm is the general form: `Rn` is a `W`/`X` register, not a vector
+        // lane, and the element size comes from imm5 with no index. Reading `Rn`
+        // as a vector register here is what made `strchr` splat an uninitialised
+        // register and answer the terminator for every needle.
+        return Ok(Arm64Instruction::VectorDuplicateGeneral {
+            rd,
+            rn,
+            q,
+            size: 1 << size,
         });
     }
 
@@ -2978,6 +3141,11 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
             (1, 0b00011, 0b00) => VectorOperation::Eor,
             (0, 0b00011, 0b10) => VectorOperation::Orr,
             (0, 0b00011, 0b01) => VectorOperation::Bic,
+            // `size` 10 with U 1 is BIT, the third operand of which is the
+            // destination itself: `Vd = (Vd & ~Vm) | (Vn & Vm)`.
+            (1, 0b00011, 0b10) => VectorOperation::Bit,
+            // UMAXP: opcode 10100 with U 1, at every size.
+            (1, 0b10100, _) => VectorOperation::UnsignedMaxPairwise,
             // CMHS is the unsigned form at every size. The signed CMGE beside it
             // has no variant in the enum yet, so it refuses below rather than
             // borrowing the unsigned one.
@@ -3553,9 +3721,23 @@ mod tests {
         );
         // 0x4e010c20, the word the image holds at 0x264b30, is NOT this group:
         // bit 21 is clear, and with Q=1, imm5=1 and 000011 in bits 15-10 it is
-        // `dup v0.16b, w1` - the broadcast a memset uses to fill every lane.
+        // `dup v0.16b, w1` - the general-register broadcast a memset uses to
+        // fill every lane. This assertion called it the element form for as
+        // long as the decoder had one arm for both, so the two forms are pinned
+        // side by side here: 0x4e010420 is the element form (`dup v0.16b,
+        // v1.b[0]`, 000001 in bits 15-10) and reads a vector lane, and
+        // 0x4e010020 is neither (000000 there is `tbl`) and must not decode.
         assert_eq!(
             decode(0x4e01_0c20, 0).expect("dup decodes"),
+            Arm64Instruction::VectorDuplicateGeneral {
+                rd: 0,
+                rn: 1,
+                q: true,
+                size: 1,
+            }
+        );
+        assert_eq!(
+            decode(0x4e01_0420, 0).expect("dup element decodes"),
             Arm64Instruction::VectorDuplicate {
                 rd: 0,
                 rn: 1,
@@ -3564,6 +3746,14 @@ mod tests {
                 index: 0,
             }
         );
+        assert!(matches!(
+            decode(0x4e01_0020, 0),
+            Err(TranslationError::UnsupportedInstruction { .. })
+        ));
+        assert!(matches!(
+            decode(0x4e00_0c20, 0),
+            Err(TranslationError::UnsupportedInstruction { .. })
+        ));
         // The logical opcodes reuse the size field as part of the operation
         // selector: at size 00, U=0 is AND and U=1 is EOR. This assertion used
         // 0x4e21_1c20 - size 00, U=0 - and called it EOR, with a comment that
@@ -4192,7 +4382,6 @@ mod tests {
         // wrong program, so these are refused until the vector form is modelled.
         for (word, name) in [
             (0x3c8b_c0b4u32, "stur q20, [x5, #0xbc]"),
-            (0x3cc4_0c04, "ldr q4, [x0, #0x40]!"),
             (0x3cbb_c8e8, "str q8, [x7, w27, sxtw]"),
         ] {
             assert!(
@@ -4200,6 +4389,25 @@ mod tests {
                 "{name} (0x{word:08x}) must be refused, not decoded as an integer access"
             );
         }
+        // `ldr q4, [x0, #0x40]!` has left that list because the vector form is
+        // now modelled, which is the condition the comment above set: "refused
+        // until the vector form is modelled". It still must not decode as an
+        // integer access, which is what this test is named for - so it is
+        // asserted as the vector load it is, at the width and with the writeback
+        // the encoding names. The other two words above did not move: `stur` and
+        // the `sxtw` register-offset form are still unmodelled, and their
+        // refusal is still true.
+        assert!(
+            matches!(
+                decode(0x3cc4_0c04, 0),
+                Ok(Arm64Instruction::VectorLoadPreIndex {
+                    rt: 4,
+                    rn: 0,
+                    offset: 0x40
+                })
+            ),
+            "ldr q4, [x0, #0x40]! is a 128-bit pre-index load, not an integer access"
+        );
         // The integer forms either side of them still decode, which is what says
         // the guard is the V bit and not the whole family.
         assert!(

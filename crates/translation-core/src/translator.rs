@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 70;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 78;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -832,7 +832,10 @@ fn translate_unit_inner(
             let word = u32::from_le_bytes(*chunk);
             let instruction = arm64::decode(word, offset)?;
             if !is_supported(instruction) {
-                return Err(TranslationError::UnsupportedInstruction { word, offset });
+                // The decoder read this word; this side will not emit it. The
+                // variant says which, because the two refusals have different
+                // next steps and used to be told apart only by the call stack.
+                return Err(TranslationError::NotLowered { word, offset });
             }
             instructions.push(instruction);
         }
@@ -1183,6 +1186,11 @@ fn discover_unit_blocks(
             Arm64Instruction::VectorThreeSame { .. }
             | Arm64Instruction::VectorModifiedImmediate { .. }
             | Arm64Instruction::VectorDuplicate { .. }
+            | Arm64Instruction::VectorDuplicateGeneral { .. }
+            | Arm64Instruction::NarrowShift { .. }
+            | Arm64Instruction::VectorCompareZero { .. }
+            | Arm64Instruction::VectorLoadPreIndex { .. }
+            | Arm64Instruction::VectorLoadStructure { .. }
             | Arm64Instruction::VectorLoadStore { .. } => {
                 if index + 1 < len {
                     worklist.push(index + 1);
@@ -1443,6 +1451,7 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::Bitfield { .. }
             | Arm64Instruction::VectorModifiedImmediate { .. }
             | Arm64Instruction::VectorDuplicate { .. }
+            | Arm64Instruction::VectorDuplicateGeneral { .. }
             | Arm64Instruction::FpMove { .. }
             | Arm64Instruction::DataCacheZero { .. }
             | Arm64Instruction::ConditionalCompare { .. }
@@ -1450,6 +1459,10 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
                 width: 1 | 2 | 4 | 8 | 16,
                 ..
             }
+            | Arm64Instruction::VectorLoadStructure { .. }
+            | Arm64Instruction::NarrowShift { .. }
+            | Arm64Instruction::VectorLoadPreIndex { .. }
+            | Arm64Instruction::VectorCompareZero { .. }
             // The 128-bit vector pair, offset form only: the image's class is
             // this one, and the indexed forms need the writeback the lowerer
             // does not do yet.
@@ -1459,7 +1472,9 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
                     | arm64::VectorOperation::Orr
                     | arm64::VectorOperation::And
                     | arm64::VectorOperation::Add
-                    | arm64::VectorOperation::Sub,
+                    | arm64::VectorOperation::Sub
+                    | arm64::VectorOperation::Bit
+                    | arm64::VectorOperation::UnsignedMaxPairwise,
                 ..
             }
             // These three have a lowerable form only at the element sizes named:
@@ -1475,6 +1490,18 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
                 op: arm64::VectorOperation::SignedSaturatingAdd
                     | arm64::VectorOperation::UnsignedSaturatingAdd,
                 size: 1 | 2,
+                ..
+            }
+            // The unsigned compare `a >= b`, byte lanes only. SSE2 has
+            // `pminub` and no unsigned 16-bit minimum, so the byte form is the
+            // one that can be lowered without going above SSE2 - and it is the
+            // form `strchr` uses. The wider forms, and the sibling comparisons
+            // the decoder does not carry yet, refuse until each has its own
+            // test rather than lowering to something right for bytes and wrong
+            // at the edge.
+            | Arm64Instruction::VectorThreeSame {
+                op: arm64::VectorOperation::CompareGreaterEqualUnsigned,
+                size: 1,
                 ..
             }
             | Arm64Instruction::Adr { .. }
@@ -1691,6 +1718,11 @@ fn discover_basic_blocks(
             Arm64Instruction::VectorThreeSame { .. }
             | Arm64Instruction::VectorModifiedImmediate { .. }
             | Arm64Instruction::VectorDuplicate { .. }
+            | Arm64Instruction::VectorDuplicateGeneral { .. }
+            | Arm64Instruction::NarrowShift { .. }
+            | Arm64Instruction::VectorCompareZero { .. }
+            | Arm64Instruction::VectorLoadPreIndex { .. }
+            | Arm64Instruction::VectorLoadStructure { .. }
             | Arm64Instruction::VectorLoadStore { .. } => {
                 if index + 1 < len {
                     worklist.push(index + 1);
@@ -3747,6 +3779,9 @@ impl Encoder {
                 size,
                 index,
             } => self.lower_vector_duplicate(rd, rn, q, size, index),
+            Arm64Instruction::VectorDuplicateGeneral { rd, rn, q, size } => {
+                self.lower_vector_duplicate_general(rd, rn, q, size)
+            }
             Arm64Instruction::VectorLoadStore {
                 rt,
                 rn,
@@ -3754,6 +3789,18 @@ impl Encoder {
                 load,
                 width,
             } => self.lower_vector_load_store(rt, rn, offset, load, width),
+            Arm64Instruction::VectorLoadStructure { rt, rn, bytes } => {
+                self.lower_vector_load_structure(rt, rn, bytes)
+            }
+            Arm64Instruction::NarrowShift { rd, rn, shift } => {
+                self.lower_vector_narrow_shift(rd, rn, shift)
+            }
+            Arm64Instruction::VectorLoadPreIndex { rt, rn, offset } => {
+                self.lower_vector_load_pre_index(rt, rn, offset)
+            }
+            Arm64Instruction::VectorCompareZero { rd, rn } => {
+                self.lower_vector_compare_zero(rd, rn)
+            }
             Arm64Instruction::VectorThreeSame {
                 rd,
                 rn,
@@ -4023,6 +4070,108 @@ impl Encoder {
                 4 => self.code.extend_from_slice(&[0x41, 0x89, 0x02]), // mov [r10], eax
                 _ => self.code.extend_from_slice(&[0x49, 0x89, 0x02]), // mov [r10], rax
             }
+        }
+    }
+
+    /// `LD1 {Vt.16B}, [Xn], #16`: sixteen bytes into a vector register, then the
+    /// base advances.
+    ///
+    /// The load goes through the sixteen-byte bridge, which reads byte by byte
+    /// and reports the first that faulted, so a fault leaves the register
+    /// untouched rather than half written. The writeback happens only after the
+    /// load succeeded: an access that faulted must not have moved the guest's
+    /// pointer, because a fault ends the run rather than retrying it.
+    fn lower_vector_load_structure(&mut self, rt: u8, rn: u8, bytes: u8) {
+        let base_disp = if rn == 31 {
+            SP_OFFSET
+        } else {
+            register_offset(rn as usize)
+        };
+        self.load_frame(R11, base_disp);
+        self.store_frame(HELPER_ADDRESS_SLOT, R11);
+        self.record_access_pc();
+        self.call_memory_helper16b(true);
+        self.vector_address_into(R10, rt);
+        for half in 0..2usize {
+            self.load_frame(RAX, SCRATCH_SLOT + half * 8);
+            self.code
+                .extend_from_slice(&[0x49, 0x89, 0x42, (half * 8) as u8]); // mov [r10+half*8], rax
+        }
+        self.load_frame(R11, base_disp);
+        self.add_immediate(R11, i32::from(bytes));
+        self.store_stack_or_register(rn, R11);
+    }
+
+    /// `SHRN Vd.8B, Vn.8H, #shift`: eight 16-bit lanes shifted right and
+    /// truncated to eight bytes, with the destination's upper half cleared.
+    ///
+    /// Lane by lane over the two vector registers, because that is the lowering
+    /// this milestone chose and it can be checked against the manual's loop:
+    /// `result[e] = RShr(src[e], shift)` truncated to a byte. No host vector
+    /// instruction is involved, so a wrong lane is a wrong byte rather than a
+    /// wrong result the host happened to arrange differently.
+    fn lower_vector_narrow_shift(&mut self, rd: u8, rn: u8, shift: u8) {
+        debug_assert!((1..=8).contains(&shift), "the shift the decoder accepts");
+        self.vector_address_into(R10, rn);
+        self.vector_address_into(R9, rd);
+        for lane in 0..8u8 {
+            // movzx eax, word [r10 + 2*lane]
+            self.code
+                .extend_from_slice(&[0x41, 0x0f, 0xb7, 0x42, lane * 2]);
+            // shr eax, shift
+            self.code.extend_from_slice(&[0xc1, 0xe8, shift]);
+            // mov [r9 + lane], al
+            self.code.extend_from_slice(&[0x41, 0x88, 0x41, lane]);
+        }
+        // mov qword [r9 + 8], 0: SHRN writes the lower half and clears the rest.
+        self.code
+            .extend_from_slice(&[0x49, 0xc7, 0x41, 0x08, 0, 0, 0, 0]);
+    }
+
+    /// `LDR Qt, [Xn, #imm]!`: the base moves first, then sixteen bytes are read
+    /// from the moved base into a vector register.
+    fn lower_vector_load_pre_index(&mut self, rt: u8, rn: u8, offset: i64) {
+        let base_disp = if rn == 31 {
+            SP_OFFSET
+        } else {
+            register_offset(rn as usize)
+        };
+        self.load_frame(R11, base_disp);
+        if offset != 0 {
+            self.add_immediate(R11, offset as i32);
+        }
+        // Pre-index: the guest's base is written before the access.
+        self.store_stack_or_register(rn, R11);
+        self.store_frame(HELPER_ADDRESS_SLOT, R11);
+        self.record_access_pc();
+        self.call_memory_helper16b(true);
+        self.vector_address_into(R10, rt);
+        for half in 0..2usize {
+            self.load_frame(RAX, SCRATCH_SLOT + half * 8);
+            self.code
+                .extend_from_slice(&[0x49, 0x89, 0x42, (half * 8) as u8]); // mov [r10+half*8], rax
+        }
+    }
+
+    /// `CMEQ Vd.16B, Vn.16B, #0`: sixteen lanes, each all ones where the source
+    /// lane is zero.
+    ///
+    /// Lane by lane: a byte compare, a set-if-equal and a negation, which turns
+    /// the 0/1 flag into the 0x00/0xff mask the architecture defines.
+    fn lower_vector_compare_zero(&mut self, rd: u8, rn: u8) {
+        self.vector_address_into(R10, rn);
+        self.vector_address_into(R9, rd);
+        for lane in 0..16u8 {
+            // movzx eax, byte [r10 + lane]
+            self.code.extend_from_slice(&[0x41, 0x0f, 0xb6, 0x42, lane]);
+            // test eax, eax
+            self.code.extend_from_slice(&[0x85, 0xc0]);
+            // sete al
+            self.code.extend_from_slice(&[0x0f, 0x94, 0xc0]);
+            // neg al: 0x01 becomes 0xff
+            self.code.extend_from_slice(&[0xf6, 0xd8]);
+            // mov [r9 + lane], al
+            self.code.extend_from_slice(&[0x41, 0x88, 0x41, lane]);
         }
     }
 
@@ -4820,6 +4969,39 @@ impl Encoder {
         }
     }
 
+    /// `DUP Vd.<T>, Wn`: the general-register form of the broadcast.
+    ///
+    /// The only difference from the element form above is the source: this one
+    /// reads a `W`/`X` register, so the value is masked to the element size and
+    /// then multiplied by the repeating pattern, exactly as the element form
+    /// does once it has its lane.
+    fn lower_vector_duplicate_general(&mut self, rd: u8, rn: u8, q: bool, size: u8) {
+        self.load_operand(RAX, rn);
+        match size {
+            1 => self.code.extend_from_slice(&[0x0f, 0xb6, 0xc0]), // movzx eax, al
+            2 => self.code.extend_from_slice(&[0x0f, 0xb7, 0xc0]), // movzx eax, ax
+            4 => self.code.extend_from_slice(&[0x89, 0xc0]),       // mov eax, eax
+            _ => {}
+        }
+        let multiplier: u64 = match size {
+            1 => 0x0101_0101_0101_0101,
+            2 => 0x0001_0001_0001_0001,
+            4 => 0x0000_0001_0000_0001,
+            _ => 1,
+        };
+        if multiplier != 1 {
+            self.mov_imm64(R11, multiplier);
+            self.code.extend_from_slice(&[0x49, 0x0f, 0xaf, 0xc3]); // imul rax, r11
+        }
+        self.store_frame(TEMP_SLOT, RAX);
+        self.vector_address(rd);
+        self.load_frame(R11, TEMP_SLOT);
+        self.code.extend_from_slice(&[0x4c, 0x89, 0x18]); // mov [rax], r11
+        if q {
+            self.code.extend_from_slice(&[0x4c, 0x89, 0x58, 0x08]); // mov [rax+8], r11
+        }
+    }
+
     /// `movdqu xmm, [rax]`.
     fn vector_load(&mut self, index: u8, xmm: u8) {
         self.vector_address(index);
@@ -4968,8 +5150,66 @@ impl Encoder {
         if !opcode.is_empty() {
             self.code.extend_from_slice(opcode);
             self.code.push(0xc1);
+        } else if op == Op::CompareGreaterEqualUnsigned {
+            // `a >= b` is `min(a, b) == b`, so it is two SSE2 instructions
+            // rather than a compare the host does not have. `xmm0` holds the
+            // first source and `xmm1` the second.
+            //
+            // `xmm2` is the scratch: it takes the min (or max), is compared
+            // against the other operand, and the result is moved back into
+            // `xmm0` for the store that follows.
+            self.code.extend_from_slice(&[0x66, 0x0f, 0x6f, 0xd0]); // movdqa xmm2, xmm0
+            self.code.extend_from_slice(&[0x66, 0x0f, 0xda, 0xd1]); // pminub xmm2, xmm1
+            self.code.extend_from_slice(&[0x66, 0x0f, 0x74, 0xd1]); // pcmpeqb xmm2, xmm1
+            self.code.extend_from_slice(&[0x66, 0x0f, 0x6f, 0xc2]); // movdqa xmm0, xmm2
+        } else if op == Op::UnsignedMaxPairwise {
+            // Lane by lane rather than with a host pairwise opcode: each of the
+            // sixteen output bytes is the larger of two named input bytes, the
+            // low eight from the second source's adjacent pairs and the high
+            // eight from the first source's, which is the concatenation the
+            // manual describes. A host `pmaxub` plus a shuffle would be faster
+            // and would have to be argued for lane by lane anyway.
+            self.vector_address_into(R8, rm);
+            self.vector_address_into(R9, rn);
+            self.vector_address_into(R10, rd);
+            for lane in 0..16u8 {
+                let (base, at) = if lane < 8 {
+                    (0x40u8, lane * 2)
+                } else {
+                    (0x41u8, (lane - 8) * 2)
+                };
+                // movzx eax, byte [base + at]
+                self.code.extend_from_slice(&[0x41, 0x0f, 0xb6, base, at]);
+                // movzx edx, byte [base + at + 1]
+                self.code
+                    .extend_from_slice(&[0x41, 0x0f, 0xb6, base | 0x10, at + 1]);
+                // cmp eax, edx; cmovb eax, edx: the larger of the pair, unsigned
+                self.code.extend_from_slice(&[0x39, 0xd0]);
+                self.code.extend_from_slice(&[0x0f, 0x42, 0xc2]);
+                // mov [r10 + lane], al
+                self.code.extend_from_slice(&[0x41, 0x88, 0x42, lane]);
+            }
+        } else if op == Op::Bit {
+            // `BIT` is the one three-same operation whose destination is also an
+            // operand, so it is not one host opcode. With `xmm0` = Vn and
+            // `xmm1` = Vm: `xmm2` = Vd, `xmm3` = Vm; then
+            //   xmm0 = Vn & Vm           (pand)
+            //   xmm3 = ~Vm & Vd          (pandn)
+            //   xmm0 = xmm0 | xmm3       (por)
+            // which is the manual's `(Vd & ~Vm) | (Vn & Vm)` per bit.
+            self.vector_load(rd, 2);
+            self.code.extend_from_slice(&[0x66, 0x0f, 0x6f, 0xd9]); // movdqa xmm3, xmm1
+            self.code.extend_from_slice(&[0x66, 0x0f, 0xdb, 0xc1]); // pand xmm0, xmm1
+            self.code.extend_from_slice(&[0x66, 0x0f, 0xdf, 0xda]); // pandn xmm3, xmm2
+            self.code.extend_from_slice(&[0x66, 0x0f, 0xeb, 0xc3]); // por xmm0, xmm3
         }
-        self.vector_store(rd, 0, q);
+        // The pairwise path wrote its lanes straight into the destination, so
+        // storing `xmm0` afterwards would overwrite all sixteen with the first
+        // source - which is what the first version of this did, and the test
+        // read as the source unchanged rather than as a wrong maximum.
+        if op != Op::UnsignedMaxPairwise {
+            self.vector_store(rd, 0, q);
+        }
     }
 
     fn lower_indexed_memory(

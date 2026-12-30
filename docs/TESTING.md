@@ -150,6 +150,27 @@ to the differentials. It is the only thing standing between this engine and a
 mistake the two paths make together. `tests/bitfield_insert_arm64.rs` states the
 rule in its own header: the interpreter is not a reference, the architecture is.
 
+The same lesson arrives from the other side: **a test can pin a misunderstanding
+as firmly as it pins a requirement.** On 2026-12-30 glibc's `strchr` answered
+its terminator for every needle, on both backends, because the decoder had one
+arm for two forms of `DUP` and read the general form's `Rn` as a vector register.
+Two pinned tests were holding that bug in place. One asserted that the word at
+`0x264b30` decoded as the element form with `index: 0`; the other seeded a
+*vector* register where the instruction reads a general one. Both were written
+from the implementation rather than from the manual, and neither would have
+failed through any number of correct fixes to the code they were watching. The
+question that separates a misunderstanding from a requirement is where the
+assertion came from: if the answer is "the code I just wrote", it is not yet a
+test of anything.
+
+And a new comparison is not evidence until it has failed on a known-wrong
+input. `scripts/strchr-oracle-check.py` was run against the answers the engine
+gave *before* the fix - `HAYSTACK+11` for all three needles - and reported all
+three as mismatches with exit 1, and only then was it run against the fixed
+engine, where it agrees with qemu on the offset as well as the value. A green
+comparison whose red has never been seen is a comparison that may be comparing
+nothing.
+
 ### `proxy-bridge`
 
 - Unit tests cover the `NativeBridgeItf` C layout/version contract, the
