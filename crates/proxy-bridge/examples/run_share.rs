@@ -187,7 +187,14 @@ fn main() {
     // unit and not the engine's - so the two are reported separately and neither
     // is called the engine's number.
     if let Some(path) = loaded_path.as_deref() {
-        match loaded_map_counts(Path::new(path), &manifest, &library, &oracle, input_set) {
+        match loaded_map_counts(
+            Path::new(path),
+            &manifest,
+            &library,
+            &oracle,
+            input_set,
+            flag_value(&arguments, "--sample").is_some(),
+        ) {
             Ok(()) => {}
             Err(message) => println!("loaded map: {message}"),
         }
@@ -551,6 +558,7 @@ fn loaded_map_counts(
     library: &LibraryImage,
     oracle: &Option<String>,
     input_set: [u64; 8],
+    sampling: bool,
 ) -> Result<(), String> {
     use translation_core::guest::code_map::code_map_for;
     use translation_core::guest::elf::LibrarySet;
@@ -605,6 +613,8 @@ fn loaded_map_counts(
     let mut qemu_faulted_too = 0;
     let mut qemu_returned = 0;
     let mut qemu_silent = 0;
+    let mut sampled_faults = 0;
+    let mut qemu_fault_examples: Vec<String> = Vec::new();
     for function in &library.functions {
         let Ok(symbol) = loaded.symbol(&function.name) else {
             missing += 1;
@@ -622,7 +632,9 @@ fn loaded_map_counts(
         match enter(&runtime, symbol.address, input_set, &objects) {
             Ok((answer, region, _bytes)) => {
                 returned += 1;
-                if let Some(script) = oracle.as_deref() {
+                if let Some(script) = oracle.as_deref()
+                    && !sampling
+                {
                     match oracle_answer(script, manifest, function.address, 0) {
                         Some((reference_x0, reference_region, reference_bytes)) => {
                             if same_answer(
@@ -655,9 +667,17 @@ fn loaded_map_counts(
                 }
                 let key = classify_fault(&reason);
                 *fault_reasons.entry(key).or_default() += 1;
-                if let Some(script) = oracle.as_deref() {
+                if let Some(script) = oracle.as_deref()
+                    && (!sampling || sampled(function.address))
+                {
+                    sampled_faults += 1;
                     match oracle_outcome(script, manifest, function.address, 0) {
-                        OracleOutcome::NoAnswer(_) => qemu_faulted_too += 1,
+                        OracleOutcome::NoAnswer(reason) => {
+                            qemu_faulted_too += 1;
+                            if qemu_fault_examples.len() < 5 {
+                                qemu_fault_examples.push(format!("{}: {reason}", function.name));
+                            }
+                        }
                         OracleOutcome::Returned(..) => qemu_returned += 1,
                         OracleOutcome::Unavailable => qemu_silent += 1,
                     }
@@ -689,9 +709,13 @@ fn loaded_map_counts(
             println!("    {name}");
         }
         println!("  not addressable by the harness: {not_addressable}");
+        println!("  sampled faults (address hash mod {SAMPLE_MOD} == 0): {sampled_faults}");
         println!("  of the faulted, qemu faulted too: {qemu_faulted_too}");
         println!("  of the faulted, qemu returned: {qemu_returned}");
         println!("  of the faulted, qemu gave no answer: {qemu_silent}");
+        for example in &qemu_fault_examples {
+            println!("    qemu also: {example}");
+        }
     }
     Ok(())
 }
@@ -910,6 +934,19 @@ enum OracleOutcome {
     Returned(u64, u64, Vec<u8>),
     NoAnswer(String),
     Unavailable,
+}
+
+/// One in `SAMPLE_MOD` functions, chosen by a hash of the address rather than by
+/// position, so the sample can be stated in a sentence and checked by anyone.
+const SAMPLE_MOD: u64 = 36;
+
+fn sampled(address: u64) -> bool {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in address.to_le_bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash % SAMPLE_MOD == 0
 }
 
 fn oracle_outcome(script: &str, manifest: &str, address: u64, depth: usize) -> OracleOutcome {
