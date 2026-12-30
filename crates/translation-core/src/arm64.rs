@@ -1192,7 +1192,13 @@ pub enum Arm64Instruction {
     /// `RET X30`.
     Return,
     /// `LDR <T>t, [Xn, #offset]` / `STR <T>t, [Xn, #offset]`: a vector register
-    /// moved to or from guest memory at an unsigned offset.
+    /// moved to or from guest memory at an offset.
+    ///
+    /// Two encodings produce this instruction and they differ only in how the
+    /// offset is carried: the unsigned-immediate form scales `imm12` by the
+    /// access width, and the unscaled form carries a signed `imm9` that is a
+    /// byte offset with no scaling. Neither writes the base back, so the offset
+    /// below is already a byte offset and the lowering is the same for both.
     VectorLoadStore {
         /// The vector register.
         rt: u8,
@@ -2993,6 +2999,49 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         }
     }
 
+    // Advanced SIMD and FP load and store, unscaled immediate: `size 111 V 00
+    // opc 0 imm9 00 Rn Rt`, the `LDUR`/`STUR` pair. The mask pins bits 29..24 to
+    // 111100 - one bit apart from the unsigned-immediate form above, which is
+    // 111101 - and pins bit 21 and bits 11..10 to zero, which is what makes
+    // this form's immediate a nine-bit signed byte offset rather than a scaled
+    // twelve-bit unsigned one.
+    //
+    // The width table is the same as the unsigned form's, because `opc` selects
+    // the variant the same way: 00 stores, 01 loads, and 10 and 11 are the
+    // 128-bit store and load, which the architecture allocates only at size 00.
+    // The offset is *not* scaled here: the page's decode is
+    // `offset = SignExtend(imm9)`, so the same imm9 means a different address at
+    // every width.
+    //
+    // There is no writeback at all in this form. The pre-index form this engine
+    // already lowers moves the base; this one must leave it exactly where it
+    // was, and the test asserts the base beside the value for that reason.
+    if word & 0x3f20_0c00 == 0x3c00_0000 {
+        let size = (word >> 30) & 0x3;
+        let opc = (word >> 22) & 0x3;
+        let load = opc & 1 == 1;
+        let width: Option<u8> = match (size, opc >= 0b10) {
+            (_, false) => Some(1u8 << size),
+            (0, true) => Some(16),
+            _ => None,
+        };
+        if let Some(width) = width {
+            let imm9 = (word >> 12) & 0x1ff;
+            // Sign-extend the nine bits the field carries.
+            let offset_value = i64::from(((imm9 << 23) as i32) >> 23);
+            let rn = ((word >> 5) & 0x1f) as u8;
+            let rt = (word & 0x1f) as u8;
+            check_gpr_or_sp(rn, offset)?;
+            return Ok(Arm64Instruction::VectorLoadStore {
+                rt,
+                rn,
+                offset: offset_value,
+                load,
+                width,
+            });
+        }
+    }
+
     // `CMEQ Vd.16B, Vn.16B, #0`, the compare-against-zero the string loops use
     // to turn a lane into a mask. The mask fixes the 16-byte arrangement - `Q`
     // 1 and `size` 00 - and every other field of the two-register form, so the
@@ -3636,6 +3685,56 @@ mod tests {
         // Size 3 with opc 2 or 3 is PRFM/PRFUM, not a load.
         assert!(decode(0xf89f_f000, 0).is_err(), "PRFM must be refused");
         assert!(decode(0xf89f_f800, 0).is_err(), "PRFUM must be refused");
+    }
+
+    #[test]
+    fn the_unscaled_vector_forms_decode_with_a_signed_byte_offset() {
+        // `LDUR`/`STUR (SIMD&FP)`, read from the architecture's own pages: bits
+        // 29..24 are 111100, `opc` selects store, load or the 128-bit form, and
+        // the immediate is a signed nine-bit **byte** offset that is not scaled
+        // by the width.
+        //
+        // The three words below are the ones the milestone's two unnamed bodies
+        // actually hold, so this is the encoding those bodies need rather than a
+        // synthetic example.
+        let cases = [
+            (
+                0x3cdf_0081u32,
+                1u8,
+                4u8,
+                -16i64,
+                true,
+                16u8,
+                "ldur q1, [x4, #-0x10]",
+            ),
+            (0x3c9f_0080, 0, 4, -16, false, 16, "stur q0, [x4, #-0x10]"),
+            (0xbc1f_c080, 0, 4, -4, false, 4, "stur s0, [x4, #-4]"),
+            // A positive offset, to show the sign extension is not simply a
+            // negative mask: `ldur q0, [x1, #0x10]`.
+            (0x3cc1_0020, 0, 1, 16, true, 16, "ldur q0, [x1, #0x10]"),
+        ];
+        for (word, rt, rn, offset, load, width, name) in cases {
+            let decoded = decode(word, 0).unwrap_or_else(|error| panic!("{name}: {error}"));
+            assert_eq!(
+                decoded,
+                Arm64Instruction::VectorLoadStore {
+                    rt,
+                    rn,
+                    offset,
+                    load,
+                    width,
+                },
+                "{name}"
+            );
+        }
+        // The 128-bit form exists only at size 00, and the page's decode makes
+        // `opc[1] == 1 && size != 00` UNDEF. `stur q0, [x1]` at size 10 is that
+        // unallocated word, and it must refuse rather than be read as a
+        // 128-bit store.
+        assert!(matches!(
+            decode(0xbcc0_0020, 0),
+            Err(TranslationError::UnsupportedInstruction { .. })
+        ));
     }
 
     #[test]
@@ -4380,15 +4479,27 @@ mod tests {
         // 128-bit store, and it came out as a one-byte signed load with the
         // store's bit read as a load. A wrong value is a bug; a wrong class is a
         // wrong program, so these are refused until the vector form is modelled.
-        for (word, name) in [
-            (0x3c8b_c0b4u32, "stur q20, [x5, #0xbc]"),
-            (0x3cbb_c8e8, "str q8, [x7, w27, sxtw]"),
-        ] {
-            assert!(
-                decode(word, 0).is_err(),
-                "{name} (0x{word:08x}) must be refused, not decoded as an integer access"
-            );
-        }
+        // `stur q20, [x5, #0xbc]` has left this list for the same reason
+        // `ldr q4, [x0, #0x40]!` left it: the unscaled vector form is modelled
+        // now, which is the condition the sentence above sets - "refused until
+        // the vector form is modelled". It is asserted as the store it is, at
+        // the width and with the signed byte offset the encoding names.
+        assert_eq!(
+            decode(0x3c8b_c0b4, 0).expect("stur decodes"),
+            Arm64Instruction::VectorLoadStore {
+                rt: 20,
+                rn: 5,
+                offset: 0xbc,
+                load: false,
+                width: 16,
+            }
+        );
+        // `str q8, [x7, w27, sxtw]` has not moved: the vector register-offset
+        // form is still unmodelled, and its refusal is still true.
+        assert!(
+            decode(0x3cbb_c8e8, 0).is_err(),
+            "str q8, [x7, w27, sxtw] (0x3cbbc8e8) must be refused, not decoded as an integer access"
+        );
         // `ldr q4, [x0, #0x40]!` has left that list because the vector form is
         // now modelled, which is the condition the comment above set: "refused
         // until the vector form is modelled". It still must not decode as an

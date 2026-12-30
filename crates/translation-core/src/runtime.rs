@@ -5093,6 +5093,78 @@ mod tests {
     }
 
     #[test]
+    fn the_unscaled_vector_forms_move_the_value_and_leave_the_base_alone() {
+        // `LDUR`/`STUR (SIMD&FP)`: a signed byte offset and **no writeback at
+        // all**. The pre-index form this engine already lowers moves the base,
+        // so the assertion that matters here is not the value - a lowering that
+        // reused the writeback path would still move the right bytes - but the
+        // base register, which must be exactly where it was after both accesses.
+        //
+        // The store and the load use the same base and the same offset, so a
+        // base that moved would put the load somewhere else and the round trip
+        // would fail as well; both assertions are here because they fail for
+        // different reasons.
+        for (store, load, width, base, value) in [
+            // stur q0, [x1, #-0x10] then ldur q1, [x1, #-0x10]
+            (0x3c9f_0020u32, 0x3cdf_0021u32, 16usize, 0x8010u64, 0xa5u8),
+            // stur s0, [x1, #-4] then ldur s1, [x1, #-4]
+            (0xbc1f_c020, 0xbc5f_c021, 4, 0x8008, 0x5au8),
+        ] {
+            let words: [u32; 3] = [store, load, 0xd65f_03c0];
+            let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+            let mut stored = [0u8; 16];
+            for (index, byte) in stored.iter_mut().enumerate() {
+                *byte = value.wrapping_add(index as u8);
+            }
+
+            let mut memory = GuestMemory::new().expect("memory");
+            memory.map_region(0x8000, vec![0; 64]).expect("scratch");
+            memory.set_vector_register(0, stored);
+            let function =
+                crate::interpreter::ReferenceInterpreter::compile_at(&bytes, 0x1000).expect("body");
+            let state = function
+                .execute_with_state([0, base, 0, 0, 0, 0], &mut memory, 100)
+                .expect("the interpreter runs");
+            let expected = memory.vector_register(1);
+            assert_eq!(
+                state.registers[1], base,
+                "the interpreter left the {width}-byte base alone"
+            );
+
+            let mut memory = GuestMemory::new().expect("memory");
+            memory.map_region(0x8000, vec![0; 64]).expect("scratch");
+            memory.set_vector_register(0, stored);
+            let runtime = TranslationRuntime::new(map_of(0x1000, &words));
+            let make_context = context;
+            let mut context = make_context(&mut memory);
+            context.registers[1] = base;
+            runtime
+                .call(0x1000, &mut context)
+                .expect("the chain returns a result");
+            assert_eq!(context.fault, 0, "the {width}-byte block did not fault");
+            assert_eq!(
+                memory.vector_register(1),
+                expected,
+                "the {width}-byte round trip matches the interpreter"
+            );
+            assert_eq!(
+                memory.vector_register(1)[..width],
+                stored[..width],
+                "the {width}-byte lane the guest stored"
+            );
+            assert_eq!(
+                memory.vector_register(1)[width..],
+                vec![0u8; 16 - width],
+                "the scalar load zeroed the rest"
+            );
+            assert_eq!(
+                context.registers[1], base,
+                "the translator left the {width}-byte base alone: this form has no writeback"
+            );
+        }
+    }
+
+    #[test]
     fn the_lowered_vector_loads_and_stores_agree_with_the_interpreter_at_every_width() {
         // The same one-lane round trip at the halfword, word and doubleword
         // widths. The scalar load zeroes the rest of the register at every
