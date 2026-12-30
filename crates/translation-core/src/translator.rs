@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 78;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 79;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -1191,7 +1191,8 @@ fn discover_unit_blocks(
             | Arm64Instruction::VectorCompareZero { .. }
             | Arm64Instruction::VectorLoadPreIndex { .. }
             | Arm64Instruction::VectorLoadStructure { .. }
-            | Arm64Instruction::VectorLoadStore { .. } => {
+            | Arm64Instruction::VectorLoadStore { .. }
+            | Arm64Instruction::VectorLoadStoreRegisterOffset { .. } => {
                 if index + 1 < len {
                     worklist.push(index + 1);
                 }
@@ -1459,6 +1460,10 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
                 width: 1 | 2 | 4 | 8 | 16,
                 ..
             }
+            | Arm64Instruction::VectorLoadStoreRegisterOffset {
+                width: 1 | 2 | 4 | 8 | 16,
+                ..
+            }
             | Arm64Instruction::VectorLoadStructure { .. }
             | Arm64Instruction::NarrowShift { .. }
             | Arm64Instruction::VectorLoadPreIndex { .. }
@@ -1723,7 +1728,8 @@ fn discover_basic_blocks(
             | Arm64Instruction::VectorCompareZero { .. }
             | Arm64Instruction::VectorLoadPreIndex { .. }
             | Arm64Instruction::VectorLoadStructure { .. }
-            | Arm64Instruction::VectorLoadStore { .. } => {
+            | Arm64Instruction::VectorLoadStore { .. }
+            | Arm64Instruction::VectorLoadStoreRegisterOffset { .. } => {
                 if index + 1 < len {
                     worklist.push(index + 1);
                 }
@@ -3789,15 +3795,22 @@ impl Encoder {
                 load,
                 width,
             } => self.lower_vector_load_store(rt, rn, offset, load, width),
-            Arm64Instruction::VectorLoadStoreRegisterOffset { .. } => {
-                // Read by the decoder and not yet emitted: `is_supported`
-                // refuses this variant before the dispatch is reached, so this
-                // arm cannot run. It exists because the match covers every
-                // variant, and it panics rather than emitting nothing, because a
-                // lowering that silently emitted no code would be a wrong
-                // program instead of a refusal.
-                unreachable!("VectorLoadStoreRegisterOffset is refused by is_supported")
-            }
+            Arm64Instruction::VectorLoadStoreRegisterOffset {
+                rt,
+                rn,
+                rm,
+                width,
+                load,
+                extend,
+                shift,
+            } => self.lower_vector_load_store_register_offset(
+                rt,
+                rn,
+                rm,
+                width,
+                load,
+                (extend, shift),
+            ),
             Arm64Instruction::VectorLoadStructure { rt, rn, bytes } => {
                 self.lower_vector_load_structure(rt, rn, bytes)
             }
@@ -4017,10 +4030,6 @@ impl Encoder {
     /// forms stay refused by `is_supported` until each has its own test, because
     /// a width mistake here moves the wrong number of bytes with no fault.
     fn lower_vector_load_store(&mut self, rt: u8, rn: u8, offset: i64, load: bool, width: u8) {
-        debug_assert!(
-            matches!(width, 1 | 2 | 4 | 8 | 16),
-            "the widths the bridge carries"
-        );
         let base_disp = if rn == 31 {
             SP_OFFSET
         } else {
@@ -4030,6 +4039,57 @@ impl Encoder {
         if offset != 0 {
             self.add_immediate(R11, offset as i32);
         }
+        self.vector_load_store_at_r11(rt, load, width);
+    }
+
+    /// `LDR`/`STR` (SIMD&FP) with a register offset: the address is
+    /// `base + (index << shift)`, with the index extended as the encoding says.
+    ///
+    /// The shift applies to the **index**, not to the base: `str s0, [x0, x3,
+    /// lsl #2]` is `x0 + (x3 << 2)`, and shifting the base instead would be
+    /// right only when the index is zero. `Rm` 31 is `xzr`, which is an offset
+    /// of zero, so the whole index term is skipped rather than read.
+    fn lower_vector_load_store_register_offset(
+        &mut self,
+        rt: u8,
+        rn: u8,
+        rm: u8,
+        width: u8,
+        load: bool,
+        (extend, shift): (crate::arm64::IndexExtend, u8),
+    ) {
+        let base_disp = if rn == 31 {
+            SP_OFFSET
+        } else {
+            register_offset(rn as usize)
+        };
+        self.load_frame(R11, base_disp);
+        if rm != 31 {
+            self.load_frame(RAX, register_offset(rm as usize));
+            match extend {
+                crate::arm64::IndexExtend::Uxtw => {
+                    self.code.extend_from_slice(&[0x89, 0xc0]); // mov eax, eax
+                }
+                crate::arm64::IndexExtend::Sxtw => {
+                    self.code.extend_from_slice(&[0x48, 0x63, 0xc0]); // movsxd rax, eax
+                }
+                crate::arm64::IndexExtend::Lsl | crate::arm64::IndexExtend::Sxtx => {}
+            }
+            if shift != 0 {
+                self.code.extend_from_slice(&[0x48, 0xc1, 0xe0, shift]); // shl rax, shift
+            }
+            self.code.extend_from_slice(&[0x4c, 0x03, 0xd8]); // add r11, rax
+        }
+        self.vector_load_store_at_r11(rt, load, width);
+    }
+
+    /// Hand the address in `R11` to the bridge and do the move. The two
+    /// encodings that reach here differ only in how `R11` was computed.
+    fn vector_load_store_at_r11(&mut self, rt: u8, load: bool, width: u8) {
+        debug_assert!(
+            matches!(width, 1 | 2 | 4 | 8 | 16),
+            "the widths the bridge carries"
+        );
         self.store_frame(HELPER_ADDRESS_SLOT, R11);
         self.record_access_pc();
         if width == 16 {

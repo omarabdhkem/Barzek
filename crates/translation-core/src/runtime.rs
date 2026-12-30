@@ -5093,16 +5093,79 @@ mod tests {
     }
 
     #[test]
+    fn an_xzr_index_is_a_zero_offset_and_not_a_register() {
+        // `str s0, [x0, xzr]` then the load back. `Rm` 31 is `xzr`, which the
+        // architecture defines as an offset of zero; a backend that read it as
+        // a real register would take the address from a register the guest
+        // never wrote, which is a plausible wrong address rather than a fault.
+        //
+        // `x1` is seeded with a value that would move the address if it were
+        // used, so a backend that treated 31 as `x1` cannot pass this.
+        let words: [u32; 3] = [0xbc3f_6800, 0xbc7f_6801, 0xd65f_03c0];
+        let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let mut stored = [0u8; 16];
+        for (index, byte) in stored.iter_mut().enumerate() {
+            *byte = 0x60u8.wrapping_add(index as u8);
+        }
+
+        let mut memory = GuestMemory::new().expect("memory");
+        memory.map_region(0x8000, vec![0; 64]).expect("scratch");
+        memory.set_vector_register(0, stored);
+        let function =
+            crate::interpreter::ReferenceInterpreter::compile_at(&bytes, 0x1000).expect("body");
+        function
+            .execute_with_state([0x8010, 0x18, 0, 0, 0, 0], &mut memory, 100)
+            .expect("the interpreter runs");
+        let expected = memory.vector_register(1);
+
+        let mut memory = GuestMemory::new().expect("memory");
+        memory.map_region(0x8000, vec![0; 64]).expect("scratch");
+        memory.set_vector_register(0, stored);
+        let runtime = TranslationRuntime::new(map_of(0x1000, &words));
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        context.registers[0] = 0x8010;
+        context.registers[1] = 0x18;
+        runtime
+            .call(0x1000, &mut context)
+            .expect("the chain returns a result");
+        assert_eq!(context.fault, 0, "the block did not fault");
+        assert_eq!(memory.vector_register(1), expected, "both backends agree");
+        assert_eq!(
+            memory.vector_register(1)[..4],
+            stored[..4],
+            "the word at the base, with no index added"
+        );
+        // The address itself, read out of guest memory: a backend that used
+        // `x1` would have written at 0x8028 instead, and a round trip alone
+        // cannot tell those apart because both sides would be consistently
+        // wrong.
+        assert_eq!(
+            memory.read_width(0x8010, 4).expect("the word at the base"),
+            u64::from(u32::from_le_bytes([
+                stored[0], stored[1], stored[2], stored[3]
+            ])),
+            "the store landed at the base, not at base + x1"
+        );
+        assert_eq!(
+            memory
+                .read_width(0x8028, 4)
+                .expect("the word past the index"),
+            0,
+            "nothing was written where a misread xzr would have put it"
+        );
+    }
+
+    #[test]
     fn the_vector_register_offset_form_scales_the_index_and_not_the_base() {
         // `str s0, [x0, x3, lsl #2]` then the load back: the address is
         // base + (index << 2), and a lowering that shifted the base instead
         // would be right only when the index is zero, so the index here is not
         // zero and the base is not aligned to the shift.
         //
-        // The interpreter is the only backend that runs this yet: the translator
-        // refuses the word with `NotLowered`, which the test asserts rather than
-        // hides, because a decoder that reads a word the translator will not emit
-        // is the two-gate design and not a gap in the test.
+        // Both backends run it: the interpreter first, then the translator, and
+        // the two answers are compared rather than each being compared with the
+        // test's own arithmetic.
         let words: [u32; 3] = [0xbc23_7800, 0xbc63_7801, 0xd65f_03c0];
         let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
         let mut memory = GuestMemory::new().expect("memory");
@@ -5128,21 +5191,34 @@ mod tests {
             [0u8; 12],
             "the scalar load zeroed the rest"
         );
-        // The same word through the translator is read and not emitted.
+        // The same words through the translator, from the same starting state.
         let mut memory = GuestMemory::new().expect("memory");
         memory.map_region(0x8000, vec![0; 64]).expect("scratch");
+        memory.set_vector_register(0, stored);
         let runtime = TranslationRuntime::new(map_of(0x1000, &words));
         let make_context = context;
         let mut context = make_context(&mut memory);
         context.registers[0] = 0x8004;
         context.registers[3] = 7;
-        let error = runtime
+        runtime
             .call(0x1000, &mut context)
-            .expect_err("the translator does not emit this form yet");
-        assert!(
-            format!("{error}").contains("no lowering"),
-            "the refusal names the translator rather than the decoder: {error}"
+            .expect("the chain returns a result");
+        assert_eq!(context.fault, 0, "the block did not fault");
+        assert_eq!(
+            memory.vector_register(1)[..4],
+            stored[..4],
+            "the translator stored at base + (index << 2) too"
         );
+        assert_eq!(
+            memory.vector_register(1)[4..],
+            [0u8; 12],
+            "the scalar load zeroed the rest"
+        );
+        assert_eq!(
+            context.registers[0], 0x8004,
+            "the base is unchanged: this form has no writeback"
+        );
+        assert_eq!(context.registers[3], 7, "the index register is unchanged");
     }
 
     #[test]
