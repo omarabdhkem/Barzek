@@ -202,6 +202,7 @@ fn main() {
             &oracle,
             input_set,
             arguments.iter().any(|value| value == "--sample"),
+            arguments.iter().any(|value| value == "--faults-only"),
         ) {
             Ok(()) => {}
             Err(message) => println!("loaded map: {message}"),
@@ -567,6 +568,7 @@ fn loaded_map_counts(
     oracle: &Option<String>,
     input_set: [u64; 8],
     sampling: bool,
+    faults_only: bool,
 ) -> Result<(), String> {
     use translation_core::guest::code_map::code_map_for;
     use translation_core::guest::elf::LibrarySet;
@@ -657,6 +659,7 @@ fn loaded_map_counts(
                 returned += 1;
                 if let Some(script) = oracle.as_deref()
                     && !sampling
+                    && !faults_only
                 {
                     match oracle_answer(script, manifest, function.address, 0) {
                         Some((reference_x0, reference_region, reference_bytes)) => {
