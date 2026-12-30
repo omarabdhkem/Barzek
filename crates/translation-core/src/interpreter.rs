@@ -29,18 +29,7 @@ pub struct ReferenceInterpreter {
 /// Backwards-compatible alias for [`ReferenceInterpreter`].
 pub type ExecutionPlan = ReferenceInterpreter;
 
-/// Architecturally visible ARM64 condition flags (`N`, `Z`, `C`, `V`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Nzcv {
-    /// Negative flag (`N`): the last flag-setting result had bit 63 set.
-    pub n: bool,
-    /// Zero flag (`Z`): the last flag-setting result was zero.
-    pub z: bool,
-    /// Carry flag (`C`): unsigned carry/no-borrow from the last comparison.
-    pub c: bool,
-    /// Overflow flag (`V`): signed overflow from the last comparison.
-    pub v: bool,
-}
+pub use crate::state::{GuestState, Nzcv};
 
 /// How a reference execution stopped.
 ///
@@ -54,17 +43,6 @@ pub enum ExecutionStop {
     Returned(ExecutionState),
     /// The budget ran out, with the state the run reached.
     BudgetExhausted(ExecutionState),
-}
-
-/// A guest state a reference execution starts from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct GuestState {
-    /// Guest `X0..=X30`.
-    pub registers: [u64; 31],
-    /// Guest stack pointer.
-    pub sp: u64,
-    /// Guest condition flags.
-    pub flags: Nzcv,
 }
 
 /// Complete guest state observed after a reference execution terminates.
