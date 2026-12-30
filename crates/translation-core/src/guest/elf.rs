@@ -1386,9 +1386,7 @@ fn relocation_value(
         addend,
     } = entry;
     match kind {
-        R_AARCH64_RELATIVE => base.checked_add(addend).ok_or_else(|| {
-            ElfError::Malformed("relative relocation overflows the address space".into())
-        }),
+        R_AARCH64_RELATIVE => relative_address(base, addend),
         R_AARCH64_ABS64 => {
             let symbol =
                 relocation_symbol_address(image, base, tables, symbol_index, offset, scope)?;
@@ -1465,13 +1463,29 @@ fn apply_relr_table(image: &mut [u8], base: u64, table: u64, size: usize) -> Res
     Ok(())
 }
 
+/// `base + addend` with the addend read as the signed offset the ABI says it
+/// is. A `-1` addend is a pointer one byte before the object's base and is
+/// legal; reading it as an unsigned 64-bit quantity made it an overflow and
+/// refused the whole image, which is how libc's `.relr.dyn` table was being
+/// turned away after the two IRELATIVE fixups stopped being refused first.
+fn relative_address(base: u64, addend: u64) -> Result<u64, ElfError> {
+    if addend & (1 << 63) == 0 {
+        return base.checked_add(addend).ok_or_else(|| {
+            ElfError::Malformed("relative relocation overflows the address space".into())
+        });
+    }
+    // Two's complement: the magnitude of a negative addend.
+    let magnitude = (!addend).wrapping_add(1);
+    base.checked_sub(magnitude).ok_or_else(|| {
+        ElfError::Malformed("relative relocation underflows the address space".into())
+    })
+}
+
 /// Write `base + word at place` into place, which is what a RELATIVE fixup is.
 fn write_relative(image: &mut [u8], base: u64, offset: u64) -> Result<(), ElfError> {
     let place = relocation_place(image, offset, R_AARCH64_RELATIVE)?;
     let addend = u64_at(image, place)?;
-    let value = base.checked_add(addend).ok_or_else(|| {
-        ElfError::Malformed("relative relocation overflows the address space".into())
-    })?;
+    let value = relative_address(base, addend)?;
     image[place..place + 8].copy_from_slice(&value.to_le_bytes());
     Ok(())
 }
@@ -2289,6 +2303,28 @@ mod tests {
             "bit 1 is clear"
         );
         assert_eq!(word_at_offset(&library, DATA as usize + 24), base + 0x58);
+    }
+
+    /// The addend of a RELATIVE fixup is a signed offset, so `-1` is a pointer
+    /// one byte before the object's base. Read as unsigned it overflowed and
+    /// refused the image: that is the place `0x1b08e8` in the pinned libc,
+    /// whose word is `0xffffffffffffffff`, and it was the next refusal waiting
+    /// behind the two IRELATIVE ones.
+    #[test]
+    fn a_negative_relative_addend_points_before_the_base() {
+        assert_eq!(
+            relative_address(0x1_0000_0000, u64::MAX).expect("base - 1"),
+            0xffff_ffff
+        );
+        assert_eq!(
+            relative_address(0x1_0000_0000, 0x40).expect("base + 0x40"),
+            0x1_0000_0040
+        );
+        assert_eq!(relative_address(0x10, u64::MAX).expect("base - 1"), 0xf);
+        assert!(
+            relative_address(0, u64::MAX).is_err(),
+            "a negative addend below the base is still refused rather than wrapped"
+        );
     }
 
     #[test]
