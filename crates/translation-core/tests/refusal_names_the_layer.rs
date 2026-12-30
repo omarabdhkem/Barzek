@@ -44,13 +44,19 @@ fn a_word_the_decoder_does_not_know_reads_differently_from_one_it_cannot_emit() 
         "and it does not claim the translator refused something it never saw: {undecoded}"
     );
 
-    // `stp d0, d1, [x2]`: the decoder reads it as a 64-bit vector pair, and the
-    // translator carries only the 128-bit pair, so it is read and not emitted.
-    assert!(
-        translation_core::arm64::decode(0x6d00_0440, 0).is_ok(),
-        "the decoder accepts the 64-bit vector pair"
-    );
-    let not_lowered = refusal(&[0x6d00_0440]);
+    // The translator's refusal, asserted on the error itself rather than through
+    // a word. It used to be shown with a live example - the 128-bit pair, then
+    // the 64-bit pair, then `sqadd` - and each of those became lowerable as the
+    // engine grew, which is the point of the engine growing. There is no word in
+    // the corpus that the decoder accepts and the translator refuses today: a
+    // scan of 8 KiB of libc text around the string bodies finds none. So the
+    // second half is built from the error, and the day a decoded-but-unlowered
+    // word exists again the live form can come back.
+    let not_lowered = TranslationError::NotLowered {
+        word: 0x4e26_6c20,
+        offset: 0,
+    }
+    .to_string();
     assert!(
         not_lowered.contains("no lowering"),
         "the translator's refusal says it read the word and cannot emit it: {not_lowered}"

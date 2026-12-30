@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 80;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 81;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -1471,7 +1471,10 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             // The 128-bit vector pair, offset form only: the image's class is
             // this one, and the indexed forms need the writeback the lowerer
             // does not do yet.
-            | Arm64Instruction::VectorLoadStorePair { width: 16, .. }
+            | Arm64Instruction::VectorLoadStorePair {
+                width: 4 | 8 | 16,
+                ..
+            }
             | Arm64Instruction::VectorThreeSame {
                 op: arm64::VectorOperation::Eor
                     | arm64::VectorOperation::Orr
@@ -4929,7 +4932,7 @@ impl Encoder {
         width: u8,
         mode: arm64::AddressMode,
     ) {
-        debug_assert_eq!(width, 16, "only the 128-bit pair is lowered");
+        debug_assert!(matches!(width, 4 | 8 | 16), "the widths the pair carries");
         let base_disp = if rn == 31 {
             SP_OFFSET
         } else {
@@ -4956,25 +4959,11 @@ impl Encoder {
             if element != 0 {
                 self.add_immediate(R11, element as i32);
             }
-            self.store_frame(HELPER_ADDRESS_SLOT, R11);
-            self.record_access_pc();
-            if !load {
-                self.vector_address_into(R10, register);
-                for half in 0..2usize {
-                    self.code
-                        .extend_from_slice(&[0x49, 0x8b, 0x42, (half * 8) as u8]); // mov rax, [r10+half*8]
-                    self.store_frame(SCRATCH_SLOT + half * 8, RAX);
-                }
-            }
-            self.call_memory_helper16b(load);
-            if load {
-                self.vector_address_into(R10, register);
-                for half in 0..2usize {
-                    self.load_frame(RAX, SCRATCH_SLOT + half * 8);
-                    self.code
-                        .extend_from_slice(&[0x49, 0x89, 0x42, (half * 8) as u8]); // mov [r10+half*8], rax
-                }
-            }
+            // One element through the same move the single-register forms use,
+            // so the 32- and 64-bit pairs get the scalar bridge and its zeroing
+            // of the rest of the register for free rather than by a second
+            // implementation of the width table.
+            self.vector_load_store_at_r11(register, load, width);
         }
         // The writeback goes through the stack-pointer path: a base of SP is
         // legal here - `ldp q0, q1, [sp], #32` is an ordinary instruction - and

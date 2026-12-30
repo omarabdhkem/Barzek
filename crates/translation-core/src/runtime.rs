@@ -5093,6 +5093,86 @@ mod tests {
     }
 
     #[test]
+    fn the_scalar_vector_pairs_move_their_width_and_zero_the_rest() {
+        // `stp d0, d1, [x1, #16]` then `ldp d2, d3, [x1, #16]`, and the same
+        // at the 32-bit width with no offset. The pairs carry 4, 8 and 16-byte
+        // elements; the 128-bit one was the only width the translator took, and
+        // the scalar widths were refused by `is_supported` with nothing to say
+        // why.
+        //
+        // A scalar vector load zeroes the rest of the register, which is the
+        // part a wrong move breaks silently, so each case asserts the bytes it
+        // moved and the zeroes after them.
+        for (store, load, width, base, offset) in [
+            (0x6d01_0420u32, 0x6d41_0c22u32, 8usize, 0x8000u64, 16u64),
+            (0x2d00_0420, 0x2d40_0c22, 4, 0x8000, 0),
+        ] {
+            let words: [u32; 3] = [store, load, 0xd65f_03c0];
+            let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+            let mut first = [0u8; 16];
+            let mut second = [0u8; 16];
+            for index in 0..16usize {
+                first[index] = 0x30u8.wrapping_add(index as u8);
+                second[index] = 0x50u8.wrapping_add(index as u8);
+            }
+
+            let mut memory = GuestMemory::new().expect("memory");
+            memory.map_region(0x8000, vec![0; 128]).expect("scratch");
+            memory.set_vector_register(0, first);
+            memory.set_vector_register(1, second);
+            let function =
+                crate::interpreter::ReferenceInterpreter::compile_at(&bytes, 0x1000).expect("body");
+            let state = function
+                .execute_with_state([0, base, 0, 0, 0, 0], &mut memory, 100)
+                .expect("the interpreter runs");
+            let expected_second = memory.vector_register(2);
+            let expected_third = memory.vector_register(3);
+            assert_eq!(
+                expected_second[..width],
+                first[..width],
+                "the interpreter moved the first element at {width} bytes"
+            );
+            assert_eq!(
+                expected_second[width..],
+                vec![0u8; 16 - width],
+                "the scalar load zeroed the rest of the first register"
+            );
+            assert_eq!(expected_third[..width], second[..width]);
+            assert_eq!(
+                state.registers[1], base,
+                "the offset form does not write back"
+            );
+
+            let mut memory = GuestMemory::new().expect("memory");
+            memory.map_region(0x8000, vec![0; 128]).expect("scratch");
+            memory.set_vector_register(0, first);
+            memory.set_vector_register(1, second);
+            let runtime = TranslationRuntime::new(map_of(0x1000, &words));
+            let make_context = context;
+            let mut context = make_context(&mut memory);
+            context.registers[1] = base;
+            runtime
+                .call(0x1000, &mut context)
+                .expect("the chain returns a result");
+            assert_eq!(context.fault, 0, "the block did not fault");
+            assert_eq!(memory.vector_register(2), expected_second);
+            assert_eq!(memory.vector_register(3), expected_third);
+            // And the bytes themselves, at the address the offset names.
+            assert_eq!(
+                memory
+                    .read_width(base + offset, width as u64)
+                    .expect("the element"),
+                u64::from_le_bytes({
+                    let mut buffer = [0u8; 8];
+                    buffer[..width].copy_from_slice(&first[..width]);
+                    buffer
+                }),
+                "the store landed at base + {offset}"
+            );
+        }
+    }
+
+    #[test]
     fn every_variant_in_the_list_is_supported_and_lowered() {
         // A new instruction variant has to reach three lists: `is_supported`,
         // the lowering's dispatch, and the two block-worklist matches. Reaching
@@ -5118,6 +5198,8 @@ mod tests {
             (0x3cdf_0081, "ldur q1, [x4, #-0x10]"),
             (0xbc23_7800, "str s0, [x0, x3, lsl #2]"),
             (0xad40_0420, "ldp q0, q1, [x1]"),
+            (0x6d41_0c22, "ldp d2, d3, [x1, #16]"),
+            (0x2d40_0c22, "ldp s2, s3, [x1]"),
             (0x6e21_1c22, "eor v2.16b, v0.16b, v1.16b"),
         ];
         for (word, name) in cases {

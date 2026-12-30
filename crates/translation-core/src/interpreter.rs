@@ -801,10 +801,10 @@ impl ReferenceInterpreter {
                     // The pair, one element at a time. The offset form and the
                     // pre-index form access at base + offset; post-index
                     // accesses at the base and writes the sum back afterwards.
-                    // `width` is the 128-bit form in everything `is_supported`
-                    // accepts, and the decoder refuses the others here rather
-                    // than guessing a second width.
-                    if width != 16 {
+                    // The 32-, 64- and 128-bit pairs all exist; the scalar
+                    // ones zero the rest of the register, as every scalar
+                    // vector load does.
+                    if !matches!(width, 4 | 8 | 16) {
                         return Err(TranslationError::UnsupportedInstruction {
                             word: 0,
                             offset: pc * 4,
@@ -821,19 +821,31 @@ impl ReferenceInterpreter {
                             add_signed(base, element_base + (index as i64) * i64::from(width))?;
                         if load {
                             let mut value = [0u8; 16];
-                            let low = memory.read_width(address, 8)?;
-                            let high = memory.read_width(address + 8, 8)?;
-                            value[..8].copy_from_slice(&low.to_le_bytes());
-                            value[8..].copy_from_slice(&high.to_le_bytes());
+                            if width == 16 {
+                                let low = memory.read_width(address, 8)?;
+                                let high = memory.read_width(address + 8, 8)?;
+                                value[..8].copy_from_slice(&low.to_le_bytes());
+                                value[8..].copy_from_slice(&high.to_le_bytes());
+                            } else {
+                                let loaded = memory.read_width(address, u64::from(width))?;
+                                value[..width as usize]
+                                    .copy_from_slice(&loaded.to_le_bytes()[..width as usize]);
+                            }
                             memory.set_vector_register(register as usize, value);
                         } else {
                             let value = memory.vector_register(register as usize);
-                            let low =
-                                u64::from_le_bytes(value[..8].try_into().expect("eight bytes"));
-                            let high =
-                                u64::from_le_bytes(value[8..].try_into().expect("eight bytes"));
-                            memory.write_width(address, 8, low)?;
-                            memory.write_width(address + 8, 8, high)?;
+                            if width == 16 {
+                                let low =
+                                    u64::from_le_bytes(value[..8].try_into().expect("eight bytes"));
+                                let high =
+                                    u64::from_le_bytes(value[8..].try_into().expect("eight bytes"));
+                                memory.write_width(address, 8, low)?;
+                                memory.write_width(address + 8, 8, high)?;
+                            } else {
+                                let low =
+                                    u64::from_le_bytes(value[..8].try_into().expect("eight bytes"));
+                                memory.write_width(address, u64::from(width), low)?;
+                            }
                         }
                     }
                     if matches!(
