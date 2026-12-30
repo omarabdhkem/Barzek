@@ -44,21 +44,19 @@ fn a_word_the_decoder_does_not_know_reads_differently_from_one_it_cannot_emit() 
         "and it does not claim the translator refused something it never saw: {undecoded}"
     );
 
-    // The translator's refusal, asserted on the error itself rather than through
-    // a word. It used to be shown with a live example - the 128-bit pair, then
-    // the 64-bit pair, then `sqadd` - and each of those became lowerable as the
-    // engine grew, which is the point of the engine growing. In the 8 KiB of
-    // libc text around the string bodies - the window this was checked in, not
-    // the corpus - every word the decoder accepts is lowered, so there is no
-    // example to hand there. That says nothing about the other 9,325 functions;
-    // the corpus-wide count is a separate measurement and has not been taken.
-    // So the second half is built from the error, and the day a
-    // decoded-but-unlowered word turns up the live form can come back.
-    let not_lowered = TranslationError::NotLowered {
-        word: 0x4e26_6c20,
-        offset: 0,
-    }
-    .to_string();
+    // The translator's refusal, on a word that is in the corpus: `cmhs v1.4s,
+    // v1.4s, v22.4s`, which appears once in zlib and nowhere in libc. The
+    // decoder carries the three-same family and the lowering does not emit this
+    // size-and-op pair, so the word is the live example this test used to lack.
+    // It was built from the error itself for a while, because in the 8 KiB of
+    // libc around the string bodies every word the decoder accepted was
+    // lowered; the corpus-wide count has since been taken and found four words
+    // in zlib, of which this is one.
+    let not_lowered = refusal(&[0x6eb6_3c21]);
+    assert!(
+        not_lowered.contains("0x6eb63c21"),
+        "the translator's refusal names the word it read: {not_lowered}"
+    );
     assert!(
         not_lowered.contains("no lowering"),
         "the translator's refusal says it read the word and cannot emit it: {not_lowered}"
@@ -68,9 +66,24 @@ fn a_word_the_decoder_does_not_know_reads_differently_from_one_it_cannot_emit() 
         "and it does not read like the decoder's: {not_lowered}"
     );
 
-    // The variants are the machine-readable half of the same distinction.
+    // The variants are the machine-readable half of the same distinction, and
+    // the third one is the interpreter's: a word both layers read and the
+    // reference model does not execute.
     assert!(matches!(
         translation_core::arm64::decode(0xbc23_1800, 0),
         Err(TranslationError::UnsupportedInstruction { .. })
     ));
+    let not_executed = TranslationError::NotExecuted {
+        word: 0xd50b_7423,
+        offset: 0,
+    }
+    .to_string();
+    assert!(
+        not_executed.contains("reference interpreter does not execute it"),
+        "the interpreter's refusal names the side that refused: {not_executed}"
+    );
+    assert!(
+        !not_executed.contains("no lowering"),
+        "and does not blame the translator: {not_executed}"
+    );
 }

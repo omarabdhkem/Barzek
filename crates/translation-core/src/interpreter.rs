@@ -13,6 +13,9 @@ pub const MAX_EXECUTION_STEPS: usize = 1_000_000;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReferenceInterpreter {
     instructions: Vec<I>,
+    /// The raw words, parallel to `instructions`, so a refusal can name the
+    /// word it stopped on rather than a placeholder.
+    words: Vec<u32>,
     guest_address: u64,
     /// For a unit: one `(first instruction index, base address)` per body, in
     /// the order the bodies were given. `None` for a single body, whose
@@ -98,12 +101,16 @@ impl ReferenceInterpreter {
             });
         }
 
-        let instructions = code
+        let words: Vec<u32> = code
             .as_chunks::<4>()
             .0
             .iter()
+            .map(|chunk| u32::from_le_bytes(*chunk))
+            .collect();
+        let instructions = words
+            .iter()
             .enumerate()
-            .map(|(index, chunk)| decode(u32::from_le_bytes(*chunk), index * 4))
+            .map(|(index, word)| decode(*word, index * 4))
             .collect::<Result<Vec<_>, _>>()?;
         for (index, instruction) in instructions.iter().enumerate() {
             if let Some(displacement) = branch_displacement(*instruction) {
@@ -112,6 +119,7 @@ impl ReferenceInterpreter {
         }
         Ok(Self {
             instructions,
+            words,
             guest_address,
             unit_bodies: None,
             unit_return_addresses: None,
@@ -133,6 +141,7 @@ impl ReferenceInterpreter {
             return Err(TranslationError::EmptyInput);
         }
         let mut decoded: Vec<(u64, Vec<I>)> = Vec::with_capacity(bodies.len());
+        let mut words: Vec<u32> = Vec::new();
         for (address, code) in bodies {
             if code.is_empty() {
                 return Err(TranslationError::EmptyInput);
@@ -144,13 +153,18 @@ impl ReferenceInterpreter {
                     remaining: code.len() - offset,
                 });
             }
-            let instructions = code
+            let body_words: Vec<u32> = code
                 .as_chunks::<4>()
                 .0
                 .iter()
+                .map(|chunk| u32::from_le_bytes(*chunk))
+                .collect();
+            let instructions = body_words
+                .iter()
                 .enumerate()
-                .map(|(index, chunk)| decode(u32::from_le_bytes(*chunk), index * 4))
+                .map(|(index, word)| decode(*word, index * 4))
                 .collect::<Result<Vec<_>, _>>()?;
+            words.extend_from_slice(&body_words);
             decoded.push((*address, instructions));
         }
 
@@ -223,6 +237,7 @@ impl ReferenceInterpreter {
 
         Ok(Self {
             instructions,
+            words,
             guest_address: entry,
             unit_bodies: Some(unit_bodies),
             unit_return_addresses: Some(unit_return_addresses),
@@ -729,15 +744,13 @@ impl ReferenceInterpreter {
                     write_register(&mut registers, rd, value);
                     next_pc
                 }
-                I::WriteSystemRegister { .. } => {
-                    return Err(TranslationError::UnsupportedInstruction {
-                        word: 0,
-                        offset: pc * 4,
-                    });
-                }
-                I::DataCacheZero { .. } => {
-                    return Err(TranslationError::UnsupportedInstruction {
-                        word: 0,
+                // Both of these have a lowering, so the translated path runs
+                // them and this one does not. The refusal says so, and names the
+                // word: a placeholder word here would read as a decoder refusal
+                // for an instruction the decoder accepts.
+                I::WriteSystemRegister { .. } | I::DataCacheZero { .. } => {
+                    return Err(TranslationError::NotExecuted {
+                        word: self.words[pc],
                         offset: pc * 4,
                     });
                 }
@@ -805,8 +818,8 @@ impl ReferenceInterpreter {
                     // ones zero the rest of the register, as every scalar
                     // vector load does.
                     if !matches!(width, 4 | 8 | 16) {
-                        return Err(TranslationError::UnsupportedInstruction {
-                            word: 0,
+                        return Err(TranslationError::NotExecuted {
+                            word: self.words[pc],
                             offset: pc * 4,
                         });
                     }

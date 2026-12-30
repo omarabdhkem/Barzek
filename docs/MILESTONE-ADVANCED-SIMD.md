@@ -126,13 +126,15 @@ in the corpus that the engine reads and will not emit.
 
 ## Open items
 
-- **Two refusals report a placeholder word.** The interpreter's arms for
-  `WriteSystemRegister` and `DataCacheZero` return `UnsupportedInstruction` with
-  `word: 0` and `offset: pc * 4` - a placeholder word, and an instruction index
-  scaled by four rather than a byte offset. A refusal that reports word 0 hides
-  whether the instruction exists at all, which is the distinction the two-layer
-  refusal was built to make. The pair arm had the same shape until it was
-  implemented.
+- **The interpreter does not execute two instructions the translator runs.**
+  `MSR TPIDR_EL0, Xt` and `DC ZVA, Xt` both have a lowering, so the translated
+  path runs them and the reference model does not. The refusal used to report
+  `word: 0`, which read as a decoder refusal for a word the decoder accepts;
+  there is now a third variant, `NotExecuted`, that names the word and says the
+  interpreter is what stopped, and `tests/interpreter_refusal_names_itself.rs`
+  pins the asymmetry on both backends. Closing it means giving the interpreter a
+  guest thread pointer and a cache-line zero, which is a change to the reference
+  model rather than a refusal fix.
 - **The 64-bit `ldp`/`stp d` pairs are refused by `is_supported`.** The vector
   pair's offset bug was fixed at the 128-bit width the translator carries; the
   64-bit form would have the same gap if it were widened without its own test.
