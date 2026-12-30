@@ -2578,6 +2578,46 @@ mod tests {
         );
     }
 
+    /// A table where every entry carries a different offset and a different
+    /// addend, so a walk that advanced by the wrong stride would pair an entry's
+    /// offset with its neighbour's addend. The ifunc entry sits in the middle
+    /// and its addend is recognisable, so the assertion names the pairing
+    /// rather than a total.
+    ///
+    /// The loader had only ever been tested against tables with one interesting
+    /// entry in them, which is why a pairing this simple was worth pinning.
+    #[test]
+    fn a_relocation_table_pairs_each_offset_with_its_own_addend() {
+        let mut rela: Vec<(u64, u32, u32, u64)> = Vec::new();
+        for index in 0..4u64 {
+            rela.push((
+                0x400 + index * 8,
+                R_AARCH64_RELATIVE,
+                0,
+                0x1000 + index * 0x100,
+            ));
+        }
+        // Index 2: its own offset and a resolver address nothing else uses.
+        rela[2] = (0x410, R_AARCH64_IRELATIVE, 0, 0x777_000);
+        let bytes = build_elf(&rela, &[]);
+        let library = LoadedLibrary::from_bytes(&bytes).expect("the object must load");
+        assert_eq!(
+            word_at_offset(&library, 0x408),
+            library.base() + 0x1100,
+            "entry 1 keeps its own addend"
+        );
+        assert_eq!(
+            word_at_offset(&library, 0x410),
+            library.base() + 0x777_000,
+            "the ifunc slot holds the resolver from its own entry, not a neighbour's addend"
+        );
+        assert_eq!(
+            word_at_offset(&library, 0x418),
+            library.base() + 0x1300,
+            "entry 3 keeps its own addend"
+        );
+    }
+
     /// An ifunc slot is not a refusal any more: the loader records it and
     /// leaves the resolver's own address in it until the engine runs it. This
     /// test is the single-object path, which has no engine, so all it can say
@@ -3081,12 +3121,16 @@ mod binding_tests {
         let digest = ElfDigest::from_elf(&bytes);
         assert_eq!(
             &digest.as_bytes()[..4],
-            &[0xfc, 0x40, 0xe3, 0x8d],
+            &[0x8c, 0xa3, 0x64, 0x5e],
             "the object this was measured on is not the pinned one"
         );
         assert_eq!(set.root().soname(), Some("libc.so.6"));
         let base = set.root().base();
         let image_len = set.root().image().len() as u64;
+        assert!(
+            image_len > 0xa4380,
+            "the candidates are bodies in this object"
+        );
         let pending: Vec<(u64, u64)> = set
             .pending_ifunc()
             .iter()
@@ -3101,14 +3145,30 @@ mod binding_tests {
             vec![0x1afd40, 0x1afd48],
             "memchr's and strlen's slots, at the object's own relocation offsets"
         );
-        for (_, resolver) in &pending {
-            assert!(
-                *resolver >= base && *resolver < base + image_len,
-                "each resolver is a body inside the object: {resolver:#x}"
-            );
-        }
+        assert_eq!(
+            pending
+                .iter()
+                .map(|(_, resolver)| *resolver - base)
+                .collect::<Vec<u64>>(),
+            vec![0x9bf40, 0x9f840],
+            "memchr's and strlen's resolvers, the IFUNC symbols' own addresses"
+        );
         let resolved = set.resolve_ifuncs().expect("both resolvers run");
         assert_eq!(resolved.len(), 2);
+        // Each resolver forms two candidate implementations with `adrp`+`add`
+        // and picks one with `csel`. Read by hand from the object, memchr's pair
+        // is 0xa2d80 and 0xa2e80 and strlen's is 0xa4380 and 0xa44c0, so a slot
+        // holding either value is a slot holding a candidate - which is the
+        // whole of what resolution means, and the check that would fail if a
+        // resolver were entered anywhere but its first instruction.
+        assert_eq!(
+            resolved
+                .iter()
+                .map(|entry| entry.resolved - base)
+                .collect::<Vec<u64>>(),
+            vec![0xa2d80, 0xa4380],
+            "each slot holds the candidate its resolver's own adrp+add pair forms"
+        );
         for entry in &resolved {
             assert_ne!(
                 entry.resolved, entry.resolver,
