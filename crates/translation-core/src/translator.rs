@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 85;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 86;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -5105,14 +5105,14 @@ impl Encoder {
             self.code
                 .extend_from_slice(&[0x66, 0x49, 0x0f, 0x3a, 0x22, 0xc3, 0x01]); // pinsrq xmm0, r11, 1
         }
+        // Both forms store all sixteen bytes. `MOVQ xmm0, rax` zeroes the upper
+        // half of the host register, so the eight bytes the 64-bit form does not
+        // name are the zeros the architecture says they are, and the store above
+        // writes them. This used to compute the destination address and then
+        // overwrite it with zero before storing, which wrote to address `0x8` in
+        // the host process: `movi v31.2s, #0` in libc's `copysignf` killed the
+        // run. The store it was trying to make was already made.
         self.vector_store(rd, 0, true);
-        if !q {
-            // The 64-bit form zeroes the upper half, and the store above wrote
-            // the whole register.
-            self.vector_address(rd);
-            self.mov_imm64(RAX, 0);
-            self.code.extend_from_slice(&[0x48, 0x89, 0x40, 0x08]); // mov [rax+8], rax
-        }
     }
 
     /// `FMOV`: move a value between the floating-point register file and a
