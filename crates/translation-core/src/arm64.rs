@@ -65,6 +65,14 @@ pub enum VectorOperation {
     And,
     /// `BIC Vd, Vn, Vm`: and with the complement of the second source.
     Bic,
+    /// `UMAXP Vd, Vn, Vm`: the larger of each adjacent pair of elements in the
+    /// concatenation of the two sources.
+    ///
+    /// A pairwise operation, and exact rather than approximated: every output
+    /// lane is one named input lane chosen by a rule the manual states. The
+    /// concatenation is the second source first and the first source after it,
+    /// so the low half of the output comes from `Vm` and the high half from `Vn`.
+    UnsignedMaxPairwise,
     /// `BIT Vd, Vn, Vm`: insert each bit of the first source into the
     /// destination where the second source's bit is one, leaving the rest.
     ///
@@ -3092,6 +3100,8 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
             // `size` 10 with U 1 is BIT, the third operand of which is the
             // destination itself: `Vd = (Vd & ~Vm) | (Vn & Vm)`.
             (1, 0b00011, 0b10) => VectorOperation::Bit,
+            // UMAXP: opcode 10100 with U 1, at every size.
+            (1, 0b10100, _) => VectorOperation::UnsignedMaxPairwise,
             // CMHS is the unsigned form at every size. The signed CMGE beside it
             // has no variant in the enum yet, so it refuses below rather than
             // borrowing the unsigned one.

@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 75;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 76;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -1471,7 +1471,8 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
                     | arm64::VectorOperation::And
                     | arm64::VectorOperation::Add
                     | arm64::VectorOperation::Sub
-                    | arm64::VectorOperation::Bit,
+                    | arm64::VectorOperation::Bit
+                    | arm64::VectorOperation::UnsignedMaxPairwise,
                 ..
             }
             // These three have a lowerable form only at the element sizes named:
@@ -5098,6 +5099,33 @@ impl Encoder {
         if !opcode.is_empty() {
             self.code.extend_from_slice(opcode);
             self.code.push(0xc1);
+        } else if op == Op::UnsignedMaxPairwise {
+            // Lane by lane rather than with a host pairwise opcode: each of the
+            // sixteen output bytes is the larger of two named input bytes, the
+            // low eight from the second source's adjacent pairs and the high
+            // eight from the first source's, which is the concatenation the
+            // manual describes. A host `pmaxub` plus a shuffle would be faster
+            // and would have to be argued for lane by lane anyway.
+            self.vector_address_into(R8, rm);
+            self.vector_address_into(R9, rn);
+            self.vector_address_into(R10, rd);
+            for lane in 0..16u8 {
+                let (base, at) = if lane < 8 {
+                    (0x40u8, lane * 2)
+                } else {
+                    (0x41u8, (lane - 8) * 2)
+                };
+                // movzx eax, byte [base + at]
+                self.code.extend_from_slice(&[0x41, 0x0f, 0xb6, base, at]);
+                // movzx edx, byte [base + at + 1]
+                self.code
+                    .extend_from_slice(&[0x41, 0x0f, 0xb6, base | 0x10, at + 1]);
+                // cmp eax, edx; cmovb eax, edx: the larger of the pair, unsigned
+                self.code.extend_from_slice(&[0x39, 0xd0]);
+                self.code.extend_from_slice(&[0x0f, 0x42, 0xc2]);
+                // mov [r10 + lane], al
+                self.code.extend_from_slice(&[0x41, 0x88, 0x42, lane]);
+            }
         } else if op == Op::Bit {
             // `BIT` is the one three-same operation whose destination is also an
             // operand, so it is not one host opcode. With `xmm0` = Vn and
@@ -5112,7 +5140,13 @@ impl Encoder {
             self.code.extend_from_slice(&[0x66, 0x0f, 0xdf, 0xda]); // pandn xmm3, xmm2
             self.code.extend_from_slice(&[0x66, 0x0f, 0xeb, 0xc3]); // por xmm0, xmm3
         }
-        self.vector_store(rd, 0, q);
+        // The pairwise path wrote its lanes straight into the destination, so
+        // storing `xmm0` afterwards would overwrite all sixteen with the first
+        // source - which is what the first version of this did, and the test
+        // read as the source unchanged rather than as a wrong maximum.
+        if op != Op::UnsignedMaxPairwise {
+            self.vector_store(rd, 0, q);
+        }
     }
 
     fn lower_indexed_memory(

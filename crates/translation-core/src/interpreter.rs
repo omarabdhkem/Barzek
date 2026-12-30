@@ -883,6 +883,45 @@ impl ReferenceInterpreter {
                     rm,
                     q,
                     size,
+                    op: crate::arm64::VectorOperation::UnsignedMaxPairwise,
+                } => {
+                    // The pairwise form reads the concatenation of the two
+                    // sources - the second source's lanes first, the first
+                    // source's after them - and writes one lane per adjacent
+                    // pair. Exact, not approximated: every output lane is one
+                    // named input lane chosen by the manual's rule.
+                    let lanes = usize::from(if q { 16 / size } else { 8 / size });
+                    let right = memory.vector_register(rm as usize);
+                    let left = memory.vector_register(rn as usize);
+                    let pick = |index: usize| -> u64 {
+                        if index < lanes {
+                            let start = index * size as usize;
+                            read_lane(&right[start..start + size as usize])
+                        } else {
+                            let start = (index - lanes) * size as usize;
+                            read_lane(&left[start..start + size as usize])
+                        }
+                    };
+                    let mut out = [0u8; 16];
+                    for lane in 0..lanes {
+                        let at = lane * size as usize;
+                        write_lane(
+                            &mut out[at..at + size as usize],
+                            pick(lane * 2).max(pick(lane * 2 + 1)),
+                        );
+                    }
+                    if !q {
+                        out[8..].fill(0);
+                    }
+                    memory.set_vector_register(rd as usize, out);
+                    next_pc
+                }
+                I::VectorThreeSame {
+                    rd,
+                    rn,
+                    rm,
+                    q,
+                    size,
                     op,
                 } => {
                     let lanes = if q { 16 / size } else { 8 / size };
@@ -901,6 +940,12 @@ impl ReferenceInterpreter {
                             crate::arm64::VectorOperation::Orr => a | b,
                             crate::arm64::VectorOperation::And => a & b,
                             crate::arm64::VectorOperation::Bic => a & !b,
+                            // Handled by the arm above, which needs both halves
+                            // of the concatenation; this one keeps the match
+                            // exhaustive without giving it a second meaning.
+                            crate::arm64::VectorOperation::UnsignedMaxPairwise => {
+                                unreachable!("the pairwise form has its own arm")
+                            }
                             crate::arm64::VectorOperation::Bit => {
                                 let d = read_lane(&destination[start..end]);
                                 (d & !b) | (a & b)
