@@ -10,7 +10,7 @@ No aarch64 toolchain is needed. The driver is hand-encoded and the ELF is
 written here - a single R|W|X PT_LOAD holding the function's body at its own
 address (shifted by a page-aligned amount, because the host's first pages are
 not mappable), the driver, the input pattern and a slot for `x0`. The driver
-mmaps the input region at the harness's fixed address, copies the pattern in,
+mmaps the harness's fixed input regions at their addresses (anonymous, so zeroed),
 sets `x0..x7` to the harness's fixed input set, calls the function through a
 register, then writes `x0` and the region to stdout as raw bytes.
 
@@ -24,6 +24,11 @@ import os, struct, sys, subprocess, tempfile
 
 INPUT_BASE = 0x40_0000_0000
 INPUT_SIZE = 4096
+# Set 3: one region per pointer argument, 64 KiB apart and zeroed, mirroring the
+# harness. Set 2 put every pointer into one region, which made a read past one
+# object a read of the next one.
+INPUT_REGIONS = 5
+INPUT_STRIDE = 0x1_0000
 # Where the code is placed. Not 0x1000: qemu maps the guest image at the guest
 # address it names, and the host's first page is not mappable ("Error mapping
 # file: Operation not permitted"). Everything shifts together by a page-aligned
@@ -63,15 +68,18 @@ def build(bodies, entry):
     highest = max(addr + len(code) for addr, code in bodies)
     driver_addr = (highest + 0xfff) & ~0xfff
     code = []
-    # mmap the input region at a fixed address.
-    code += mov_imm(0, INPUT_BASE)
-    code += mov_imm(1, INPUT_SIZE)
-    code += mov_imm(2, 3)              # PROT_READ | PROT_WRITE
-    code += mov_imm(3, 0x32)           # MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED
-    code += mov_imm(4, (1 << 64) - 1)  # fd = -1
-    code += mov_imm(5, 0)
-    code += mov_imm(8, 222)            # mmap
-    code.append(SVC)
+    # mmap the input regions at their fixed addresses. Anonymous memory arrives
+    # zeroed, which is what set 3 asks for: the byte after any object is the end
+    # of a mapping rather than another object.
+    for region in range(INPUT_REGIONS):
+        code += mov_imm(0, INPUT_BASE + region * INPUT_STRIDE)
+        code += mov_imm(1, INPUT_SIZE)
+        code += mov_imm(2, 3)              # PROT_READ | PROT_WRITE
+        code += mov_imm(3, 0x32)           # MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED
+        code += mov_imm(4, (1 << 64) - 1)  # fd = -1
+        code += mov_imm(5, 0)
+        code += mov_imm(8, 222)            # mmap
+        code.append(SVC)
     # mmap a stack, because a body that saves anything needs one.
     code += mov_imm(0, STACK_BASE)
     code += mov_imm(1, STACK_SIZE)
@@ -83,27 +91,18 @@ def build(bodies, entry):
     code.append(SVC)
     code += mov_imm(9, STACK_BASE + STACK_SIZE - 16)
     code.append(0x91000000 | (9 << 5) | 31)   # mov sp, x9  (add sp, x9, #0)
-    # copy the pattern into the region.
-    code += mov_imm(1, driver_addr + shift + 0x1000)  # pattern blob, page-aligned past the driver
-    code += mov_imm(2, INPUT_BASE)
-    code += mov_imm(3, INPUT_SIZE)
-    loop = len(code)
-    code.append(ldrb_post(4, 1))
-    code.append(strb_post(4, 2))
-    code.append(subs_imm1(3, 3))
-    code.append(b_ne(loop - len(code)))
     # the fixed input set, with any register the caller overrides.
-    # Set 2, mirroring the harness: five pointers into the mapped region, two
-    # sizes and a flag. A zero argument asks a function to fault.
+    # Set 3, mirroring the harness: each pointer argument in its own zeroed
+    # region, 64 KiB apart, with the two size arguments still sizes.
     fixed = {
         0: INPUT_BASE + 0x100,
-        1: INPUT_BASE + 0x200,
+        1: INPUT_BASE + INPUT_STRIDE + 0x100,
         2: 0x40,
-        3: INPUT_BASE + 0x300,
+        3: INPUT_BASE + INPUT_STRIDE * 2 + 0x100,
         4: 0x10,
-        5: INPUT_BASE + 0x400,
+        5: INPUT_BASE + INPUT_STRIDE * 3 + 0x100,
         6: 1,
-        7: INPUT_BASE + 0x500,
+        7: INPUT_BASE + INPUT_STRIDE * 4 + 0x100,
     }
     for register in range(8):
         code += mov_imm(register, OVERRIDES.get(register, fixed.get(register, 0)))
@@ -128,7 +127,6 @@ def build(bodies, entry):
     code.append(SVC)
 
     driver = b"".join(struct.pack("<I", word) for word in code)
-    pattern = bytes(((index * 37 + 11) & 0xff) for index in range(INPUT_SIZE))
 
     segment = bytearray(driver_addr + 0x2000 - 0x1000)
     for address, body in bodies:
@@ -136,7 +134,6 @@ def build(bodies, entry):
         segment[start:start + len(body)] = body
     start = driver_addr + shift - SEGMENT_BASE
     segment[start:start + len(driver)] = driver
-    segment[start + 0x1000:start + 0x1000 + INPUT_SIZE] = pattern
 
     # ELF64 header, one PT_LOAD, no sections.
     entry_point = driver_addr + shift
