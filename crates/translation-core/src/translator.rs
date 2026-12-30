@@ -24,8 +24,11 @@ const GUEST_REGISTERS: usize = 31;
 /// Version of the supported instruction subset and x86_64 lowering.
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
-/// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 87;
+/// lowered instructions or the emitted x86_64 changes - and whenever the bodies a
+/// code map hands a unit change shape, because the key names the entry and not
+/// the bytes: a body that now ends earlier, or a fragment that is now a body of
+/// its own, emits different code for the same entry offset and the same version.
+pub const TRANSLATOR_CACHE_VERSION: u32 = 88;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
