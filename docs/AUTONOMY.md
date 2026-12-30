@@ -420,6 +420,13 @@ quiet week from a stalled one: a report with nothing in line 1 and nothing in li
   things get a person in front of them. Learned twice on 26 December: once by
   deleting a branch to amend a commit, which closed an open pull request, and once by
   a lookup that matched the wrong row and deleted a live branch instead of a stray one.
+- **Writing a lowering arm before grepping for the instruction.** Before adding an
+  arm, grep the source for the instruction's own form - its mnemonic and its opcode
+  word - not for the feature's name. Learned three times in one week, most recently
+  on `BLR`: the arms for `BranchRegister` and `BranchLinkRegister` were already
+  written and complete, and the feature sat dormant behind one line in
+  `is_supported`, so the duplicate was written and then deleted. The same shape cost
+  a duplicate live listing and a duplicate `ppoll` forward earlier.
 - **Deleting a branch to amend a commit on an open pull request.** Deleting it
   closes the pull request, and GitHub will not reopen it: the button stays disabled
   however many times it is pressed. The amendment is a force-push, or a new commit
