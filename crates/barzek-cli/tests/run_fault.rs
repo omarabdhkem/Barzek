@@ -45,7 +45,10 @@ fn a_guest_fault_is_a_sentence_and_not_a_panic() {
     );
     assert_eq!(
         stderr.trim(),
-        "barzek-run: load_word faulted on a guest memory access at 0xdead00000000",
+        // The instruction's address comes from the block, not from the entry:
+        // the load is at 0x100000240 in the fixture, and the sentence names it
+        // so a reader knows which access faulted rather than only where.
+        "barzek-run: load_word faulted on a guest memory access at 0xdead00000000, in the instruction at 0x100000240",
         "the sentence a person reads when the guest faults"
     );
     assert!(

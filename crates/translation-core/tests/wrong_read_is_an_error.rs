@@ -40,10 +40,18 @@ fn a_read_of_memory_the_guest_does_not_own_is_an_error_with_its_address() {
     match runtime.call_checked(BODY, &mut context) {
         Err(EngineError::GuestMemory {
             address: Some(address),
-        }) => assert_eq!(
-            address, 0xdead_0000,
-            "the error names the address the guest used"
-        ),
+            pc,
+        }) => {
+            assert_eq!(
+                address, 0xdead_0000,
+                "the error names the address the guest used"
+            );
+            assert_eq!(
+                pc,
+                Some(BODY),
+                "the error names the instruction that used it, which here is the first one"
+            );
+        }
         other => panic!("a wrong read has to be an error, not a value: {other:?}"),
     }
 }
@@ -81,9 +89,47 @@ fn the_error_renders_without_naming_a_fault_code() {
         .call_checked(BODY, &mut context)
         .expect_err("the read faults");
     let text = error.to_string();
-    assert_eq!(text, "guest memory access failed at 0xdead0000");
+    // The instruction's address is part of the sentence now: a fault that
+    // named only the address left the reader to guess which of a body's
+    // accesses it was.
+    assert_eq!(
+        text,
+        "guest memory access failed at 0xdead0000, in the instruction at 0x1000"
+    );
     assert!(
         !text.contains("fault 1"),
         "the text names what happened rather than the code: {text}"
     );
+}
+
+/// A fault names the instruction that touched memory, not the block it was in.
+///
+/// This body faults on its **second** instruction on purpose. A body that
+/// faulted on its first would pass with the block entry hard-coded into the
+/// error, and a hard-coded block entry is a plausible number that would make
+/// every fault in a long body point at the same place. Do not simplify this
+/// test to one instruction.
+#[test]
+fn a_fault_names_the_instruction_that_touched_memory() {
+    // `movz x0, #1; ldr x0, [x1]; ret` - the load is at BODY + 4, and it is the
+    // load that faults.
+    let runtime = TranslationRuntime::new(map_of(&[0xd280_0020, 0xf940_0020, 0xd65f_03c0]));
+    let mut memory = GuestMemory::new().expect("guest memory");
+    let mut context = context(&mut memory);
+    context.registers[1] = 0xdead_0000;
+
+    match runtime.call_checked(BODY, &mut context) {
+        Err(EngineError::GuestMemory {
+            address: Some(address),
+            pc,
+        }) => {
+            assert_eq!(address, 0xdead_0000, "the address the guest used");
+            assert_eq!(
+                pc,
+                Some(BODY + 4),
+                "the fault names the load, not the block entry at {BODY:#x}"
+            );
+        }
+        other => panic!("the load has to be an error: {other:?}"),
+    }
 }

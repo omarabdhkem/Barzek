@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 69;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 70;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -281,6 +281,13 @@ pub struct GuestContext {
     /// so a construction that has not thought about the address does not
     /// compile. Inside, the dispatcher is the one writer.
     pub(crate) pc: u64,
+    /// The guest address of the instruction that faulted, when one did.
+    ///
+    /// Recorded by the block at each memory access as the block's entry plus
+    /// the instruction's offset, so it stays position independent. It is the
+    /// last field on purpose: the bridge stubs write `fault_address_valid` and
+    /// `pc` at fixed offsets, and a field added in front of them moves both.
+    pub fault_pc: u64,
 }
 
 impl GuestContext {
@@ -309,6 +316,7 @@ impl GuestContext {
             exception: 0,
             exception_pc: 0,
             fault_address: 0,
+            fault_pc: 0,
             fault_address_valid: 0,
             pc: address,
         }
@@ -1809,6 +1817,8 @@ fn patch_fixups(
 }
 
 const RAX: u8 = 0;
+const R8: u8 = 8;
+const R9: u8 = 9;
 const RSP: u8 = 4;
 const R10: u8 = 10;
 const R11: u8 = 11;
@@ -3768,6 +3778,44 @@ impl Encoder {
         }
     }
 
+    /// Record the guest address of the instruction that is about to touch
+    /// memory, so a fault can name the instruction and not only the address.
+    ///
+    /// The context's `pc` is the one field a helper can read without another
+    /// argument crossing the bridge: the block already holds the context
+    /// pointer in its frame, so this is one immediate, one load and one store
+    /// per memory access. Nothing else reads `pc` during a run - the dispatcher
+    /// writes it when it enters a block - so the last writer before a fault is
+    /// the instruction that faulted.
+    ///
+    /// The address is the block's entry, which the dispatcher left in the
+    /// context, plus this instruction's offset inside the block. The offset is
+    /// the only constant, so the emitted bytes stay position independent: the
+    /// same body translated at two addresses is still the same bytes, which a
+    /// test pins. An absolute address baked into the block would have been
+    /// simpler and would have broken that.
+    ///
+    /// Uses `R8` and `R9`, which no lowering uses and which the entry spill
+    /// leaves free: `RAX` and `R11` are both live at some of the call sites -
+    /// the post-index pair store keeps its index in `RAX` across the address
+    /// store - and a version that clobbered them turned every stack write in a
+    /// callee into a host address.
+    fn record_access_pc(&mut self) {
+        // A body can be translated at an address below the entry it was
+        // reached from, so the delta is signed and wraps rather than
+        // panicking; the low 32 bits are the addend either way.
+        let offset = self.current_pc.wrapping_sub(self.block_entry) as i32;
+        self.load_frame(R8, CONTEXT_SLOT);
+        self.mem_op(0x8b, R9, R8, crate::GuestContext::PC_OFFSET as i32);
+        self.add_immediate(R9, offset);
+        self.mem_op(
+            0x89,
+            R9,
+            R8,
+            std::mem::offset_of!(crate::GuestContext, fault_pc) as i32,
+        );
+    }
+
     fn lower_memory(&mut self, load: bool, rt: u8, rn: u8, offset: i64, width: u64) {
         let base_offset = if rn == 31 {
             SP_OFFSET
@@ -3779,6 +3827,7 @@ impl Encoder {
             self.add_immediate(R11, offset as i32);
         }
         self.store_frame(HELPER_ADDRESS_SLOT, R11);
+        self.record_access_pc();
 
         if !load {
             if rt == 31 {
@@ -3835,11 +3884,13 @@ impl Encoder {
             // The access happens at the base; the base then moves to the
             // indexed address, which is kept for the write-back below.
             self.store_frame(HELPER_ADDRESS_SLOT, R11);
+            self.record_access_pc();
             self.alu_register(0x03, R11, RAX); // add r11, rax
             self.store_frame(TEMP_SLOT, R11);
         } else {
             self.alu_register(0x03, R11, RAX); // add r11, rax
             self.store_frame(HELPER_ADDRESS_SLOT, R11);
+            self.record_access_pc();
         }
         if !load {
             if rt == 31 {
@@ -3924,6 +3975,7 @@ impl Encoder {
             self.add_immediate(R11, offset as i32);
         }
         self.store_frame(HELPER_ADDRESS_SLOT, R11);
+        self.record_access_pc();
         if width == 16 {
             // One element, one call, through the bridge that takes the scratch's
             // address: a fault leaves the register untouched rather than half
@@ -4251,6 +4303,7 @@ impl Encoder {
         };
         self.load_frame(R11, base_disp);
         self.store_frame(HELPER_ADDRESS_SLOT, R11);
+        self.record_access_pc();
         self.call_memory_helper(true, u64::from(width));
         // The old value has to survive the store path's own helper call.
         self.store_frame(TEMP_SLOT, RAX);
@@ -4280,6 +4333,7 @@ impl Encoder {
         };
         self.load_frame(R11, base_disp);
         self.store_frame(HELPER_ADDRESS_SLOT, R11);
+        self.record_access_pc();
         self.call_memory_helper(true, width);
         // The loaded value has to survive the store path's own helper call.
         self.store_frame(TEMP_SLOT, RAX);
@@ -4371,6 +4425,7 @@ impl Encoder {
         };
         self.load_frame(R11, base_disp);
         self.store_frame(HELPER_ADDRESS_SLOT, R11);
+        self.record_access_pc();
         self.mov_imm64(R11, u64::from(width));
         self.store_frame(TEMP_SLOT, R11);
         self.call_exclusive_helper(true);
@@ -4388,6 +4443,7 @@ impl Encoder {
         };
         self.load_frame(R11, base_disp);
         self.store_frame(HELPER_ADDRESS_SLOT, R11);
+        self.record_access_pc();
         if rt == 31 {
             self.code.extend_from_slice(&[0x31, 0xc0]); // xor eax, eax
         } else {
@@ -4563,6 +4619,7 @@ impl Encoder {
         self.load_frame(R11, register_offset(rt as usize));
         for element in 0..(arm64::CACHE_LINE_BYTES / 16) {
             self.store_frame(HELPER_ADDRESS_SLOT, R11);
+            self.record_access_pc();
             self.call_memory_helper16b(false);
             if element + 1 != arm64::CACHE_LINE_BYTES / 16 {
                 self.load_frame(R11, HELPER_ADDRESS_SLOT);
@@ -4675,6 +4732,7 @@ impl Encoder {
                 self.add_immediate(R11, element as i32);
             }
             self.store_frame(HELPER_ADDRESS_SLOT, R11);
+            self.record_access_pc();
             if !load {
                 self.vector_address_into(R10, register);
                 for half in 0..2usize {
@@ -4941,6 +4999,7 @@ impl Encoder {
             self.load_frame(R11, base_disp);
         }
         self.store_frame(HELPER_ADDRESS_SLOT, R11);
+        self.record_access_pc();
 
         if !load {
             if rt == 31 {
@@ -5044,12 +5103,14 @@ impl Encoder {
             self.load_frame(R11, base_disp);
         }
         self.store_frame(HELPER_ADDRESS_SLOT, R11);
+        self.record_access_pc();
         self.add_immediate(R11, i32::from(width));
         self.store_frame(TEMP2_SLOT, R11);
 
         self.lower_pair_access(load, rt, width);
         self.load_frame(R11, TEMP2_SLOT);
         self.store_frame(HELPER_ADDRESS_SLOT, R11);
+        self.record_access_pc();
         self.lower_pair_access(load, rt2, width);
 
         if mode == arm64::AddressMode::PostIndex {
@@ -5108,6 +5169,7 @@ impl Encoder {
         self.store_frame(HELPER_VALUE_SLOT, RAX);
         self.guest_address(R11, self.current_pc);
         self.store_frame(HELPER_ADDRESS_SLOT, R11);
+        self.record_access_pc();
         self.load_frame(RAX, CONTEXT_SLOT);
         self.mem_op(
             0x8b,

@@ -219,6 +219,13 @@ fn call(
         Ok(result) => Ok(result),
         Err(EngineError::GuestMemory {
             address: Some(address),
+            pc: Some(pc),
+        }) => Err(format!(
+            "{function} faulted on a guest memory access at {address:#x}, in the instruction at {pc:#x}"
+        )),
+        Err(EngineError::GuestMemory {
+            address: Some(address),
+            pc: None,
         }) => Err(format!(
             "{function} faulted on a guest memory access at {address:#x}"
         )),

@@ -54,6 +54,14 @@ pub enum EngineError {
     GuestMemory {
         /// The address the guest used, when the block recorded one.
         address: Option<u64>,
+        /// The guest address of the instruction that touched it, when the
+        /// block recorded one.
+        ///
+        /// The same validity flag guards both: a block that names an address
+        /// has already stored the instruction it belongs to, and a fault with
+        /// no address is a fault no instruction caused - the entry guard, or a
+        /// body that ran off its end.
+        pc: Option<u64>,
     },
     /// The guest used up the chain's step budget.
     StepBudget {
@@ -94,8 +102,16 @@ impl std::fmt::Display for EngineError {
         match self {
             Self::GuestMemory {
                 address: Some(address),
+                pc: Some(pc),
+            } => write!(
+                formatter,
+                "guest memory access failed at {address:#x}, in the instruction at {pc:#x}"
+            ),
+            Self::GuestMemory {
+                address: Some(address),
+                pc: None,
             } => write!(formatter, "guest memory access failed at {address:#x}"),
-            Self::GuestMemory { address: None } => {
+            Self::GuestMemory { address: None, .. } => {
                 write!(
                     formatter,
                     "guest memory access failed at an address the guest did not name"
@@ -331,6 +347,7 @@ impl TranslationRuntime {
                 exception: 0,
                 exception_pc: 0,
                 fault_address: 0,
+                fault_pc: 0,
                 fault_address_valid: 0,
                 pc,
             };
@@ -641,6 +658,7 @@ impl TranslationRuntime {
             0 => None,
             crate::GUEST_MEMORY_FAULT => Some(EngineError::GuestMemory {
                 address: (context.fault_address_valid != 0).then_some(context.fault_address),
+                pc: (context.fault_address_valid != 0).then_some(context.fault_pc),
             }),
             crate::STEP_BUDGET_FAULT => Some(EngineError::StepBudget {
                 max_steps: crate::MAX_EXECUTION_STEPS as u64,
