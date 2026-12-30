@@ -270,6 +270,11 @@ pub struct LoadedLibrary {
     /// thread pointer. Assigned by the loader before any fixup is planned, so
     /// `R_AARCH64_TLS_TPREL64` can be applied as `offset + addend`.
     tls_offset: u64,
+    /// Every function range the object's `.eh_frame` names, in its own virtual
+    /// addresses. Read from the file at parse time because the section headers
+    /// are not part of any `PT_LOAD` segment and so are absent from the image
+    /// the guest sees.
+    fde_ranges: Vec<(u64, u64)>,
 }
 
 /// One object's thread-local block, from its `PT_TLS` segment.
@@ -378,6 +383,9 @@ impl LoadedLibrary {
 /// object the set loaded, and a refusal names the object it was expected from.
 struct RawObject {
     elf_digest: ElfDigest,
+    /// The `.eh_frame` ranges, read from the file: section headers are not in
+    /// any `PT_LOAD` segment, so the image does not carry them.
+    fde_ranges: Vec<(u64, u64)>,
     image: Box<[u8]>,
     base: u64,
     /// The guest window this object holds, handed on to the `LoadedLibrary`.
@@ -496,6 +504,7 @@ impl RawObject {
             got_slots: self.got_slots,
             tls: self.tls,
             tls_offset: self.tls_offset,
+            fde_ranges: self.fde_ranges,
         }
     }
 }
@@ -695,8 +704,16 @@ fn parse_object(bytes: &[u8]) -> Result<RawObject, ElfError> {
         })
         .transpose()?;
 
+    // Read here rather than from the image: the section headers sit outside
+    // every `PT_LOAD` segment, so the guest's image does not hold them. A file
+    // with no `.eh_frame` yields no candidates, which is a smaller map rather
+    // than a failed load.
+    let fde_ranges = eh_frame_ranges(bytes)
+        .map(|ranges| ranges.ranges)
+        .unwrap_or_default();
     Ok(RawObject {
         elf_digest,
+        fde_ranges,
         image: image.into_boxed_slice(),
         base,
         window,
@@ -800,6 +817,14 @@ impl LoadedLibrary {
     /// this at [`Self::base`] in guest memory. It is the loader's buffer rather
     /// than the file, so a relocation the loader applied is visible to the
     /// guest instead of being a byte on disk the guest never sees.
+    /// Every function range this object's `.eh_frame` names, in the object's own
+    /// virtual addresses: the candidates for bodies no symbol describes.
+    pub fn fde_ranges(&self) -> &[(u64, u64)] {
+        &self.fde_ranges
+    }
+
+    /// The loaded image, as the guest sees it: `base` plus this buffer's
+    /// offsets, with the relocations this loader applied already in place.
     pub fn image(&self) -> &[u8] {
         &self.image
     }

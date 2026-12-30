@@ -17,6 +17,7 @@
 
 use crate::{CodeMap, CodeMapError};
 
+use crate::arm64::{Arm64Instruction, decode};
 use crate::guest::elf::{ElfError, LoadedLibrary};
 
 /// Build a code map covering every function `library` defines.
@@ -28,6 +29,35 @@ pub fn code_map_for(library: &LoadedLibrary) -> Result<CodeMap, ElfError> {
     let mut bodies: Vec<(u64, Vec<u8>)> = Vec::new();
     for symbol in library.symbols()? {
         bodies.push((symbol.address, library.code_for(&symbol)?.to_vec()));
+    }
+    // Bodies no symbol names. A stripped object keeps its unwind tables, and an
+    // FDE names a start for every function the unwinder can cross, so the map
+    // takes each of those starts whose body decodes to a terminator.
+    //
+    // It does not ask whether the translator accepts the body: the map says
+    // where bodies are, the translator says what can be done with them. A map
+    // that held only what lowers would answer a call to an undecodable-but-real
+    // body with "no body here", when the truth is that the body exists and the
+    // decoder refuses it - and the translator's own refusal names the word.
+    let image = library.image();
+    let base = library.base();
+    let known: std::collections::BTreeSet<u64> =
+        bodies.iter().map(|(address, _)| *address).collect();
+    for (start, end) in library.fde_ranges() {
+        let (start, end) = (base + start, base + end);
+        if known.contains(&start) {
+            continue;
+        }
+        let (Ok(from), Ok(to)) = (usize::try_from(start - base), usize::try_from(end - base))
+        else {
+            continue;
+        };
+        let Some(code) = image.get(from..to) else {
+            continue;
+        };
+        if decodes_to_a_terminator(code) {
+            bodies.push((start, code.to_vec()));
+        }
     }
     // What the loader wrote into a GOT slot is the only thing that tells the
     // translator where an indirect call goes, so it travels with the map.
@@ -127,4 +157,35 @@ pub fn split_at_call_sites(address: u64, code: &[u8]) -> Vec<(u64, &[u8])> {
         regions.push((address + *start as u64, &code[*start..end]));
     }
     regions
+}
+
+/// Does this body decode, instruction by instruction, to a `ret` or a branch
+/// that leaves it?
+///
+/// The map needs a length it can trust before it will hold a body, and a body
+/// that runs into a word the decoder refuses, or off its end without a
+/// terminator, has no such length. Whether the translator can then lower it is a
+/// separate question, asked later and answered by the translator itself.
+fn decodes_to_a_terminator(code: &[u8]) -> bool {
+    if code.is_empty() || !code.len().is_multiple_of(4) {
+        return false;
+    }
+    let end = code.len() as u64;
+    for (index, chunk) in code.as_chunks::<4>().0.iter().enumerate() {
+        let Ok(instruction) = decode(u32::from_le_bytes(*chunk), index * 4) else {
+            return false;
+        };
+        match instruction {
+            Arm64Instruction::Return => return true,
+            Arm64Instruction::Branch { displacement } => {
+                let here = (index as u64) * 4;
+                let target = here.wrapping_add(displacement as u64);
+                if target >= end {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
