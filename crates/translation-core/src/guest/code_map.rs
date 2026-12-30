@@ -55,6 +55,19 @@ pub fn code_map_for(library: &LoadedLibrary) -> Result<CodeMap, ElfError> {
         let Some(code) = image.get(from..to) else {
             continue;
         };
+        // An FDE range ends where the unwinder was told it ends, which is the
+        // next function's alignment boundary rather than this function's last
+        // instruction. On a musl image, where a symbol with `st_size == 0`
+        // produces no body at all, that padding is the only extent the function
+        // has: `__set_thread_area` is twelve bytes and its range is sixteen, so
+        // the body ended in two `0x00000000` words that are not instructions and
+        // the whole function was refused.
+        //
+        // The trim is trailing zero words only, and it is deliberately not a
+        // truncation at the first terminator: `envz_merge` ends with `ret` at
+        // `0x9bd74` and has a real `mov w0, #0; ret` fragment at `0x9bd78`, and
+        // cutting at the terminator would delete it.
+        let code = trim_trailing_zero_words(code);
         if fde_range_is_a_body(code) {
             bodies.push((start, code.to_vec()));
         }
@@ -257,6 +270,19 @@ fn sign_extend(value: u32, bits: u32) -> i64 {
     ((value << shift) as i32 >> shift) as i64
 }
 
+/// Drop the zero words a body carries past its last instruction.
+///
+/// `0x00000000` is `UDF #0`, the permanently-undefined encoding: it traps if it
+/// runs, and a compiler never emits it as code. At the end of an FDE range it is
+/// the linker's alignment padding, and a body that keeps it cannot be translated.
+fn trim_trailing_zero_words(code: &[u8]) -> &[u8] {
+    let mut end = code.len();
+    while end >= 4 && code[end - 4..end] == [0, 0, 0, 0] {
+        end -= 4;
+    }
+    &code[..end]
+}
+
 /// Whether an FDE range is a body the map should hold.
 ///
 /// The FDE is the authority on where a function starts and how long it is: the
@@ -399,6 +425,50 @@ mod tests {
         runtime
             .translates(start)
             .expect("a body whose branch crosses a call-site cut translates");
+    }
+
+    /// The padding an FDE range carries past its last instruction is not part
+    /// of the body, and a body that keeps it cannot translate.
+    ///
+    /// `__set_thread_area` in a zig-built musl static binary is the case:
+    /// `msr tpidr_el0, x0; mov w0, #0; ret` at `0x10106cc`, then two zero words
+    /// at `0x10106d8`, and its FDE range is sixteen bytes for a twelve-byte
+    /// function because the symbol's `st_size` is zero and the range is the only
+    /// extent it has.
+    #[test]
+    fn a_body_does_not_carry_its_trailing_padding() {
+        let code = words(&[MOV_W0_ZERO, RET, 0, 0]);
+        assert_eq!(
+            trim_trailing_zero_words(&code),
+            &words(&[MOV_W0_ZERO, RET])[..],
+            "the zero words after the return are padding, not body"
+        );
+        assert_eq!(
+            trim_trailing_zero_words(&words(&[MOV_W0_ZERO, RET])),
+            &words(&[MOV_W0_ZERO, RET])[..],
+            "a body that ends in an instruction keeps all of itself"
+        );
+        assert_eq!(
+            trim_trailing_zero_words(&[]),
+            &[][..],
+            "an empty body stays empty"
+        );
+    }
+
+    /// The trim must not become a truncation at the first terminator: a real
+    /// fragment after a `ret` is code, and cutting there would delete the body
+    /// that `envz_merge` needs.
+    #[test]
+    fn a_fragment_after_a_return_is_not_padding() {
+        let fragment = 0x1010;
+        let body = words(&[bl(0x1000, fragment), RET, NOP, NOP, MOV_W0_ZERO, RET]);
+        let trimmed = trim_trailing_zero_words(&body);
+        assert_eq!(
+            trimmed.len(),
+            body.len(),
+            "a body that does not end in zero words keeps its length"
+        );
+        assert!(fde_range_is_a_body(trimmed), "and it is still a body");
     }
 
     /// An FDE range is a body when it begins with an instruction, whatever it
