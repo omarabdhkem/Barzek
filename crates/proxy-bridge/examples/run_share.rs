@@ -114,7 +114,7 @@ fn main() {
             }
         }
         match enter(&runtime, address) {
-            Ok(digest) => println!("returned {digest:#x}"),
+            Ok((returned, digest)) => println!("returned x0={returned:#x} region={digest:#x}"),
             Err(reason) => println!("faulted {reason}"),
         }
         return;
@@ -196,17 +196,28 @@ fn main() {
             // process is a bucket here, not the end of the run. The child prints
             // one line and exits; a signal is the crash bucket.
             match run_in_a_child(&manifest, function.address, depth) {
-                ChildOutcome::Returned(digest) => {
+                ChildOutcome::Returned { returned, region } => {
                     tally.returned += 1;
-                    *tally.returned_digests.entry(digest).or_default() += 1;
+                    *tally.returned_digests.entry(region).or_default() += 1;
                     if let Some(script) = oracle.as_deref() {
                         match oracle_answer(script, &manifest, function.address, depth) {
-                            Some(reference) if reference == digest => tally.matched += 1,
-                            Some(reference) => {
+                            Some((reference_x0, reference_region))
+                                if same_answer(
+                                    returned,
+                                    region,
+                                    reference_x0,
+                                    reference_region,
+                                    library.bytes.len() as u64,
+                                ) =>
+                            {
+                                tally.matched += 1
+                            }
+                            Some((reference_x0, reference_region)) => {
                                 tally.mismatched += 1;
-                                if tally.mismatch_names.len() < 5 {
+                                if tally.mismatch_names.len() < 6 {
                                     tally.mismatch_names.push(format!(
-                                        "{}: engine {digest:#x}, qemu {reference:#x}",
+                                        "{}: engine x0={returned:#x} region={region:#x}, \
+                                         qemu x0={reference_x0:#x} region={reference_region:#x}",
                                         function.name
                                     ));
                                 }
@@ -246,6 +257,15 @@ fn main() {
         println!("  entered and returned: {}", tally.returned);
         println!("  entered and faulted: {}", tally.faulted);
         if oracle.is_some() {
+            // The four counts are not a partition of a fixed corpus: a function
+            // only reaches the comparison if it got far enough to be entered, so
+            // as the faulted bucket shrinks the addressable pool grows and the
+            // matched count can fall while the engine gets better.
+            println!(
+                "  the pool below is conditional on the faulted bucket: functions that did not \
+                 enter are not counted in it, so these counts are not a partition of the corpus \
+                 and a smaller matched count is not necessarily a regression"
+            );
             println!("  matched qemu: {}", tally.matched);
             println!("  mismatched qemu: {}", tally.mismatched);
             for name in &tally.mismatch_names {
@@ -471,7 +491,7 @@ fn unit_at_depth<'a>(
 
 /// What one child process reported.
 enum ChildOutcome {
-    Returned(u64),
+    Returned { returned: u64, region: u64 },
     Faulted(String),
     Crashed(String),
 }
@@ -496,9 +516,9 @@ fn run_in_a_child(manifest: &str, address: u64, depth: usize) -> ChildOutcome {
     let text = String::from_utf8_lossy(&output.stdout);
     let line = text.lines().next().unwrap_or("").trim().to_owned();
     if let Some(rest) = line.strip_prefix("returned ")
-        && let Ok(digest) = u64::from_str_radix(rest.trim_start_matches("0x"), 16)
+        && let Some((returned, region)) = parse_answer(rest)
     {
-        return ChildOutcome::Returned(digest);
+        return ChildOutcome::Returned { returned, region };
     }
     if let Some(rest) = line.strip_prefix("faulted ") {
         return ChildOutcome::Faulted(rest.to_owned());
@@ -513,9 +533,60 @@ fn run_in_a_child(manifest: &str, address: u64, depth: usize) -> ChildOutcome {
     ChildOutcome::Crashed(signal)
 }
 
+/// Where the qemu leg places the code, which the script fixes. A return value
+/// inside the image is compared as an offset from the image base, because the
+/// two sides do not place the image at the same address.
+const ORACLE_SEGMENT_BASE: u64 = 0x4000_0000;
+/// The lowest address the qemu leg's segment covers.
+const ORACLE_SEGMENT_LOW: u64 = 0x1000;
+
+/// Is the engine's answer the same as the reference's?
+///
+/// The region must be byte-identical. The return value must be equal, or - when
+/// both sides return an address inside the image they loaded, which is what a
+/// function returning a string constant does - the same offset into that image.
+/// Comparing raw addresses would call every such function a mismatch for a
+/// reason that is not a wrong answer.
+fn same_answer(
+    returned: u64,
+    region: u64,
+    reference_x0: u64,
+    reference_region: u64,
+    image_length: u64,
+) -> bool {
+    if region != reference_region {
+        return false;
+    }
+    if returned == reference_x0 {
+        return true;
+    }
+    let engine_inside = returned >= ORACLE_SEGMENT_LOW && returned < image_length;
+    let reference_inside = reference_x0 >= ORACLE_SEGMENT_BASE;
+    if engine_inside && reference_inside {
+        return returned == reference_x0 - ORACLE_SEGMENT_BASE + ORACLE_SEGMENT_LOW;
+    }
+    false
+}
+
+/// Parse `x0=0x.. region=0x..` into the two values.
+fn parse_answer(text: &str) -> Option<(u64, u64)> {
+    let mut returned = None;
+    let mut region = None;
+    for field in text.split_whitespace() {
+        let (name, value) = field.split_once('=')?;
+        let value = u64::from_str_radix(value.trim_start_matches("0x"), 16).ok()?;
+        match name {
+            "x0" => returned = Some(value),
+            "region" => region = Some(value),
+            _ => return None,
+        }
+    }
+    Some((returned?, region?))
+}
+
 /// Ask the qemu leg what the same function answers, or `None` when it cannot
 /// answer at all - which is a bucket of its own, not a mismatch.
-fn oracle_answer(script: &str, manifest: &str, address: u64, depth: usize) -> Option<u64> {
+fn oracle_answer(script: &str, manifest: &str, address: u64, depth: usize) -> Option<(u64, u64)> {
     let output = std::process::Command::new("python3")
         .arg(script)
         .arg(manifest)
@@ -526,7 +597,18 @@ fn oracle_answer(script: &str, manifest: &str, address: u64, depth: usize) -> Op
     let text = String::from_utf8_lossy(&output.stdout);
     let line = text.lines().next().unwrap_or("").trim();
     let rest = line.strip_prefix("returned ")?;
-    u64::from_str_radix(rest.trim_start_matches("0x"), 16).ok()
+    let mut returned = None;
+    let mut region = None;
+    for field in rest.split_whitespace() {
+        let (name, value) = field.split_once('=')?;
+        let value = u64::from_str_radix(value.trim_start_matches("0x"), 16).ok()?;
+        match name {
+            "x0" => returned = Some(value),
+            "region" => region = Some(value),
+            _ => return None,
+        }
+    }
+    Some((returned?, region?))
 }
 
 /// The cause the translator named, as one line, so the refusal rows stay a
@@ -544,7 +626,7 @@ fn cause_of(error: &translation_core::TranslationError) -> String {
 
 /// Enter `address` with the fixed input set and return a digest of what came
 /// back: the return value and the input region's bytes after the call.
-fn enter(runtime: &TranslationRuntime, address: u64) -> Result<u64, String> {
+fn enter(runtime: &TranslationRuntime, address: u64) -> Result<(u64, u64), String> {
     let mut memory = GuestMemory::new().map_err(|error| format!("guest memory: {error}"))?;
     let pattern: Vec<u8> = (0..INPUT_SIZE)
         .map(|index| ((index * 37 + 11) & 0xff) as u8)
@@ -579,14 +661,14 @@ fn enter(runtime: &TranslationRuntime, address: u64) -> Result<u64, String> {
         .find(|(base, _)| *base == INPUT_BASE)
         .map(|(_, bytes)| bytes.to_vec())
         .unwrap_or_default();
-    Ok(digest(returned, &region))
+    Ok((returned, digest(&region)))
 }
 
 /// FNV-1a over the return value and the region, so both sides of a comparison
 /// can compute it the same way.
-fn digest(returned: u64, region: &[u8]) -> u64 {
+fn digest(region: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in returned.to_le_bytes().iter().chain(region.iter()) {
+    for byte in region.iter() {
         hash ^= *byte as u64;
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }

@@ -144,10 +144,10 @@ def build(bodies, entry):
 
 QEMU = os.environ.get("QEMU_AARCH64", "qemu-aarch64-static")
 
-def digest(returned, region):
-    """FNV-1a over the return value and the region, as the harness computes it."""
+def digest(region):
+    """FNV-1a over the region alone, as the harness computes it."""
     hash = 0xcbf29ce484222325
-    for byte in struct.pack("<Q", returned) + region:
+    for byte in region:
         hash ^= byte
         hash = (hash * 0x100000001b3) & ((1 << 64) - 1)
     return hash
@@ -214,7 +214,7 @@ def main(argv):
         return 0
     returned = struct.unpack("<Q", run.stdout[:8])[0]
     region = run.stdout[8:8 + INPUT_SIZE]
-    print("returned %#x" % digest(returned, region))
+    print("returned x0=%#x region=%#x" % (returned, digest(region)))
     return 0
 
 
