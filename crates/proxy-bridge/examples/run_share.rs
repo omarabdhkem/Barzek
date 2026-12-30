@@ -83,6 +83,18 @@ fn main() {
             eprintln!("run_share: --one wants an address");
             std::process::exit(2);
         });
+        let mut arguments_for_entry = ARGUMENTS;
+        if let Some(list) = flag_value(&arguments, "--args") {
+            for field in list.split(',') {
+                if let Some((name, value)) = field.split_once('=') {
+                    let register: usize = name.trim_start_matches('x').parse().unwrap_or(0);
+                    if register < 8 {
+                        arguments_for_entry[register] =
+                            parse_number(value).unwrap_or(arguments_for_entry[register]);
+                    }
+                }
+            }
+        }
         let depth = flag_value(&arguments, "--depth")
             .and_then(|value| value.parse().ok())
             .unwrap_or(0);
@@ -113,7 +125,7 @@ fn main() {
                 return;
             }
         }
-        match enter(&runtime, address) {
+        match enter(&runtime, address, arguments_for_entry) {
             Ok((returned, digest, region)) => println!(
                 "returned x0={returned:#x} region={digest:#x} bytes={}",
                 region
@@ -663,7 +675,11 @@ fn cause_of(error: &translation_core::TranslationError) -> String {
 
 /// Enter `address` with the fixed input set and return a digest of what came
 /// back: the return value and the input region's bytes after the call.
-fn enter(runtime: &TranslationRuntime, address: u64) -> Result<(u64, u64, Vec<u8>), String> {
+fn enter(
+    runtime: &TranslationRuntime,
+    address: u64,
+    arguments_for_entry: [u64; 8],
+) -> Result<(u64, u64, Vec<u8>), String> {
     let mut memory = GuestMemory::new().map_err(|error| format!("guest memory: {error}"))?;
     let pattern: Vec<u8> = (0..INPUT_SIZE)
         .map(|index| ((index * 37 + 11) & 0xff) as u8)
@@ -673,7 +689,7 @@ fn enter(runtime: &TranslationRuntime, address: u64) -> Result<(u64, u64, Vec<u8
         .map_err(|error| format!("mapping the input region: {error}"))?;
 
     let mut registers = [0u64; 31];
-    registers[..8].copy_from_slice(&ARGUMENTS);
+    registers[..8].copy_from_slice(&arguments_for_entry);
     let mut context = GuestContext::entered_at(address);
     context.registers = registers;
     context.sp = memory.stack_pointer();
