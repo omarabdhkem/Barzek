@@ -301,3 +301,56 @@ fn the_runs_word_decodes_as_an_insert() {
         other => panic!("0xb374cf43 decoded as {other:?}, not a bitfield"),
     }
 }
+
+/// `UBFM <Wd|Xd>, <Wn|Xn>, #immr, #imms`: `opc` is 10 where `BFM`'s is 01.
+const fn ubfm(wide: bool, immr: u8, imms: u8, rn: u8, rd: u8) -> u32 {
+    let sf = wide as u32;
+    (sf << 31)
+        | (0b10 << 29)
+        | 0x1300_0000
+        | (sf << 22)
+        | ((immr as u32) << 16)
+        | ((imms as u32) << 10)
+        | ((rn as u32) << 5)
+        | rd as u32
+}
+
+/// `LSL <Wd|Xd>, <Wn|Xn>, #shift` in the unsigned bitfield form, which is
+/// `UBFM` with `immr = datasize - shift` and `imms = width - 1`. Here the field
+/// lands at `datasize - immr`, exactly as `BFI`'s does, so the mask is the ones
+/// rotated right by `immr` - the same placement rule, in the unsigned family.
+///
+/// glibc's `__drand48_iterate` builds its 48-bit state with this alias:
+/// `ubfm w3, w3, #16, #15` puts the second of the three shorts at bit 16. With
+/// the field masked to its own low bits instead of to the rotated ones the
+/// middle short is lost, and the state is 0x1234_0000_9abc where it should be
+/// 0x1234_5678_9abc - a wrong number rather than a fault, which is why it took
+/// running a real library function to find.
+#[test]
+fn the_unsigned_bitfield_lsl_alias_places_its_field_above_bit_zero() {
+    // `lsl w0, w1, #16`.
+    check(
+        "lsl w0, w1, #16",
+        ubfm(false, 16, 15, 1, 0),
+        0,
+        0x5678,
+        0x5678_0000,
+    );
+    // `lsl x0, x1, #16` in the 64-bit form: `imms = 63 - shift`, so the field
+    // is 48 bits wide and the whole source survives the shift.
+    check(
+        "lsl x0, x1, #16",
+        ubfm(true, 48, 47, 1, 0),
+        0,
+        0x1234_5678,
+        0x1234_5678_0000,
+    );
+    // And the `lsr` alias, which is the `imms >= immr` side, still extracts.
+    check(
+        "lsr w0, w1, #16",
+        ubfm(false, 16, 31, 1, 0),
+        0,
+        0x1234_5678,
+        0x1234,
+    );
+}

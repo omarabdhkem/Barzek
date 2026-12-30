@@ -150,6 +150,22 @@ pub enum UnsupportedDetail {
     Fixups(Vec<RefusedFixup>),
 }
 
+/// One `R_AARCH64_IRELATIVE` fixup whose slot has to be filled by running the
+/// resolver the addend names.
+///
+/// The loader cannot run it: it maps and applies, and a resolver is guest code.
+/// So the slot is recorded here, left holding the resolver's own address, and
+/// resolved eagerly by whoever holds the engine immediately after the load -
+/// never lazily, because a slot still pending when something calls through it
+/// is a state the engine should not have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PendingIfunc {
+    /// The guest address of the slot the resolved address is written to.
+    pub slot: u64,
+    /// The guest address of the resolver that chooses the implementation.
+    pub resolver: u64,
+}
+
 /// One relocation fixup the loader refused.
 ///
 /// The message is the line a single refusal printed, so a reader who has seen
@@ -254,6 +270,11 @@ pub struct LoadedLibrary {
     /// thread pointer. Assigned by the loader before any fixup is planned, so
     /// `R_AARCH64_TLS_TPREL64` can be applied as `offset + addend`.
     tls_offset: u64,
+    /// Every function range the object's `.eh_frame` names, in its own virtual
+    /// addresses. Read from the file at parse time because the section headers
+    /// are not part of any `PT_LOAD` segment and so are absent from the image
+    /// the guest sees.
+    fde_ranges: Vec<(u64, u64)>,
 }
 
 /// One object's thread-local block, from its `PT_TLS` segment.
@@ -345,7 +366,8 @@ impl LoadedLibrary {
         // so an import it does not define is refused by name rather than bound
         // to zero.
         let mut refusals = Vec::new();
-        let plan = plan_relocations(&object, &[&object], &mut refusals)?;
+        let mut pending = Vec::new();
+        let plan = plan_relocations(&object, &[&object], &mut refusals, &mut pending)?;
         if !refusals.is_empty() {
             return Err(ElfError::Unsupported(UnsupportedDetail::Fixups(refusals)));
         }
@@ -361,6 +383,9 @@ impl LoadedLibrary {
 /// object the set loaded, and a refusal names the object it was expected from.
 struct RawObject {
     elf_digest: ElfDigest,
+    /// The `.eh_frame` ranges, read from the file: section headers are not in
+    /// any `PT_LOAD` segment, so the image does not carry them.
+    fde_ranges: Vec<(u64, u64)>,
     image: Box<[u8]>,
     base: u64,
     /// The guest window this object holds, handed on to the `LoadedLibrary`.
@@ -479,6 +504,7 @@ impl RawObject {
             got_slots: self.got_slots,
             tls: self.tls,
             tls_offset: self.tls_offset,
+            fde_ranges: self.fde_ranges,
         }
     }
 }
@@ -678,8 +704,16 @@ fn parse_object(bytes: &[u8]) -> Result<RawObject, ElfError> {
         })
         .transpose()?;
 
+    // Read here rather than from the image: the section headers sit outside
+    // every `PT_LOAD` segment, so the guest's image does not hold them. A file
+    // with no `.eh_frame` yields no candidates, which is a smaller map rather
+    // than a failed load.
+    let fde_ranges = eh_frame_ranges(bytes)
+        .map(|ranges| ranges.ranges)
+        .unwrap_or_default();
     Ok(RawObject {
         elf_digest,
+        fde_ranges,
         image: image.into_boxed_slice(),
         base,
         window,
@@ -757,6 +791,25 @@ impl LoadedLibrary {
         memory.map_region(self.base, self.image.to_vec())
     }
 
+    /// Write one word of this object's image at a guest address, so a fixup
+    /// the engine performs after the load (an ifunc slot) is part of the image
+    /// the next map sees rather than a value only one memory holds.
+    pub(crate) fn write_word(&mut self, address: u64, value: u64) -> Result<(), ElfError> {
+        let offset = address.checked_sub(self.base).ok_or_else(|| {
+            ElfError::Malformed(format!("{address:#x} is below this object's base"))
+        })? as usize;
+        let end = offset
+            .checked_add(8)
+            .ok_or_else(|| ElfError::Malformed("ifunc slot offset overflow".into()))?;
+        if end > self.image.len() {
+            return Err(ElfError::Malformed(format!(
+                "{address:#x} is outside this object's image"
+            )));
+        }
+        self.image[offset..end].copy_from_slice(&value.to_le_bytes());
+        Ok(())
+    }
+
     /// The loaded image, as the guest sees it: `base` plus this buffer's
     /// offsets, with the relocations this loader applied already in place.
     ///
@@ -764,6 +817,14 @@ impl LoadedLibrary {
     /// this at [`Self::base`] in guest memory. It is the loader's buffer rather
     /// than the file, so a relocation the loader applied is visible to the
     /// guest instead of being a byte on disk the guest never sees.
+    /// Every function range this object's `.eh_frame` names, in the object's own
+    /// virtual addresses: the candidates for bodies no symbol describes.
+    pub fn fde_ranges(&self) -> &[(u64, u64)] {
+        &self.fde_ranges
+    }
+
+    /// The loaded image, as the guest sees it: `base` plus this buffer's
+    /// offsets, with the relocations this loader applied already in place.
     pub fn image(&self) -> &[u8] {
         &self.image
     }
@@ -1161,6 +1222,8 @@ struct Planning<'a> {
     scope: &'a [&'a RawObject],
     /// Every fixup refused so far, across the whole set.
     refusals: &'a mut Vec<RefusedFixup>,
+    /// Every ifunc slot this load has to resolve once the engine is available.
+    pending: &'a mut Vec<PendingIfunc>,
     /// Where this object's thread-local block starts, relative to the thread
     /// pointer.
     tls_offset: u64,
@@ -1170,6 +1233,7 @@ fn plan_relocations(
     object: &RawObject,
     scope: &[&RawObject],
     refusals: &mut Vec<RefusedFixup>,
+    pending: &mut Vec<PendingIfunc>,
 ) -> Result<Vec<(usize, u64, bool)>, ElfError> {
     // Where this object's thread-local block starts, relative to the thread
     // pointer. `TLS_TPREL64` is applied as this offset plus the entry's addend.
@@ -1186,6 +1250,7 @@ fn plan_relocations(
                 tables,
                 scope,
                 refusals,
+                pending,
                 tls_offset,
             },
         )?);
@@ -1201,6 +1266,7 @@ fn plan_relocations(
                     tables,
                     scope,
                     refusals,
+                    pending,
                     tls_offset,
                 },
             )?),
@@ -1285,6 +1351,7 @@ fn plan_rela_table(
         tables,
         scope,
         refusals,
+        pending,
         tls_offset,
     } = planning;
     let tables = *tables;
@@ -1325,6 +1392,7 @@ fn plan_rela_table(
             },
             tables,
             scope,
+            pending,
             tls_offset,
         ) {
             Ok(value) => value,
@@ -1377,6 +1445,7 @@ fn relocation_value(
     entry: RelocationEntry,
     tables: RelocationTables,
     scope: &[&RawObject],
+    pending: &mut Vec<PendingIfunc>,
     tls_offset: u64,
 ) -> Result<u64, ElfError> {
     let RelocationEntry {
@@ -1386,9 +1455,7 @@ fn relocation_value(
         addend,
     } = entry;
     match kind {
-        R_AARCH64_RELATIVE => base.checked_add(addend).ok_or_else(|| {
-            ElfError::Malformed("relative relocation overflows the address space".into())
-        }),
+        R_AARCH64_RELATIVE => relative_address(base, addend),
         R_AARCH64_ABS64 => {
             let symbol =
                 relocation_symbol_address(image, base, tables, symbol_index, offset, scope)?;
@@ -1405,11 +1472,17 @@ fn relocation_value(
         R_AARCH64_TLS_TPREL64 => tls_offset.checked_add(addend).ok_or_else(|| {
             ElfError::Malformed("thread-local offset overflows the address space".into())
         }),
+        // The addend names the resolver, which is guest code: record the slot
+        // and leave the resolver's address in it until the engine runs it.
         R_AARCH64_IRELATIVE => {
-            let symbol = relocation_symbol_name(image, tables, symbol_index, offset)?;
-            Err(ElfError::unsupported(format!(
-                "unsupported relocation R_AARCH64_IRELATIVE ({kind}) for symbol `{symbol}` at offset 0x{offset:x}"
-            )))
+            let resolver = base.checked_add(addend).ok_or_else(|| {
+                ElfError::Malformed("ifunc resolver address overflows the address space".into())
+            })?;
+            let slot = base.checked_add(offset).ok_or_else(|| {
+                ElfError::Malformed("ifunc slot address overflows the address space".into())
+            })?;
+            pending.push(PendingIfunc { slot, resolver });
+            Ok(resolver)
         }
         other => {
             let symbol = relocation_symbol_name(image, tables, symbol_index, offset)?;
@@ -1465,13 +1538,29 @@ fn apply_relr_table(image: &mut [u8], base: u64, table: u64, size: usize) -> Res
     Ok(())
 }
 
+/// `base + addend` with the addend read as the signed offset the ABI says it
+/// is. A `-1` addend is a pointer one byte before the object's base and is
+/// legal; reading it as an unsigned 64-bit quantity made it an overflow and
+/// refused the whole image, which is how libc's `.relr.dyn` table was being
+/// turned away after the two IRELATIVE fixups stopped being refused first.
+fn relative_address(base: u64, addend: u64) -> Result<u64, ElfError> {
+    if addend & (1 << 63) == 0 {
+        return base.checked_add(addend).ok_or_else(|| {
+            ElfError::Malformed("relative relocation overflows the address space".into())
+        });
+    }
+    // Two's complement: the magnitude of a negative addend.
+    let magnitude = (!addend).wrapping_add(1);
+    base.checked_sub(magnitude).ok_or_else(|| {
+        ElfError::Malformed("relative relocation underflows the address space".into())
+    })
+}
+
 /// Write `base + word at place` into place, which is what a RELATIVE fixup is.
 fn write_relative(image: &mut [u8], base: u64, offset: u64) -> Result<(), ElfError> {
     let place = relocation_place(image, offset, R_AARCH64_RELATIVE)?;
     let addend = u64_at(image, place)?;
-    let value = base.checked_add(addend).ok_or_else(|| {
-        ElfError::Malformed("relative relocation overflows the address space".into())
-    })?;
+    let value = relative_address(base, addend)?;
     image[place..place + 8].copy_from_slice(&value.to_le_bytes());
     Ok(())
 }
@@ -1659,6 +1748,34 @@ pub struct Import {
     pub address: Option<u64>,
 }
 
+/// The engine's declaration of what AArch64 capabilities it can run, written
+/// into `_rtld_global_ro`'s hardware-capability word before any ifunc resolver
+/// executes.
+///
+/// One constant, not a computed value: it is the engine's statement about
+/// itself, and a computed word would drift from what the decoder can actually
+/// do. Zero is the honest starting point - Advanced SIMD is mandatory on
+/// AArch64, so a zero word does not let the engine opt out of it, and every
+/// optional extension (SVE and the rest) is withheld because the decoder does
+/// not implement it. This constant moves when the decoder does, and the SIMD
+/// milestone is what moves it.
+pub const ENGINE_HWCAP: u64 = 0;
+
+/// Where the hardware-capability word sits in `_rtld_global_ro`, which is the
+/// struct glibc's ifunc resolvers read it from.
+const RTLD_GLOBAL_RO_HWCAP_OFFSET: u64 = 0x70;
+
+/// One ifunc slot, after its resolver ran.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResolvedIfunc {
+    /// The guest address of the slot.
+    pub slot: u64,
+    /// The guest address of the resolver that chose the implementation.
+    pub resolver: u64,
+    /// The address the resolver returned, now in the slot.
+    pub resolved: u64,
+}
+
 /// The object the caller asked for, and the objects its `DT_NEEDED` names.
 ///
 /// Dependencies are loaded by soname from the directory the caller names and
@@ -1669,6 +1786,9 @@ pub struct Import {
 /// milestone reports.
 pub struct LibrarySet {
     objects: Vec<LoadedLibrary>,
+    /// Ifunc slots whose resolvers have not run yet. The loader cannot run
+    /// them; the engine resolves them immediately after the load.
+    pending_ifunc: Vec<PendingIfunc>,
 }
 
 impl std::fmt::Debug for LibrarySet {
@@ -1731,6 +1851,8 @@ impl LibrarySet {
                 queue.push_back((at, depth + 1));
             }
         }
+        let mut refusals: Vec<RefusedFixup> = Vec::new();
+        let mut pending: Vec<PendingIfunc> = Vec::new();
         if apply {
             // Every object is planned before the refusals are judged, so the
             // error names every refused fixup in the set rather than the first
@@ -1748,12 +1870,16 @@ impl LibrarySet {
                     next_offset = next_offset.saturating_add(tls.memory_size);
                 }
             }
-            let mut refusals = Vec::new();
             let plans = {
                 let scope: Vec<&RawObject> = objects.iter().collect();
                 let mut plans = Vec::with_capacity(objects.len());
                 for object in &objects {
-                    plans.push(plan_relocations(object, &scope, &mut refusals)?);
+                    plans.push(plan_relocations(
+                        object,
+                        &scope,
+                        &mut refusals,
+                        &mut pending,
+                    )?);
                 }
                 plans
             };
@@ -1767,7 +1893,104 @@ impl LibrarySet {
         }
         Ok(Self {
             objects: objects.into_iter().map(RawObject::into_library).collect(),
+            pending_ifunc: pending,
         })
+    }
+
+    /// Run every recorded ifunc resolver and write what it returns into its
+    /// slot, eagerly, immediately after the load.
+    ///
+    /// The resolvers are ordinary guest code: they go through the same code
+    /// map, the same translator and the same runtime as everything else, so a
+    /// resolver that faults says so in the guest's own language. Before any of
+    /// them runs, the engine writes [`ENGINE_HWCAP`] into `_rtld_global_ro`,
+    /// because that word is what decides which implementation a slot ends up
+    /// holding - and it has to describe the engine, not the host.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ElfError`] when the set holds no `_rtld_global_ro` (a set with
+    /// an ifunc and no dynamic linker to read capabilities from), or when a
+    /// resolver faults.
+    pub fn resolve_ifuncs(&mut self) -> Result<Vec<ResolvedIfunc>, ElfError> {
+        if self.pending_ifunc.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut memory = GuestMemory::new().map_err(|error| {
+            ElfError::Malformed(format!("guest memory for the resolvers: {error}"))
+        })?;
+        for object in &self.objects {
+            object.map_into(&mut memory).map_err(|error| {
+                ElfError::Malformed(format!("mapping an object for the resolvers: {error}"))
+            })?;
+        }
+        // The capability word first: a resolver that ran before it was written
+        // would select on whatever the image happened to hold.
+        let global_ro = self
+            .objects
+            .iter()
+            .find_map(|object| object.symbol("_rtld_global_ro").ok().map(|s| s.address))
+            .ok_or_else(|| {
+                ElfError::Malformed(
+                    "an ifunc resolver reads _rtld_global_ro, which this set does not hold".into(),
+                )
+            })?;
+        memory
+            .write_u64(global_ro + RTLD_GLOBAL_RO_HWCAP_OFFSET, ENGINE_HWCAP)
+            .map_err(|error| {
+                ElfError::Malformed(format!("writing the capability word: {error}"))
+            })?;
+
+        let mut resolved = Vec::with_capacity(self.pending_ifunc.len());
+        for pending in self.pending_ifunc.clone() {
+            let owner = self
+                .objects
+                .iter()
+                .position(|object| {
+                    pending.resolver >= object.base()
+                        && pending.resolver < object.base() + object.image().len() as u64
+                })
+                .ok_or_else(|| {
+                    ElfError::Malformed(format!(
+                        "ifunc resolver {:#x} is in no loaded object",
+                        pending.resolver
+                    ))
+                })?;
+            let map = crate::guest::code_map::code_map_for(&self.objects[owner])?;
+            let runtime = crate::TranslationRuntime::new(map);
+            let mut context = crate::GuestContext::entered_at(pending.resolver);
+            context.sp = memory.stack_pointer();
+            context.memory = &mut memory;
+            context.steps = crate::MAX_EXECUTION_STEPS as u64;
+            let value = runtime
+                .call(pending.resolver, &mut context)
+                .map_err(|error| {
+                    ElfError::Malformed(format!(
+                        "the ifunc resolver at {:#x} faulted: {error}",
+                        pending.resolver
+                    ))
+                })?;
+            // The slot in the image, so the next map sees what was resolved,
+            // and the slot in the memory this resolution ran against.
+            self.objects[owner].write_word(pending.slot, value)?;
+            memory
+                .write_u64(pending.slot, value)
+                .map_err(|error| ElfError::Malformed(format!("writing an ifunc slot: {error}")))?;
+            resolved.push(ResolvedIfunc {
+                slot: pending.slot,
+                resolver: pending.resolver,
+                resolved: value,
+            });
+        }
+        Ok(resolved)
+    }
+    /// The ifunc slots this load recorded, in the order they were planned.
+    ///
+    /// Empty for a set with no `R_AARCH64_IRELATIVE` fixup. A non-empty list is
+    /// the loader saying "these need the engine": resolving them is the
+    /// caller's job, immediately after the load and before anything runs.
+    pub fn pending_ifunc(&self) -> &[PendingIfunc] {
+        &self.pending_ifunc
     }
 
     /// The object the caller asked for.
@@ -2291,11 +2514,33 @@ mod tests {
         assert_eq!(word_at_offset(&library, DATA as usize + 24), base + 0x58);
     }
 
+    /// The addend of a RELATIVE fixup is a signed offset, so `-1` is a pointer
+    /// one byte before the object's base. Read as unsigned it overflowed and
+    /// refused the image: that is the place `0x1b08e8` in the pinned libc,
+    /// whose word is `0xffffffffffffffff`, and it was the next refusal waiting
+    /// behind the two IRELATIVE ones.
+    #[test]
+    fn a_negative_relative_addend_points_before_the_base() {
+        assert_eq!(
+            relative_address(0x1_0000_0000, u64::MAX).expect("base - 1"),
+            0xffff_ffff
+        );
+        assert_eq!(
+            relative_address(0x1_0000_0000, 0x40).expect("base + 0x40"),
+            0x1_0000_0040
+        );
+        assert_eq!(relative_address(0x10, u64::MAX).expect("base - 1"), 0xf);
+        assert!(
+            relative_address(0, u64::MAX).is_err(),
+            "a negative addend below the base is still refused rather than wrapped"
+        );
+    }
+
     #[test]
     fn reports_every_refused_fixup_in_one_error() {
         let bytes = build_elf(
             &[
-                (0x400, R_AARCH64_IRELATIVE, 1, 0),
+                (0x400, 0x9abc, 1, 0),
                 (0x408, 0x1234, 1, 0),
                 (0x410, 0x5678, 1, 0),
             ],
@@ -2303,8 +2548,8 @@ mod tests {
         );
         let message = LoadedLibrary::from_bytes(&bytes).unwrap_err().to_string();
         let first = message
-            .find("R_AARCH64_IRELATIVE")
-            .unwrap_or_else(|| panic!("the IRELATIVE refusal must be named, got `{message}`"));
+            .find("unsupported relocation type 39612")
+            .unwrap_or_else(|| panic!("the first refusal must be named, got `{message}`"));
         let second = message
             .find("unsupported relocation type 4660")
             .unwrap_or_else(|| panic!("the unknown type must be named, got `{message}`"));
@@ -2334,11 +2579,11 @@ mod tests {
 
     #[test]
     fn a_single_refusal_reads_as_it_did() {
-        let bytes = build_elf(&[(0x400, R_AARCH64_IRELATIVE, 1, 0)], &[]);
+        let bytes = build_elf(&[(0x400, 0x1234, 1, 0)], &[]);
         let message = LoadedLibrary::from_bytes(&bytes).unwrap_err().to_string();
         assert_eq!(
             message,
-            "unsupported ELF image: unsupported relocation R_AARCH64_IRELATIVE (1032) for \
+            "unsupported ELF image: unsupported relocation type 4660 for \
              symbol `add` at offset 0x400",
             "one refusal prints the message it always printed, with no count line"
         );
@@ -2358,23 +2603,93 @@ mod tests {
         );
     }
 
+    /// The parser against a number produced by a different instrument: the
+    /// census reads this same section with `readelf` and counts 3,494 FDEs in
+    /// the pinned libc. `0x390a0` is asserted by name because it is the body
+    /// `jrand48_r` calls and no symbol names - the case the map is being taught
+    /// to hold.
     #[test]
-    fn refuses_irelative_by_name() {
-        let bytes = build_elf(&[(0x400, R_AARCH64_IRELATIVE, 2, 0x200)], &[]);
-        let message = LoadedLibrary::from_bytes(&bytes).unwrap_err().to_string();
-        assert!(
-            message.contains("R_AARCH64_IRELATIVE (1032)") && message.contains("0x400"),
-            "the error must name the type and the offset, got `{message}`"
+    fn reads_the_pinned_libcs_fde_ranges() {
+        let path = std::path::Path::new("/tmp/libc6/usr/lib/aarch64-linux-gnu/libc.so.6");
+        if !path.is_file() {
+            eprintln!("skipped: the corpus object is not at {}", path.display());
+            return;
+        }
+        let bytes = std::fs::read(path).expect("read the object");
+        let ranges = eh_frame_ranges(&bytes).expect("the section parses");
+        assert_eq!(
+            ranges.skipped_unknown_encoding, 0,
+            "every CIE in this object uses pcrel|sdata4"
         );
+        assert_eq!(ranges.ranges.len(), 3_494, "readelf counts 3,494 FDEs here");
         assert!(
-            message.contains("`missing`"),
-            "the error must name the symbol the relocation applies to, got `{message}`"
+            ranges
+                .ranges
+                .iter()
+                .any(|(start, end)| *start == 0x390a0 && *end == 0x39110),
+            "the body jrand48_r calls, which no symbol names"
+        );
+    }
+
+    /// A table where every entry carries a different offset and a different
+    /// addend, so a walk that advanced by the wrong stride would pair an entry's
+    /// offset with its neighbour's addend. The ifunc entry sits in the middle
+    /// and its addend is recognisable, so the assertion names the pairing
+    /// rather than a total.
+    ///
+    /// The loader had only ever been tested against tables with one interesting
+    /// entry in them, which is why a pairing this simple was worth pinning.
+    #[test]
+    fn a_relocation_table_pairs_each_offset_with_its_own_addend() {
+        let mut rela: Vec<(u64, u32, u32, u64)> = Vec::new();
+        for index in 0..4u64 {
+            rela.push((
+                0x400 + index * 8,
+                R_AARCH64_RELATIVE,
+                0,
+                0x1000 + index * 0x100,
+            ));
+        }
+        // Index 2: its own offset and a resolver address nothing else uses.
+        rela[2] = (0x410, R_AARCH64_IRELATIVE, 0, 0x777_000);
+        let bytes = build_elf(&rela, &[]);
+        let library = LoadedLibrary::from_bytes(&bytes).expect("the object must load");
+        assert_eq!(
+            word_at_offset(&library, 0x408),
+            library.base() + 0x1100,
+            "entry 1 keeps its own addend"
+        );
+        assert_eq!(
+            word_at_offset(&library, 0x410),
+            library.base() + 0x777_000,
+            "the ifunc slot holds the resolver from its own entry, not a neighbour's addend"
+        );
+        assert_eq!(
+            word_at_offset(&library, 0x418),
+            library.base() + 0x1300,
+            "entry 3 keeps its own addend"
+        );
+    }
+
+    /// An ifunc slot is not a refusal any more: the loader records it and
+    /// leaves the resolver's own address in it until the engine runs it. This
+    /// test is the single-object path, which has no engine, so all it can say
+    /// is that the slot holds the resolver - the set loader's test is the one
+    /// that runs the resolver and checks what the slot holds afterwards.
+    #[test]
+    fn an_irelative_fixup_is_recorded_rather_than_refused() {
+        let bytes = build_elf(&[(0x400, R_AARCH64_IRELATIVE, 2, 0x200)], &[]);
+        let library = LoadedLibrary::from_bytes(&bytes).expect("an ifunc slot is not a refusal");
+        assert_eq!(
+            word_at_offset(&library, 0x400),
+            library.base() + 0x200,
+            "until the engine resolves it, the slot holds the resolver's address"
         );
     }
 
     #[test]
     fn refuses_an_unnamed_relocation_without_inventing_a_symbol() {
-        let bytes = build_elf(&[(0x400, R_AARCH64_IRELATIVE, 0, 0x200)], &[]);
+        let bytes = build_elf(&[(0x400, 0x1234, 0, 0x200)], &[]);
         let message = LoadedLibrary::from_bytes(&bytes).unwrap_err().to_string();
         assert!(
             message.contains("`<none>`"),
@@ -2684,7 +2999,7 @@ mod binding_tests {
                 soname: Some("libdep.so.1"),
                 needed: &[],
                 symbols: &[("", 0, 0, 0, 0), ("dep_data", 0x11, 1, 0x200, 8)],
-                rela: &[(0x400, R_AARCH64_IRELATIVE, 1, 0)],
+                rela: &[(0x400, 0x1234, 1, 0)],
                 version: None,
                 hidden: &[],
             }),
@@ -2696,7 +3011,7 @@ mod binding_tests {
                 soname: None,
                 needed: &["libdep.so.1"],
                 symbols: &[("", 0, 0, 0, 0), ("root_fn", 0x12, 1, 0x200, 8)],
-                rela: &[(0x400, R_AARCH64_IRELATIVE, 1, 0)],
+                rela: &[(0x400, 0x5678, 1, 0)],
                 version: None,
                 hidden: &[],
             }),
@@ -2707,10 +3022,10 @@ mod binding_tests {
             .unwrap_err()
             .to_string();
         let root = message
-            .find("R_AARCH64_IRELATIVE")
+            .find("unsupported relocation type 22136")
             .unwrap_or_else(|| panic!("the root's refusal must be named, got `{message}`"));
         let dependency = message
-            .find("0x400")
+            .find("unsupported relocation type 4660")
             .unwrap_or_else(|| panic!("the dependency's refusal must be named, got `{message}`"));
         assert!(
             root < dependency,
@@ -2827,40 +3142,104 @@ mod binding_tests {
         }
     }
 
-    /// The pin #218's first acceptance names: `libc.so.6` does not load at this
-    /// head, and the error says why by type and by symbol. The commit that makes
-    /// libc load moves this test to assert a successful load, so the expectation
-    /// moves deliberately rather than a comment quietly going stale.
+    /// The pinned libc loads, and its two ifunc slots resolve.
+    ///
+    /// This is the **set** loader's contract, not the single-object one: libc
+    /// imports 25 symbols from `ld-linux-aarch64.so.1`, so only the loader that
+    /// follows `DT_NEEDED` can bind them, and one of those imports is
+    /// `_rtld_global_ro`, the struct the resolvers read their capability word
+    /// from.
+    ///
+    /// What the slots hold afterwards is the address of the implementation the
+    /// engine's capability word selects - that is the whole of what resolution
+    /// means. What the engine cannot yet do is run either implementation:
+    /// `memchr`'s selection refuses a word at `+0xc` (an Advanced SIMD
+    /// load/store), and `strlen`'s decodes but does not lower. Running them is
+    /// the SIMD milestone's work, and both addresses belong to its acceptance
+    /// set. This test does not claim otherwise.
     #[test]
-    fn libc_does_not_load_yet_and_says_why() {
+    fn libc_loads_and_its_ifunc_slots_resolve() {
         let path = std::path::Path::new("/tmp/libc6/usr/lib/aarch64-linux-gnu/libc.so.6");
         if !path.is_file() {
             eprintln!("skipped: the corpus object is not at {}", path.display());
             return;
         }
-        let error = LibrarySet::load(path, path.parent().unwrap())
-            .expect_err("libc.so.6 must not load at this head");
-        assert!(
-            matches!(error, ElfError::Unsupported(_)),
-            "the refusal is an unsupported image, not a malformed one: {error}"
-        );
-        let message = error.to_string();
-        // One run, every refusal: the counts are the issue's, and before #183
-        // establishing them took one run per refusal.
+        let mut set = LibrarySet::load(path, path.parent().unwrap())
+            .expect("libc loads once its ifunc slots are recorded rather than refused");
+        // The object, named by the loader's own digest of its bytes. The file
+        // is `sha256sum 8ca3645e66bacafe…` and `scripts/corpus.lock` pins the
+        // `.deb` it came out of (`0966fc3d…4f5`); three digests, three
+        // different objects, so the assertion is the one the loader computes.
+        let bytes = std::fs::read(path).expect("read the object");
+        let digest = ElfDigest::from_elf(&bytes);
         assert_eq!(
-            message.matches("R_AARCH64_TLS_TPREL64").count(),
-            0,
-            "the 14 TLS_TPREL64 fixups apply now, so none is refused: `{message}`"
+            &digest.as_bytes()[..4],
+            &[0x8c, 0xa3, 0x64, 0x5e],
+            "the object this was measured on is not the pinned one"
+        );
+        assert_eq!(set.root().soname(), Some("libc.so.6"));
+        let base = set.root().base();
+        let image_len = set.root().image().len() as u64;
+        assert!(
+            image_len > 0xa4380,
+            "the candidates are bodies in this object"
+        );
+        let pending: Vec<(u64, u64)> = set
+            .pending_ifunc()
+            .iter()
+            .map(|slot| (slot.slot, slot.resolver))
+            .collect();
+        assert_eq!(pending.len(), 2, "libc carries two IRELATIVE fixups");
+        assert_eq!(
+            pending
+                .iter()
+                .map(|(slot, _)| *slot - base)
+                .collect::<Vec<u64>>(),
+            vec![0x1afd40, 0x1afd48],
+            "memchr's and strlen's slots, at the object's own relocation offsets"
         );
         assert_eq!(
-            message.matches("R_AARCH64_IRELATIVE").count(),
-            2,
-            "libc carries 2 IRELATIVE fixups, got `{message}`"
+            pending
+                .iter()
+                .map(|(_, resolver)| *resolver - base)
+                .collect::<Vec<u64>>(),
+            vec![0x9bf40, 0x9f840],
+            "memchr's and strlen's resolvers, the IFUNC symbols' own addresses"
         );
-        assert!(
-            message.contains("the loader refuses 2 fixups in this set"),
-            "only the two IRELATIVE fixups are refused, got `{message}`"
+        let resolved = set.resolve_ifuncs().expect("both resolvers run");
+        assert_eq!(resolved.len(), 2);
+        // Each resolver forms two candidate implementations with `adrp`+`add`
+        // and picks one with `csel`. Read by hand from the object, memchr's pair
+        // is 0xa2d80 and 0xa2e80 and strlen's is 0xa4380 and 0xa44c0, so a slot
+        // holding either value is a slot holding a candidate - which is the
+        // whole of what resolution means, and the check that would fail if a
+        // resolver were entered anywhere but its first instruction.
+        assert_eq!(
+            resolved
+                .iter()
+                .map(|entry| entry.resolved - base)
+                .collect::<Vec<u64>>(),
+            vec![0xa2d80, 0xa4380],
+            "each slot holds the candidate its resolver's own adrp+add pair forms"
         );
+        for entry in &resolved {
+            assert_ne!(
+                entry.resolved, entry.resolver,
+                "the slot holds a choice, not the resolver it came from"
+            );
+            assert!(
+                entry.resolved >= base && entry.resolved < base + image_len,
+                "the chosen implementation is a body in this object: {:#x}",
+                entry.resolved
+            );
+            let offset = (entry.slot - base) as usize;
+            let stored =
+                u64::from_le_bytes(set.root().image()[offset..offset + 8].try_into().unwrap());
+            assert_eq!(
+                stored, entry.resolved,
+                "the image holds what the resolver returned, so the next map sees it"
+            );
+        }
     }
 
     /// A provider whose definition of `shared_data` is `STV_HIDDEN`.
@@ -3040,4 +3419,186 @@ mod binding_tests {
             "the refusal must say what it refuses, got `{message}`"
         );
     }
+}
+
+/// Every function range `.eh_frame` names, as `(start, end)` guest addresses.
+///
+/// A stripped object keeps its unwind tables, and an FDE gives a start for
+/// every function the unwinder can cross - including the ones no symbol names.
+/// This is the candidate list the code map uses for bodies the symbol table
+/// does not describe.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct EhFrameRanges {
+    /// `(start, end)` for each FDE, in the order the section lists them.
+    pub ranges: Vec<(u64, u64)>,
+    /// FDEs whose CIE uses a pointer encoding this does not implement. They are
+    /// counted rather than guessed at, so a count can be compared with
+    /// `readelf` instead of trusted.
+    pub skipped_unknown_encoding: usize,
+}
+
+/// The pointer encoding glibc's CIEs use: `DW_EH_PE_pcrel | DW_EH_PE_sdata4`.
+const EH_PE_PCREL_SDATA4: u8 = 0x1b;
+
+/// Read the FDE ranges out of an image's `.eh_frame` section.
+///
+/// An image with no `.eh_frame`, or one whose section headers are absent, has no
+/// candidates: that is an empty list rather than an error, because a map with
+/// fewer bodies is a map that refuses more calls, not a load that fails.
+///
+/// # Errors
+///
+/// Returns [`ElfError`] only when the image is not an ELF image at all.
+pub fn eh_frame_ranges(bytes: &[u8]) -> Result<EhFrameRanges, ElfError> {
+    let mut ranges = EhFrameRanges::default();
+    if bytes.len() < ELF_HEADER_LEN || bytes[..4] != ELF_MAGIC {
+        return Err(ElfError::Malformed("not an ELF image".into()));
+    }
+    let section_offset = u64_at(bytes, 40)?;
+    let entry_size = u16_at(bytes, 58)? as usize;
+    let count = u16_at(bytes, 60)? as usize;
+    let names_index = u16_at(bytes, 62)? as usize;
+    if section_offset == 0 || count == 0 || entry_size < SECTION_HEADER_LEN {
+        return Ok(ranges);
+    }
+    let header = |index: usize| -> Result<usize, ElfError> {
+        let at = usize::try_from(section_offset)
+            .ok()
+            .and_then(|base| base.checked_add(index.checked_mul(entry_size)?))
+            .ok_or_else(|| ElfError::Malformed("section header offset overflow".into()))?;
+        bytes
+            .get(at..at + SECTION_HEADER_LEN)
+            .map(|_| at)
+            .ok_or_else(|| ElfError::Malformed("section header is outside the file".into()))
+    };
+    let names_at = header(names_index)?;
+    let names_offset = usize::try_from(u64_at(bytes, names_at + 24)?).ok();
+    let names_size = usize_at(bytes, names_at + 32)?;
+    let names = names_offset
+        .and_then(|start| bytes.get(start..start + names_size))
+        .ok_or_else(|| ElfError::Malformed("section name table is outside the file".into()))?;
+
+    let mut section = None;
+    for index in 0..count {
+        let at = header(index)?;
+        let name_at = u32_at(bytes, at)? as usize;
+        let name = names
+            .get(name_at..)
+            .and_then(|rest| rest.split(|byte| *byte == 0).next())
+            .unwrap_or_default();
+        if name == b".eh_frame" {
+            section = Some((
+                u64_at(bytes, at + 16)?,
+                usize::try_from(u64_at(bytes, at + 24)?).unwrap_or(usize::MAX),
+                usize_at(bytes, at + 32)?,
+            ));
+            break;
+        }
+    }
+    let Some((address, offset, size)) = section else {
+        return Ok(ranges);
+    };
+    let Some(section_bytes) = bytes.get(offset..offset.saturating_add(size)) else {
+        return Ok(ranges);
+    };
+
+    let mut encodings: std::collections::BTreeMap<usize, u8> = std::collections::BTreeMap::new();
+    let mut at = 0usize;
+    while at + 8 <= section_bytes.len() {
+        let length = u32_at(section_bytes, at)? as usize;
+        if length == 0 {
+            break;
+        }
+        if length == 0xffff_ffff {
+            // 64-bit length: not produced by the compilers this corpus uses.
+            break;
+        }
+        let end = at.saturating_add(4).saturating_add(length);
+        if end > section_bytes.len() {
+            break;
+        }
+        let id = u32_at(section_bytes, at + 4)?;
+        if id == 0 {
+            // A CIE: record the pointer encoding its augmentation data carries.
+            let augmentation = section_bytes
+                .get(at + 9..end)
+                .and_then(|rest| rest.split(|byte| *byte == 0).next())
+                .unwrap_or_default();
+            let mut encoding = None;
+            if augmentation.first() == Some(&b'z') {
+                // After the augmentation string come the code alignment
+                // factor, the data alignment factor and the return-address
+                // register, and only then the augmentation data whose first
+                // byte is the pointer encoding when the string contains `R`.
+                let mut cursor = at + 9 + augmentation.len() + 1;
+                let (_, read) = read_uleb(section_bytes, cursor)?;
+                cursor = cursor.saturating_add(read);
+                let (_, read) = read_uleb(section_bytes, cursor)?;
+                cursor = cursor.saturating_add(read);
+                let (_, read) = read_uleb(section_bytes, cursor)?;
+                cursor = cursor.saturating_add(read);
+                let (data_len, read) = read_uleb(section_bytes, cursor)?;
+                cursor = cursor.saturating_add(read);
+                if augmentation.contains(&b'R') && data_len >= 1 {
+                    encoding = section_bytes.get(cursor).copied();
+                }
+            }
+            if let Some(encoding) = encoding {
+                encodings.insert(at, encoding);
+            }
+        } else {
+            // The CIE pointer is the distance back from the field that holds
+            // it, which is four bytes into this record.
+            let cie_at = (at + 4).saturating_sub(id as usize);
+            let encoding = encodings.get(&cie_at).copied();
+            let mut skip = false;
+            // The indirect bit (`DW_EH_PE_indirect`, 0x80) is meaningful for a
+            // personality or LSDA pointer, not for the range an FDE describes,
+            // and libc's own CIE sets it; mask it before comparing.
+            if encoding.map(|value| value & 0x7f) == Some(EH_PE_PCREL_SDATA4) {
+                let field = at + 8;
+                let value = i32_at(section_bytes, field)?;
+                let here = address.wrapping_add(field as u64);
+                let start = here.wrapping_add(value as i64 as u64);
+                let range = u32_at(section_bytes, field + 4)? as u64;
+                if range > 0 {
+                    ranges.ranges.push((start, start.wrapping_add(range)));
+                }
+            } else {
+                skip = true;
+            }
+            if skip {
+                ranges.skipped_unknown_encoding += 1;
+            }
+        }
+        at = end;
+    }
+    Ok(ranges)
+}
+
+fn read_uleb(bytes: &[u8], at: usize) -> Result<(u64, usize), ElfError> {
+    let mut value = 0u64;
+    let mut shift = 0u32;
+    let mut read = 0usize;
+    loop {
+        let byte = *bytes
+            .get(at + read)
+            .ok_or_else(|| ElfError::Malformed("uleb128 runs past the section".into()))?;
+        value |= u64::from(byte & 0x7f) << shift;
+        read += 1;
+        if byte & 0x80 == 0 {
+            return Ok((value, read));
+        }
+        shift += 7;
+        if shift > 63 {
+            return Err(ElfError::Malformed("uleb128 is too long".into()));
+        }
+    }
+}
+
+fn i32_at(bytes: &[u8], offset: usize) -> Result<i32, ElfError> {
+    let field = field(bytes, offset, 4)?;
+    Ok(i32::from_le_bytes(
+        field.try_into().expect("four-byte field"),
+    ))
 }

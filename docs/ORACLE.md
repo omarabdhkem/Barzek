@@ -89,3 +89,24 @@ the same binaries to an `ubuntu-24.04-arm` job as the deeper periodic check.
 Neither replaces the interpreter-versus-translator differential, which is what
 catches lowering bugs; they catch the other class, the interpreter itself being
 wrong.
+
+## Building the caller
+
+The oracle's other side is a freestanding aarch64 program that embeds the
+committed fixture bytes and calls into them. `tests/fixtures/zlib` builds it as C
+with `clang --target=aarch64-linux-gnu`; the `jrand48_r` leg builds it as Rust,
+because the repository already installs the Rust toolchain and `rust-lld` links
+an aarch64 ELF from the target's standard library plus `-nostdlib`:
+
+```
+rustup target add aarch64-unknown-linux-gnu
+rustc --edition 2021 -O --target aarch64-unknown-linux-gnu -C panic=abort \
+  -C linker=rust-lld -C link-arg=-nostdlib -C link-arg=-no-pie \
+  -C relocation-model=static -o caller caller.rs
+```
+
+No cross gcc, no clang, and no package installation on the runner. A new oracle
+should reach for this before reaching for clang out of habit. When the fixture is
+more than one body and one of them calls another, place them at their object
+offsets inside a single array and the `bl` between them resolves without a
+relocation - `scripts/jrand48-oracle-caller.py` is the worked example.

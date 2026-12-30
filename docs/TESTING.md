@@ -115,6 +115,11 @@ Integration tests:
   image, comparing the returned `u64`, final `X0..=X30`, `SP`, `NZCV`, and
   guest memory. Translator rejections must be explicit
   `UnsupportedInstruction` errors naming an instruction in the fixture.
+- `tests/jrand48_r_arm64.rs` runs glibc's own `jrand48_r` and the
+  `__drand48_iterate` it calls, cut unaltered from the pinned libc, and checks
+  the state it leaves against the generator `drand48(3)` specifies. The second
+  call is fed the state the first one left, so the carry through the three
+  shorts is exercised rather than one step from a constant.
 - `tests/differential_arm64.rs` decodes a hand-written oracle table through
   the crate's `arm64::decode` and checks every word against the variant and
   register fields the table names, so a decoder change that stops decoding a
@@ -124,6 +129,26 @@ Integration tests:
 - `tests/elf_safety_stress.rs` builds well-formed and malformed AArch64 ELF
   fixtures, exercises every cache corruption check, and stress-tests the
   cache from eight concurrent threads.
+
+### What a differential cannot see
+
+A comparison between the two backends catches **divergence**, not **error**.
+When the interpreter and the translator are wrong in the same way - one shared
+decoder, one shared reading of the architecture, one copied mask - they agree,
+and a differential passes.
+
+That is not hypothetical. On 2026-12-30 both backends placed the field of the
+unsigned bitfield shift at bit 0 instead of at `datasize - immr`, because both
+rotated the mask only for the insert form. They agreed with each other on
+`0x048e3896ca17` while the answer was `0x1902d9aeca17`. The mistake was found by
+running a real library function and comparing with the generator's own
+definition, not by comparing the backends.
+
+So a test carrying an expected value derived from the architecture, from a
+specification's definition, or from another implementation is not a supplement
+to the differentials. It is the only thing standing between this engine and a
+mistake the two paths make together. `tests/bitfield_insert_arm64.rs` states the
+rule in its own header: the interpreter is not a reference, the architecture is.
 
 ### `proxy-bridge`
 

@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 68;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 69;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -4452,15 +4452,17 @@ impl Encoder {
         } else {
             (1u64 << width) - 1
         };
-        // `BFM` is two aliases and the alias decides where the field lands.
-        // `imms >= immr` is `BFXIL`: it takes `width` bits of the source from
-        // `immr` and puts them at bit 0, so the mask is the field's own ones.
-        // `imms < immr` is `BFI`: it puts the source's low `width` bits at bit
-        // `datasize - immr`, so the mask is the ones rotated right by `immr`.
-        // The rotation of the source below serves both: it brings a `BFXIL`
-        // field down to bit 0 and a `BFI` field up to its place. Only the mask
-        // differs, and getting it wrong is a plausible number, not a fault.
-        let mask: u64 = if op == arm64::BitfieldOperation::Insert && imms < immr {
+        // The family is two placements and the fields decide which.
+        // `imms >= immr` takes `width` bits of the source from `immr` and puts
+        // them at bit 0, so the mask is the field's own ones. `imms < immr`
+        // puts the source's low `width` bits at bit `datasize - immr`, so the
+        // mask is the ones rotated right by `immr`. That placement is the same
+        // for all three operations - `BFM`'s `BFI`, `UBFM`'s `LSL`/`LSR` and
+        // `SBFM`'s shift aliases - so the mask does not depend on `op`; getting
+        // it wrong is a plausible number rather than a fault, which is how the
+        // unsigned `lsl` lost its field above bit zero until glibc's
+        // `__drand48_iterate` produced a state with a missing short.
+        let mask: u64 = if imms < immr {
             if wide {
                 ones.rotate_right(u32::from(immr) % 64)
             } else {

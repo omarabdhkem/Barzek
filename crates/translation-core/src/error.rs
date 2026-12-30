@@ -46,8 +46,14 @@ pub enum TranslationError {
     /// The input was empty.
     #[error("ARM64 input is empty")]
     EmptyInput,
-    /// A branch resolved outside the current function or to a misaligned PC.
-    #[error("invalid ARM64 branch target 0x{target:x}")]
+    /// A call or branch whose target is not an address this unit can enter:
+    /// outside every body it holds, or misaligned.
+    ///
+    /// The message names what the engine knows - no body here - rather than
+    /// calling the target invalid, which reads as "the program is malformed"
+    /// when the truth is "the map has nothing at this address". The address is
+    /// in the message because it is the thing a reader acts on.
+    #[error("call or branch to 0x{target:x}, which this unit has no body for")]
     InvalidBranchTarget {
         /// Resolved target address in bytes.
         target: i64,

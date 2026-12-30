@@ -48,6 +48,8 @@ the other validation steps on every pull request.
 - [DBT literature](./DBT_LITERATURE.md): the classic dynamic-binary-translation papers read against this engine, with the sources it came from, what each one measured, and the ones it could not get named rather than guessed at.
 - [Speed gap](./SPEED_GAP.md): where the difference between a 13.29x translator and a 1.4x one comes from, technique by technique, with what each engine publishes and what this one does not yet have, and every inference labelled as one.
 
+- [Ifunc slots](./IFUNC-SLOTS.md): what the loader records for `R_AARCH64_IRELATIVE`, the capability word the engine declares and why it is one constant, the ordering requirement `_rtld_global_ro` creates, and what the pinned libc's two slots resolve to.
+
 ## The research record
 
 - [Research sources](./research/): `paper.tex`, the structure of the project's design record, and `claims.tex`, the number macros generated from [Claims](./CLAIMS.md). `make -f Makefile.paper paper` regenerates the macros and builds it, and no digit in it is typed by hand.
