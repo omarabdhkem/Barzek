@@ -34,8 +34,8 @@ both.
 against the one the page assumed. Until 30 December every row from 3 to 8 was
 written as though lowering were the bottleneck: the engine could not get a
 function into a unit. Measured through the production path on `libc.so.6`, it
-can: **2,472 of 2,683 functions lower**, and the decoder's whole debt on the
-library is about 46 functions across 30 instruction words. The bottleneck is
+can: **2,594 of 2,683 functions lower (96.7%)**, and the decoder's whole debt on
+the library is 42 functions across about 30 instruction words. The bottleneck is
 what happens after a function lowers. The axis section below states both sides
 with their numbers; the row table follows it and each row says which side it
 sits on.
@@ -47,37 +47,47 @@ alone is not something a person can decide on.
 ## The two axes
 
 `libc.so.6` 2.41-12+deb13u5, `sha256` in `scripts/corpus.lock`, 2,683 functions,
-measured at `0729242` through `code_map_for` (the production path) with the
+measured at `025869c` through `code_map_for` (the production path) with the
 loader's own map, on the harness in `crates/proxy-bridge/examples/run_share.rs`.
-The input set is pinned with a hash, `f5c622b717fbd255`, printed beside the
-corpus identity, so a later run cannot change the arguments and call the
-difference progress.
+The input set is pinned with a hash, `38fd6a82b9444b3f` (set 3, one object per
+pointer argument), printed beside the corpus identity, so a later run cannot
+change the arguments and call the difference progress. Numbers from the two
+earlier sets are not comparable with these and none of them appear below.
 
-**Axis 1 - what the translator refuses: 211 of 2,683 (7.9%).**
+**Axis 1 - what the translator refuses: 89 of 2,683 (3.3%).**
 
 | count | cause |
 | --- | --- |
-| 165 | a call or branch to a target with no body in the map |
-| ~46 | an unsupported ARM64 instruction, across about 30 distinct words |
+| 47 | a call or branch to a target with no body in the map |
+| 42 | an unsupported ARM64 instruction, across about 30 distinct words |
 
-This axis is nearly closed and it is not where the work is. 165 is body
-coverage, which `code_map_for` answers from the object's own `.eh_frame`; ~46 is
-the decoder's entire remaining debt on libc.
+This axis is nearly closed and it is not where the work is. 47 is body
+coverage, which `code_map_for` answers from the object's own `.eh_frame`; 42 is
+the decoder's entire remaining debt on libc. Both are smaller than the figures
+this page carried before 31 December - 165 and about 46 at `0729242` - and the
+reason is the map, not the decoder: the FDE rule and the branch-target rule
+changed which bodies exist, and no A/B has been run to split the difference
+between them. The `UDF` change moved libc by nothing, which was measured rather
+than assumed: lowered and refused were identical before and after it.
 
-**Axis 2 - what the translator produces that cannot execute: 1,871 of the 2,472
-that lower (75.7%).**
+**Axis 2 - what the translator produces that cannot execute: 1,789 of the 2,594
+that lower (69.0%).**
 
 | count | where the address falls, or what stopped it |
 | --- | --- |
-| 723 | a callee was refused at run time (the same causes as axis 1, reached from inside a function) |
-| 543 | a guest memory access in none of the regions the guest was given |
-| 427 | the guest raised an exception - an `svc`, which the engine surfaces rather than issues |
-| 119 | a guest memory access at address `0x0` |
-| 56 | a guest memory access below the first page |
-| 2 | a guest memory access with no class attached |
-| 1 | the step budget of 1,000,000 steps exhausted |
+| 485 | a guest memory access below the first page |
+| 461 | a callee was refused at run time (the same causes as axis 1, reached from inside a function) |
+| 449 | the guest raised an exception - an `svc`, which the engine surfaces rather than issues |
+| 232 | a guest memory access inside an input region - it began inside an object and ran past its end |
+| 90 | a guest memory access at address `0x0` |
+| 66 | a guest memory access in none of the regions the guest was given |
+| 6 | a guest memory access with no class attached |
 
-601 of the 2,472 return.
+805 of the 2,594 return (31.0%). The 232 is new with input set 3 and it is the
+honest version of what used to be counted as "in none of the regions": with one
+shared region an overrun into unmapped space and an overrun into the next object
+were the same event, and 543 of those was an artefact of the layout rather than a
+property of the engine.
 
 Every memory fault is classified by arithmetic against the regions the guest was
 actually given - the image, the input region, the stack, the thread pointer's
@@ -103,9 +113,9 @@ the harness not giving the guest a process.
 | --- | --- | --- | --- | --- |
 | 1 | **M1 relocations** | **met** | `guest::elf::tests::applies_the_four_supported_relocation_types`, `refuses_an_unknown_relocation_type` (naming the type and offset), `refuses_an_unnamed_relocation_without_inventing_a_symbol`; the real object's counts are in [`RELOCATIONS.md`](RELOCATIONS.md) against the `sha256` in `scripts/corpus.lock`: 1,156 of `libc.so.6`'s 1,195 fixups applied, 39 refused by name, and the 39 are the other milestones' (14 `TLS_TPREL64`, 2 `IRELATIVE`, 23 against `ld.so` imports) | - |
 | 2 | **M2 symbol binding** | **met** | `guest::elf::binding_tests::refuses_an_import_no_loaded_object_defines` (symbol, offset and soname), the binding tests behind [`SYMBOLS.md`](SYMBOLS.md); `libc.so.6`'s 22 imports are classified there | - |
-| 3 | **M3 inter-function calls** | **part met** | the direct call works (`guest::elf::tests::a_function_that_calls_and_returns_runs_through_a_map_from_a_loaded_object`), the PLT stub lowers (`translator::tests::resolves_a_plt_stub_through_its_got_slot`), and `BR`/`BLR` lower and execute on both backends (`tests/indirect_calls_arm64.rs`, qemu-backed). **The depth measurement is done.** Stated so it can be checked: *the smallest depth at which one more level of callees stops reducing the number of functions that never enter at all* - a function that never enters is a lowering gap, and depth is the only thing that can close it. libc, 2,683 functions: never entered **1,948** at depth 0, **1,369** at depth 1, **1,369** at depth 2, so the plateau is **depth 1**. Beside it, as context and not as the criterion: entered and then faulted is 428 / 994 / 994, which is an execution gap that depth is not expected to fix, and lowering is 735 / 1,314 / 1,314 | what still separates the row from met: the documented call contract, and the differential suite covering a callee reached both ways. The depth answer is measured, not guessed, and it is one level |
+| 3 | **M3 inter-function calls** | **part met** | the direct call works (`guest::elf::tests::a_function_that_calls_and_returns_runs_through_a_map_from_a_loaded_object`), the PLT stub lowers (`translator::tests::resolves_a_plt_stub_through_its_got_slot`), and `BR`/`BLR` lower and execute on both backends (`tests/indirect_calls_arm64.rs`, qemu-backed). **The depth measurement is done.** Stated so it can be checked: *the smallest depth at which one more level of callees stops reducing the number of functions that never enter at all* - a function that never enters is a lowering gap, and depth is the only thing that can close it. libc, 2,683 functions: never entered **1,620** at depth 0, **1,170** at depth 1, **1,170** at depth 2, so the plateau is **depth 1**. Beside it, as context and not as the criterion: entered and then faulted is 703 / 1,130 / 1,128, which is an execution gap that depth is not expected to fix, and lowering is 1,063 / 1,513 / 1,513. The depth curve is the harness's own units, built from the manifest's symbol rows; it is a different instrument from the loader's map above and the two are never compared | what still separates the row from met: the documented call contract, and the differential suite covering a callee reached both ways. The depth answer is measured, not guessed, and it is one level |
 | 4 | **M3b the bitfield family** | **not met** | [`BITFIELD.md`](BITFIELD.md): baseline 1,292 of 9,325 functions lower at `2a7d8c7`, the bitfield row 345 sole and 952 affected. The current corpus census in [`COVERAGE.md`](COVERAGE.md) still lists the bitfield family as a blocker unlocking **576** functions | the remaining bitfield forms, then a re-run of the census with the row at zero sole causes. How far off: the family is still the largest single named blocker in the corpus table, and the pass number is 345 newly translated functions |
-| 5 | **M4 syscall surface** | **not met** | **427 of libc's 2,683 functions translate and then die at an `svc`** (measured at `0729242`, axis 2 above) - not "the syscall surface is missing" but a count of functions that reach the trap. No syscall path exists: the test list carries no syscall test, and the guest's `svc` surfaces as `GuestException` for the caller to answer rather than being mapped and issued | the trap path, the AArch64-to-x86-64 number map, the argument register shuffle, and the error convention; then one fixture per supported number and a refusal that names an unsupported one. How far off: nothing of it is built, and it is the one row with no partial credit in the tree |
+| 5 | **M4 syscall surface** | **not met** | **449 of libc's 2,683 functions translate and then die at an `svc`** (measured at `0729242`, axis 2 above) - not "the syscall surface is missing" but a count of functions that reach the trap. No syscall path exists: the test list carries no syscall test, and the guest's `svc` surfaces as `GuestException` for the caller to answer rather than being mapped and issued | the trap path, the AArch64-to-x86-64 number map, the argument register shuffle, and the error convention; then one fixture per supported number and a refusal that names an unsupported one. How far off: nothing of it is built, and it is the one row with no partial credit in the tree |
 | 6 | **M5 TLS, the models the corpus uses** | **not met** | one half exists: `guest::elf::tests::applies_a_tls_tprel64_fixup_as_its_offset_plus_addend`. Neither half of the criterion is met - `libstdc++` does not load with no refused fixup, and no function reads or writes a thread-local through a `TLSDESC` descriptor under the engine | `TLSDESC` (and the initial-exec path) in the loader and the translator, then a differential against qemu for a function that reads and writes a thread-local. How far off: `libstdc++`'s refusal count is the measure, and it is not zero |
 | 7 | **M5b ifunc resolvers** | **met with a caveat** | `guest::elf::binding_tests::libc_loads_and_its_ifunc_slots_resolve` - `libc.so.6` loads through the engine and both `IRELATIVE` slots resolve, with the engine's capability word written before the resolvers run ([`IFUNC-SLOTS.md`](IFUNC-SLOTS.md)) | the caveat is the second half of the criterion: a call through **each** of `memchr` and `strlen` compared with qemu, and the ordering fixture whose resolver depends on a relocated pointer. The loading half is done; the call half has one test, not two, and the ordering fixture is described on the page rather than in a test |
 | 8 | **M6b the run-share harness** | **not met** (the harness now exists, the corpus share does not) | since `0729242` `crates/proxy-bridge/examples/run_share.rs` reports a per-library share - every function attempted, returned or faulted, matched against the oracle where one ran - with the corpus identity, the input-set hash and the commit. What is missing is the corpus-wide share: `scripts/` has the oracle harnesses and the blocker report, and neither enters functions in a loaded object to count what returned and matched | the harness the criterion describes - control library, every function attempted, per-library and corpus shares with digests and commit. How far off: `barzek-run` enters one function at a time and the corpus-runs milestone used it that way; turning that into a harness is a tool, not an engine change, but it does not exist yet |
