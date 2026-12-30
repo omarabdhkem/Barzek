@@ -39,6 +39,7 @@ the other validation steps on every pull request.
 - [Bitfield](./BITFIELD.md): the v1.1 M3b specification, its pass number, and the arithmetic behind it.
 - [Thread-local storage](./TLS.md): the v1.1 M5 problem statement, the two models the corpus uses, and what the milestone leaves out.
 - [Criteria](./CRITERIA.md): the two pass criteria that could not be checked as written, and what replaced them.
+- [Beta readiness](./BETA-READINESS.md): the nine things a `v1.1.0-beta` contains, each read against the tree at one commit - met, met with a caveat, or not met, with what would meet it and how far off it is.
 - [Testing](./TESTING.md): how to run the validation gates, the tests and the benchmarks.
 - [Oracle](./ORACLE.md): the differential harness and its qemu adjudication.
 - [Benchmarks](./BENCHMARKS.md): the speed measurement, its host, and what it does not measure.
