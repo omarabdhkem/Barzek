@@ -163,8 +163,11 @@ jobs:
         run: cargo test -p translation-core --test strchr_arm64 --locked
       - name: Build the aarch64 caller around glibc's own code
         run: |
+          # The caller takes the fixture itself, not the directory the way the
+          # jrand48 one does: this fixture is a single body with no callee.
           python3 scripts/strchr-oracle-caller.py \
-            crates/translation-core/tests/fixtures/libc "$RUNNER_TEMP/strchr_caller.rs"
+            crates/translation-core/tests/fixtures/libc/strchr.aarch64.bin \
+            "$RUNNER_TEMP/strchr_caller.rs"
           rustc --edition 2021 -O --target aarch64-unknown-linux-gnu -C panic=abort \
             -C linker=rust-lld -C link-arg=-nostdlib -C link-arg=-no-pie \
             -C relocation-model=static \
