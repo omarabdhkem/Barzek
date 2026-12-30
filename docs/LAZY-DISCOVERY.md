@@ -83,6 +83,28 @@ measurement of where the program went, not of what the image contains.
 inside an already-known body is the overlap case in end condition 2, not a second entry. The map's
 existing invariant - every address names at most one body - survives unchanged.
 
+## Where the bytes come from
+
+The design is not complete without this, and the obvious answer is wrong. A declared body's bytes
+come from the image: `code_map_for` copies them out of the loaded ELF at load time. A discovered
+body cannot - the case that motivates discovery is a target inside the executable segment that no
+region covers, so there is no region in the map to slice, and the image is the wrong source anyway
+for a guest that has rewritten its own code.
+
+**A discovered body is decoded from the guest's own memory**, at the address the branch named,
+read through the memory the run is already holding. `GuestMemory::read_width(address, 4)` gives the
+words, and `GuestMemory::regions()` bounds the read: the body may not run past the end of the
+region the target falls in, whatever the cap says. That has three consequences worth stating:
+
+- The bytes are the guest's live bytes, so a body discovered after the guest rewrote that code is
+  the rewritten code. Discovery is correct in the presence of self-modifying code by construction,
+  which is the one place gap 0 gets easier rather than harder.
+- A target in no region at all - outside every mapping the guest was given - is still a refusal.
+  Discovery does not invent memory; it only reads what the guest already has.
+- The translator's input for a discovered body is a `Vec<u8>` assembled from those reads, so
+  `translate` and everything below it is unchanged: the same decoder, the same lowering, the same
+  cache key shape, with the entry offset taken as the guest address rather than an ELF offset.
+
 ## Where the mutability lives
 
 `CodeMap` is immutable once built and `TranslationRuntime` owns it by value. That stays true.
