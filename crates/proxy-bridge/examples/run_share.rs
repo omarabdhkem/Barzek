@@ -211,7 +211,7 @@ fn main() {
                     *tally.returned_digests.entry(region).or_default() += 1;
                     if let Some(script) = oracle.as_deref() {
                         match oracle_answer(script, &manifest, function.address, depth) {
-                            Some((reference_x0, reference_region, reference_bytes))
+                            Some((reference_x0, reference_region, _))
                                 if same_answer(
                                     returned,
                                     region,
@@ -222,7 +222,7 @@ fn main() {
                             {
                                 tally.matched += 1
                             }
-                            Some((reference_x0, reference_region, reference_bytes)) => {
+                            Some((reference_x0, _reference_region, reference_bytes)) => {
                                 tally.mismatched += 1;
                                 if tally.mismatch_names.len() < 6 {
                                     tally.mismatch_names.push(format!(
