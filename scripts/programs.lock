@@ -1,0 +1,37 @@
+# The corpus: the real programs and libraries both halves of the project are
+# measured on, pinned the way a dependency is pinned.
+#
+# Two consumers, one file, and the dependency runs one way. `translation-core`
+# and `proxy-bridge` are measured on the libraries; Maabar, which depends on the
+# engine, is measured on the programs. Neither harness invents its own list: this
+# is the list, and a number is only comparable to another number taken from it.
+#
+# Every row is a package from the archive that built it, verified twice: the
+# package against the size and SHA-256 here, and - for a program - the extracted
+# binary against its own SHA-256, because a package's checksum says nothing about
+# the file inside it.
+#
+# Two archives, because two C libraries: Debian ships glibc and Alpine ships
+# musl, and a static binary from each exercises a different body-discovery path -
+# glibc keeps `.eh_frame` (1,796 FDE ranges on Debian's `busybox-static`), musl
+# barely does (20 on Alpine's, in 0x2e8 bytes of table, and 1 on a 6.1K program
+# built against it). The format is read from the URL: `.deb` is an `ar` archive
+# holding a tarball, `.apk` is a gzipped tar.
+#
+#   kind    library or program
+#   url     where the `.deb` comes from, spelled out rather than assembled
+#   member  the file inside the `.deb` a consumer measures; "-" for a library
+#           whose soname the loader finds for itself
+#
+# Fetch and verify with `scripts/fetch-program.py <name> <directory>`. Refresh a
+# row from the archive's own `Packages` entry, never from a mirror index, a blog
+# or a guess.
+#
+# kind	package	version	url	size	deb_sha256	member	binary_sha256
+library	libc6	2.41-12+deb13u5	https://deb.debian.org/debian/pool/main/g/glibc/libc6_2.41-12+deb13u5_arm64.deb	2488872	0966fc3da1a26cc57647c68b5736f791b6e7eb498173a7993f63b6c89b4ed4f5	libc.so.6	-
+library	zlib1g	1:1.3.dfsg+really1.3.1-1+deb13u1	https://deb.debian.org/debian/pool/main/z/zlib/zlib1g_1.3.dfsg+really1.3.1-1+deb13u1_arm64.deb	85028	0e41b3d7ad8ad7fcd36dd4d61ca91a70018478fc4af652e044f4be770784ddff	libz.so.1	-
+library	libsqlite3-0	3.46.1-7+deb13u2	https://deb.debian.org/debian/pool/main/s/sqlite3/libsqlite3-0_3.46.1-7+deb13u2_arm64.deb	854152	5b09efca71cb7a16d67f5453af3989ae1a84fe6b68c6dd3913de527cb0ca23aa	libsqlite3.so.0	-
+library	libssl3t64	3.5.9-1~deb13u1	https://deb.debian.org/debian/pool/main/o/openssl/libssl3t64_3.5.9-1~deb13u1_arm64.deb	2775368	18edc2b123e8e81efcc14ea5502454b4505285aa9d3325c22315e9304acb25ca	libssl.so.3	-
+library	libstdc++6	14.2.0-19	https://deb.debian.org/debian/pool/main/g/gcc-14/libstdc++6_14.2.0-19_arm64.deb	637536	6669b0c52a2e7c6af9adfdabce3ff6e286065cdfbc7b85280862b5f799daebee	libstdc++.so.6	-
+program	busybox-static	1:1.35.0-4+deb12u1+b1	https://deb.debian.org/debian/pool/main/b/busybox/busybox-static_1.35.0-4+deb12u1+b1_arm64.deb	822236	732c9135564fc71337e0e05fb4da4d11e6c28c1834bce3e405e575afef2a52f5	bin/busybox	61781806ad3650b0b9d2b3fc6971e2bffdca967af1a95375abd0578bafff14fb
+program	busybox-static-musl	1.36.1-r31	https://dl-cdn.alpinelinux.org/alpine/v3.20/main/aarch64/busybox-static-1.36.1-r31.apk	659224	1d8e7a7fc2ed69bdb8eb7be9d962489c21a0f75b72d8a325437c8a09d4cfac70	bin/busybox.static	ebd2865edcab0b590c7d0edb70d3e782cbfb541e518a390ced3a3e186509bc7f
