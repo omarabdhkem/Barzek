@@ -35,6 +35,10 @@ use translation_core::{
     EngineError, GuestContext, GuestMemory, MAX_EXECUTION_STEPS, TranslationRuntime,
 };
 
+/// Where the harness puts a thread pointer, so a `mrs tpidr_el0` has something to
+/// read. Zero is what a process does not have.
+const THREAD_POINTER: u64 = 0x40_0000_9000;
+
 /// Where the harness maps its fixed input region.
 const INPUT_BASE: u64 = 0x40_0000_0000;
 /// How many bytes the input region holds.
@@ -125,7 +129,7 @@ fn main() {
                 return;
             }
         }
-        match enter(&runtime, address, arguments_for_entry) {
+        match enter(&runtime, address, arguments_for_entry, &[]) {
             Ok((returned, digest, region)) => println!(
                 "returned x0={returned:#x} region={digest:#x} bytes={}",
                 region
@@ -139,6 +143,18 @@ fn main() {
     }
 
     let oracle = flag_value(&arguments, "--oracle");
+    let loaded_path = flag_value(&arguments, "--loaded");
+    let mut input_set = ARGUMENTS;
+    if let Some(list) = flag_value(&arguments, "--args") {
+        for field in list.split(',') {
+            if let Some((name, value)) = field.split_once('=') {
+                let register: usize = name.trim().trim_start_matches('x').parse().unwrap_or(0);
+                if register < 8 {
+                    input_set[register] = parse_number(value).unwrap_or(input_set[register]);
+                }
+            }
+        }
+    }
     let limit: usize = flag_value(&arguments, "--limit")
         .and_then(|value| value.parse().ok())
         .unwrap_or(usize::MAX);
@@ -164,6 +180,19 @@ fn main() {
         INPUT_BASE + 16
     );
     println!("oracle: none - this run did not compare with qemu-aarch64");
+
+    // The loader's own map, which is what a real run builds: every symbol and
+    // every FDE start whose body decodes to a terminator. The depth loop below
+    // builds units from the manifest's symbol rows, which is the instrument's
+    // unit and not the engine's - so the two are reported separately and neither
+    // is called the engine's number.
+    if let Some(path) = loaded_path.as_deref() {
+        match loaded_map_counts(Path::new(path), &manifest, &library, &oracle, input_set) {
+            Ok(()) => {}
+            Err(message) => println!("loaded map: {message}"),
+        }
+        return;
+    }
 
     for depth in depths {
         let mut tally = Tally::default();
@@ -511,6 +540,180 @@ fn unit_at_depth<'a>(
     bodies
 }
 
+/// Count what the loader's own code map does with the same functions.
+///
+/// The manifest addresses are the object's own vaddrs; a loaded library sits at a
+/// base the loader chose, so the function is found by name rather than by
+/// address.
+fn loaded_map_counts(
+    path: &Path,
+    manifest: &str,
+    library: &LibraryImage,
+    oracle: &Option<String>,
+    input_set: [u64; 8],
+) -> Result<(), String> {
+    use translation_core::guest::code_map::code_map_for;
+    use translation_core::guest::elf::LibrarySet;
+
+    // The set, not the object alone: libc imports 23 symbols from the dynamic
+    // loader, and the loader is beside it in the extracted package.
+    let directory = path.parent().unwrap_or(Path::new("."));
+    let mut set = LibrarySet::load(path, directory).map_err(|error| format!("{error}"))?;
+    set.resolve_ifuncs()
+        .map_err(|error| format!("ifuncs: {error}"))?;
+    let loaded = set.root();
+    let map = code_map_for(loaded).map_err(|error| format!("{error}"))?;
+    let runtime = TranslationRuntime::new(map);
+    let mut memory = GuestMemory::new().map_err(|error| format!("guest memory: {error}"))?;
+    // The guest has to be able to read its own library: a function that loads a
+    // constant through its own address, or reads a global, finds the bytes only
+    // if the object is mapped. Leaving this out made every such read a fault
+    // against an address that is inside the image in a real process.
+    for object in set.objects() {
+        object
+            .map_into(&mut memory)
+            .map_err(|error| format!("mapping {object:?}: {error}"))?;
+    }
+    let pattern: Vec<u8> = (0..INPUT_SIZE)
+        .map(|index| ((index * 37 + 11) & 0xff) as u8)
+        .collect();
+    memory
+        .map_region(INPUT_BASE, pattern)
+        .map_err(|error| format!("mapping the input region: {error}"))?;
+    memory
+        .map_zeroed(THREAD_POINTER, 4096)
+        .map_err(|error| format!("mapping the thread pointer region: {error}"))?;
+
+    println!("\nunit: the loader's own map (every symbol and every FDE start)");
+    let mut lowered = 0;
+    let mut refused: BTreeMap<String, usize> = BTreeMap::new();
+    let mut returned = 0;
+    let mut faulted = 0;
+    let mut matched = 0;
+    let mut mismatched = 0;
+    let mut not_addressable = 0;
+    let mut missing = 0;
+    let mut mismatch_names: Vec<String> = Vec::new();
+    let mut fault_reasons: BTreeMap<String, usize> = BTreeMap::new();
+    let mut examples: Vec<String> = Vec::new();
+    for function in &library.functions {
+        let Ok(symbol) = loaded.symbol(&function.name) else {
+            missing += 1;
+            continue;
+        };
+        match runtime.translates(symbol.address) {
+            Ok(()) => lowered += 1,
+            Err(error) => {
+                *refused.entry(cause_of(&error)).or_default() += 1;
+                continue;
+            }
+        }
+        let objects: Vec<&translation_core::guest::elf::LoadedLibrary> =
+            set.objects().iter().collect();
+        match enter(&runtime, symbol.address, input_set, &objects) {
+            Ok((answer, region, _bytes)) => {
+                returned += 1;
+                if let Some(script) = oracle.as_deref() {
+                    match oracle_answer(script, manifest, function.address, 0) {
+                        Some((reference_x0, reference_region, reference_bytes)) => {
+                            if same_answer(
+                                answer,
+                                region,
+                                reference_x0,
+                                reference_region,
+                                library.bytes.len() as u64,
+                            ) {
+                                matched += 1;
+                            } else {
+                                mismatched += 1;
+                                if mismatch_names.len() < 6 {
+                                    mismatch_names.push(format!(
+                                        "{}: x0 engine {answer:#x} qemu {reference_x0:#x}, {}",
+                                        function.name,
+                                        first_difference(&_bytes, &reference_bytes)
+                                    ));
+                                }
+                            }
+                        }
+                        None => not_addressable += 1,
+                    }
+                }
+            }
+            Err(reason) => {
+                faulted += 1;
+                if examples.len() < 5 {
+                    examples.push(format!("{}: {reason}", function.name));
+                }
+                let key = classify_fault(&reason, loaded.base(), library.bytes.len() as u64);
+                *fault_reasons.entry(key).or_default() += 1;
+            }
+        }
+    }
+    println!("  functions in manifest: {}", library.functions.len());
+    println!("  not named by the loaded object: {missing}");
+    println!("  lowered: {lowered}");
+    println!("  refused: {}", refused.values().sum::<usize>());
+    for (cause, count) in &refused {
+        println!("    {count:5}  {cause}");
+    }
+    println!("  entered and returned: {returned}");
+    println!("  entered and faulted: {faulted}");
+    let mut reasons: Vec<(&String, &usize)> = fault_reasons.iter().collect();
+    reasons.sort_by(|left, right| right.1.cmp(left.1));
+    for (reason, count) in reasons.iter().take(12) {
+        println!("    {count:5}  {reason}");
+    }
+    for example in &examples {
+        println!("    e.g. {example}");
+    }
+    if oracle.is_some() {
+        println!("  matched qemu: {matched}");
+        println!("  mismatched qemu: {mismatched}");
+        for name in &mismatch_names {
+            println!("    {name}");
+        }
+        println!("  not addressable by the harness: {not_addressable}");
+    }
+    Ok(())
+}
+
+/// Group a fault by what killed it rather than by which function it killed: the
+/// class of address a memory fault touched, or the refusal it carried. A list of
+/// function names is not a breakdown.
+fn classify_fault(reason: &str, image_base: u64, image_length: u64) -> String {
+    let Some(rest) = reason.strip_prefix("fault on a guest memory access at ") else {
+        if reason.contains("raised an exception") {
+            return "the guest raised an exception (an svc, which the engine surfaces rather than issues)".to_owned();
+        }
+        if let Some((head, _)) = reason.split_once(" was refused: ") {
+            return format!(
+                "a callee was refused ({})",
+                head.split_whitespace().next().unwrap_or("")
+            );
+        }
+        return reason.to_owned();
+    };
+    // The reason reads `... at 0xADDR, at 0xPC`; the comma is part of the text.
+    let text = rest.split_whitespace().next().unwrap_or("");
+    let text = text.trim_end_matches(',');
+    let parsed = u64::from_str_radix(text.trim_start_matches("0x"), 16);
+    let Ok(address) = parsed else {
+        return format!("a guest memory access to an address the reason did not name ({reason})");
+    };
+    let class = if address == 0 {
+        "address 0x0 (a null pointer)".to_owned()
+    } else if address >= image_base && address < image_base + image_length {
+        "an address inside the library's own image".to_owned()
+    } else if address >= INPUT_BASE && address < INPUT_BASE + INPUT_SIZE as u64 {
+        "an address inside the harness's input region".to_owned()
+    } else if address < 0x1000 {
+        "an address below the first page".to_owned()
+    } else {
+        "an address outside every mapped region".to_owned()
+    };
+    format!("a guest memory access to {class}")
+}
+
 /// What one child process reported.
 enum ChildOutcome {
     Returned {
@@ -679,20 +882,38 @@ fn enter(
     runtime: &TranslationRuntime,
     address: u64,
     arguments_for_entry: [u64; 8],
+    objects: &[&translation_core::guest::elf::LoadedLibrary],
 ) -> Result<(u64, u64, Vec<u8>), String> {
     let mut memory = GuestMemory::new().map_err(|error| format!("guest memory: {error}"))?;
+    // A guest that cannot read its own library faults on every global and every
+    // constant loaded through the image. Map the objects the caller loaded into
+    // the memory the call runs against, which is the same memory the loader
+    // chose addresses in.
+    for object in objects {
+        object
+            .map_into(&mut memory)
+            .map_err(|error| format!("mapping the library: {error}"))?;
+    }
     let pattern: Vec<u8> = (0..INPUT_SIZE)
         .map(|index| ((index * 37 + 11) & 0xff) as u8)
         .collect();
     memory
         .map_region(INPUT_BASE, pattern)
         .map_err(|error| format!("mapping the input region: {error}"))?;
+    memory
+        .map_zeroed(THREAD_POINTER, 4096)
+        .map_err(|error| format!("mapping the thread pointer region: {error}"))?;
 
     let mut registers = [0u64; 31];
     registers[..8].copy_from_slice(&arguments_for_entry);
     let mut context = GuestContext::entered_at(address);
     context.registers = registers;
     context.sp = memory.stack_pointer();
+    // A process has a thread pointer and libc reads it constantly: `mrs x0,
+    // tpidr_el0` then a load from it. Leaving it zero made every such read a null
+    // dereference, which is one environment variable and one experiment away from
+    // being told apart from a translation defect.
+    context.thread_pointer = THREAD_POINTER;
     context.memory = &mut memory;
     context.steps = MAX_EXECUTION_STEPS as u64;
 
