@@ -180,7 +180,28 @@ vendor, build, or link their code into this workspace.
 ## Rules for engine changes
 
 These come from the v0.5 plan and apply to every change that touches
-translation or execution:
+translation or execution. They hold in every repository we work on - this one,
+Maabar, naqi, CarXpert, and every repository after them - and one rule outranks
+the rest:
+
+**A rule that is not enforced by a script in CI is not a rule.**
+
+A rule that lives only in a README is a rule nobody follows, including whoever
+wrote it. The proof is a few lines up this page: `docs/BETA-READINESS.md`
+declared one run while three different commits sat in its body, and the thing
+that held was `scripts/check-doc-attributions.py`, not the resolution. So a new
+rule arrives with its check in `scripts/check.sh`, or it is written down as a
+preference and labelled one.
+
+Where the list below stands tonight, stated so nobody assumes a check that is
+not there: rule 2 is the type (`is_supported` is exhaustive, so a new
+instruction cannot fall through silently) and rule 3 is the test suite. Rule 5
+is `scripts/check-claims.py` plus the docs index and attribution checks. Rule 7
+is `set -euo pipefail` in the gate itself. **Rule 1 has no check** - nothing
+refuses an instruction that reached the translator without a differential test -
+and **rule 6 has no check either**: a forgotten cache bump passes every step.
+Rules 1, 4 and 6 are review disciplines until someone writes the script, and
+this paragraph is the list of what is owed.
 
 1. **Interpreter first.** No instruction enters the translator without a
    differential test against the interpreter. If the interpreter does not
