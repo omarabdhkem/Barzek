@@ -109,9 +109,12 @@ The host is x86-64. A 128-bit guest register can be lowered lane by lane into in
   64-bit form would have the same gap if it were widened without its own test.
 - **The `memset` and `memcpy` oracle callers have no CI job.** Both scripts are
   committed and both ran locally against qemu; neither runs on a runner yet.
-- **The step-5 oracle has no CI job either.** `scripts/netname2host-oracle-caller.py`
-  is committed and ran locally against qemu for the answers the test asserts;
-  the `strchr-oracle` job is the only string-body job on a runner.
+- **The step-5 oracle runs on a runner, but has not yet been seen green there.**
+  `netname2host-oracle` builds the caller, runs it under qemu, runs the same unit
+  through both backends and compares the return value and all 64 bytes of the
+  buffer with `scripts/netname2host-oracle-check.py`. It was run locally, where
+  the check passes and fails on a deliberately wrong input; the first run on a
+  runner is the next observation owed.
 - **A structural load's writeback is a bit, not a form.** The decoder now carries
   bit 23 as a flag and accepts both `LD1 {Vt.16B}, [Xn]` and `LD1 {Vt.16B}, [Xn],
   #16`. The offset forms and the other arrangements are still refused, and the

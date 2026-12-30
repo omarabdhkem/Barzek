@@ -148,3 +148,23 @@ fn the_specimen_answers_what_qemu_answers() {
         );
     }
 }
+
+/// The same answer, printed for `scripts/netname2host-oracle-check.py` to read
+/// beside qemu's. This test asserts nothing: its output is the input to the
+/// comparison, and the comparison is what fails when the two sides disagree.
+#[test]
+fn report_the_answers_for_the_oracle_harness() {
+    for (name, run) in [
+        ("translator", translated as fn(&mut GuestMemory) -> u64),
+        ("interpreter", interpreted as fn(&mut GuestMemory) -> u64),
+    ] {
+        let mut memory = sandbox();
+        let returned = run(&mut memory);
+        let bytes = host(&memory);
+        let hex: String = bytes[..64]
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        println!("engine {name} return {returned} host {hex}");
+    }
+}
