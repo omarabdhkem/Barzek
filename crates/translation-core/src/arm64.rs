@@ -1485,6 +1485,13 @@ pub enum ExceptionKind {
     Breakpoint,
     /// `HLT #imm`: a halt.
     Halt,
+    /// `UDF #imm`: the permanently-undefined encoding.
+    ///
+    /// A real instruction that traps rather than a malformed word: it is what a
+    /// compiler leaves where code must never be entered, and what a linker's
+    /// alignment padding decodes as. Surfacing it keeps a body that contains one
+    /// translatable - the trap belongs to execution, not to lowering.
+    Undefined,
 }
 
 /// Which barrier a `DMB`/`DSB`/`ISB` word names.
@@ -1683,6 +1690,18 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
     let rd = (word & 0x1f) as u8;
     let rn = ((word >> 5) & 0x1f) as u8;
     let rm = ((word >> 16) & 0x1f) as u8;
+
+    // UDF: bits [31:16] are zero, which is the permanently-undefined space and
+    // nothing else. Decoded first, because it is a real instruction that traps:
+    // a body whose extent carries alignment padding ends in these words, and
+    // refusing the word refused the whole function - `__set_thread_area` in a
+    // musl static binary is twelve bytes of code in a sixteen-byte range.
+    if word >> 16 == 0 {
+        return Ok(Arm64Instruction::Exception {
+            kind: ExceptionKind::Undefined,
+            immediate: (word & 0xffff) as u16,
+        });
+    }
 
     // SVC, BRK and HLT: an exception the guest raises. Decoded so the engine
     // can surface it rather than refuse the instruction; the immediate is the

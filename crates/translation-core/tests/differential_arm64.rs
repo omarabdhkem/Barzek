@@ -16,7 +16,7 @@
 //! passing as an error.
 
 use translation_core::TranslationError;
-use translation_core::arm64::{Arm64Instruction, Shift, decode};
+use translation_core::arm64::{Arm64Instruction, ExceptionKind, Shift, decode};
 
 // The decoder accepts every architectural general-purpose register X0-X30.
 // Register 31 is the zero register or the stack pointer depending on the
@@ -210,12 +210,35 @@ const ORACLE: &[TestVector] = &[
         offset: 12,
         expected: Ok(Arm64Instruction::BranchLinkRegister { rn: 30 }),
     },
-    // Malformed / zero word
+    // UDF #0: the permanently-undefined encoding. This vector used to require a
+    // refusal, and that was the bug - the architecture defines the word as an
+    // instruction that traps, and a body whose extent carries alignment padding
+    // ends in it. Refusing the word refused the function: `__set_thread_area` in
+    // a musl static binary is twelve bytes of code in a sixteen-byte range.
     TestVector {
         word: 0x0000_0000,
         offset: 0,
+        expected: Ok(Arm64Instruction::Exception {
+            kind: ExceptionKind::Undefined,
+            immediate: 0,
+        }),
+    },
+    // UDF #7 carries its immediate, so a decoder that hardcodes zero fails here.
+    TestVector {
+        word: 0x0000_0007,
+        offset: 0,
+        expected: Ok(Arm64Instruction::Exception {
+            kind: ExceptionKind::Undefined,
+            immediate: 7,
+        }),
+    },
+    // A word in the same space the decoder still refuses: this is what an
+    // unsupported word looks like, and it is not the zero word.
+    TestVector {
+        word: 0x0420_e3e7,
+        offset: 0,
         expected: Err(TranslationError::UnsupportedInstruction {
-            word: 0x0000_0000,
+            word: 0x0420_e3e7,
             offset: 0,
         }),
     },
@@ -309,7 +332,7 @@ fn decoded_registers_are_within_supported_range() {
                 | Arm64Instruction::BranchLinkRegister { rn } => {
                     assert!(*rn < SUPPORTED_REGISTER_COUNT);
                 }
-                Arm64Instruction::Return => {}
+                Arm64Instruction::Return | Arm64Instruction::Exception { .. } => {}
                 other => panic!("oracle decoded an unchecked instruction: {other:?}"),
             }
         }
@@ -428,11 +451,13 @@ fn unsupported_instruction_does_not_mutate_state() {
     let mut state = CpuState::new(0);
     state.x[0] = 42;
     let before = state.clone();
-    let err = state.step(0x0000_0000).unwrap_err();
+    // `0x0420_e3e7` is a word the decoder refuses, and it is deliberately not
+    // the zero word: `0x0000_0000` is `udf #0`, which decodes to a trap.
+    let err = state.step(0x0420_e3e7).unwrap_err();
     assert!(matches!(
         err,
         TranslationError::UnsupportedInstruction {
-            word: 0x0000_0000,
+            word: 0x0420_e3e7,
             offset: 0
         }
     ));

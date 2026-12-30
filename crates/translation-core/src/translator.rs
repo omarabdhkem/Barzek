@@ -28,7 +28,7 @@ const GUEST_REGISTERS: usize = 31;
 /// code map hands a unit change shape, because the key names the entry and not
 /// the bytes: a body that now ends earlier, or a fragment that is now a body of
 /// its own, emits different code for the same entry offset and the same version.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 89;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 90;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -187,6 +187,14 @@ pub const BREAKPOINT_FAULT: u64 = 5;
 
 /// Fault code for `HLT #imm`, a halt the guest raised.
 pub const HALT_FAULT: u64 = 6;
+
+/// Fault code for a `udf`, the permanently-undefined encoding.
+///
+/// Its own code rather than [`EXCEPTION_FAULT`], for the same reason `brk` and
+/// `hlt` have theirs: a host maps these to different things, and a body that
+/// carried alignment padding should be distinguishable from a guest that asked
+/// the host for something.
+pub const UNDEFINED_FAULT: u64 = 7;
 
 /// Guest state the translated block reads on entry and writes on return.
 ///
@@ -3359,6 +3367,7 @@ impl Encoder {
                     arm64::ExceptionKind::SupervisorCall => EXCEPTION_FAULT,
                     arm64::ExceptionKind::Breakpoint => BREAKPOINT_FAULT,
                     arm64::ExceptionKind::Halt => HALT_FAULT,
+                    arm64::ExceptionKind::Undefined => UNDEFINED_FAULT,
                 };
                 self.load_frame(R11, CONTEXT_SLOT);
                 self.mov_imm64(RAX, code);
