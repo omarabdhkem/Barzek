@@ -1,4 +1,4 @@
-# glibc `jrand48_r`, `__drand48_iterate` and `strchr`, aarch64
+# glibc `jrand48_r`, `__drand48_iterate`, `strchr` and `strnlen`, aarch64
 
 `jrand48_r.aarch64.bin` (68 bytes) and `drand48_iterate.aarch64.bin` (112
 bytes) are AArch64 machine code cut from the Debian arm64 build of glibc,
@@ -111,3 +111,21 @@ read the general form's `Rn` as a vector register, so the needle splat was an
 uninitialised register: every compare was against zero, and the loop's "found"
 was the NUL. Both backends were wrong in the same place, so nothing inside the
 engine could see it.
+
+## `strnlen`, `strchr`'s neighbour
+
+`strnlen.aarch64.bin` (184 bytes), the same kind of cut.
+
+- Symbol: `strnlen@@GLIBC_2.17`, `FUNC WEAK DEFAULT`, vaddr `0x9fd00`, size 184.
+- Extraction:
+  ```
+  dd if=libc.so.6 of=strnlen.aarch64.bin bs=1 skip=$((0x9fd00)) count=184
+  ```
+- Digest: `84a3997071a5cdcfd75b0f7261256e497a6e0f826e54ad4bdd8bd4f6f6be6c3f`.
+- A leaf, like `strchr`, and it shares the vector prefix: the census refused 0 of
+  its 46 words at the decoder and 0 at the translator, so it needed measurement
+  rather than new instruction support.
+
+The expected answers are qemu's, from `scripts/strnlen-oracle-caller.py`, over
+`"hello world\0"` with `maxlen` 32, 11 and 4: a length past the terminator,
+exactly at it, and under it. qemu answers 11, 11 and 4.
