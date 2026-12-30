@@ -420,6 +420,14 @@ quiet week from a stalled one: a report with nothing in line 1 and nothing in li
   things get a person in front of them. Learned twice on 26 December: once by
   deleting a branch to amend a commit, which closed an open pull request, and once by
   a lookup that matched the wrong row and deleted a live branch instead of a stray one.
+- **Trusting a fixture that only ever takes one branch of an instruction.** A
+  test that never takes the branch cannot fail on it. The Advanced SIMD milestone's
+  vector fixtures wrote `MOVI` in its sixteen-byte form only, so the 64-bit form
+  lowered, was never entered, and stored through a register it had already zeroed:
+  the first guest instruction the run-share harness met in libc, `copysignf`'s
+  `movi v31.2s, #0x80, lsl #24`, killed the host process with SIGSEGV. Every form
+  an instruction has, and the whole destination, or the test is a reading. Learned
+  on 30 December, on the same day as the two other shapes above.
 - **Writing a lowering arm before grepping for the instruction.** Before adding an
   arm, grep the source for the instruction's own form - its mnemonic and its opcode
   word - not for the feature's name. Learned three times in one week, most recently
