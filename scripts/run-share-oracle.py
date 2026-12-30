@@ -92,12 +92,10 @@ def build(bodies, entry):
     code.append(strb_post(4, 2))
     code.append(subs_imm1(3, 3))
     code.append(b_ne(loop - len(code)))
-    # the fixed input set.
-    code += mov_imm(0, INPUT_BASE)
-    code += mov_imm(1, INPUT_BASE + 16)
-    code += mov_imm(2, INPUT_SIZE)
-    for register in range(3, 8):
-        code += mov_imm(register, 0)
+    # the fixed input set, with any register the caller overrides.
+    fixed = {0: INPUT_BASE, 1: INPUT_BASE + 16, 2: INPUT_SIZE}
+    for register in range(8):
+        code += mov_imm(register, OVERRIDES.get(register, fixed.get(register, 0)))
     # call the function through a register, as a guest would.
     code += mov_imm(9, entry + shift)
     code.append(blr(9))
@@ -143,6 +141,8 @@ def build(bodies, entry):
     return header + phdr + padding + bytes(segment)
 
 QEMU = os.environ.get("QEMU_AARCH64", "qemu-aarch64-static")
+# Argument registers the caller overrides, for localizing a disagreement.
+OVERRIDES = {}
 
 def digest(region):
     """FNV-1a over the region alone, as the harness computes it."""
@@ -154,10 +154,14 @@ def digest(region):
 
 
 def main(argv):
-    if len(argv) != 4:
+    if len(argv) < 4:
         print(__doc__.strip(), file=sys.stderr)
         return 2
     manifest_path, address, depth = argv[1], int(argv[2], 16), int(argv[3])
+    global OVERRIDES
+    for argument in argv[4:]:
+        name, value = argument.split("=")
+        OVERRIDES[int(name[1:])] = int(value, 0)
     image_path = None
     for line in open(manifest_path):
         if line.startswith("image\t"):
