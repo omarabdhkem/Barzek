@@ -5,6 +5,31 @@ is those nine rows read against the tree, one line each, with the evidence and
 where it was measured. It is a reading, not a decision: the tag is the owner's,
 and nothing here is a promise that a row will close on any day.
 
+**What the version number does not mean.** The repository carries `1.0.0`, a real
+tag and the workspace version, and it was declared before the project earned it.
+Read it as a release that happened, not as a claim: no complete program runs on
+this engine yet, the API is not stable, and the alpha warning in `README.md`
+applies whatever the number says. The tag stays where it is - deleting it breaks
+every pin and every link - and releases from here carry pre-release tags
+(`v1.1.0-alpha.1`, `-beta.1`) until M7 closes.
+
+**Three coverage numbers circulate and they answer three different questions.**
+They are never interchangeable and never added:
+
+| figure | what it counts | population | when |
+| --- | --- | --- | --- |
+| **9.18%** | functions **lowered** end to end | 21,142 of **230,306** functions across a twenty-library block of Debian trixie (LLVM, torch, openvdb, rustc and sixteen more) | measured 26 December 2026, `docs/COVERAGE.md`, verified at `4582b14` |
+| **96.7%** | functions **lowered** | 2,594 of **2,683** in `libc.so.6` | measured 31 December 2026 at `025869c`, the loader's own map |
+| **30.0%** | functions **entered and returned** | 805 of **2,683** in `libc.so.6`, input set `38fd6a82b9444b3f` | measured 31 December 2026 at `025869c` |
+
+The 9.18% is the low one because its population is a twenty-library block of C++
+and machine-learning libraries - `libLLVM` alone is 45,170 functions - where the
+refusal is dominated by vector and atomic instruction families, not because the
+engine lowers nine per cent of a C library. libc lowers 96.7% and returns from
+30.0% on the arguments the harness gives it. **A coverage figure without its
+population and its input set is not a fact**, which is why each row above carries
+both.
+
 **The rows are read against the two axes the measurements actually have**, not
 against the one the page assumed. Until 30 December every row from 3 to 8 was
 written as though lowering were the bottleneck: the engine could not get a

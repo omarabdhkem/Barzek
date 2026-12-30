@@ -38,6 +38,20 @@ is the first consumer of the engine, not its definition.
 
 It is **not** an emulator or a complete JIT, and it cannot run Android apps.
 
+**What `1.0.0` does not mean.** The number was declared before the project earned
+it. No complete program runs on this engine yet: 89 of libc's 2,683 functions are
+still refused, there is no register allocation, no code-cache invalidation, no
+thunks for system libraries, and `isPathSupported` answers false with the reason "namespace-aware path loading is not supported". `1.0.0` here is
+not a claim that the API is stable, that the engine is finished, or that the
+software is fit for a consumer - the alpha warning above applies whatever the
+number says. The tag stays where it is, because deleting a tag breaks every pin
+and every link that points at it and rewriting history to hide a bad number is
+worse than the bad number.
+
+From here the project releases with **pre-release tags** - `v1.1.0-alpha.1`,
+`v1.1.0-alpha.2`, `v1.1.0-beta.1` - until milestone M7 closes. A tag that says
+`alpha` cannot mislead anyone about what it is.
+
 The workspace carries **one version, `1.0.0`**, the same as the newest tag, and
 `scripts/check-version.py` fails when the two disagree. Until 29 December 2026 the
 two crates carried their own `0.6.0` while every tag said something else, so the
