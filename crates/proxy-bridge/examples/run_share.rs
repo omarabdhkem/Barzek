@@ -39,10 +39,22 @@ use translation_core::{
 /// read. Zero is what a process does not have.
 const THREAD_POINTER: u64 = 0x40_0000_9000;
 
-/// Where the harness maps its fixed input region.
+/// Where the harness maps its fixed input regions.
 const INPUT_BASE: u64 = 0x40_0000_0000;
-/// How many bytes the input region holds.
+/// How many bytes each input region holds.
 const INPUT_SIZE: usize = 4096;
+/// How many input regions there are, one per pointer argument.
+///
+/// Set 2 put five pointers into **one** 4 KiB region, so a function that read
+/// past the object at `x0 + 0x100` was reading the object at `x0 + 0x200` - a
+/// fault the harness could not tell from a correct read, and a read that could
+/// never be out of bounds while the region had room. Set 3 gives each pointer
+/// its own region, 64 KiB apart, zeroed, so the byte after any object is the end
+/// of a mapping rather than another object.
+const INPUT_REGIONS: usize = 5;
+/// The stride between input regions: far enough apart that nothing reaches the
+/// next one by accident.
+const INPUT_STRIDE: u64 = 0x1_0000;
 /// The argument registers, in AAPCS64 order, set 2.
 ///
 /// Set 1 gave X0 and X1 pointers into the input region, X2 its length, and zeros
@@ -56,13 +68,13 @@ const INPUT_SIZE: usize = 4096;
 /// population and no number crosses from set 1 to set 2.
 const ARGUMENTS: [u64; 8] = [
     INPUT_BASE + 0x100,
-    INPUT_BASE + 0x200,
+    INPUT_BASE + INPUT_STRIDE + 0x100,
     0x40,
-    INPUT_BASE + 0x300,
+    INPUT_BASE + INPUT_STRIDE * 2 + 0x100,
     0x10,
-    INPUT_BASE + 0x400,
+    INPUT_BASE + INPUT_STRIDE * 3 + 0x100,
     1,
-    INPUT_BASE + 0x500,
+    INPUT_BASE + INPUT_STRIDE * 4 + 0x100,
 ];
 
 fn main() {
@@ -592,12 +604,11 @@ fn loaded_map_counts(
             .map_into(&mut memory)
             .map_err(|error| format!("mapping {object:?}: {error}"))?;
     }
-    let pattern: Vec<u8> = (0..INPUT_SIZE)
-        .map(|index| ((index * 37 + 11) & 0xff) as u8)
-        .collect();
-    memory
-        .map_region(INPUT_BASE, pattern)
-        .map_err(|error| format!("mapping the input region: {error}"))?;
+    for index in 0..INPUT_REGIONS as u64 {
+        memory
+            .map_zeroed(INPUT_BASE + index * INPUT_STRIDE, INPUT_SIZE)
+            .map_err(|error| format!("mapping input region {index}: {error}"))?;
+    }
     memory
         .map_zeroed(THREAD_POINTER, 4096)
         .map_err(|error| format!("mapping the thread pointer region: {error}"))?;
@@ -815,8 +826,8 @@ fn where_the_address_falls(address: u64, spans: &[(u64, u64)]) -> String {
     if address < 0x1000 {
         return "below the first page".to_owned();
     }
-    if (INPUT_BASE..INPUT_BASE + INPUT_SIZE as u64).contains(&address) {
-        return "inside the input region".to_owned();
+    if (INPUT_BASE..INPUT_BASE + INPUT_STRIDE * INPUT_REGIONS as u64).contains(&address) {
+        return "inside an input region".to_owned();
     }
     if (THREAD_POINTER..THREAD_POINTER + 4096).contains(&address) {
         return "inside the thread pointer's page".to_owned();
@@ -1048,12 +1059,11 @@ fn enter(
             .map_into(&mut memory)
             .map_err(|error| format!("mapping the library: {error}"))?;
     }
-    let pattern: Vec<u8> = (0..INPUT_SIZE)
-        .map(|index| ((index * 37 + 11) & 0xff) as u8)
-        .collect();
-    memory
-        .map_region(INPUT_BASE, pattern)
-        .map_err(|error| format!("mapping the input region: {error}"))?;
+    for index in 0..INPUT_REGIONS as u64 {
+        memory
+            .map_zeroed(INPUT_BASE + index * INPUT_STRIDE, INPUT_SIZE)
+            .map_err(|error| format!("mapping input region {index}: {error}"))?;
+    }
     memory
         .map_zeroed(THREAD_POINTER, 4096)
         .map_err(|error| format!("mapping the thread pointer region: {error}"))?;
