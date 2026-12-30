@@ -17,7 +17,7 @@
 
 use crate::{CodeMap, CodeMapError};
 
-use crate::arm64::{Arm64Instruction, decode};
+use crate::arm64::decode;
 use crate::guest::elf::{ElfError, LoadedLibrary};
 
 /// Build a code map covering every function `library` defines.
@@ -32,7 +32,7 @@ pub fn code_map_for(library: &LoadedLibrary) -> Result<CodeMap, ElfError> {
     }
     // Bodies no symbol names. A stripped object keeps its unwind tables, and an
     // FDE names a start for every function the unwinder can cross, so the map
-    // takes each of those starts whose body decodes to a terminator.
+    // takes each of those starts that begins with an instruction.
     //
     // It does not ask whether the translator accepts the body: the map says
     // where bodies are, the translator says what can be done with them. A map
@@ -55,7 +55,7 @@ pub fn code_map_for(library: &LoadedLibrary) -> Result<CodeMap, ElfError> {
         let Some(code) = image.get(from..to) else {
             continue;
         };
-        if decodes_to_a_terminator(code) {
+        if fde_range_is_a_body(code) {
             bodies.push((start, code.to_vec()));
         }
     }
@@ -257,35 +257,32 @@ fn sign_extend(value: u32, bits: u32) -> i64 {
     ((value << shift) as i32 >> shift) as i64
 }
 
-/// Does this body decode, instruction by instruction, to a `ret` or a branch
-/// that leaves it?
+/// Whether an FDE range is a body the map should hold.
 ///
-/// The map needs a length it can trust before it will hold a body, and a body
-/// that runs into a word the decoder refuses, or off its end without a
-/// terminator, has no such length. Whether the translator can then lower it is a
-/// separate question, asked later and answered by the translator itself.
-fn decodes_to_a_terminator(code: &[u8]) -> bool {
+/// The FDE is the authority on where a function starts and how long it is: the
+/// compiler wrote it for the unwinder, and it covers the function whether or not
+/// the body ends in a word this crate's decoder recognises. So the map asks one
+/// question of a range - does it begin with an instruction - and leaves the rest
+/// to the translator, which refuses a word it cannot lower by naming it. That is
+/// the same principle the symbol path already follows: the map says where bodies
+/// are, the translator says what can be done with them.
+///
+/// Measured on Debian's `busybox-static` 1:1.35.0 for arm64, the acceptance
+/// binary of `maabar-pin-2` (1,846,504 bytes, sha256 `61781806...`): of 1,796
+/// FDE ranges, the terminator gate this replaces dropped **88**. Forty-three
+/// failed on a word the decoder refuses, and only **3** of those at the very
+/// first word; 45 decoded everywhere and ended without a terminator, 27 of them
+/// in a call. One of the 88 was `0x404964` - the body the emulator stopped at:
+/// 856 bytes, refused because of `mrs x0, midr_el1` at `+0x1f0`, a decoder gap
+/// that became a function the map did not have. With this rule the same image
+/// drops 3.
+#[doc(hidden)]
+pub fn fde_range_is_a_body(code: &[u8]) -> bool {
     if code.is_empty() || !code.len().is_multiple_of(4) {
         return false;
     }
-    let end = code.len() as u64;
-    for (index, chunk) in code.as_chunks::<4>().0.iter().enumerate() {
-        let Ok(instruction) = decode(u32::from_le_bytes(*chunk), index * 4) else {
-            return false;
-        };
-        match instruction {
-            Arm64Instruction::Return => return true,
-            Arm64Instruction::Branch { displacement } => {
-                let here = (index as u64) * 4;
-                let target = here.wrapping_add(displacement as u64);
-                if target >= end {
-                    return true;
-                }
-            }
-            _ => {}
-        }
-    }
-    false
+    let first: [u8; 4] = code[..4].try_into().expect("four bytes");
+    decode(u32::from_le_bytes(first), 0).is_ok()
 }
 
 #[cfg(test)]
@@ -402,5 +399,46 @@ mod tests {
         runtime
             .translates(start)
             .expect("a body whose branch crosses a call-site cut translates");
+    }
+
+    /// An FDE range is a body when it begins with an instruction, whatever it
+    /// does after that.
+    ///
+    /// The terminator gate this replaces dropped 88 of `busybox-static`'s 1,796
+    /// FDE ranges, and one of them - `0x404964`, 856 bytes - is the body the
+    /// emulator stopped at: it was refused because of `mrs x0, midr_el1` at
+    /// `+0x1f0`, not because anything was wrong with where the function starts
+    /// or ends.
+    #[test]
+    fn an_fde_range_is_a_body_when_it_begins_with_an_instruction() {
+        // `mrs x0, midr_el1`, which this crate's decoder refuses.
+        let refused = 0xd538_0000u32;
+        assert!(
+            decode(refused, 0).is_err(),
+            "the word this test is built on is one the decoder refuses"
+        );
+
+        assert!(
+            fde_range_is_a_body(&words(&[MOV_W0_ZERO, RET])),
+            "a body that ends in a return is a body"
+        );
+        assert!(
+            fde_range_is_a_body(&words(&[MOV_W0_ZERO, NOP, NOP])),
+            "a body with no terminator is still a body: the FDE gave it its length"
+        );
+        assert!(
+            fde_range_is_a_body(&words(&[MOV_W0_ZERO, refused, RET])),
+            "a body that runs into a word the decoder refuses is still a body, and the \
+             translator is what names the word"
+        );
+        assert!(
+            !fde_range_is_a_body(&words(&[refused, MOV_W0_ZERO, RET])),
+            "a range that does not begin with an instruction is not a body"
+        );
+        assert!(!fde_range_is_a_body(&[]), "an empty range is not a body");
+        assert!(
+            !fde_range_is_a_body(&[0x00, 0x00, 0x80]),
+            "a range that is not whole instructions is not a body"
+        );
     }
 }
