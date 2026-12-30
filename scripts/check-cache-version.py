@@ -49,7 +49,7 @@ LOWERING = {
     "crates/translation-core/src/x86_64.rs": "the host encoder: it produces the bytes",
     "crates/translation-core/src/code_map.rs": "decides the body a unit is emitted for, and the key names the entry rather than the bytes",
     "crates/translation-core/src/guest/code_map.rs": "builds the map the translator is handed, so it decides the bodies too",
-    "crates/translation-core/src/discovery.rs": "the bodies a run discovers are bodies the map hands the translator; inert until the runtime wiring lands, and listed now so the wiring cannot arrive unclassified",
+
 }
 
 # Everything else under the watched directory, with the reason it cannot change
@@ -68,6 +68,7 @@ NOT_LOWERING = {
     "crates/translation-core/src/guest/elf.rs": "reads the image; it does not decide what is emitted for it",
     "crates/translation-core/src/guest/images.rs": "the images the tests load",
     "crates/translation-core/src/guest/fixtures.rs": "test fixtures",
+    "crates/translation-core/src/discovery.rs": "nothing calls it yet: it is a module and its tests, and the runtime wiring lands in its own PR, which moves this entry to LOWERING in the same commit - the check describes what is true today, and the wiring is where the truth changes",
     "crates/translation-core/src/guest/mod.rs": "module list for the loader",
 }
 
