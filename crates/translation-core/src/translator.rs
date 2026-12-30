@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 79;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 80;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -4935,13 +4935,20 @@ impl Encoder {
         } else {
             register_offset(rn as usize)
         };
-        // Pre-index moves the base before the access and post-index after it;
-        // in both the register ends up at base + offset, and the difference is
-        // which address the elements are read from.
-        let element_base = if mode == arm64::AddressMode::PreIndex {
-            offset
-        } else {
-            0
+        // The offset form and the pre-index form both access at base + offset:
+        // pre-index also writes that address back, which happens below. Only
+        // the post-index form accesses at the base itself and writes back
+        // afterwards.
+        //
+        // This used to be zero for every mode but pre-index, so the offset was
+        // dropped in the plain form and `stp q2, q3, [x5, #-32]` wrote at
+        // `x5` and `x5 + 16`. That is the second half of the overlapping block
+        // copy glibc's `memcpy` does above 32 bytes, so every such copy came
+        // out with its head right and its tail short - and the first body that
+        // exercised it was the one at `0xa3300`.
+        let element_base = match mode {
+            arm64::AddressMode::PostIndex => 0,
+            _ => offset,
         };
         for (index, register) in [rt, rt2].into_iter().enumerate() {
             self.load_frame(R11, base_disp);

@@ -5093,6 +5093,75 @@ mod tests {
     }
 
     #[test]
+    fn the_128_bit_pair_applies_its_offset_in_the_plain_offset_form() {
+        // `stp q2, q3, [x1, #-32]` then `ldp q0, q1, [x1, #-32]`. The offset is
+        // the whole point: the lowering used to apply it only in the pre-index
+        // form, so the plain offset form accessed at the base itself. The base
+        // here is 0x8010 and the pair belongs at 0x7ff0, so an access at the
+        // base would write at 0x8010 and the load would read the same wrong
+        // place - a round trip cannot see that, which is why the bytes are read
+        // out of guest memory at the address the offset names.
+        let words: [u32; 3] = [0xad3f_0c22, 0xad7f_0420, 0xd65f_03c0];
+        let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let mut second = [0u8; 16];
+        let mut third = [0u8; 16];
+        for index in 0..16usize {
+            second[index] = 0x70u8.wrapping_add(index as u8);
+            third[index] = 0x90u8.wrapping_add(index as u8);
+        }
+
+        let mut memory = GuestMemory::new().expect("memory");
+        memory.map_region(0x7f00, vec![0; 512]).expect("scratch");
+        memory.set_vector_register(2, second);
+        memory.set_vector_register(3, third);
+        let function =
+            crate::interpreter::ReferenceInterpreter::compile_at(&bytes, 0x1000).expect("body");
+        let state = function
+            .execute_with_state([0, 0x8010, 0, 0, 0, 0], &mut memory, 100)
+            .expect("the interpreter runs");
+        let expected_first = memory.vector_register(0);
+        let expected_second = memory.vector_register(1);
+        assert_eq!(expected_first, second, "the interpreter loaded the pair");
+        assert_eq!(expected_second, third);
+        assert_eq!(
+            state.registers[1], 0x8010,
+            "the offset form does not write back"
+        );
+
+        let mut memory = GuestMemory::new().expect("memory");
+        memory.map_region(0x7f00, vec![0; 512]).expect("scratch");
+        memory.set_vector_register(2, second);
+        memory.set_vector_register(3, third);
+        let runtime = TranslationRuntime::new(map_of(0x1000, &words));
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        context.registers[1] = 0x8010;
+        runtime
+            .call(0x1000, &mut context)
+            .expect("the chain returns a result");
+        assert_eq!(context.fault, 0, "the block did not fault");
+        assert_eq!(memory.vector_register(0), expected_first);
+        assert_eq!(memory.vector_register(1), expected_second);
+        assert_eq!(context.registers[1], 0x8010);
+        // And the bytes themselves, at the address the offset names.
+        assert_eq!(
+            memory.read_width(0x7ff0, 8).expect("the first half"),
+            u64::from_le_bytes(second[..8].try_into().expect("eight bytes")),
+            "the pair starts at base - 32, not at the base"
+        );
+        assert_eq!(
+            memory.read_width(0x8000, 8).expect("the second element"),
+            u64::from_le_bytes(third[..8].try_into().expect("eight bytes")),
+            "the second element follows it"
+        );
+        assert_eq!(
+            memory.read_width(0x8010, 8).expect("the base itself"),
+            0,
+            "nothing was written at the base"
+        );
+    }
+
+    #[test]
     fn an_xzr_index_is_a_zero_offset_and_not_a_register() {
         // `str s0, [x0, xzr]` then the load back. `Rm` 31 is `xzr`, which the
         // architecture defines as an offset of zero; a backend that read it as
@@ -5715,8 +5784,16 @@ mod tests {
         // pre-index store, so the base moves before the access and the elements
         // land at base + 64. The image shows the offset form two instructions
         // earlier, so both forms are exercised here against the same register.
+        //
+        // The first word is `stp q0, q0, [x3, #32]`, not `[x3]`: its imm7 is 2,
+        // which scales to 32 at the 128-bit width. This test used to assert that
+        // the offset form wrote at the base, and that assertion held only
+        // because the lowering dropped the offset in this form - the bug fixed
+        // in the commit that added the body at `0xa3300`. The word was right and
+        // the expectation had been written from the lowering instead of from the
+        // encoding.
         let words: [u32; 3] = [
-            0xad01_0060, // stp q0, q0, [x3]      (offset form, already lowered)
+            0xad01_0060, // stp q0, q0, [x3, #32]  (offset form)
             0xad82_0060, // stp q0, q0, [x3, #64]! (pre-index)
             0xd65f_03c0, // ret
         ];
@@ -5740,9 +5817,14 @@ mod tests {
             "the base moved by the offset, which is what pre-index means"
         );
         assert_eq!(
-            memory.read_width(0x8000, 8).expect("the first element"),
+            memory.read_width(0x8020, 8).expect("the first element"),
             u64::from_le_bytes(pattern[..8].try_into().expect("eight bytes")),
-            "the offset form wrote at the base"
+            "the offset form wrote at base + 32"
+        );
+        assert_eq!(
+            memory.read_width(0x8000, 8).expect("the base itself"),
+            0,
+            "and nothing at the base, which is where it used to go"
         );
         assert_eq!(
             memory.read_width(0x8040, 8).expect("the pre-index element"),

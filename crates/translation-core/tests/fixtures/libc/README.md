@@ -1,4 +1,4 @@
-# glibc `jrand48_r`, `__drand48_iterate`, `strchr`, `strnlen` and `memset`, aarch64
+# glibc `jrand48_r`, `__drand48_iterate`, `strchr`, `strnlen`, `memset` and `memcpy`, aarch64
 
 `jrand48_r.aarch64.bin` (68 bytes) and `drand48_iterate.aarch64.bin` (112
 bytes) are AArch64 machine code cut from the Debian arm64 build of glibc,
@@ -148,3 +148,30 @@ the first four instructions splat `w1` across a vector and compare `x2` against
 The expected answers are qemu's, from `scripts/memset-oracle-caller.py`: a
 64-byte aligned buffer filled with `0x5a` for 37 bytes. qemu returns the buffer
 itself and writes exactly 37 bytes, leaving the other 27 untouched.
+
+## The body at `0xa3300`, which is `memcpy`
+
+`memcpy.aarch64.bin` (316 bytes). Like the body at `0xa3d00` it has no symbol;
+it computes `src + n` and `dst + n`, compares `n` against 128, 32 and 16, and
+moves sixteen bytes at a time, which is `memcpy`.
+
+- Symbol: none. It is the `bl` target `strncpy` reaches, at vaddr `0xa3300`,
+  316 bytes, the region the object's `.eh_frame` gives it (`0xa3300..0xa343c`).
+- Extraction:
+  ```
+  dd if=libc.so.6 of=memcpy.aarch64.bin bs=1 skip=$((0xa3300)) count=316
+  ```
+- Digest: `adbf8a7531422af7eb7d87811f35e378817a3fb6c7873b264ce971a91b674b2d`.
+
+The expected answers are qemu's, from `scripts/memcpy-oracle-caller.py`: a source
+of distinct bytes, a separate destination pre-filled with `0x11`, and 37 bytes
+copied. qemu returns the destination, moves exactly 37 bytes, and leaves the
+other 27 as they were. The two buffers do not overlap: `memcpy` does not promise
+to handle overlap, and comparing undefined behaviour would agree today and mean
+nothing.
+
+This body is the one that found the offset bug: above 32 bytes it copies with
+two 128-bit pairs, `ldp q0, q1, [x1]` and `ldp q2, q3, [x4, #-32]`, and the
+lowering dropped the offset in the plain offset form - so the second pair read
+and wrote at the base instead of at `base - 32`, and the copy came out with its
+head right and its tail short.
