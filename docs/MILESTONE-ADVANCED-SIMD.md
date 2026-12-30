@@ -144,7 +144,12 @@ in the corpus that the engine reads and will not emit.
   buffer with `scripts/netname2host-oracle-check.py`. It was run locally, where
   the check passes and fails on a deliberately wrong input; the first run on a
   runner is the next observation owed.
-- **A structural load's writeback is a bit, not a form.** The decoder now carries
-  bit 23 as a flag and accepts both `LD1 {Vt.16B}, [Xn]` and `LD1 {Vt.16B}, [Xn],
-  #16`. The offset forms and the other arrangements are still refused, and the
-  register-offset form of the same family has no test.
+- **The structure load's family has two encodings, not four.** The manual gives
+  `LD1` (multiple structures) as "No offset" and "Post-index" only; there is no
+  immediate-offset form. The post-index encoding splits on `Rm`: 31 is the
+  immediate form (`[Xn], #16`) and any other register is `[Xn], Xm`. All three
+  are now decoded and lowered, each with a both-backends test. Across the five
+  pinned libraries the post-index encoding appears four times and every one is
+  the immediate form, word `0x4cdf7041`; nothing in the corpus uses the register
+  form, so that one is a completeness item and not a coverage one. The other
+  arrangements - 8-byte, four-register and the rest - are still refused.
