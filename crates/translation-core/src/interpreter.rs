@@ -789,11 +789,73 @@ impl ReferenceInterpreter {
                     }
                     next_pc
                 }
-                I::VectorLoadStorePair { .. } => {
-                    return Err(TranslationError::UnsupportedInstruction {
-                        word: 0,
-                        offset: pc * 4,
-                    });
+                I::VectorLoadStorePair {
+                    rt,
+                    rt2,
+                    rn,
+                    offset,
+                    load,
+                    mode,
+                    width,
+                } => {
+                    // The pair, one element at a time. The offset form and the
+                    // pre-index form access at base + offset; post-index
+                    // accesses at the base and writes the sum back afterwards.
+                    // The 32-, 64- and 128-bit pairs all exist; the scalar
+                    // ones zero the rest of the register, as every scalar
+                    // vector load does.
+                    if !matches!(width, 4 | 8 | 16) {
+                        return Err(TranslationError::UnsupportedInstruction {
+                            word: 0,
+                            offset: pc * 4,
+                        });
+                    }
+                    let base = read_sp_register(&registers, sp, rn);
+                    let element_base = if mode == crate::arm64::AddressMode::PostIndex {
+                        0
+                    } else {
+                        offset
+                    };
+                    for (index, register) in [rt, rt2].into_iter().enumerate() {
+                        let address =
+                            add_signed(base, element_base + (index as i64) * i64::from(width))?;
+                        if load {
+                            let mut value = [0u8; 16];
+                            if width == 16 {
+                                let low = memory.read_width(address, 8)?;
+                                let high = memory.read_width(address + 8, 8)?;
+                                value[..8].copy_from_slice(&low.to_le_bytes());
+                                value[8..].copy_from_slice(&high.to_le_bytes());
+                            } else {
+                                let loaded = memory.read_width(address, u64::from(width))?;
+                                value[..width as usize]
+                                    .copy_from_slice(&loaded.to_le_bytes()[..width as usize]);
+                            }
+                            memory.set_vector_register(register as usize, value);
+                        } else {
+                            let value = memory.vector_register(register as usize);
+                            if width == 16 {
+                                let low =
+                                    u64::from_le_bytes(value[..8].try_into().expect("eight bytes"));
+                                let high =
+                                    u64::from_le_bytes(value[8..].try_into().expect("eight bytes"));
+                                memory.write_width(address, 8, low)?;
+                                memory.write_width(address + 8, 8, high)?;
+                            } else {
+                                let low =
+                                    u64::from_le_bytes(value[..8].try_into().expect("eight bytes"));
+                                memory.write_width(address, u64::from(width), low)?;
+                            }
+                        }
+                    }
+                    if matches!(
+                        mode,
+                        crate::arm64::AddressMode::PreIndex | crate::arm64::AddressMode::PostIndex
+                    ) {
+                        let moved = add_signed(base, offset)?;
+                        write_sp_register(&mut registers, &mut sp, rn, moved);
+                    }
+                    next_pc
                 }
                 I::VectorCompareZero { rd, rn } => {
                     // Each lane is all ones when the source lane is zero and
@@ -833,7 +895,12 @@ impl ReferenceInterpreter {
                     memory.set_vector_register(rd as usize, out);
                     next_pc
                 }
-                I::VectorLoadStructure { rt, rn, bytes } => {
+                I::VectorLoadStructure {
+                    rt,
+                    rn,
+                    bytes,
+                    writeback,
+                } => {
                     let base = read_sp_register(&registers, sp, rn);
                     let low = memory.read_width(base, 8)?;
                     let high = memory.read_width(base + 8, 8)?;
@@ -841,8 +908,12 @@ impl ReferenceInterpreter {
                     value[..8].copy_from_slice(&low.to_le_bytes());
                     value[8..].copy_from_slice(&high.to_le_bytes());
                     memory.set_vector_register(rt as usize, value);
-                    // The base advances only after the load succeeded.
-                    write_sp_register(&mut registers, &mut sp, rn, base + u64::from(bytes));
+                    // The base advances only after the load succeeded, and only
+                    // when the encoding asked for it: bit 23 of the word is the
+                    // writeback, and `LD1 {Vt.16B}, [Xn]` leaves the base alone.
+                    if writeback {
+                        write_sp_register(&mut registers, &mut sp, rn, base + u64::from(bytes));
+                    }
                     next_pc
                 }
                 I::VectorModifiedImmediate { rd, q, pattern } => {
@@ -894,6 +965,62 @@ impl ReferenceInterpreter {
                         out[8..].copy_from_slice(&previous[8..]);
                     }
                     memory.set_vector_register(rd as usize, out);
+                    next_pc
+                }
+                I::VectorLoadStoreRegisterOffset {
+                    rt,
+                    rn,
+                    rm,
+                    width,
+                    load,
+                    extend,
+                    shift,
+                } => {
+                    // The index register, extended the way the encoding says and
+                    // shifted by the access width when `S` is set. `Rm` of 31 is
+                    // `xzr`, which is a zero offset and not a register.
+                    let base = read_sp_register(&registers, sp, rn);
+                    let raw = if rm == 31 {
+                        0
+                    } else {
+                        read_register(&registers, rm)
+                    };
+                    let index = match extend {
+                        crate::arm64::IndexExtend::Lsl | crate::arm64::IndexExtend::Sxtx => raw,
+                        crate::arm64::IndexExtend::Uxtw => raw & 0xffff_ffff,
+                        crate::arm64::IndexExtend::Sxtw => (raw as u32 as i32 as i64) as u64,
+                    };
+                    let offset = (index as i64).wrapping_shl(u32::from(shift));
+                    let address = add_signed(base, offset)?;
+                    if load {
+                        let mut value = [0u8; 16];
+                        if width == 16 {
+                            let low = memory.read_width(address, 8)?;
+                            let high = memory.read_width(address + 8, 8)?;
+                            value[..8].copy_from_slice(&low.to_le_bytes());
+                            value[8..].copy_from_slice(&high.to_le_bytes());
+                        } else {
+                            let loaded = memory.read_width(address, u64::from(width))?;
+                            value[..width as usize]
+                                .copy_from_slice(&loaded.to_le_bytes()[..width as usize]);
+                        }
+                        memory.set_vector_register(rt as usize, value);
+                    } else {
+                        let value = memory.vector_register(rt as usize);
+                        if width == 16 {
+                            let low =
+                                u64::from_le_bytes(value[..8].try_into().expect("eight bytes"));
+                            let high =
+                                u64::from_le_bytes(value[8..].try_into().expect("eight bytes"));
+                            memory.write_width(address, 8, low)?;
+                            memory.write_width(address + 8, 8, high)?;
+                        } else {
+                            let mut bytes = [0u8; 8];
+                            bytes.copy_from_slice(&value[..8]);
+                            let low = u64::from_le_bytes(bytes);
+                            memory.write_width(address, u64::from(width), low)?;
+                        }
+                    }
                     next_pc
                 }
                 I::VectorThreeSame {

@@ -6,8 +6,12 @@ side of the comparison: the same 172 bytes, embedded unaltered in a freestanding
 aarch64 program, so qemu executes glibc's own code natively and the two answers
 can be compared without either side trusting the other.
 
-The three cases are the ones `docs/MILESTONE-ADVANCED-SIMD.md` names: the needle
-at the first byte, at the last byte, and absent.
+The cases are chosen by the body's branches rather than by the fixture's shape:
+a match inside the first vector (where the fast path returns), a match in a later
+vector (where the loop runs), a match at the last byte before the terminator,
+absent, and an empty string. The loop case is the one a differential is most
+likely to miss, because every case whose match sits in the first sixteen bytes
+returns before the loop is ever entered.
 
 The bytes are read from the committed fixture rather than copied, so the two
 sides cannot drift apart.
@@ -51,7 +55,9 @@ static CODE: [u8; {len(code)}] = [
 {chr(10).join(rows)}
 ];
 
-static HAYSTACK: &[u8] = b"hello world\\0";
+static SHORT: &[u8] = b"hello world\\0";
+static LONG: &[u8] = b"abcdefghijklmnopqrstuvwxyz\\0";
+static EMPTY: &[u8] = b"\\0";
 
 fn sys_write(fd: u64, buffer: *const u8, length: u64) -> i64 {{
     let mut result: i64;
@@ -84,13 +90,19 @@ fn panic(_info: &core::panic::PanicInfo) -> ! {{
 pub extern "C" fn _start() -> ! {{
     let strchr: extern "C" fn(*const u8, i32) -> *const u8 =
         unsafe {{ core::mem::transmute(CODE.as_ptr()) }};
-    let base = HAYSTACK.as_ptr();
-
-    let mut answers = [0u64; 3];
-    // The needle at the first byte, at the last byte, and absent. The answer is
-    // the offset from the haystack, or the sentinel u64::MAX for the null the
-    // absent case returns.
-    for (index, needle) in [b'h' as i32, b'd' as i32, b'z' as i32].into_iter().enumerate() {{
+    let mut answers = [0u64; 6];
+    // The answer is the offset from the haystack, or the sentinel u64::MAX for
+    // the null an absent needle returns.
+    let cases: [(&[u8], i32); 6] = [
+        (SHORT, b'h' as i32),
+        (SHORT, b'd' as i32),
+        (SHORT, b'z' as i32),
+        (LONG, b'q' as i32),
+        (LONG, b'z' as i32),
+        (EMPTY, b'a' as i32),
+    ];
+    for (index, (haystack, needle)) in cases.into_iter().enumerate() {{
+        let base = haystack.as_ptr();
         let found = strchr(base, needle);
         answers[index] = if found.is_null() {{
             u64::MAX

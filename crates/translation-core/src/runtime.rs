@@ -5093,6 +5093,397 @@ mod tests {
     }
 
     #[test]
+    fn the_scalar_vector_pairs_move_their_width_and_zero_the_rest() {
+        // `stp d0, d1, [x1, #16]` then `ldp d2, d3, [x1, #16]`, and the same
+        // at the 32-bit width with no offset. The pairs carry 4, 8 and 16-byte
+        // elements; the 128-bit one was the only width the translator took, and
+        // the scalar widths were refused by `is_supported` with nothing to say
+        // why.
+        //
+        // A scalar vector load zeroes the rest of the register, which is the
+        // part a wrong move breaks silently, so each case asserts the bytes it
+        // moved and the zeroes after them.
+        for (store, load, width, base, offset) in [
+            (0x6d01_0420u32, 0x6d41_0c22u32, 8usize, 0x8000u64, 16u64),
+            (0x2d00_0420, 0x2d40_0c22, 4, 0x8000, 0),
+        ] {
+            let words: [u32; 3] = [store, load, 0xd65f_03c0];
+            let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+            let mut first = [0u8; 16];
+            let mut second = [0u8; 16];
+            for index in 0..16usize {
+                first[index] = 0x30u8.wrapping_add(index as u8);
+                second[index] = 0x50u8.wrapping_add(index as u8);
+            }
+
+            let mut memory = GuestMemory::new().expect("memory");
+            memory.map_region(0x8000, vec![0; 128]).expect("scratch");
+            memory.set_vector_register(0, first);
+            memory.set_vector_register(1, second);
+            let function =
+                crate::interpreter::ReferenceInterpreter::compile_at(&bytes, 0x1000).expect("body");
+            let state = function
+                .execute_with_state([0, base, 0, 0, 0, 0], &mut memory, 100)
+                .expect("the interpreter runs");
+            let expected_second = memory.vector_register(2);
+            let expected_third = memory.vector_register(3);
+            assert_eq!(
+                expected_second[..width],
+                first[..width],
+                "the interpreter moved the first element at {width} bytes"
+            );
+            assert_eq!(
+                expected_second[width..],
+                vec![0u8; 16 - width],
+                "the scalar load zeroed the rest of the first register"
+            );
+            assert_eq!(expected_third[..width], second[..width]);
+            assert_eq!(
+                state.registers[1], base,
+                "the offset form does not write back"
+            );
+
+            let mut memory = GuestMemory::new().expect("memory");
+            memory.map_region(0x8000, vec![0; 128]).expect("scratch");
+            memory.set_vector_register(0, first);
+            memory.set_vector_register(1, second);
+            let runtime = TranslationRuntime::new(map_of(0x1000, &words));
+            let make_context = context;
+            let mut context = make_context(&mut memory);
+            context.registers[1] = base;
+            runtime
+                .call(0x1000, &mut context)
+                .expect("the chain returns a result");
+            assert_eq!(context.fault, 0, "the block did not fault");
+            assert_eq!(memory.vector_register(2), expected_second);
+            assert_eq!(memory.vector_register(3), expected_third);
+            // And the bytes themselves, at the address the offset names.
+            assert_eq!(
+                memory
+                    .read_width(base + offset, width as u64)
+                    .expect("the element"),
+                u64::from_le_bytes({
+                    let mut buffer = [0u8; 8];
+                    buffer[..width].copy_from_slice(&first[..width]);
+                    buffer
+                }),
+                "the store landed at base + {offset}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_variant_in_the_list_is_supported_and_lowered() {
+        // A new instruction variant has to reach three lists: `is_supported`,
+        // the lowering's dispatch, and the two block-worklist matches. Reaching
+        // the last three and missing the first leaves the word readable and
+        // un-emittable, and the symptom is a `NotLowered` refusal that looks
+        // exactly like the feature never having been written. That cost three
+        // separate runs in one week - the general `DUP`, the register-offset
+        // form, and the pair - and each time the census found it, not a test.
+        //
+        // This list is the registry: one word per variant, asserted to decode
+        // and to translate. A variant added to the dispatch without an entry in
+        // `is_supported` fails here, on the person who added it, rather than two
+        // commits later in a census. A variant added without a line here is not
+        // covered - so adding a variant means adding its word.
+        let cases: &[(u32, &str)] = &[
+            (0x4e01_0420, "dup v0.16b, v1.b[0]"),
+            (0x4e01_0c20, "dup v0.16b, w1"),
+            (0x4e20_9801, "cmeq v1.16b, v0.16b, #0"),
+            (0x0f0c_8422, "shrn v2.8b, v1.8h, #4"),
+            (0x4c40_7040, "ld1 {v0.16b}, [x2]"),
+            (0x4cdf_7040, "ld1 {v0.16b}, [x2], #16"),
+            (0x3cc4_0c04, "ldr q4, [x0, #0x40]!"),
+            (0x3dc0_0020, "ldr q0, [x1]"),
+            (0x3cdf_0081, "ldur q1, [x4, #-0x10]"),
+            (0xbc23_7800, "str s0, [x0, x3, lsl #2]"),
+            (0xad40_0420, "ldp q0, q1, [x1]"),
+            (0x6d41_0c22, "ldp d2, d3, [x1, #16]"),
+            (0x2d40_0c22, "ldp s2, s3, [x1]"),
+            (0x6e21_1c22, "eor v2.16b, v0.16b, v1.16b"),
+        ];
+        for (word, name) in cases {
+            crate::arm64::decode(*word, 0)
+                .unwrap_or_else(|error| panic!("{name} (0x{word:08x}) does not decode: {error}"));
+            let runtime = TranslationRuntime::new(map_of(0x1000, &[*word, 0xd65f_03c0]));
+            if let Err(error) = runtime.translates(0x1000) {
+                panic!("{name} (0x{word:08x}) decodes and is not lowered: {error}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_128_bit_pair_applies_its_offset_in_the_plain_offset_form() {
+        // `stp q2, q3, [x1, #-32]` then `ldp q0, q1, [x1, #-32]`. The offset is
+        // the whole point: the lowering used to apply it only in the pre-index
+        // form, so the plain offset form accessed at the base itself. The base
+        // here is 0x8010 and the pair belongs at 0x7ff0, so an access at the
+        // base would write at 0x8010 and the load would read the same wrong
+        // place - a round trip cannot see that, which is why the bytes are read
+        // out of guest memory at the address the offset names.
+        let words: [u32; 3] = [0xad3f_0c22, 0xad7f_0420, 0xd65f_03c0];
+        let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let mut second = [0u8; 16];
+        let mut third = [0u8; 16];
+        for index in 0..16usize {
+            second[index] = 0x70u8.wrapping_add(index as u8);
+            third[index] = 0x90u8.wrapping_add(index as u8);
+        }
+
+        let mut memory = GuestMemory::new().expect("memory");
+        memory.map_region(0x7f00, vec![0; 512]).expect("scratch");
+        memory.set_vector_register(2, second);
+        memory.set_vector_register(3, third);
+        let function =
+            crate::interpreter::ReferenceInterpreter::compile_at(&bytes, 0x1000).expect("body");
+        let state = function
+            .execute_with_state([0, 0x8010, 0, 0, 0, 0], &mut memory, 100)
+            .expect("the interpreter runs");
+        let expected_first = memory.vector_register(0);
+        let expected_second = memory.vector_register(1);
+        assert_eq!(expected_first, second, "the interpreter loaded the pair");
+        assert_eq!(expected_second, third);
+        assert_eq!(
+            state.registers[1], 0x8010,
+            "the offset form does not write back"
+        );
+
+        let mut memory = GuestMemory::new().expect("memory");
+        memory.map_region(0x7f00, vec![0; 512]).expect("scratch");
+        memory.set_vector_register(2, second);
+        memory.set_vector_register(3, third);
+        let runtime = TranslationRuntime::new(map_of(0x1000, &words));
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        context.registers[1] = 0x8010;
+        runtime
+            .call(0x1000, &mut context)
+            .expect("the chain returns a result");
+        assert_eq!(context.fault, 0, "the block did not fault");
+        assert_eq!(memory.vector_register(0), expected_first);
+        assert_eq!(memory.vector_register(1), expected_second);
+        assert_eq!(context.registers[1], 0x8010);
+        // And the bytes themselves, at the address the offset names.
+        assert_eq!(
+            memory.read_width(0x7ff0, 8).expect("the first half"),
+            u64::from_le_bytes(second[..8].try_into().expect("eight bytes")),
+            "the pair starts at base - 32, not at the base"
+        );
+        assert_eq!(
+            memory.read_width(0x8000, 8).expect("the second element"),
+            u64::from_le_bytes(third[..8].try_into().expect("eight bytes")),
+            "the second element follows it"
+        );
+        assert_eq!(
+            memory.read_width(0x8010, 8).expect("the base itself"),
+            0,
+            "nothing was written at the base"
+        );
+    }
+
+    #[test]
+    fn an_xzr_index_is_a_zero_offset_and_not_a_register() {
+        // `str s0, [x0, xzr]` then the load back. `Rm` 31 is `xzr`, which the
+        // architecture defines as an offset of zero; a backend that read it as
+        // a real register would take the address from a register the guest
+        // never wrote, which is a plausible wrong address rather than a fault.
+        //
+        // `x1` is seeded with a value that would move the address if it were
+        // used, so a backend that treated 31 as `x1` cannot pass this.
+        let words: [u32; 3] = [0xbc3f_6800, 0xbc7f_6801, 0xd65f_03c0];
+        let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let mut stored = [0u8; 16];
+        for (index, byte) in stored.iter_mut().enumerate() {
+            *byte = 0x60u8.wrapping_add(index as u8);
+        }
+
+        let mut memory = GuestMemory::new().expect("memory");
+        memory.map_region(0x8000, vec![0; 64]).expect("scratch");
+        memory.set_vector_register(0, stored);
+        let function =
+            crate::interpreter::ReferenceInterpreter::compile_at(&bytes, 0x1000).expect("body");
+        function
+            .execute_with_state([0x8010, 0x18, 0, 0, 0, 0], &mut memory, 100)
+            .expect("the interpreter runs");
+        let expected = memory.vector_register(1);
+
+        let mut memory = GuestMemory::new().expect("memory");
+        memory.map_region(0x8000, vec![0; 64]).expect("scratch");
+        memory.set_vector_register(0, stored);
+        let runtime = TranslationRuntime::new(map_of(0x1000, &words));
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        context.registers[0] = 0x8010;
+        context.registers[1] = 0x18;
+        runtime
+            .call(0x1000, &mut context)
+            .expect("the chain returns a result");
+        assert_eq!(context.fault, 0, "the block did not fault");
+        assert_eq!(memory.vector_register(1), expected, "both backends agree");
+        assert_eq!(
+            memory.vector_register(1)[..4],
+            stored[..4],
+            "the word at the base, with no index added"
+        );
+        // The address itself, read out of guest memory: a backend that used
+        // `x1` would have written at 0x8028 instead, and a round trip alone
+        // cannot tell those apart because both sides would be consistently
+        // wrong.
+        assert_eq!(
+            memory.read_width(0x8010, 4).expect("the word at the base"),
+            u64::from(u32::from_le_bytes([
+                stored[0], stored[1], stored[2], stored[3]
+            ])),
+            "the store landed at the base, not at base + x1"
+        );
+        assert_eq!(
+            memory
+                .read_width(0x8028, 4)
+                .expect("the word past the index"),
+            0,
+            "nothing was written where a misread xzr would have put it"
+        );
+    }
+
+    #[test]
+    fn the_vector_register_offset_form_scales_the_index_and_not_the_base() {
+        // `str s0, [x0, x3, lsl #2]` then the load back: the address is
+        // base + (index << 2), and a lowering that shifted the base instead
+        // would be right only when the index is zero, so the index here is not
+        // zero and the base is not aligned to the shift.
+        //
+        // Both backends run it: the interpreter first, then the translator, and
+        // the two answers are compared rather than each being compared with the
+        // test's own arithmetic.
+        let words: [u32; 3] = [0xbc23_7800, 0xbc63_7801, 0xd65f_03c0];
+        let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let mut memory = GuestMemory::new().expect("memory");
+        memory.map_region(0x8000, vec![0; 64]).expect("scratch");
+        let mut stored = [0u8; 16];
+        for (index, byte) in stored.iter_mut().enumerate() {
+            *byte = 0x40u8.wrapping_add(index as u8);
+        }
+        memory.set_vector_register(0, stored);
+        // x0 = 0x8004, x3 = 7: the address is 0x8004 + 28 = 0x8020.
+        let function =
+            crate::interpreter::ReferenceInterpreter::compile_at(&bytes, 0x1000).expect("body");
+        function
+            .execute_with_state([0x8004, 0, 0, 7, 0, 0], &mut memory, 100)
+            .expect("the interpreter runs");
+        assert_eq!(
+            memory.vector_register(1)[..4],
+            stored[..4],
+            "the word the guest stored at base + (index << 2)"
+        );
+        assert_eq!(
+            memory.vector_register(1)[4..],
+            [0u8; 12],
+            "the scalar load zeroed the rest"
+        );
+        // The same words through the translator, from the same starting state.
+        let mut memory = GuestMemory::new().expect("memory");
+        memory.map_region(0x8000, vec![0; 64]).expect("scratch");
+        memory.set_vector_register(0, stored);
+        let runtime = TranslationRuntime::new(map_of(0x1000, &words));
+        let make_context = context;
+        let mut context = make_context(&mut memory);
+        context.registers[0] = 0x8004;
+        context.registers[3] = 7;
+        runtime
+            .call(0x1000, &mut context)
+            .expect("the chain returns a result");
+        assert_eq!(context.fault, 0, "the block did not fault");
+        assert_eq!(
+            memory.vector_register(1)[..4],
+            stored[..4],
+            "the translator stored at base + (index << 2) too"
+        );
+        assert_eq!(
+            memory.vector_register(1)[4..],
+            [0u8; 12],
+            "the scalar load zeroed the rest"
+        );
+        assert_eq!(
+            context.registers[0], 0x8004,
+            "the base is unchanged: this form has no writeback"
+        );
+        assert_eq!(context.registers[3], 7, "the index register is unchanged");
+    }
+
+    #[test]
+    fn the_unscaled_vector_forms_move_the_value_and_leave_the_base_alone() {
+        // `LDUR`/`STUR (SIMD&FP)`: a signed byte offset and **no writeback at
+        // all**. The pre-index form this engine already lowers moves the base,
+        // so the assertion that matters here is not the value - a lowering that
+        // reused the writeback path would still move the right bytes - but the
+        // base register, which must be exactly where it was after both accesses.
+        //
+        // The store and the load use the same base and the same offset, so a
+        // base that moved would put the load somewhere else and the round trip
+        // would fail as well; both assertions are here because they fail for
+        // different reasons.
+        for (store, load, width, base, value) in [
+            // stur q0, [x1, #-0x10] then ldur q1, [x1, #-0x10]
+            (0x3c9f_0020u32, 0x3cdf_0021u32, 16usize, 0x8010u64, 0xa5u8),
+            // stur s0, [x1, #-4] then ldur s1, [x1, #-4]
+            (0xbc1f_c020, 0xbc5f_c021, 4, 0x8008, 0x5au8),
+        ] {
+            let words: [u32; 3] = [store, load, 0xd65f_03c0];
+            let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+            let mut stored = [0u8; 16];
+            for (index, byte) in stored.iter_mut().enumerate() {
+                *byte = value.wrapping_add(index as u8);
+            }
+
+            let mut memory = GuestMemory::new().expect("memory");
+            memory.map_region(0x8000, vec![0; 64]).expect("scratch");
+            memory.set_vector_register(0, stored);
+            let function =
+                crate::interpreter::ReferenceInterpreter::compile_at(&bytes, 0x1000).expect("body");
+            let state = function
+                .execute_with_state([0, base, 0, 0, 0, 0], &mut memory, 100)
+                .expect("the interpreter runs");
+            let expected = memory.vector_register(1);
+            assert_eq!(
+                state.registers[1], base,
+                "the interpreter left the {width}-byte base alone"
+            );
+
+            let mut memory = GuestMemory::new().expect("memory");
+            memory.map_region(0x8000, vec![0; 64]).expect("scratch");
+            memory.set_vector_register(0, stored);
+            let runtime = TranslationRuntime::new(map_of(0x1000, &words));
+            let make_context = context;
+            let mut context = make_context(&mut memory);
+            context.registers[1] = base;
+            runtime
+                .call(0x1000, &mut context)
+                .expect("the chain returns a result");
+            assert_eq!(context.fault, 0, "the {width}-byte block did not fault");
+            assert_eq!(
+                memory.vector_register(1),
+                expected,
+                "the {width}-byte round trip matches the interpreter"
+            );
+            assert_eq!(
+                memory.vector_register(1)[..width],
+                stored[..width],
+                "the {width}-byte lane the guest stored"
+            );
+            assert_eq!(
+                memory.vector_register(1)[width..],
+                vec![0u8; 16 - width],
+                "the scalar load zeroed the rest"
+            );
+            assert_eq!(
+                context.registers[1], base,
+                "the translator left the {width}-byte base alone: this form has no writeback"
+            );
+        }
+    }
+
+    #[test]
     fn the_lowered_vector_loads_and_stores_agree_with_the_interpreter_at_every_width() {
         // The same one-lane round trip at the halfword, word and doubleword
         // widths. The scalar load zeroes the rest of the register at every
@@ -5514,8 +5905,16 @@ mod tests {
         // pre-index store, so the base moves before the access and the elements
         // land at base + 64. The image shows the offset form two instructions
         // earlier, so both forms are exercised here against the same register.
+        //
+        // The first word is `stp q0, q0, [x3, #32]`, not `[x3]`: its imm7 is 2,
+        // which scales to 32 at the 128-bit width. This test used to assert that
+        // the offset form wrote at the base, and that assertion held only
+        // because the lowering dropped the offset in this form - the bug fixed
+        // in the commit that added the body at `0xa3300`. The word was right and
+        // the expectation had been written from the lowering instead of from the
+        // encoding.
         let words: [u32; 3] = [
-            0xad01_0060, // stp q0, q0, [x3]      (offset form, already lowered)
+            0xad01_0060, // stp q0, q0, [x3, #32]  (offset form)
             0xad82_0060, // stp q0, q0, [x3, #64]! (pre-index)
             0xd65f_03c0, // ret
         ];
@@ -5539,9 +5938,14 @@ mod tests {
             "the base moved by the offset, which is what pre-index means"
         );
         assert_eq!(
-            memory.read_width(0x8000, 8).expect("the first element"),
+            memory.read_width(0x8020, 8).expect("the first element"),
             u64::from_le_bytes(pattern[..8].try_into().expect("eight bytes")),
-            "the offset form wrote at the base"
+            "the offset form wrote at base + 32"
+        );
+        assert_eq!(
+            memory.read_width(0x8000, 8).expect("the base itself"),
+            0,
+            "and nothing at the base, which is where it used to go"
         );
         assert_eq!(
             memory.read_width(0x8040, 8).expect("the pre-index element"),

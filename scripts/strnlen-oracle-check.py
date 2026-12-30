@@ -9,9 +9,8 @@ time, which is the only check that can see a mistake the engine's two backends
 share.
 
 Inputs:
-  <answers.bin>   three little-endian u64 from the qemu caller, one per case in
-                  the order the caller asks them: `maxlen` 32, 11 and 4 over
-                  "hello world\\0", so the answers are the lengths 11, 11 and 4.
+  <answers.bin>   one little-endian u64 per case from the qemu caller, in the
+                  order the caller asks them: the length `strnlen` answers.
   <engine.txt>    the `report_the_answers_for_the_oracle_harness` output.
 
 Exit status is 0 when every case agrees, 1 otherwise.
@@ -22,29 +21,36 @@ import struct
 import sys
 
 ENGINE_LINE = re.compile(
-    r"engine maxlen (\d+): translator (\d+) interpreter (\d+)"
+    r"engine case (\d+) maxlen (\d+): translator (\d+) interpreter (\d+)"
 )
 
-MAXLENS = (32, 11, 4)
+# One case per branch the body has: the terminator inside the first vector, a
+# terminator in a later vector, `maxlen` exhausted, `maxlen` zero, the empty
+# string, and a terminator on the vector boundary.
+CASES = 8
 
 
 def main() -> int:
     if len(sys.argv) != 3:
         raise SystemExit(__doc__)
     data = open(sys.argv[1], "rb").read()
-    if len(data) != 3 * 8:
-        raise SystemExit(f"{sys.argv[1]}: expected 24 bytes, found {len(data)}")
-    qemu = struct.unpack("<3Q", data)
+    if len(data) != CASES * 8:
+        raise SystemExit(f"{sys.argv[1]}: expected {CASES * 8} bytes, found {len(data)}")
+    qemu = struct.unpack(f"<{CASES}Q", data)
     engine = {}
     for line in open(sys.argv[2]):
         match = ENGINE_LINE.search(line)
         if match:
-            engine[int(match.group(1))] = (int(match.group(2)), int(match.group(3)))
-    if sorted(engine) != sorted(MAXLENS):
-        raise SystemExit(f"{sys.argv[2]}: expected three cases, found {sorted(engine)}")
+            engine[int(match.group(1))] = (
+                int(match.group(2)),
+                int(match.group(3)),
+                int(match.group(4)),
+            )
+    if sorted(engine) != list(range(CASES)):
+        raise SystemExit(f"{sys.argv[2]}: expected {CASES} cases, found {sorted(engine)}")
     failed = 0
-    for maxlen, want in zip(MAXLENS, qemu):
-        translated, interpreted = engine[maxlen]
+    for index, want in enumerate(qemu):
+        maxlen, translated, interpreted = engine[index]
         agree = translated == want and interpreted == want
         failed += 0 if agree else 1
         print(

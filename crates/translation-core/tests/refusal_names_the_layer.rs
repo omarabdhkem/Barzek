@@ -27,9 +27,14 @@ fn refusal(words: &[u32]) -> String {
 
 #[test]
 fn a_word_the_decoder_does_not_know_reads_differently_from_one_it_cannot_emit() {
-    // `stur q20, [x5, #0xbc]`: the decoder refuses it, so the engine cannot read
-    // the instruction at all.
-    let undecoded = refusal(&[0x3c8b_c0b4]);
+    // `0xbc231800`: a vector store whose `option` field is 000, which the
+    // architecture leaves unallocated, so the decoder refuses it and the engine
+    // cannot read the instruction at all. This example has moved twice as the
+    // vector forms landed - it was `stur q20, [x5, #0xbc]`, then
+    // `str q8, [x7, w27, sxtw]`, both of which are modelled now - and an
+    // unallocated encoding is the one example that cannot become readable by
+    // modelling something.
+    let undecoded = refusal(&[0xbc23_1800]);
     assert!(
         undecoded.contains("unsupported ARM64 instruction"),
         "the decoder's refusal says it cannot read the word: {undecoded}"
@@ -39,13 +44,21 @@ fn a_word_the_decoder_does_not_know_reads_differently_from_one_it_cannot_emit() 
         "and it does not claim the translator refused something it never saw: {undecoded}"
     );
 
-    // `stp d0, d1, [x2]`: the decoder reads it as a 64-bit vector pair, and the
-    // translator carries only the 128-bit pair, so it is read and not emitted.
-    assert!(
-        translation_core::arm64::decode(0x6d00_0440, 0).is_ok(),
-        "the decoder accepts the 64-bit vector pair"
-    );
-    let not_lowered = refusal(&[0x6d00_0440]);
+    // The translator's refusal, asserted on the error itself rather than through
+    // a word. It used to be shown with a live example - the 128-bit pair, then
+    // the 64-bit pair, then `sqadd` - and each of those became lowerable as the
+    // engine grew, which is the point of the engine growing. In the 8 KiB of
+    // libc text around the string bodies - the window this was checked in, not
+    // the corpus - every word the decoder accepts is lowered, so there is no
+    // example to hand there. That says nothing about the other 9,325 functions;
+    // the corpus-wide count is a separate measurement and has not been taken.
+    // So the second half is built from the error, and the day a
+    // decoded-but-unlowered word turns up the live form can come back.
+    let not_lowered = TranslationError::NotLowered {
+        word: 0x4e26_6c20,
+        offset: 0,
+    }
+    .to_string();
     assert!(
         not_lowered.contains("no lowering"),
         "the translator's refusal says it read the word and cannot emit it: {not_lowered}"
@@ -57,7 +70,7 @@ fn a_word_the_decoder_does_not_know_reads_differently_from_one_it_cannot_emit() 
 
     // The variants are the machine-readable half of the same distinction.
     assert!(matches!(
-        translation_core::arm64::decode(0x3c8b_c0b4, 0),
+        translation_core::arm64::decode(0xbc23_1800, 0),
         Err(TranslationError::UnsupportedInstruction { .. })
     ));
 }

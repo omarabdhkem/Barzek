@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 78;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 82;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -1191,7 +1191,8 @@ fn discover_unit_blocks(
             | Arm64Instruction::VectorCompareZero { .. }
             | Arm64Instruction::VectorLoadPreIndex { .. }
             | Arm64Instruction::VectorLoadStructure { .. }
-            | Arm64Instruction::VectorLoadStore { .. } => {
+            | Arm64Instruction::VectorLoadStore { .. }
+            | Arm64Instruction::VectorLoadStoreRegisterOffset { .. } => {
                 if index + 1 < len {
                     worklist.push(index + 1);
                 }
@@ -1459,6 +1460,10 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
                 width: 1 | 2 | 4 | 8 | 16,
                 ..
             }
+            | Arm64Instruction::VectorLoadStoreRegisterOffset {
+                width: 1 | 2 | 4 | 8 | 16,
+                ..
+            }
             | Arm64Instruction::VectorLoadStructure { .. }
             | Arm64Instruction::NarrowShift { .. }
             | Arm64Instruction::VectorLoadPreIndex { .. }
@@ -1466,7 +1471,10 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             // The 128-bit vector pair, offset form only: the image's class is
             // this one, and the indexed forms need the writeback the lowerer
             // does not do yet.
-            | Arm64Instruction::VectorLoadStorePair { width: 16, .. }
+            | Arm64Instruction::VectorLoadStorePair {
+                width: 4 | 8 | 16,
+                ..
+            }
             | Arm64Instruction::VectorThreeSame {
                 op: arm64::VectorOperation::Eor
                     | arm64::VectorOperation::Orr
@@ -1723,7 +1731,8 @@ fn discover_basic_blocks(
             | Arm64Instruction::VectorCompareZero { .. }
             | Arm64Instruction::VectorLoadPreIndex { .. }
             | Arm64Instruction::VectorLoadStructure { .. }
-            | Arm64Instruction::VectorLoadStore { .. } => {
+            | Arm64Instruction::VectorLoadStore { .. }
+            | Arm64Instruction::VectorLoadStoreRegisterOffset { .. } => {
                 if index + 1 < len {
                     worklist.push(index + 1);
                 }
@@ -3789,9 +3798,28 @@ impl Encoder {
                 load,
                 width,
             } => self.lower_vector_load_store(rt, rn, offset, load, width),
-            Arm64Instruction::VectorLoadStructure { rt, rn, bytes } => {
-                self.lower_vector_load_structure(rt, rn, bytes)
-            }
+            Arm64Instruction::VectorLoadStoreRegisterOffset {
+                rt,
+                rn,
+                rm,
+                width,
+                load,
+                extend,
+                shift,
+            } => self.lower_vector_load_store_register_offset(
+                rt,
+                rn,
+                rm,
+                width,
+                load,
+                (extend, shift),
+            ),
+            Arm64Instruction::VectorLoadStructure {
+                rt,
+                rn,
+                bytes,
+                writeback,
+            } => self.lower_vector_load_structure(rt, rn, bytes, writeback),
             Arm64Instruction::NarrowShift { rd, rn, shift } => {
                 self.lower_vector_narrow_shift(rd, rn, shift)
             }
@@ -4008,10 +4036,6 @@ impl Encoder {
     /// forms stay refused by `is_supported` until each has its own test, because
     /// a width mistake here moves the wrong number of bytes with no fault.
     fn lower_vector_load_store(&mut self, rt: u8, rn: u8, offset: i64, load: bool, width: u8) {
-        debug_assert!(
-            matches!(width, 1 | 2 | 4 | 8 | 16),
-            "the widths the bridge carries"
-        );
         let base_disp = if rn == 31 {
             SP_OFFSET
         } else {
@@ -4021,6 +4045,57 @@ impl Encoder {
         if offset != 0 {
             self.add_immediate(R11, offset as i32);
         }
+        self.vector_load_store_at_r11(rt, load, width);
+    }
+
+    /// `LDR`/`STR` (SIMD&FP) with a register offset: the address is
+    /// `base + (index << shift)`, with the index extended as the encoding says.
+    ///
+    /// The shift applies to the **index**, not to the base: `str s0, [x0, x3,
+    /// lsl #2]` is `x0 + (x3 << 2)`, and shifting the base instead would be
+    /// right only when the index is zero. `Rm` 31 is `xzr`, which is an offset
+    /// of zero, so the whole index term is skipped rather than read.
+    fn lower_vector_load_store_register_offset(
+        &mut self,
+        rt: u8,
+        rn: u8,
+        rm: u8,
+        width: u8,
+        load: bool,
+        (extend, shift): (crate::arm64::IndexExtend, u8),
+    ) {
+        let base_disp = if rn == 31 {
+            SP_OFFSET
+        } else {
+            register_offset(rn as usize)
+        };
+        self.load_frame(R11, base_disp);
+        if rm != 31 {
+            self.load_frame(RAX, register_offset(rm as usize));
+            match extend {
+                crate::arm64::IndexExtend::Uxtw => {
+                    self.code.extend_from_slice(&[0x89, 0xc0]); // mov eax, eax
+                }
+                crate::arm64::IndexExtend::Sxtw => {
+                    self.code.extend_from_slice(&[0x48, 0x63, 0xc0]); // movsxd rax, eax
+                }
+                crate::arm64::IndexExtend::Lsl | crate::arm64::IndexExtend::Sxtx => {}
+            }
+            if shift != 0 {
+                self.code.extend_from_slice(&[0x48, 0xc1, 0xe0, shift]); // shl rax, shift
+            }
+            self.code.extend_from_slice(&[0x4c, 0x03, 0xd8]); // add r11, rax
+        }
+        self.vector_load_store_at_r11(rt, load, width);
+    }
+
+    /// Hand the address in `R11` to the bridge and do the move. The two
+    /// encodings that reach here differ only in how `R11` was computed.
+    fn vector_load_store_at_r11(&mut self, rt: u8, load: bool, width: u8) {
+        debug_assert!(
+            matches!(width, 1 | 2 | 4 | 8 | 16),
+            "the widths the bridge carries"
+        );
         self.store_frame(HELPER_ADDRESS_SLOT, R11);
         self.record_access_pc();
         if width == 16 {
@@ -4081,7 +4156,7 @@ impl Encoder {
     /// untouched rather than half written. The writeback happens only after the
     /// load succeeded: an access that faulted must not have moved the guest's
     /// pointer, because a fault ends the run rather than retrying it.
-    fn lower_vector_load_structure(&mut self, rt: u8, rn: u8, bytes: u8) {
+    fn lower_vector_load_structure(&mut self, rt: u8, rn: u8, bytes: u8, writeback: bool) {
         let base_disp = if rn == 31 {
             SP_OFFSET
         } else {
@@ -4097,9 +4172,11 @@ impl Encoder {
             self.code
                 .extend_from_slice(&[0x49, 0x89, 0x42, (half * 8) as u8]); // mov [r10+half*8], rax
         }
-        self.load_frame(R11, base_disp);
-        self.add_immediate(R11, i32::from(bytes));
-        self.store_stack_or_register(rn, R11);
+        if writeback {
+            self.load_frame(R11, base_disp);
+            self.add_immediate(R11, i32::from(bytes));
+            self.store_stack_or_register(rn, R11);
+        }
     }
 
     /// `SHRN Vd.8B, Vn.8H, #shift`: eight 16-bit lanes shifted right and
@@ -4860,19 +4937,26 @@ impl Encoder {
         width: u8,
         mode: arm64::AddressMode,
     ) {
-        debug_assert_eq!(width, 16, "only the 128-bit pair is lowered");
+        debug_assert!(matches!(width, 4 | 8 | 16), "the widths the pair carries");
         let base_disp = if rn == 31 {
             SP_OFFSET
         } else {
             register_offset(rn as usize)
         };
-        // Pre-index moves the base before the access and post-index after it;
-        // in both the register ends up at base + offset, and the difference is
-        // which address the elements are read from.
-        let element_base = if mode == arm64::AddressMode::PreIndex {
-            offset
-        } else {
-            0
+        // The offset form and the pre-index form both access at base + offset:
+        // pre-index also writes that address back, which happens below. Only
+        // the post-index form accesses at the base itself and writes back
+        // afterwards.
+        //
+        // This used to be zero for every mode but pre-index, so the offset was
+        // dropped in the plain form and `stp q2, q3, [x5, #-32]` wrote at
+        // `x5` and `x5 + 16`. That is the second half of the overlapping block
+        // copy glibc's `memcpy` does above 32 bytes, so every such copy came
+        // out with its head right and its tail short - and the first body that
+        // exercised it was the one at `0xa3300`.
+        let element_base = match mode {
+            arm64::AddressMode::PostIndex => 0,
+            _ => offset,
         };
         for (index, register) in [rt, rt2].into_iter().enumerate() {
             self.load_frame(R11, base_disp);
@@ -4880,25 +4964,11 @@ impl Encoder {
             if element != 0 {
                 self.add_immediate(R11, element as i32);
             }
-            self.store_frame(HELPER_ADDRESS_SLOT, R11);
-            self.record_access_pc();
-            if !load {
-                self.vector_address_into(R10, register);
-                for half in 0..2usize {
-                    self.code
-                        .extend_from_slice(&[0x49, 0x8b, 0x42, (half * 8) as u8]); // mov rax, [r10+half*8]
-                    self.store_frame(SCRATCH_SLOT + half * 8, RAX);
-                }
-            }
-            self.call_memory_helper16b(load);
-            if load {
-                self.vector_address_into(R10, register);
-                for half in 0..2usize {
-                    self.load_frame(RAX, SCRATCH_SLOT + half * 8);
-                    self.code
-                        .extend_from_slice(&[0x49, 0x89, 0x42, (half * 8) as u8]); // mov [r10+half*8], rax
-                }
-            }
+            // One element through the same move the single-register forms use,
+            // so the 32- and 64-bit pairs get the scalar bridge and its zeroing
+            // of the rest of the register for free rather than by a second
+            // implementation of the width table.
+            self.vector_load_store_at_r11(register, load, width);
         }
         // The writeback goes through the stack-pointer path: a base of SP is
         // legal here - `ldp q0, q1, [sp], #32` is an ordinary instruction - and

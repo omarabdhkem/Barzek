@@ -9,12 +9,18 @@
 //! of 46 words at the decoder and 0 at the translator. What was missing was the
 //! measurement, not the capability.
 //!
-//! The three cases are the truncation ones `docs/MILESTONE-ADVANCED-SIMD.md`
-//! names - a `maxlen` past the terminator, one exactly at it, and one under it -
-//! and the expected answers are qemu's, from the same bytes embedded in a
+//! The cases are chosen by the body's branches, not by the fixture's shape, and
+//! the expected answers are qemu's, from the same bytes embedded in a
 //! freestanding aarch64 program (`scripts/strnlen-oracle-caller.py`). The length
-//! is a value, not a pointer, so there is no offset to check; the three cases
-//! separate a scan that stops at `maxlen` from one that stops at the NUL.
+//! is a value, not a pointer, so there is no offset to check.
+//!
+//! This test had three cases until the structure load's writeback was found
+//! broken: a `maxlen` past the terminator, one exactly at it, and one under it,
+//! all over `"hello world"`, and all three answered from the fast path at
+//! `+0x0c` because the terminator sat inside the first vector. The body's other
+//! paths - the loop at `+0x5c`, `maxlen` exhausted before any terminator,
+//! `maxlen` zero, and an empty string - were never entered. The eight cases
+//! below reach all of them.
 
 use translation_core::{
     CodeMap, GuestContext, GuestMemory, MAX_EXECUTION_STEPS, ReferenceInterpreter,
@@ -27,12 +33,27 @@ const STRNLEN_SHA256: &str = "84a3997071a5cdcfd75b0f7261256e497a6e0f826e54ad4bdd
 const BODY: u64 = 0x1000_0000;
 const HAYSTACK: u64 = 0x2000_0000;
 
-/// The haystack the oracle's caller uses, so both sides search the same bytes.
-const TEXT: &[u8] = b"hello world\0";
+/// The haystacks the oracle's caller uses, so both sides scan the same bytes.
+const SHORT: &[u8] = b"hello world\0";
+const LONG: &[u8] = b"abcdefghijklmnopqrstuvwxyz\0";
+const UNTERMINATED: &[u8] = b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\0";
+const EMPTY: &[u8] = b"\0";
+const BOUNDARY: &[u8] = b"0123456789abcdef\0";
 
-/// The three `maxlen` values and the lengths qemu's run answered for them: past
-/// the terminator, exactly at it, and under it.
-const CASES: [(u64, u64); 3] = [(32, 11), (11, 11), (4, 4)];
+/// The haystack, the `maxlen` and the length qemu's run answered for each pair:
+/// the terminator inside the first vector, `maxlen` exactly at it and under it,
+/// `maxlen` zero, a terminator in a later vector, `maxlen` exhausted before any
+/// terminator, the empty string, and a terminator on the sixteen-byte boundary.
+const CASES: [(&[u8], u64, u64); 8] = [
+    (SHORT, 32, 11),
+    (SHORT, 11, 11),
+    (SHORT, 4, 4),
+    (SHORT, 0, 0),
+    (LONG, 32, 26),
+    (UNTERMINATED, 40, 40),
+    (EMPTY, 8, 0),
+    (BOUNDARY, 20, 16),
+];
 
 /// The haystack, padded to a whole vector.
 ///
@@ -40,8 +61,8 @@ const CASES: [(u64, u64); 3] = [(32, 11), (11, 11), (4, 4)];
 /// `maxlen`, so a haystack shorter than one vector faults on a read that libc
 /// expects the page to absorb. The padding is zeros, and every case stops at or
 /// before the terminator, so it cannot change an answer.
-fn sandbox() -> GuestMemory {
-    let mut bytes = TEXT.to_vec();
+fn sandbox(text: &[u8]) -> GuestMemory {
+    let mut bytes = text.to_vec();
     while bytes.len() % 16 != 0 {
         bytes.push(0);
     }
@@ -93,14 +114,14 @@ fn glibcs_own_strnlen_answers_what_qemu_answers() {
     // The expected values are qemu's, from the same bytes in a freestanding
     // aarch64 program. Both backends are held to them independently: agreeing
     // with each other is not the check, because they share the decoder.
-    for (maxlen, want) in CASES {
-        let mut memory = sandbox();
+    for (text, maxlen, want) in CASES {
+        let mut memory = sandbox(text);
         assert_eq!(
             translated(&mut memory, maxlen),
             want,
             "the translator with maxlen {maxlen}"
         );
-        let mut memory = sandbox();
+        let mut memory = sandbox(text);
         assert_eq!(
             interpreted(&mut memory, maxlen),
             want,
@@ -109,18 +130,19 @@ fn glibcs_own_strnlen_answers_what_qemu_answers() {
     }
 }
 
-/// The same three answers, printed for `scripts/strchr-oracle-check.py` to read
+/// The same answers, printed for `scripts/strnlen-oracle-check.py` to read
 /// beside qemu's. This test asserts nothing: its output is the input to the
 /// comparison, and the comparison is what fails when the two sides disagree.
 #[test]
 fn report_the_answers_for_the_oracle_harness() {
-    for (maxlen, _) in CASES {
-        let mut memory = sandbox();
-        let translated_found = translated(&mut memory, maxlen);
-        let mut memory = sandbox();
-        let interpreted_found = interpreted(&mut memory, maxlen);
+    for (index, (text, maxlen, _)) in CASES.iter().enumerate() {
+        let mut memory = sandbox(text);
+        let translated_found = translated(&mut memory, *maxlen);
+        let mut memory = sandbox(text);
+        let interpreted_found = interpreted(&mut memory, *maxlen);
         println!(
-            "engine maxlen {maxlen}: translator {translated_found} interpreter {interpreted_found}"
+            "engine case {index} maxlen {maxlen}: translator {translated_found} \
+             interpreter {interpreted_found}"
         );
     }
 }

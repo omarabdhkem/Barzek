@@ -150,6 +150,31 @@ to the differentials. It is the only thing standing between this engine and a
 mistake the two paths make together. `tests/bitfield_insert_arm64.rs` states the
 rule in its own header: the interpreter is not a reference, the architecture is.
 
+That rule has now paid four times in one week, and it is worth reading as a
+pattern rather than as four accidents. Every one of these was written from the
+code it was watching, and every one of them held a bug in place:
+
+- the `lsl`/`ubfm` mask test, written from the lowering that rotated the mask
+  only for the insert form, so both backends agreed on a wrong answer;
+- the `DUP` decode assertion, which called the general form's word the element
+  form because the decoder had one arm for both;
+- the `DUP` interpreter test, which seeded a *vector* register where the
+  instruction reads a general one - the shape of the decoder's mistake rather
+  than of the instruction;
+- `the_indexed_vector_pair_writes_the_base_back_and_moves_the_elements`, which
+  asserted that `stp q0, q0, [x3, #32]` wrote at the base, because the lowering
+  dropped the offset in that form. That one was `memcpy`'s tail being cut short
+  above 32 bytes, in every program the engine would ever run.
+
+The question to ask of any assertion is where it came from. If the answer is
+"the code I just wrote", it is not yet a test of anything.
+
+A regression test for an address bug should read memory, not the round trip:
+**a consistently wrong address round-trips perfectly.** The pair's offset form
+writes and reads through the same wrong address if the offset is dropped, so the
+value comes back and the test passes; asserting the byte at the address the
+offset names, and that nothing landed at the base, is what fails.
+
 The same lesson arrives from the other side: **a test can pin a misunderstanding
 as firmly as it pins a requirement.** On 2026-12-30 glibc's `strchr` answered
 its terminator for every needle, on both backends, because the decoder had one
@@ -170,6 +195,59 @@ three as mismatches with exit 1, and only then was it run against the fixed
 engine, where it agrees with qemu on the offset as well as the value. A green
 comparison whose red has never been seen is a comparison that may be comparing
 nothing.
+
+### A differential proves its inputs, and nothing more
+
+Everything above is about a differential that passes on a *wrong* answer. There
+is a second way a differential fails to prove anything, and it looks like
+success: the answers are right, the comparison is real, and the inputs never
+reach the code that is broken.
+
+On 2026-12-30 that was `strchr`. The body compares a whole vector at a time: a
+match inside the first aligned sixteen bytes returns from the fast path at
+`+0x30`, and a match anywhere later is found by the loop at `+0x50`. The
+differential had three cases - a match at the first byte, a match at index 10,
+and an absent needle - and all three returned before the loop was entered. The
+loop was broken: the decoder read `LD1 {Vt.16B}, [Xn]` as its post-index form and
+advanced the base sixteen bytes the encoding never asked it to advance, so every
+haystack was scanned from sixteen bytes too far in. The differential passed for
+as long as that bug existed, because the assertion was never weak and the inputs
+never arrived.
+
+So the way to know what a differential proved is the **body's branches**, not the
+fixture's shape. Read the disassembly, list the paths that return, and give each
+one an input that reaches it. For `strchr` that is five cases, and the loop is
+the second of them:
+
+- a match in the first vector (the fast path returns);
+- a match in a later vector (the loop runs);
+- a match at the last byte before the terminator;
+- the needle absent;
+- the empty string.
+
+Each body gets this treatment as it is landed, not as a retrofit at the end.
+`strnlen` has the same shape and its three `maxlen` cases may all sit in one
+path; that is worth checking rather than assuming.
+
+The sharpest form of that failure is a wrong answer that is a legitimate answer.
+`strnlen` returns `maxlen` when no terminator appears within it, so a scan that
+starts sixteen bytes too far along returns the bound instead of the length - a
+value the function is allowed to return, on an input where it is wrong. Nothing
+faults, nothing looks odd, and the bug would have shipped as `strnlen` returning
+the bound slightly too often. That is why the tests here are shaped the way they
+are: an answer is checked against the architecture's definition, not against
+whether it looks like something the function could say.
+
+Two lessons from the same week belong to the same rule. **"Both backends
+agree" is not evidence** when both were built from one reading - the `DUP`,
+`lsl`/`ubfm` and structure-load bugs were all agreed on by the interpreter and
+the translator, because the interpreter was written from the same decoder. And
+**a test written from the lowering can pin the misreading**: the structure
+load's test asserted that the plain form advanced its base, and explained the
+advance by calling the form post-indexed, which is not what bit 23 of the word
+says. That is the fifth pinned test in this file's list, and it was found the
+same way as the other four - by running a real library function against another
+implementation rather than against the engine.
 
 ### `proxy-bridge`
 

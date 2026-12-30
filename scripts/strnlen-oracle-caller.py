@@ -9,7 +9,7 @@ two answers can be compared without either side trusting the other.
 The three cases are the ones `docs/MILESTONE-ADVANCED-SIMD.md` names for the
 truncation: a `maxlen` past the terminator, one exactly at it, and one under it.
 The haystack is the same `"hello world\0"`, so the untruncated length is 11 and
-the answers are 11, 11 and 4.
+the answers are the lengths `strnlen(3)` specifies for each of them.
 
 The bytes are read from the committed fixture rather than copied, so the two
 sides cannot drift apart.
@@ -53,7 +53,11 @@ static CODE: [u8; {len(code)}] = [
 {chr(10).join(rows)}
 ];
 
-static HAYSTACK: &[u8] = b"hello world\\0";
+static SHORT: &[u8] = b"hello world\\0";
+static LONG: &[u8] = b"abcdefghijklmnopqrstuvwxyz\\0";
+static UNTERMINATED: &[u8] = b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\0";
+static EMPTY: &[u8] = b"\\0";
+static BOUNDARY: &[u8] = b"0123456789abcdef\\0";
 
 fn sys_write(fd: u64, buffer: *const u8, length: u64) -> i64 {{
     let mut result: i64;
@@ -86,13 +90,25 @@ fn panic(_info: &core::panic::PanicInfo) -> ! {{
 pub extern "C" fn _start() -> ! {{
     let strnlen: extern "C" fn(*const u8, usize) -> usize =
         unsafe {{ core::mem::transmute(CODE.as_ptr()) }};
-    let base = HAYSTACK.as_ptr();
-
-    // A maxlen past the terminator, exactly at it, and under it. The answers are
-    // the lengths `strnlen(3)` specifies: 11, 11 and 4.
-    let mut answers = [0u64; 3];
-    for (index, maxlen) in [32usize, 11, 4].into_iter().enumerate() {{
-        answers[index] = strnlen(base, maxlen) as u64;
+    // The cases are chosen by the body's branches, not by the fixture's shape:
+    // the terminator inside the first vector (where the fast path returns), a
+    // terminator in a later vector (where the loop runs), `maxlen` exhausted
+    // before any terminator, `maxlen` zero, an empty string, and a terminator
+    // exactly at the sixteen-byte boundary. Until the structure load's writeback
+    // was fixed, every case here returned from the fast path.
+    let cases: [(&[u8], usize); 8] = [
+        (SHORT, 32),
+        (SHORT, 11),
+        (SHORT, 4),
+        (SHORT, 0),
+        (LONG, 32),
+        (UNTERMINATED, 40),
+        (EMPTY, 8),
+        (BOUNDARY, 20),
+    ];
+    let mut answers = [0u64; 8];
+    for (index, (haystack, maxlen)) in cases.into_iter().enumerate() {{
+        answers[index] = strnlen(haystack.as_ptr(), maxlen) as u64;
     }}
 
     sys_write(1, answers.as_ptr() as *const u8, (answers.len() * 8) as u64);

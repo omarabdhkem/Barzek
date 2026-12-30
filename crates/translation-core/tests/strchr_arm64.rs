@@ -5,12 +5,20 @@
 //! `tests/fixtures/libc/README.md` for the provenance and the digest. It is a
 //! leaf: no branch in the body leaves it, so it needs no second region.
 //!
-//! The three cases are the ones `docs/MILESTONE-ADVANCED-SIMD.md` names - the
-//! needle at the first byte, at the last byte, and absent - and the expected
-//! answers are qemu's, from the same bytes embedded in a freestanding aarch64
-//! program (`scripts/strchr-oracle-caller.py`). The pointer offset is compared
-//! as well as the value, because a search that finds the byte at the wrong place
-//! is a wrong answer that a "found" check would pass.
+//! The cases are chosen by the body's branches rather than by the fixture's
+//! shape. `strchr` compares a whole vector at a time: a match inside the first
+//! aligned sixteen bytes returns from the fast path at `+0x30`, and anything
+//! later is found by the loop at `+0x50`. This test had three cases until the
+//! loop was found to be broken - all three matches sat in the first sixteen
+//! bytes, so the loop never ran and the differential passed over a body that
+//! answered null for every match past the first vector. The five cases below
+//! cover the fast path, the loop, the last byte before the terminator, an
+//! absent needle and an empty string.
+//!
+//! The expected answers are qemu's, from the same bytes embedded in a
+//! freestanding aarch64 program (`scripts/strchr-oracle-caller.py`). The pointer
+//! offset is compared as well as the value, because a search that finds the byte
+//! at the wrong place is a wrong answer that a "found" check would pass.
 
 use translation_core::{
     CodeMap, GuestContext, GuestMemory, MAX_EXECUTION_STEPS, ReferenceInterpreter,
@@ -23,11 +31,22 @@ const STRCHR_SHA256: &str = "6c477a2825060331b29dd7f076e586102dc9cf31db1845f01a8
 const BODY: u64 = 0x1000_0000;
 const HAYSTACK: u64 = 0x2000_0000;
 
-/// The haystack the oracle's caller uses, so both sides search the same bytes.
-const TEXT: &[u8] = b"hello world\0";
+/// The haystacks the oracle's caller uses, so both sides search the same bytes.
+const SHORT: &[u8] = b"hello world\0";
+const LONG: &[u8] = b"abcdefghijklmnopqrstuvwxyz\0";
+const EMPTY: &[u8] = b"\0";
 
-/// The three needles and the offsets qemu's run answered for them.
-const CASES: [(u8, Option<u64>); 3] = [(b'h', Some(0)), (b'd', Some(10)), (b'z', None)];
+/// The needle, the haystack and the offset qemu's run answered for each pair,
+/// with `None` for the null an absent needle returns. The fourth case is the
+/// one the body's loop answers: `q` sits at index 16, past the first vector.
+const CASES: [(&[u8], u8, Option<u64>); 6] = [
+    (SHORT, b'h', Some(0)),
+    (SHORT, b'd', Some(10)),
+    (SHORT, b'z', None),
+    (LONG, b'q', Some(16)),
+    (LONG, b'z', Some(25)),
+    (EMPTY, b'a', None),
+];
 
 /// The haystack, padded to a whole vector.
 ///
@@ -35,8 +54,8 @@ const CASES: [(u8, Option<u64>); 3] = [(b'h', Some(0)), (b'd', Some(10)), (b'z',
 /// address, so a haystack shorter than one vector faults on a read that libc
 /// expects the page to absorb. The padding is zeros, and the search stops at the
 /// first zero anyway, so it cannot change an answer.
-fn sandbox() -> GuestMemory {
-    let mut bytes = TEXT.to_vec();
+fn sandbox(text: &[u8]) -> GuestMemory {
+    let mut bytes = text.to_vec();
     while bytes.len() % 16 != 0 {
         bytes.push(0);
     }
@@ -92,15 +111,15 @@ fn glibcs_own_strchr_answers_what_qemu_answers() {
     // The expected values are qemu's, from the same bytes in a freestanding
     // aarch64 program. Both backends are held to them independently: agreeing
     // with each other is not the check, because they share the decoder.
-    for (needle, expected) in CASES {
+    for (text, needle, expected) in CASES {
         let want = expected.map(|offset| HAYSTACK + offset).unwrap_or(0);
-        let mut memory = sandbox();
+        let mut memory = sandbox(text);
         assert_eq!(
             translated(&mut memory, needle),
             want,
             "the translator on needle {needle:#04x}"
         );
-        let mut memory = sandbox();
+        let mut memory = sandbox(text);
         assert_eq!(
             interpreted(&mut memory, needle),
             want,
@@ -109,7 +128,7 @@ fn glibcs_own_strchr_answers_what_qemu_answers() {
     }
 }
 
-/// The same three answers, printed for `scripts/strchr-oracle-check.py` to read
+/// The same answers, printed for `scripts/strchr-oracle-check.py` to read
 /// beside qemu's. This test asserts nothing: its output is the input to the
 /// comparison, and the comparison is what fails when the two sides disagree.
 #[test]
@@ -118,13 +137,13 @@ fn report_the_answers_for_the_oracle_harness() {
     // answers into the offsets the qemu caller reports without pinning the
     // number in two files.
     println!("engine haystack 0x{HAYSTACK:08x}");
-    for (needle, _) in CASES {
-        let mut memory = sandbox();
-        let translated_found = translated(&mut memory, needle);
-        let mut memory = sandbox();
-        let interpreted_found = interpreted(&mut memory, needle);
+    for (index, (text, needle, _)) in CASES.iter().enumerate() {
+        let mut memory = sandbox(text);
+        let translated_found = translated(&mut memory, *needle);
+        let mut memory = sandbox(text);
+        let interpreted_found = interpreted(&mut memory, *needle);
         println!(
-            "engine needle 0x{needle:02x}: translator 0x{translated_found:08x} \
+            "engine case {index} needle 0x{needle:02x}: translator 0x{translated_found:08x} \
              interpreter 0x{interpreted_found:08x}"
         );
     }
