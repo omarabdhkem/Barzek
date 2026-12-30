@@ -25,7 +25,7 @@ const GUEST_REGISTERS: usize = 31;
 ///
 /// This is part of the persistent code-cache key. Bump it whenever the set of
 /// lowered instructions or the emitted x86_64 changes.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 84;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 85;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -1511,10 +1511,10 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
                 size: 1 | 4,
                 ..
             }
-            | Arm64Instruction::Adr { .. }
-            | Arm64Instruction::Adrp { .. }
             | Arm64Instruction::BranchRegister { .. }
             | Arm64Instruction::BranchLinkRegister { .. }
+            | Arm64Instruction::Adr { .. }
+            | Arm64Instruction::Adrp { .. }
             | Arm64Instruction::Return
     )
 }
