@@ -2578,6 +2578,34 @@ mod tests {
         );
     }
 
+    /// The parser against a number produced by a different instrument: the
+    /// census reads this same section with `readelf` and counts 3,494 FDEs in
+    /// the pinned libc. `0x390a0` is asserted by name because it is the body
+    /// `jrand48_r` calls and no symbol names - the case the map is being taught
+    /// to hold.
+    #[test]
+    fn reads_the_pinned_libcs_fde_ranges() {
+        let path = std::path::Path::new("/tmp/libc6/usr/lib/aarch64-linux-gnu/libc.so.6");
+        if !path.is_file() {
+            eprintln!("skipped: the corpus object is not at {}", path.display());
+            return;
+        }
+        let bytes = std::fs::read(path).expect("read the object");
+        let ranges = eh_frame_ranges(&bytes).expect("the section parses");
+        assert_eq!(
+            ranges.skipped_unknown_encoding, 0,
+            "every CIE in this object uses pcrel|sdata4"
+        );
+        assert_eq!(ranges.ranges.len(), 3_494, "readelf counts 3,494 FDEs here");
+        assert!(
+            ranges
+                .ranges
+                .iter()
+                .any(|(start, end)| *start == 0x390a0 && *end == 0x39110),
+            "the body jrand48_r calls, which no symbol names"
+        );
+    }
+
     /// A table where every entry carries a different offset and a different
     /// addend, so a walk that advanced by the wrong stride would pair an entry's
     /// offset with its neighbour's addend. The ifunc entry sits in the middle
@@ -3366,4 +3394,186 @@ mod binding_tests {
             "the refusal must say what it refuses, got `{message}`"
         );
     }
+}
+
+/// Every function range `.eh_frame` names, as `(start, end)` guest addresses.
+///
+/// A stripped object keeps its unwind tables, and an FDE gives a start for
+/// every function the unwinder can cross - including the ones no symbol names.
+/// This is the candidate list the code map uses for bodies the symbol table
+/// does not describe.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct EhFrameRanges {
+    /// `(start, end)` for each FDE, in the order the section lists them.
+    pub ranges: Vec<(u64, u64)>,
+    /// FDEs whose CIE uses a pointer encoding this does not implement. They are
+    /// counted rather than guessed at, so a count can be compared with
+    /// `readelf` instead of trusted.
+    pub skipped_unknown_encoding: usize,
+}
+
+/// The pointer encoding glibc's CIEs use: `DW_EH_PE_pcrel | DW_EH_PE_sdata4`.
+const EH_PE_PCREL_SDATA4: u8 = 0x1b;
+
+/// Read the FDE ranges out of an image's `.eh_frame` section.
+///
+/// An image with no `.eh_frame`, or one whose section headers are absent, has no
+/// candidates: that is an empty list rather than an error, because a map with
+/// fewer bodies is a map that refuses more calls, not a load that fails.
+///
+/// # Errors
+///
+/// Returns [`ElfError`] only when the image is not an ELF image at all.
+pub fn eh_frame_ranges(bytes: &[u8]) -> Result<EhFrameRanges, ElfError> {
+    let mut ranges = EhFrameRanges::default();
+    if bytes.len() < ELF_HEADER_LEN || bytes[..4] != ELF_MAGIC {
+        return Err(ElfError::Malformed("not an ELF image".into()));
+    }
+    let section_offset = u64_at(bytes, 40)?;
+    let entry_size = u16_at(bytes, 58)? as usize;
+    let count = u16_at(bytes, 60)? as usize;
+    let names_index = u16_at(bytes, 62)? as usize;
+    if section_offset == 0 || count == 0 || entry_size < SECTION_HEADER_LEN {
+        return Ok(ranges);
+    }
+    let header = |index: usize| -> Result<usize, ElfError> {
+        let at = usize::try_from(section_offset)
+            .ok()
+            .and_then(|base| base.checked_add(index.checked_mul(entry_size)?))
+            .ok_or_else(|| ElfError::Malformed("section header offset overflow".into()))?;
+        bytes
+            .get(at..at + SECTION_HEADER_LEN)
+            .map(|_| at)
+            .ok_or_else(|| ElfError::Malformed("section header is outside the file".into()))
+    };
+    let names_at = header(names_index)?;
+    let names_offset = usize::try_from(u64_at(bytes, names_at + 24)?).ok();
+    let names_size = usize_at(bytes, names_at + 32)?;
+    let names = names_offset
+        .and_then(|start| bytes.get(start..start + names_size))
+        .ok_or_else(|| ElfError::Malformed("section name table is outside the file".into()))?;
+
+    let mut section = None;
+    for index in 0..count {
+        let at = header(index)?;
+        let name_at = u32_at(bytes, at)? as usize;
+        let name = names
+            .get(name_at..)
+            .and_then(|rest| rest.split(|byte| *byte == 0).next())
+            .unwrap_or_default();
+        if name == b".eh_frame" {
+            section = Some((
+                u64_at(bytes, at + 16)?,
+                usize::try_from(u64_at(bytes, at + 24)?).unwrap_or(usize::MAX),
+                usize_at(bytes, at + 32)?,
+            ));
+            break;
+        }
+    }
+    let Some((address, offset, size)) = section else {
+        return Ok(ranges);
+    };
+    let Some(section_bytes) = bytes.get(offset..offset.saturating_add(size)) else {
+        return Ok(ranges);
+    };
+
+    let mut encodings: std::collections::BTreeMap<usize, u8> = std::collections::BTreeMap::new();
+    let mut at = 0usize;
+    while at + 8 <= section_bytes.len() {
+        let length = u32_at(section_bytes, at)? as usize;
+        if length == 0 {
+            break;
+        }
+        if length == 0xffff_ffff {
+            // 64-bit length: not produced by the compilers this corpus uses.
+            break;
+        }
+        let end = at.saturating_add(4).saturating_add(length);
+        if end > section_bytes.len() {
+            break;
+        }
+        let id = u32_at(section_bytes, at + 4)?;
+        if id == 0 {
+            // A CIE: record the pointer encoding its augmentation data carries.
+            let augmentation = section_bytes
+                .get(at + 9..end)
+                .and_then(|rest| rest.split(|byte| *byte == 0).next())
+                .unwrap_or_default();
+            let mut encoding = None;
+            if augmentation.first() == Some(&b'z') {
+                // After the augmentation string come the code alignment
+                // factor, the data alignment factor and the return-address
+                // register, and only then the augmentation data whose first
+                // byte is the pointer encoding when the string contains `R`.
+                let mut cursor = at + 9 + augmentation.len() + 1;
+                let (_, read) = read_uleb(section_bytes, cursor)?;
+                cursor = cursor.saturating_add(read);
+                let (_, read) = read_uleb(section_bytes, cursor)?;
+                cursor = cursor.saturating_add(read);
+                let (_, read) = read_uleb(section_bytes, cursor)?;
+                cursor = cursor.saturating_add(read);
+                let (data_len, read) = read_uleb(section_bytes, cursor)?;
+                cursor = cursor.saturating_add(read);
+                if augmentation.contains(&b'R') && data_len >= 1 {
+                    encoding = section_bytes.get(cursor).copied();
+                }
+            }
+            if let Some(encoding) = encoding {
+                encodings.insert(at, encoding);
+            }
+        } else {
+            // The CIE pointer is the distance back from the field that holds
+            // it, which is four bytes into this record.
+            let cie_at = (at + 4).saturating_sub(id as usize);
+            let encoding = encodings.get(&cie_at).copied();
+            let mut skip = false;
+            // The indirect bit (`DW_EH_PE_indirect`, 0x80) is meaningful for a
+            // personality or LSDA pointer, not for the range an FDE describes,
+            // and libc's own CIE sets it; mask it before comparing.
+            if encoding.map(|value| value & 0x7f) == Some(EH_PE_PCREL_SDATA4) {
+                let field = at + 8;
+                let value = i32_at(section_bytes, field)?;
+                let here = address.wrapping_add(field as u64);
+                let start = here.wrapping_add(value as i64 as u64);
+                let range = u32_at(section_bytes, field + 4)? as u64;
+                if range > 0 {
+                    ranges.ranges.push((start, start.wrapping_add(range)));
+                }
+            } else {
+                skip = true;
+            }
+            if skip {
+                ranges.skipped_unknown_encoding += 1;
+            }
+        }
+        at = end;
+    }
+    Ok(ranges)
+}
+
+fn read_uleb(bytes: &[u8], at: usize) -> Result<(u64, usize), ElfError> {
+    let mut value = 0u64;
+    let mut shift = 0u32;
+    let mut read = 0usize;
+    loop {
+        let byte = *bytes
+            .get(at + read)
+            .ok_or_else(|| ElfError::Malformed("uleb128 runs past the section".into()))?;
+        value |= u64::from(byte & 0x7f) << shift;
+        read += 1;
+        if byte & 0x80 == 0 {
+            return Ok((value, read));
+        }
+        shift += 7;
+        if shift > 63 {
+            return Err(ElfError::Malformed("uleb128 is too long".into()));
+        }
+    }
+}
+
+fn i32_at(bytes: &[u8], offset: usize) -> Result<i32, ElfError> {
+    let field = field(bytes, offset, 4)?;
+    Ok(i32::from_le_bytes(
+        field.try_into().expect("four-byte field"),
+    ))
 }
