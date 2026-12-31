@@ -66,35 +66,16 @@ jobs:
         with:
           toolchain: stable
           components: rustfmt, clippy
-      - name: Check formatting
-        run: cargo fmt --all -- --check
-      - name: Build debug workspace
-        run: cargo build --workspace --locked
-      - name: Build release workspace
-        run: cargo build --workspace --release --locked
-      - name: Run Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: Run tests
-        run: cargo test --workspace --locked
-        env:
-          OEM_REQUIRE_CROSS_TOOLCHAIN: "1"
-      - name: Run tests in release mode
-        run: cargo test --workspace --release --locked
-        env:
-          OEM_REQUIRE_CROSS_TOOLCHAIN: "1"
-      - name: Build benchmarks without running
-        run: cargo bench --no-run --locked
-      - name: Check decoder coverage
-        run: python3 scripts/check-coverage.py
-      - name: Check the documentation index
-        run: python3 scripts/check-docs-index.py
-      # A shallow checkout carries no tags, and the check refuses to pass
-      # without one rather than skipping: a version that can drift is what
-      # produced the 0.6.0-under-v1.0.0 mismatch.
-      - name: Check the workspace version against the newest tag
-        run: |
-          git fetch --tags --force --quiet origin
-          python3 scripts/check-version.py
+      # One step, because the list used to live here and in `scripts/check.sh`
+      # at the same time and the two drifted: the local gate grew the cache
+      # version check and this job never had it, so a green local run went up
+      # and CI refused it. The script is now the only list. The steps it covers
+      # are named in its own `step` lines: docs index, doc attributions, claims,
+      # cache version, the engine naming no consumer, the version against the
+      # newest tag, format, debug build, clippy, tests, decoder coverage,
+      # release build, release tests, the bench build and the differential suite.
+      - name: Run the gate
+        run: ./scripts/check.sh
 
   differential:
     name: Differential interpreter vs translator
