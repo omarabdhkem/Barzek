@@ -64,6 +64,9 @@ pub struct GuestMemory {
     /// The unsigned saturating shift, called once per instruction rather than
     /// emitted lane by lane: see `translator::vector_unsigned_shift_helper`.
     pub(crate) vector_shift_bridge: usize,
+    /// `ADDP`, `UMINP` and `ORN`, called once per instruction: see
+    /// `translator::vector_pairwise_helper`.
+    pub(crate) vector_pairwise_bridge: usize,
     // The exclusive pair. Two entry points rather than one per width: the width
     // travels in a frame slot, because the monitor is about the address and
     // eight width-specific stubs would be eight copies of the same three
@@ -169,6 +172,7 @@ impl GuestMemory {
             read_memory_bridge16b,
             write_memory_bridge16b,
             vector_shift_bridge: crate::translator::vector_shift_bridge_address(),
+            vector_pairwise_bridge: crate::translator::vector_pairwise_bridge_address(),
             read_exclusive_bridge,
             write_exclusive_bridge,
             record_sp_write_bridge,

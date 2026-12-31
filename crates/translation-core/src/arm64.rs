@@ -110,6 +110,12 @@ pub enum VectorOperation {
     /// `UQRSHL Vd, Vn, Vm`: the same shift, with a right shift rounded by adding
     /// half of the shift before it shifts.
     UnsignedRoundingShiftLeft,
+    /// `ADDP Vd, Vn, Vm`: the sum of each adjacent pair across the two sources.
+    AddPairwise,
+    /// `UMINP Vd, Vn, Vm`: the unsigned minimum of each adjacent pair.
+    UnsignedMinPairwise,
+    /// `ORN Vd, Vn, Vm`: `Vn | ~Vm`, byte-wide.
+    Orn,
     /// `SSHL Vd, Vn, Vm`: shift each element left by the low byte of the
     /// corresponding element of the second source, negative shifts going right.
     SignedShiftLeft,
@@ -3407,6 +3413,18 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
             // `size` 11 is undefined and `size` 10 is left to the refusal.
             (1, 0b01001, 0b00 | 0b01) => VectorOperation::UnsignedShiftLeft,
             (1, 0b01011, 0b00 | 0b01) => VectorOperation::UnsignedRoundingShiftLeft,
+            // ORN is the fourth selector of the logical group: `size` 11 there
+            // is an operation, not a lane width.
+            (0, 0b00011, 0b11) => VectorOperation::Orn,
+            // ADDP and UMINP read the concatenation of the two sources. `size`
+            // 11 is undefined for both, and `size` 10 stays refused: the host
+            // has a 32-bit pairwise minimum and no 32-bit pairwise add.
+            (0, 0b10111, 0b00 | 0b01) => VectorOperation::AddPairwise,
+            // UMINP's opcode 10101 sits beside UMAXP's 10100, which is mapped
+            // just above to UnsignedMaxPairwise: the two differ in one bit and
+            // the engine already lowers the neighbour, so the pair is read as
+            // min and max of the same family.
+            (1, 0b10101, 0b00 | 0b01) => VectorOperation::UnsignedMinPairwise,
             // Everything else in this group is refused by name: the engine has
             // no vector unit for it, and an unknown operation must stop the
             // block rather than run as a no-op.
