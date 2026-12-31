@@ -5776,6 +5776,19 @@ mod tests {
         // fixture names an instruction the engine will never support: it targets
         // baseline AArch64, so SVE and SME stay outside the subset permanently.
         // The word here used to be `SDIV`, which the engine has since learned.
+        // Memory tagging is the same kind of boundary. `ldg` and `stzg` need a
+        // model of where allocation tags live and whether the top byte of an
+        // address is honoured, and the engine has answered neither: they are
+        // out of the subset by decision, not by omission. When a real program
+        // needs them, that is when the model gets designed.
+        assert!(
+            decode(0xd960_0000, 0).is_err(),
+            "LDG must be refused: memory tagging is outside the subset"
+        );
+        assert!(
+            decode(0xd960_0800, 0).is_err(),
+            "STZG must be refused: memory tagging is outside the subset"
+        );
         assert_eq!(
             decode(0x04e0_e3e0, 0),
             Err(TranslationError::UnsupportedInstruction {
