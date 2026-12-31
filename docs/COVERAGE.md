@@ -1,11 +1,45 @@
 # Coverage on real compiled AArch64
 
-The committed coverage fixture answers one question: does the decoder handle
-every instruction in a file we wrote. It cannot answer the question a reader
-actually has, which is how much of real compiled AArch64 this engine handles,
-and which missing feature would add the most. This page records that
-measurement, what it does not mean, how to reproduce it, and what to build next
-in what order.
+**Coverage is what this page leads with, and it is four figures, not one.** They answer
+four different questions, they are never interchangeable and they are never added
+together. The newest is the production path on one library, and it is the one that
+decides what the engine can do today:
+
+| figure | what it counts | population | measured |
+| --- | --- | --- | --- |
+| **96.7%** | functions **lowered** | 2,594 of **2,683** in `libc.so.6`, through `code_map_for` with the loader's own map | 31 December 2026 at `025869c` |
+| **31.0%** | functions **entered and returned**, of those that lowered | 805 of **2,594**, input set `38fd6a82b9444b3f` | 31 December 2026 at `025869c` |
+| **20.8%** | functions **lowered** | 1,942 of **9,325** across the five pinned libraries | 29 December 2026 at `9953b4f` |
+| **9.18%** | functions **lowered** end to end | 21,142 of **230,306** across a twenty-library block of Debian trixie | 26 December 2026 at `4582b14` |
+
+**Each of the four has a row of record elsewhere, and this table defers to it.** The two
+31 December figures are [`BETA-READINESS.md`](BETA-READINESS.md)'s, measured through the
+production path with the harness's input set pinned; the 20.8% is the value
+[`SCOREBOARD.md`](SCOREBOARD.md) section 2 owns, and it is the figure this page's
+five-library corpus section carries; the 9.18% is the twenty-library block measured
+below. None of them is restated here as a new measurement.
+
+**Correctness is second here, and it keeps its population and its input set.** Of the
+2,594 functions that lower on `libc.so.6`, 805 enter and return on the arguments the
+harness gives them, and 1,789 do not execute: 485 read below the first page, 461 reach
+a callee the translator refused, 449 raise an exception the engine surfaces rather
+than issues, and the rest are memory accesses at addresses the guest was given no
+region for. Those classes are listed rather than summed because most of them are the
+harness's boundaries made visible as much as the engine's limits - and **a coverage or
+correctness figure without its population, its input set and its commit is not a
+fact.** Each row above carries all three.
+
+**No figure on this page is an estimate.** Every one of them came from running `scripts/blocker-report.py` or
+`crates/proxy-bridge/examples/run_share.rs` over the corpus pinned in
+`scripts/corpus.lock`, which needs a Rust toolchain and the pinned packages. So this
+page cannot produce a fresh figure on demand, and it does not pretend to: **the newest
+run it carries is dated 31 December 2026**, and a later one arrives as a new section
+with its own commit, date and input-set hash. Nothing here is edited in place to carry
+a new number.
+
+What follows is the rest of that: what the numbers mean, the unit each one measures,
+the corpus and its limits, how to reproduce a run, and then every measurement this page
+has carried, newest first, each at the commit it was taken.
 
 ## What the numbers mean, and what they do not
 
@@ -150,6 +184,249 @@ the rule, `scripts/corpus-2.lock` is the result, and
 `scripts/corpus-exceptions.md` records every deviation with its reason. Nothing is
 added, substituted or dropped after the list is fixed; a library measured later is
 its own section and is measured alone.
+
+## How to reproduce
+
+```text
+python3 scripts/blocker-report.py
+```
+
+That one command reads `scripts/corpus.lock`, verifies and extracts the packages, writes a
+manifest per library, runs
+`cargo run --release -p proxy-bridge --example real_coverage` over all five, and
+writes `blocker-report.json` next to the printed table. For one library, add
+`--library libsqlite3-0`. To reproduce the earlier single-library measurement
+from an image already on disk:
+
+```text
+python3 scripts/blocker-report.py --image libc.so.6 --names functions.txt --label libc.so.6
+```
+
+**The old sequence's base comes from a later commit than the counts it is built
+on.** `docs/BITFIELD.md` cites counts measured at `5474966`, whose tree has neither
+the greedy code nor the driver: `fn greedy` enters
+`crates/proxy-bridge/examples/real_coverage.rs` at `9ef8c7c` and
+`scripts/blocker-report.py` enters the repository at `1291ffb`, both after
+`5474966`. The table carrying those counts was published in `docs/COVERAGE.md` at
+`0a46ada`, a documentation commit. So the sequence stands on a base produced after
+the commit the counts come from, and it cannot be reproduced from `5474966` alone.
+
+**Everything from here down is the record, newest first, and it is not edited in
+place.** A section states the measurement at the commit and date in its heading and
+stays as written when a later run supersedes it; a superseded figure is still the truth
+about the tree it names. The summary table at the top of this page is the one place that
+says which of them is current, and it names the commit for each.
+
+## The refusal census over the pinned busybox, measured 2026-12-31 at `1103683`
+
+The five-library corpus pinned in `scripts/corpus.lock` measures what the engine
+lowers. This is the other question a real program asks: how many of the words in a
+shipped binary the translator refuses. The binary is busybox for AArch64, sha256
+`61781806ad3650b0b9d2b3fc6971e2bffdca967af1a95375abd0578bafff14fb`, and the
+count comes from calling the tool over it rather than from a table:
+
+```
+cargo run -p translation-core --release --example refused_words -- busybox-arm64
+```
+
+| measurement | figure |
+| --- | --- |
+| `REFUSED 505 of 356715` (the tool's own line) | 505 of 356,715 executable words (0.14%); class 243 (scalar double precision) 35 of 160 |
+
+The count has moved through the day as the class was lowered: 600 refused and
+130 in class 243 at the start, 567 and 97 after the scalar double arithmetic,
+533 and 63 after the comparison, 522 and 52 after `fcsel` and the two `fabs`
+words, and 505 and 35 after the `fmov` immediate row, which is the figure in the
+row above (`5872097`).
+
+## The five-library corpus, measured 2026-12-29 at `9953b4f`
+
+**This is the newest run of the five-library corpus, and it is what that measurement
+means today.** The 26 December runs below are the record at the commits they name and
+stay as written.
+
+**1,942 of 9,325 functions lower, 20.8%**, same unit as stated above, same five manifests
+from `scripts/corpus.lock`:
+
+| library | package (Debian trixie, arm64) | `.deb` SHA-256 | lowered | of | share |
+| --- | --- | --- | --- | --- | --- |
+| `libc.so.6` | `libc6 2.41-12+deb13u5` | `0966fc3da1a26cc57647c68b5736f791b6e7eb498173a7993f63b6c89b4ed4f5` | 654 | 2,683 | 24.4% |
+| `libz.so.1.3.1` | `zlib1g 1:1.3.dfsg+really1.3.1-1+deb13u1` | `0e41b3d7ad8ad7fcd36dd4d61ca91a70018478fc4af652e044f4be770784ddff` | 25 | 88 | 28.4% |
+| `libsqlite3.so.0.8.6` | `libsqlite3-0 3.46.1-7+deb13u2` | `5b09efca71cb7a16d67f5453af3989ae1a84fe6b68c6dd3913de527cb0ca23aa` | 291 | 1,408 | 20.7% |
+| `libssl.so.3` | `libssl3t64 3.5.9-1~deb13u1` | `18edc2b123e8e81efcc14ea5502454b4505285aa9d3325c22315e9304acb25ca` | 144 | 604 | 23.8% |
+| `libstdc++.so.6.0.33` | `libstdc++6 14.2.0-19` | `6669b0c52a2e7c6af9adfdabce3ff6e286065cdfbc7b85280862b5f799daebee` | 828 | 4,542 | 18.2% |
+| **total** | | | **1,942** | **9,325** | **20.8%** |
+
+Across the corpus: 23,829 of 514,929 instructions sit inside a lowered function (4.6%),
+against 9,444 (1.8%) at `247ec72`.
+
+**Reproduce it:** `python3 scripts/blocker-report.py --json-out /tmp/report.json` in a
+worktree at `9953b4f`, against the corpus pinned in `scripts/corpus.lock`. The `.deb`
+digests in the table are that run's own `deb_sha256` field, so the number and the file it
+came from travel together.
+
+### FMOV, measured in words
+
+The FMOV work landed in three changes - the four operand classes with the class-count
+split (#290, #291) and the two element-to-GPR rows (#292) - and the number that belongs
+with it is a word count inside one section of one pinned file, not a function count:
+
+- package `libc6 2.41-12+deb13u5`, `.deb` SHA-256 `0966fc3da1a26cc57647c68b5736f791b6e7eb498173a7993f63b6c89b4ed4f5`
+- `usr/lib/aarch64-linux-gnu/libc.so.6`, 1,716,616 bytes, SHA-256 `8ca3645e66bacafe8f1f0d3a1919ec2b1f3931ec99015beec432a88ec5a4704e`
+- section `.text`, file offset `0x219c0`, size `0x125d14`, 300,869 words
+- **472 FMOV words in `.text`; 458 accepted; 14 refused.** Before the three changes: 396 accepted and 76 refused, and 396 + 76 = 472. The 62 that moved are 41 `fmov <Wd>, <Sn>` and 21 `fmov <Xd>, <Vn>.D[1]`.
+- The 14 that stay refused are all FP-immediate moves - `fmov d31, #1.0` (6), `fmov s28, #1.0` (2), `fmov s30, #1.0` (2), `fmov s31, #1.0`, `fmov d30, #1.0`, `fmov d29, #10.0`, `fmov d27, #10.0` - refused by name in `crates/translation-core/tests/fp_move_arm64.rs`. An immediate is a different encoding, not a move between register files, so they are not a shortfall in the row above.
+- What a word *is* comes from capstone, an independent disassembler, not from the engine under test. The accepted/refused split is the engine's own decode, which is the thing being measured.
+
+In this run's cause table the SIMD and floating point decoder class is 38 sole and 110
+affected functions, against 89 sole and 380 affected at `247ec72` in the cause table
+below. That row covers SIMD classes this slice did not touch, so it bounds what FMOV
+bought rather than measuring it. The decoder rows printed in the table below sum to 929
+sole at `247ec72`; the same rows at this commit sum to 94 sole, and three of those classes
+are now zero. The rest of the cause table moved as well, in the direction the coverage
+total did, so the two runs are compared row by row in `blocker-report.json` rather than as
+a whole.
+
+## The same tree with the code map beside it, measured 2026-12-27 at `0313b87`
+
+The step-3 change resolves an indirect call through a GOT slot the map records, so
+this page carries the same tree measured twice: the unit offering above, which is
+the instrument this page records, and the code map, which is the shape the runtime
+uses. Both run over the same five manifests from `scripts/corpus.lock`.
+
+| instrument | functions lowered | of | share |
+| --- | --- | --- | --- |
+| unit offering (the instrument above) | 1,292 | 9,325 | 13.9% |
+| code map, GOT slots derived from the relocation tables | 1,399 | 9,325 | 15.0% |
+| code map, the same slots removed (`--no-slots`) | 1,399 | 9,325 | 15.0% |
+| code map, at `5895f9e`, after the branch validation asked reachability first | **1,545** | **9,325** | **16.6%** |
+
+The third row is the control that makes the second one readable: the two map runs
+are identical, so the slots move nothing here and the 107 functions between the map
+and the unit offering belong to the map path, not to the slots. **No part of this
+page attributes those 107 to slot resolution.**
+
+**The count is the strict one: a function must pass the verdict and a clean word
+scan.** The census records a function as lowered only when the runtime's verdict
+accepts the body it actually lowers **and** the per-word scan finds no blocker word
+in that body. Where the two disagree the census keeps the scan's answer, so a
+function that translates while carrying a flagged word is not counted even though
+the engine lowers it. At `a657d93` the same run over the same five manifests
+records **405** such functions against a headline of 1,545, 361 of them in
+`libc.so.6`, 32 in `libstdc++.so.6.0.33`, 10 in `libsqlite3.so.0.8.6` and 2 in
+`libz.so.1.3.1`. The scan is static where the translator is not: it cannot prove a
+flagged word dead, it can read a pool word as an instruction, and it does not know
+which bodies the map splits at their call sites. So the engine lowers more than
+this page's number, and this page reports the stricter count rather than the larger
+one. The size of that gap moves with every lowering change, which is why it is
+stated with the head it was measured at and not carried forward.
+
+**The map rows were re-measured when the map's shape changed.** They read 1,372 at
+`0313b87`, where the map held one region per function. Since the dispatcher loop
+(#188, #192) a chain re-enters a caller at the instruction after its call, so the
+map has to name a body at every address execution can enter and a body is split at
+its call sites (#195). The same command at #198's head reads 1,399, all of
+the movement in `libc.so.6` (318 to 345): a function whose callee returns is now a
+map function that lowers, where before the return was an address the map did not
+name. The unit-offering row is unchanged at 1,292 because that instrument does not
+build a map; it was not re-run here.
+
+Per library at #198's head, code map with the slots: `libc.so.6` 345 of
+2,683, `libz.so.1.3.1` 11 of 88, `libsqlite3.so.0.8.6` 194 of 1,408, `libssl.so.3`
+131 of 604, `libstdc++.so.6.0.33` 718 of 4,542.
+
+**Re-measured 2026-12-27 at `5895f9e`: the branch validation was asking the wrong
+question.** 1,399 becomes **1,545 of 9,325 (16.6%)**, and the movement is not
+drift. The unit refused a branch on its body-relative offset before asking whether
+the address it named was reachable, so a branch that leaves its body backwards to a
+body the map holds was refused as an invalid target (#203). It now asks the address
+first, the way `discover_unit_blocks` already did, and the refusals that were
+correct stay: a backward branch below every region is still `InvalidBranchTarget`.
+
+Per library at `5895f9e`: `libc.so.6` **489** of 2,683 (18.2%), `libz.so.1.3.1`
+11 of 88, `libsqlite3.so.0.8.6` 194 of 1,408, `libssl.so.3` 131 of 604,
+`libstdc++.so.6.0.33` **720** of 4,542 (15.9%). The 146 functions are 144 in
+`libc.so.6` and 2 in `libstdc++.so.6.0.33`, which is the shape to expect from this
+cause: libc is dense with calls to functions defined earlier in the same object,
+and the small libraries have little to gain.
+
+The 1,399 row above stays as the record of what the page said at #198's head, and
+the difference between the two rows is one validation order, not coverage drift.
+
+**The slots in the map run are a model, not a load.** Every library in this corpus
+is refused by the runtime loader before it writes a relocation, because they carry
+`TLS_TPREL64`, which is M5's; `scripts/blocker-report.py` therefore derives the
+slots from the relocation tables and `real_coverage` prints, per library, that the
+slots are a model of what the loader would write rather than a load. The runtime
+path is unaffected: it records slots from the loader's own write. Per library the
+model derives 77 slots for `libc.so.6`, 55 for `libz.so.1.3.1`, 1,386 for
+`libsqlite3.so.0.8.6`, 786 for `libssl.so.3` and 1,585 for `libstdc++.so.6.0.33`,
+against 13, 19, 90, 598 and 180 undefined functions in the same objects.
+
+The command, run from the tree at `0313b87`:
+
+```sh
+./target/release/examples/real_coverage \
+  --manifest libc6.manifest --manifest zlib1g.manifest \
+  --manifest libsqlite3-0.manifest --manifest libssl3t64.manifest \
+  --manifest libstdc++6.manifest --map [--no-slots]
+```
+
+The unit-offering row is `python3 scripts/blocker-report.py`, which is the command
+this page already records. `docs/CALLS.md`'s step-3 section carries the per-site
+classification of the 977 functions that still carry an indirect cause, and which
+of those buckets is proved rather than bounded.
+
+## The five-library corpus, measured 2026-12-26 at `247ec72`, with the unit stated above
+
+**1,292 of 9,325 functions lower, 13.9%.** Per library:
+
+| library | functions lowered | of | share |
+| --- | --- | --- | --- |
+| `libc.so.6` | 238 | 2,683 | 8.9% |
+| `libz.so.1.3.1` | 11 | 88 | 12.5% |
+| `libsqlite3.so.0.8.6` | 194 | 1,408 | 13.8% |
+| `libssl.so.3` | 131 | 604 | 21.7% |
+| `libstdc++.so.6.0.33` | 718 | 4,542 | 15.8% |
+| **total** | **1,292** | **9,325** | **13.9%** |
+
+Across the corpus: 9,444 of 514,929 instructions sit inside a lowered function
+(1.8%). Distinct words: 93,852 of 100,788 lower; the translator accepts the
+encoding of 493,984 of 514,929 occurrences (95.9%).
+
+## The same tree with the previous tool: 1,291, and why it moved by one
+
+The previous tool translated each function as a body of its own and declared any
+`BL` whose target lay outside that body a cause without asking the translator. On
+this tree it reports **1,291 of 9,325, 13.8%** — the figure the scoreboard has
+carried since M3 landed. Both numbers are measured, on the same tree, over the
+same corpus:
+
+| tool | commit | functions lowered | of | share |
+| --- | --- | --- | --- | --- |
+| previous tool, function as its own body | `247ec72` | 1,291 | 9,325 | 13.8% |
+| this tool, unit as stated above | `247ec72` | 1,292 | 9,325 | 13.9% |
+
+**The instrument now asks the translator, and the answer is one function.** Of the
+2,193 functions that were blocked on a call and nothing else, one lowers once the
+callee is in the unit, 363 are re-attributed to a blocker inside the callee, and
+1,829 still have a call whose target has no body to include. The re-attribution
+is the useful part and it is visible in the cause table: system call affected
+190 → 495, pair loads and stores 286 → 335, bitfield 730 → 952, indirect branch
+828 → 992, branch outside 2,328 → 2,537.
+
+The arithmetic in [`CALLS.md`](CALLS.md) and in
+[`AUTONOMY.md`](AUTONOMY.md) — 1,291 plus 2,193 is 3,484, 37.4% — was performed
+over the previous instrument, which could not see the callee, and it assumed that
+including a callee makes a call pay. It does not: the callee has to lower too, and
+in this corpus it usually does not. **The call mechanism's own share of the
+corpus is one function.** M3's floor of 4,663 functions is therefore not
+reachable by the call work, and the binding constraint is not the call rule: it is
+the supported subset, which every body in a unit must satisfy, plus the indirect
+branch at the end of every PLT stub, which is where 71% of direct calls go.
+
+This is a result, not a defect in the measurement, and nothing here adjusts a
+criterion to fit it.
 
 ## Two distributions, measured 2026-12-26 at `4582b14`
 
@@ -375,241 +652,60 @@ target, which is a stricter test than decoding. On this corpus the two agree wor
 which the reviewer checked by decoding every word of the same reductions and getting the
 same pair.
 
-## The refusal census over the pinned busybox, measured 2026-12-31 at `1103683`
+## Previous measurement, 2026-12-26 at `5474966`, previous tool
 
-The five-library corpus above measures what the engine lowers. This is the other
-question a real program asks: how many of the words in a shipped binary the
-translator refuses. The binary is busybox for AArch64, sha256
-`61781806ad3650b0b9d2b3fc6971e2bffdca967af1a95375abd0578bafff14fb`, and the
-count comes from calling the tool over it rather than from a table:
-
-```
-cargo run -p translation-core --release --example refused_words -- busybox-arm64
-```
-
-| measurement | figure |
-| --- | --- |
-| `REFUSED 505 of 356715` (the tool's own line) | 505 of 356,715 executable words (0.14%); class 243 (scalar double precision) 35 of 160 |
-
-The count has moved through the day as the class was lowered: 600 refused and
-130 in class 243 at the start, 567 and 97 after the scalar double arithmetic,
-533 and 63 after the comparison, 522 and 52 after `fcsel` and the two `fabs`
-words, and 505 and 35 after the `fmov` immediate row, which is the figure in the
-row above (`5872097`).
-
-## How to reproduce
-
-```text
-python3 scripts/blocker-report.py
-```
-
-That one command reads `scripts/corpus.lock`, verifies and extracts the packages, writes a
-manifest per library, runs
-`cargo run --release -p proxy-bridge --example real_coverage` over all five, and
-writes `blocker-report.json` next to the printed table. For one library, add
-`--library libsqlite3-0`. To reproduce the earlier single-library measurement
-from an image already on disk:
-
-```text
-python3 scripts/blocker-report.py --image libc.so.6 --names functions.txt --label libc.so.6
-```
-
-**The old sequence's base comes from a later commit than the counts it is built
-on.** `docs/BITFIELD.md` cites counts measured at `5474966`, whose tree has neither
-the greedy code nor the driver: `fn greedy` enters
-`crates/proxy-bridge/examples/real_coverage.rs` at `9ef8c7c` and
-`scripts/blocker-report.py` enters the repository at `1291ffb`, both after
-`5474966`. The table carrying those counts was published in `docs/COVERAGE.md` at
-`0a46ada`, a documentation commit. So the sequence stands on a base produced after
-the commit the counts come from, and it cannot be reproduced from `5474966` alone.
-
-## Result, measured 2026-12-26 at `247ec72`, unit as stated above
-
-**1,292 of 9,325 functions lower, 13.9%.** Per library:
+Recorded before the unit existed, and kept as history. With the previous tool:
 
 | library | functions lowered | of | share |
 | --- | --- | --- | --- |
-| `libc.so.6` | 238 | 2,683 | 8.9% |
+| `libc.so.6` | 237 | 2,683 | 8.8% |
 | `libz.so.1.3.1` | 11 | 88 | 12.5% |
 | `libsqlite3.so.0.8.6` | 194 | 1,408 | 13.8% |
 | `libssl.so.3` | 131 | 604 | 21.7% |
 | `libstdc++.so.6.0.33` | 718 | 4,542 | 15.8% |
-| **total** | **1,292** | **9,325** | **13.9%** |
+| **total** | **1,291** | **9,325** | **13.8%** |
 
-Across the corpus: 9,444 of 514,929 instructions sit inside a lowered function
-(1.8%). Distinct words: 93,852 of 100,788 lower; the translator accepts the
-encoding of 493,984 of 514,929 occurrences (95.9%).
+Its cause table read: 2,193 sole / 4,894 affected for a direct call to another
+function, 1,206 / 2,328 for a branch outside the function, 389 / 730 for bitfield,
+291 / 828 for indirect, 230 / 567 for conditional select, 184 / 286 for pair,
+167 / 190 for system call, 101 / 322 for SIMD, 94 / 211 for load/store unsigned
+immediate and 82 / 391 for load/store unscaled. Its greedy order started at
+1,291 + 2,193 = 3,484, 37.4%.
 
-## Re-measured 2026-12-29 at `9953b4f`: the current value
+## Previous measurement, 2026-12-25, single library
 
-**This section supersedes the totals above and below it for the current value.** Each of
-those sections is the record at the commit it names and stays as written.
+The earlier single-library page recorded 234 of 2,683 functions on
+`libc6_2.41-12+deb13u6`, 1,850 instructions inside them, and 29,735 of 32,240
+distinct words. Running the previous tool against the tree at that commit
+(`fdf5dd0`) reproduces those numbers exactly: 234, 1,850 and 29,735 of 32,240;
+this tool cannot be built there, for the reason given under the baselines. The
+current code gives 238 because PR #71, which landed thirteen minutes after that
+measurement, lowered the add form of a compare; the four functions are that
+change and the one the unit adds. The weighted-occurrence line differs by 0.2%
+(132,874 against 133,149 at the same commit), which is small enough to be a
+difference in how overlapping symbols are counted and is recorded here rather
+than smoothed over.
 
-**1,942 of 9,325 functions lower, 20.8%**, same unit as stated above, same five manifests
-from `scripts/corpus.lock`:
-
-| library | package (Debian trixie, arm64) | `.deb` SHA-256 | lowered | of | share |
-| --- | --- | --- | --- | --- | --- |
-| `libc.so.6` | `libc6 2.41-12+deb13u5` | `0966fc3da1a26cc57647c68b5736f791b6e7eb498173a7993f63b6c89b4ed4f5` | 654 | 2,683 | 24.4% |
-| `libz.so.1.3.1` | `zlib1g 1:1.3.dfsg+really1.3.1-1+deb13u1` | `0e41b3d7ad8ad7fcd36dd4d61ca91a70018478fc4af652e044f4be770784ddff` | 25 | 88 | 28.4% |
-| `libsqlite3.so.0.8.6` | `libsqlite3-0 3.46.1-7+deb13u2` | `5b09efca71cb7a16d67f5453af3989ae1a84fe6b68c6dd3913de527cb0ca23aa` | 291 | 1,408 | 20.7% |
-| `libssl.so.3` | `libssl3t64 3.5.9-1~deb13u1` | `18edc2b123e8e81efcc14ea5502454b4505285aa9d3325c22315e9304acb25ca` | 144 | 604 | 23.8% |
-| `libstdc++.so.6.0.33` | `libstdc++6 14.2.0-19` | `6669b0c52a2e7c6af9adfdabce3ff6e286065cdfbc7b85280862b5f799daebee` | 828 | 4,542 | 18.2% |
-| **total** | | | **1,942** | **9,325** | **20.8%** |
-
-Across the corpus: 23,829 of 514,929 instructions sit inside a lowered function (4.6%),
-against 9,444 (1.8%) at `247ec72`.
-
-**Reproduce it:** `python3 scripts/blocker-report.py --json-out /tmp/report.json` in a
-worktree at `9953b4f`, against the corpus pinned in `scripts/corpus.lock`. The `.deb`
-digests in the table are that run's own `deb_sha256` field, so the number and the file it
-came from travel together.
-
-### FMOV, measured in words
-
-The FMOV work landed in three changes - the four operand classes with the class-count
-split (#290, #291) and the two element-to-GPR rows (#292) - and the number that belongs
-with it is a word count inside one section of one pinned file, not a function count:
-
-- package `libc6 2.41-12+deb13u5`, `.deb` SHA-256 `0966fc3da1a26cc57647c68b5736f791b6e7eb498173a7993f63b6c89b4ed4f5`
-- `usr/lib/aarch64-linux-gnu/libc.so.6`, 1,716,616 bytes, SHA-256 `8ca3645e66bacafe8f1f0d3a1919ec2b1f3931ec99015beec432a88ec5a4704e`
-- section `.text`, file offset `0x219c0`, size `0x125d14`, 300,869 words
-- **472 FMOV words in `.text`; 458 accepted; 14 refused.** Before the three changes: 396 accepted and 76 refused, and 396 + 76 = 472. The 62 that moved are 41 `fmov <Wd>, <Sn>` and 21 `fmov <Xd>, <Vn>.D[1]`.
-- The 14 that stay refused are all FP-immediate moves - `fmov d31, #1.0` (6), `fmov s28, #1.0` (2), `fmov s30, #1.0` (2), `fmov s31, #1.0`, `fmov d30, #1.0`, `fmov d29, #10.0`, `fmov d27, #10.0` - refused by name in `crates/translation-core/tests/fp_move_arm64.rs`. An immediate is a different encoding, not a move between register files, so they are not a shortfall in the row above.
-- What a word *is* comes from capstone, an independent disassembler, not from the engine under test. The accepted/refused split is the engine's own decode, which is the thing being measured.
-
-In this run's cause table the SIMD and floating point decoder class is 38 sole and 110
-affected functions, against 89 sole and 380 affected at `247ec72` in the cause table
-below. That row covers SIMD classes this slice did not touch, so it bounds what FMOV
-bought rather than measuring it. The decoder rows printed in the table below sum to 929
-sole at `247ec72`; the same rows at this commit sum to 94 sole, and three of those classes
-are now zero. The rest of the cause table moved as well, in the direction the coverage
-total did, so the two runs are compared row by row in `blocker-report.json` rather than as
-a whole.
-
-## Re-measured 2026-12-27 at `0313b87`, with the code map beside it
-
-The step-3 change resolves an indirect call through a GOT slot the map records, so
-this page carries the same tree measured twice: the unit offering above, which is
-the instrument this page records, and the code map, which is the shape the runtime
-uses. Both run over the same five manifests from `scripts/corpus.lock`.
-
-| instrument | functions lowered | of | share |
-| --- | --- | --- | --- |
-| unit offering (the instrument above) | 1,292 | 9,325 | 13.9% |
-| code map, GOT slots derived from the relocation tables | 1,399 | 9,325 | 15.0% |
-| code map, the same slots removed (`--no-slots`) | 1,399 | 9,325 | 15.0% |
-| code map, at `5895f9e`, after the branch validation asked reachability first | **1,545** | **9,325** | **16.6%** |
-
-The third row is the control that makes the second one readable: the two map runs
-are identical, so the slots move nothing here and the 107 functions between the map
-and the unit offering belong to the map path, not to the slots. **No part of this
-page attributes those 107 to slot resolution.**
-
-**The count is the strict one: a function must pass the verdict and a clean word
-scan.** The census records a function as lowered only when the runtime's verdict
-accepts the body it actually lowers **and** the per-word scan finds no blocker word
-in that body. Where the two disagree the census keeps the scan's answer, so a
-function that translates while carrying a flagged word is not counted even though
-the engine lowers it. At `a657d93` the same run over the same five manifests
-records **405** such functions against a headline of 1,545, 361 of them in
-`libc.so.6`, 32 in `libstdc++.so.6.0.33`, 10 in `libsqlite3.so.0.8.6` and 2 in
-`libz.so.1.3.1`. The scan is static where the translator is not: it cannot prove a
-flagged word dead, it can read a pool word as an instruction, and it does not know
-which bodies the map splits at their call sites. So the engine lowers more than
-this page's number, and this page reports the stricter count rather than the larger
-one. The size of that gap moves with every lowering change, which is why it is
-stated with the head it was measured at and not carried forward.
-
-**The map rows were re-measured when the map's shape changed.** They read 1,372 at
-`0313b87`, where the map held one region per function. Since the dispatcher loop
-(#188, #192) a chain re-enters a caller at the instruction after its call, so the
-map has to name a body at every address execution can enter and a body is split at
-its call sites (#195). The same command at #198's head reads 1,399, all of
-the movement in `libc.so.6` (318 to 345): a function whose callee returns is now a
-map function that lowers, where before the return was an address the map did not
-name. The unit-offering row is unchanged at 1,292 because that instrument does not
-build a map; it was not re-run here.
-
-Per library at #198's head, code map with the slots: `libc.so.6` 345 of
-2,683, `libz.so.1.3.1` 11 of 88, `libsqlite3.so.0.8.6` 194 of 1,408, `libssl.so.3`
-131 of 604, `libstdc++.so.6.0.33` 718 of 4,542.
-
-**Re-measured 2026-12-27 at `5895f9e`: the branch validation was asking the wrong
-question.** 1,399 becomes **1,545 of 9,325 (16.6%)**, and the movement is not
-drift. The unit refused a branch on its body-relative offset before asking whether
-the address it named was reachable, so a branch that leaves its body backwards to a
-body the map holds was refused as an invalid target (#203). It now asks the address
-first, the way `discover_unit_blocks` already did, and the refusals that were
-correct stay: a backward branch below every region is still `InvalidBranchTarget`.
-
-Per library at `5895f9e`: `libc.so.6` **489** of 2,683 (18.2%), `libz.so.1.3.1`
-11 of 88, `libsqlite3.so.0.8.6` 194 of 1,408, `libssl.so.3` 131 of 604,
-`libstdc++.so.6.0.33` **720** of 4,542 (15.9%). The 146 functions are 144 in
-`libc.so.6` and 2 in `libstdc++.so.6.0.33`, which is the shape to expect from this
-cause: libc is dense with calls to functions defined earlier in the same object,
-and the small libraries have little to gain.
-
-The 1,399 row above stays as the record of what the page said at #198's head, and
-the difference between the two rows is one validation order, not coverage drift.
-
-**The slots in the map run are a model, not a load.** Every library in this corpus
-is refused by the runtime loader before it writes a relocation, because they carry
-`TLS_TPREL64`, which is M5's; `scripts/blocker-report.py` therefore derives the
-slots from the relocation tables and `real_coverage` prints, per library, that the
-slots are a model of what the loader would write rather than a load. The runtime
-path is unaffected: it records slots from the loader's own write. Per library the
-model derives 77 slots for `libc.so.6`, 55 for `libz.so.1.3.1`, 1,386 for
-`libsqlite3.so.0.8.6`, 786 for `libssl.so.3` and 1,585 for `libstdc++.so.6.0.33`,
-against 13, 19, 90, 598 and 180 undefined functions in the same objects.
-
-The command, run from the tree at `0313b87`:
-
-```sh
-./target/release/examples/real_coverage \
-  --manifest libc6.manifest --manifest zlib1g.manifest \
-  --manifest libsqlite3-0.manifest --manifest libssl3t64.manifest \
-  --manifest libstdc++6.manifest --map [--no-slots]
-```
-
-The unit-offering row is `python3 scripts/blocker-report.py`, which is the command
-this page already records. `docs/CALLS.md`'s step-3 section carries the per-site
-classification of the 977 functions that still carry an indirect cause, and which
-of those buckets is proved rather than bounded.
-
-## The same tree with the previous tool: 1,291, and why it moved by one
-
-The previous tool translated each function as a body of its own and declared any
-`BL` whose target lay outside that body a cause without asking the translator. On
-this tree it reports **1,291 of 9,325, 13.8%** — the figure the scoreboard has
-carried since M3 landed. Both numbers are measured, on the same tree, over the
-same corpus:
+## Baselines, each labelled with the tool that produced it
 
 | tool | commit | functions lowered | of | share |
 | --- | --- | --- | --- | --- |
-| previous tool, function as its own body | `247ec72` | 1,291 | 9,325 | 13.8% |
-| this tool, unit as stated above | `247ec72` | 1,292 | 9,325 | 13.9% |
+| previous tool | `5474966` | 1,291 | 9,325 | 13.8% |
+| previous tool | `d8fb7d8` | 1,291 | 9,325 | 13.8% |
+| this tool | `d8fb7d8` | 1,292 | 9,325 | 13.9% |
+| previous tool | `247ec72` | 1,291 | 9,325 | 13.8% |
+| this tool | `247ec72` | 1,292 | 9,325 | 13.9% |
 
-**The instrument now asks the translator, and the answer is one function.** Of the
-2,193 functions that were blocked on a call and nothing else, one lowers once the
-callee is in the unit, 363 are re-attributed to a blocker inside the callee, and
-1,829 still have a call whose target has no body to include. The re-attribution
-is the useful part and it is visible in the cause table: system call affected
-190 → 495, pair loads and stores 286 → 335, bitfield 730 → 952, indirect branch
-828 → 992, branch outside 2,328 → 2,537.
-
-The arithmetic in [`CALLS.md`](CALLS.md) and in
-[`AUTONOMY.md`](AUTONOMY.md) — 1,291 plus 2,193 is 3,484, 37.4% — was performed
-over the previous instrument, which could not see the callee, and it assumed that
-including a callee makes a call pay. It does not: the callee has to lower too, and
-in this corpus it usually does not. **The call mechanism's own share of the
-corpus is one function.** M3's floor of 4,663 functions is therefore not
-reachable by the call work, and the binding constraint is not the call rule: it is
-the supported subset, which every body in a unit must satisfy, plus the indirect
-branch at the end of every PLT stub, which is where 71% of direct calls go.
-
-This is a result, not a defect in the measurement, and nothing here adjusts a
-criterion to fit it.
+**The new tool cannot be built at `5474966`, so that tree carries only the old
+tool's number.** `TranslationUnit`, `UnitBody` and `translate_unit` landed in
+`d8fb7d8`, and `d8fb7d8` is not an ancestor of `5474966`, which is 82 commits
+behind `247ec72`. Building this tool at `5474966` fails with "no `TranslationUnit`
+in the root" and "no method named `translate_unit` found for struct
+`TranslatorBackend`". The baseline at that tree therefore cannot be restated with
+this instrument: the premise that it could was wrong, and that is recorded here
+rather than worked around by measuring a different tree and calling it the same
+one. `d8fb7d8` is the tree where both tools can be built, so it carries both
+numbers and is the honest point of comparison for the instrument change.
 
 ## What to build next, ranked by functions unlocked
 
@@ -719,58 +815,3 @@ with real symbols.
 So the scan did not miss a refusal in dead code: it found no cause, correctly,
 because there is none. Every other blocked function in the corpus has a named
 cause.
-
-## Baselines, each labelled with the tool that produced it
-
-| tool | commit | functions lowered | of | share |
-| --- | --- | --- | --- | --- |
-| previous tool | `5474966` | 1,291 | 9,325 | 13.8% |
-| previous tool | `d8fb7d8` | 1,291 | 9,325 | 13.8% |
-| this tool | `d8fb7d8` | 1,292 | 9,325 | 13.9% |
-| previous tool | `247ec72` | 1,291 | 9,325 | 13.8% |
-| this tool | `247ec72` | 1,292 | 9,325 | 13.9% |
-
-**The new tool cannot be built at `5474966`, so that tree carries only the old
-tool's number.** `TranslationUnit`, `UnitBody` and `translate_unit` landed in
-`d8fb7d8`, and `d8fb7d8` is not an ancestor of `5474966`, which is 82 commits
-behind `247ec72`. Building this tool at `5474966` fails with "no `TranslationUnit`
-in the root" and "no method named `translate_unit` found for struct
-`TranslatorBackend`". The baseline at that tree therefore cannot be restated with
-this instrument: the premise that it could was wrong, and that is recorded here
-rather than worked around by measuring a different tree and calling it the same
-one. `d8fb7d8` is the tree where both tools can be built, so it carries both
-numbers and is the honest point of comparison for the instrument change.
-
-## Previous measurement, 2026-12-26 at `5474966`, previous tool
-
-Recorded before the unit existed, and kept as history. With the previous tool:
-
-| library | functions lowered | of | share |
-| --- | --- | --- | --- |
-| `libc.so.6` | 237 | 2,683 | 8.8% |
-| `libz.so.1.3.1` | 11 | 88 | 12.5% |
-| `libsqlite3.so.0.8.6` | 194 | 1,408 | 13.8% |
-| `libssl.so.3` | 131 | 604 | 21.7% |
-| `libstdc++.so.6.0.33` | 718 | 4,542 | 15.8% |
-| **total** | **1,291** | **9,325** | **13.8%** |
-
-Its cause table read: 2,193 sole / 4,894 affected for a direct call to another
-function, 1,206 / 2,328 for a branch outside the function, 389 / 730 for bitfield,
-291 / 828 for indirect, 230 / 567 for conditional select, 184 / 286 for pair,
-167 / 190 for system call, 101 / 322 for SIMD, 94 / 211 for load/store unsigned
-immediate and 82 / 391 for load/store unscaled. Its greedy order started at
-1,291 + 2,193 = 3,484, 37.4%.
-
-## Previous measurement, 2026-12-25, single library
-
-The earlier single-library page recorded 234 of 2,683 functions on
-`libc6_2.41-12+deb13u6`, 1,850 instructions inside them, and 29,735 of 32,240
-distinct words. Running the previous tool against the tree at that commit
-(`fdf5dd0`) reproduces those numbers exactly: 234, 1,850 and 29,735 of 32,240;
-this tool cannot be built there, for the reason given under the baselines. The
-current code gives 238 because PR #71, which landed thirteen minutes after that
-measurement, lowered the add form of a compare; the four functions are that
-change and the one the unit adds. The weighted-occurrence line differs by 0.2%
-(132,874 against 133,149 at the same commit), which is small enough to be a
-difference in how overlapping symbols are counted and is recorded here rather
-than smoothed over.
