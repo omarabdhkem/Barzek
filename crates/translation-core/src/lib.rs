@@ -32,6 +32,14 @@ pub use interpreter::{
 };
 pub use memory::GuestMemory;
 pub use runtime::{CALL_TARGET_FAULT, EngineError, Outcome, TranslationRuntime};
+/// The commit this engine was built from, stamped at build time.
+///
+/// A run that cannot name its engine cannot be attributed: a binary newer than
+/// every source file can still have linked an older rlib, and a stale artifact
+/// has produced a wrong measurement here more than once. Print this beside any
+/// number a run produces.
+pub const ENGINE_COMMIT: &str = env!("BARZEK_ENGINE_COMMIT");
+
 pub use translator::{
     GUEST_MEMORY_FAULT, GuestContext, Options, STEP_BUDGET_FAULT, TRANSLATOR_CACHE_VERSION,
     unsigned_saturating_shift,
