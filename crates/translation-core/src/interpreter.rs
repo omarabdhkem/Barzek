@@ -936,6 +936,29 @@ impl ReferenceInterpreter {
                     }
                     next_pc
                 }
+                I::VectorLoadStructurePair {
+                    rt,
+                    rt2,
+                    rn,
+                    writeback,
+                    index,
+                } => {
+                    let base = read_sp_register(&registers, sp, rn);
+                    // Both halves are read before either register is written, so a
+                    // fault on the second half leaves the first register as it was.
+                    let first = read_sixteen(memory, base)?;
+                    let second = read_sixteen(memory, base.wrapping_add(16))?;
+                    memory.set_vector_register(rt as usize, first);
+                    memory.set_vector_register(rt2 as usize, second);
+                    if writeback {
+                        let advance = match index {
+                            Some(rm) => read_zero_register(&registers, rm),
+                            None => 32,
+                        };
+                        write_sp_register(&mut registers, &mut sp, rn, base.wrapping_add(advance));
+                    }
+                    next_pc
+                }
                 I::VectorModifiedImmediate { rd, q, pattern } => {
                     let mut out = [0u8; 16];
                     out[..8].copy_from_slice(&pattern.to_le_bytes());
@@ -2293,6 +2316,19 @@ fn shift_lane(a: u64, b: u64, size: u8) -> u64 {
         if shift >= bits { 0 } else { a >> shift }
     }
 }
+/// Sixteen guest bytes, low half first, as one vector register's worth.
+fn read_sixteen(
+    memory: &GuestMemory,
+    address: u64,
+) -> Result<[u8; 16], crate::TranslationError> {
+    let low = memory.read_width(address, 8)?;
+    let high = memory.read_width(address.wrapping_add(8), 8)?;
+    let mut value = [0u8; 16];
+    value[..8].copy_from_slice(&low.to_le_bytes());
+    value[8..].copy_from_slice(&high.to_le_bytes());
+    Ok(value)
+}
+
 
 fn read_sp_register(registers: &[u64; 31], sp: u64, register: u8) -> u64 {
     if register == 31 {

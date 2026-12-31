@@ -1267,6 +1267,24 @@ pub enum Arm64Instruction {
         /// a register otherwise.
         index: Option<u8>,
     },
+    /// `LD1 {Vt.16B, Vt2.16B}, [Xn]`: two sixteen-byte structures into two
+    /// consecutive vector registers.
+    ///
+    /// The second register is carried explicitly rather than left for a lowering
+    /// to infer: the encoding names it as `Rt + 1` modulo 32, and a decoder that
+    /// silently wrapped to zero would load `V0` instead of `V31` for `Rt = 31`.
+    VectorLoadStructurePair {
+        /// The first vector register, `Rt`.
+        rt: u8,
+        /// The second vector register, `Rt + 1` modulo 32.
+        rt2: u8,
+        /// Base address register (`Xn` or `SP`).
+        rn: u8,
+        /// Whether the encoding writes the advanced base back (`[Xn], #32`).
+        writeback: bool,
+        /// For the post-index form, the register the base advances by.
+        index: Option<u8>,
+    },
     /// `CMEQ Vd.16B, Vn.16B, #0`: every lane becomes all ones where the source
     /// lane is zero and all zeros where it is not.
     VectorCompareZero {
@@ -3204,6 +3222,31 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
     // read as one of these.
     // The post-index mask leaves bits 20..16 free, because that field is `Rm`:
     // 31 is the immediate form and any other register is the register form.
+    // The same class and the same two forms with `opcode` 1010, which ARM's A64
+    // instruction set names the two-register variant. The masks fix the opcode,
+    // `size` 00 (`.16B`) and bit 22, and leave `Q`, `Rn` and `Rt` free; the
+    // post-index mask leaves bits 20..16 free because that field is `Rm`.
+    if word & 0xbfff_fc00 == 0x0c40_a000 || word & 0xbfc0_fc00 == 0x0cc0_a000 {
+        let rn = ((word >> 5) & 0x1f) as u8;
+        let rt = (word & 0x1f) as u8;
+        let writeback = (word >> 23) & 1 == 1;
+        let rm = ((word >> 16) & 0x1f) as u8;
+        let index = if writeback && rm != 31 {
+            check_gpr_or_zero(rm, offset)?;
+            Some(rm)
+        } else {
+            None
+        };
+        check_gpr_or_sp(rn, offset)?;
+        return Ok(Arm64Instruction::VectorLoadStructurePair {
+            rt,
+            rt2: (rt + 1) % 32,
+            rn,
+            writeback,
+            index,
+        });
+    }
+
     if word & 0xffff_fc00 == 0x4c40_7000 || word & 0xffe0_fc00 == 0x4cc0_7000 {
         let rn = ((word >> 5) & 0x1f) as u8;
         let rt = (word & 0x1f) as u8;
