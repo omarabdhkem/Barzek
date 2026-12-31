@@ -44,6 +44,7 @@ the other validation steps on every pull request.
 - [Beta readiness](./BETA-READINESS.md): the nine things a `v1.1.0-beta` contains, each read against the tree at one commit - met, met with a caveat, or not met, with what would meet it and how far off it is.
 - [Testing](./TESTING.md): how to run the validation gates, the tests and the benchmarks.
 - [Oracle](./ORACLE.md): the differential harness and its qemu adjudication.
+- [Findings](./FINDINGS.md): what the engine learned by being wrong - each entry with what was tried, the measurement with its population, the commit, and whether it closed a question or opened one, with the consumer's side kept in Maabar's own register.
 - [Benchmarks](./BENCHMARKS.md): the speed measurement, its host, and what it does not measure.
 - [Translation model](./TRANSLATION_MODEL.md): what a translated block is, and what the engine guarantees about one.
 - [NativeBridge ABI contract](./NATIVE_BRIDGE_CONTRACT.md): the exported `NativeBridgeItf` surface, the supported entry points, and the safety and compatibility expectations.
