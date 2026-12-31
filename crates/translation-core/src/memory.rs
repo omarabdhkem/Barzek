@@ -67,6 +67,8 @@ pub struct GuestMemory {
     /// `ADDP`, `UMINP` and `ORN`, called once per instruction: see
     /// `translator::vector_pairwise_helper`.
     pub(crate) vector_pairwise_bridge: usize,
+    /// `LDADD` and its ordered forms: see `translator::atomic_load_add_helper`.
+    pub(crate) atomic_bridge: usize,
     // The exclusive pair. Two entry points rather than one per width: the width
     // travels in a frame slot, because the monitor is about the address and
     // eight width-specific stubs would be eight copies of the same three
@@ -173,6 +175,7 @@ impl GuestMemory {
             write_memory_bridge16b,
             vector_shift_bridge: crate::translator::vector_shift_bridge_address(),
             vector_pairwise_bridge: crate::translator::vector_pairwise_bridge_address(),
+            atomic_bridge: crate::translator::atomic_load_add_bridge_address(),
             read_exclusive_bridge,
             write_exclusive_bridge,
             record_sp_write_bridge,

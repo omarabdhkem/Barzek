@@ -1304,6 +1304,28 @@ pub enum Arm64Instruction {
         /// For the post-index form, the register the base advances by.
         index: Option<u8>,
     },
+    /// `LDADD` and its acquire, release and acquire-release forms: an atomic
+    /// read-modify-write of one 32- or 64-bit value in guest memory.
+    ///
+    /// The guest has one thread, so this is lowered as a load, an addition and a
+    /// store, and the ordering bits are carried but order nothing - there is no
+    /// second thread to order against. That is exact under this model and wrong
+    /// under any other: a thread model invalidates this lowering, and that is
+    /// the sentence to read before reusing it.
+    AtomicLoadAdd {
+        /// Destination register, written with the value found in memory.
+        rt: u8,
+        /// Base register holding the address.
+        rn: u8,
+        /// Register holding the addend.
+        rs: u8,
+        /// 4 or 8 bytes.
+        width: u8,
+        /// Acquire ordering, carried for the record and ordered against nothing.
+        acquire: bool,
+        /// Release ordering, carried for the record and ordered against nothing.
+        release: bool,
+    },
     /// `CMEQ Vd.<T>, Vn.<T>, #0`: every lane becomes all ones where the source
     /// lane is zero and all zeros where it is not.
     ///
@@ -3210,6 +3232,31 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         let rn = ((word >> 5) & 0x1f) as u8;
         let rd = (word & 0x1f) as u8;
         return Ok(Arm64Instruction::VectorCompareZero { rd, rn, q });
+    }
+
+    // LSE atomic memory operations, `LDADD` family: `size 111 V 00 A R 1 Rs o3
+    // opc 00 Rn Rt`. This mask fixes V = 0, o3 = 0, opc = 000 (add) and the two
+    // low bits, and leaves `size`, `A`, `R` and the registers free. The other
+    // seven operations in the family - and the store form - are refused by name
+    // until each has its own test.
+    if word & 0x3e20_fc00 == 0x3820_0000 {
+        let size = word >> 30;
+        if matches!(size, 2 | 3) {
+            let acquire = (word >> 23) & 1 == 1;
+            let release = (word >> 22) & 1 == 1;
+            let rs = ((word >> 16) & 0x1f) as u8;
+            let rn = ((word >> 5) & 0x1f) as u8;
+            let rt = (word & 0x1f) as u8;
+            return Ok(Arm64Instruction::AtomicLoadAdd {
+                rt,
+                rn,
+                rs,
+                width: if size == 2 { 4 } else { 8 },
+                acquire,
+                release,
+            });
+        }
+        return Err(TranslationError::UnsupportedInstruction { word, offset });
     }
 
     // Advanced SIMD load/store register, immediate pre-index: `size 111 V 00
