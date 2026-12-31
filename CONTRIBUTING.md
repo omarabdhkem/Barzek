@@ -46,22 +46,48 @@ the loader, the map, the translator or the calling convention has changed.
 
 ### Commit identity
 
-Every commit that lands here is authored by the owner's GitHub account, and the
-only address GitHub maps to that account is the numeric noreply form. Set it in
-every sandbox that commits to this repository:
+Every commit that lands here is authored by the owner. Set the identity in every
+sandbox that commits to this repository:
 
 ```sh
 git config user.name "Omar"
 git config user.email "146740407+omarabdhkem@users.noreply.github.com"
 ```
 
-The display name may vary - `m7x_dev`, `Omar` and `omarabdhkem` all appear in the
-history and all resolve to the same account - but the email must be the numeric
-form. A wrong author email credits the work to a stranger's profile:
+The address must be the **numeric** noreply form of one of the owner's two GitHub
+accounts: `146740407+omarabdhkem@users.noreply.github.com` for the account this
+repository is under, or `322923030+m7xdev@users.noreply.github.com` for the second
+one, which is the credential that pushes here. The display name may vary -
+`m7x_dev`, `Omar` and `omarabdhkem` all appear in the history - but the numeric id
+is what GitHub attributes a commit by, and a login can resolve to somebody else's
+account where an id cannot.
+
+A wrong author email credits the work to a stranger's profile:
 `omar@users.noreply.github.com` belongs to a different GitHub account (id 196368,
 "Omar Khudeira"), and nine commits from 28 December 2026 are credited to it on the
 contributors page. Those commits are the owner's own work, pushed under his
 credentials; only the author field was wrong.
+
+**What enforces it.** `scripts/check-commit-identity.py`, run by `scripts/check.sh`
+on every pull request. It reads the author field of every commit in the merge-base
+range against the branch being pushed to and fails on an address that is neither of
+the two numeric forms above. A bot's own `[bot]@users.noreply.github.com` address
+is accepted, because a bot cannot author as the owner and its own address is the
+correct attribution for its work. The check **refuses to pass** on a shallow clone
+or when it cannot resolve the range, rather than skipping: a check that cannot see
+the history has not checked anything.
+
+This requirement stood as prose until 31 December 2026, and the history says what
+prose bought: at `6dc2ae1`, 871 of main's 1,302 commits carry the required address and
+45 of the last 60 carry something else - `omar@example.com`, `agent@instinct.com`,
+`engine@barzek.local`, `maabar@example.invalid`. The nine from 28 December are the only
+ones that reached a stranger, because the other addresses are placeholders GitHub
+cannot attribute to an account at all; a placeholder is still a wrong author field,
+which is why the check refuses it rather than only refusing the one that did damage.
+The plain
+`omarabdhkem@users.noreply.github.com` form that 916 commits carry is refused by the
+check as well, since it names the account rather than its id. Those commits are
+history and stay as they are: the check reads what is pushed from now on.
 
 ## The validation gate
 
