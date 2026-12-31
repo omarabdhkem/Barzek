@@ -1184,6 +1184,14 @@ impl ReferenceInterpreter {
                                     (b - a) & mask
                                 }
                             }
+                            crate::arm64::VectorOperation::UnsignedShiftLeft => {
+                                crate::translator::unsigned_saturating_shift(
+                                    a,
+                                    crate::arm64::sign_extend(b, u32::from(size) * 8),
+                                    u32::from(size) * 8,
+                                    false,
+                                )
+                            }
                             crate::arm64::VectorOperation::UnsignedHalvingSub => {
                                 halving_sub(a, b, size)
                             }
@@ -2280,7 +2288,7 @@ fn read_zero_register(registers: &[u64; 31], register: u8) -> u64 {
 }
 
 /// One lane of a vector register as an unsigned value.
-fn read_lane(bytes: &[u8]) -> u64 {
+pub(crate) fn read_lane(bytes: &[u8]) -> u64 {
     let mut value = 0u64;
     for (index, byte) in bytes.iter().enumerate() {
         value |= u64::from(*byte) << (8 * index);
@@ -2289,7 +2297,7 @@ fn read_lane(bytes: &[u8]) -> u64 {
 }
 
 /// Write one lane back, low byte first.
-fn write_lane(bytes: &mut [u8], value: u64) {
+pub(crate) fn write_lane(bytes: &mut [u8], value: u64) {
     for (index, byte) in bytes.iter_mut().enumerate() {
         *byte = (value >> (8 * index)) as u8;
     }

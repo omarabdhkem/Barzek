@@ -104,6 +104,9 @@ pub enum VectorOperation {
     /// `UHSUB Vd, Vn, Vm`: unsigned halving subtract, `(Vn - Vm) >> 1` with the
     /// difference taken as a signed value and the shift arithmetic.
     UnsignedHalvingSub,
+    /// `UQSHL (register) Vd, Vn, Vm`: each element shifted by a signed count taken
+    /// from the second source, saturating toward the largest unsigned value.
+    UnsignedShiftLeft,
     /// `SSHL Vd, Vn, Vm`: shift each element left by the low byte of the
     /// corresponding element of the second source, negative shifts going right.
     SignedShiftLeft,
@@ -3398,6 +3401,8 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
             (1, 0b01110, 0b00 | 0b01) => VectorOperation::UnsignedAbsoluteDifference,
             // `size` 11 is undefined and `size` 10 is left to the refusal.
             (1, 0b00100, 0b00 | 0b01) => VectorOperation::UnsignedHalvingSub,
+            // `size` 11 is undefined and `size` 10 is left to the refusal.
+            (1, 0b01001, 0b00 | 0b01) => VectorOperation::UnsignedShiftLeft,
             // Everything else in this group is refused by name: the engine has
             // no vector unit for it, and an unknown operation must stop the
             // block rather than run as a no-op.
@@ -3583,7 +3588,7 @@ fn decode_shift(bits: u32) -> Shift {
     }
 }
 
-fn sign_extend(value: u64, bits: u32) -> i64 {
+pub(crate) fn sign_extend(value: u64, bits: u32) -> i64 {
     let shift = 64 - bits;
     ((value << shift) as i64) >> shift
 }

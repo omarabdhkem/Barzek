@@ -1193,6 +1193,92 @@ const fn indirect_call(instruction: Arm64Instruction) -> Option<(&'static str, u
     }
 }
 
+/// The address of the unsigned-shift helper, for the sandbox to call.
+pub(crate) fn vector_shift_bridge_address() -> usize {
+    vector_unsigned_shift_helper as *const () as usize
+}
+
+/// `UQSHL (register)` and `UQRSHL`: an unsigned saturating shift by a per-lane
+/// signed count.
+///
+/// This is a helper rather than emitted code, and that is a deliberate exception
+/// worth naming: a call out to Rust per instruction costs more than the emitted
+/// sequences the other vector operations use, and it is acceptable here because
+/// the operation is rare (33 words out of 741 in busybox) and the semantics are
+/// fiddly enough that hand-emitting sixteen lanes of signed-count shifts would be
+/// right until it was silently wrong. The helper route is for operations that are
+/// rare and semantically awkward; it is not the default, and a hot operation
+/// belongs in the emitted path.
+///
+/// The count is the low `bits` of the corresponding element of the second source,
+/// read as a signed value. A count at or beyond the element width saturates to
+/// the largest value on the left and to zero on the right; a negative count
+/// shifts right; and the rounding form adds half of the shift before shifting.
+pub(crate) extern "C" fn vector_unsigned_shift_helper(
+    context: *mut GuestContext,
+    rd: u8,
+    rn: u8,
+    rm: u8,
+    size: u8,
+    round: u8,
+) {
+    // SAFETY: the translated block passes its own live context, the register
+    // numbers come from the encoding, and the vector file is inside the sandbox
+    // the context points at.
+    let memory = unsafe { &mut *(*context).memory };
+    let bits = u32::from(size) * 8;
+    let mask = if bits == 64 {
+        u64::MAX
+    } else {
+        (1u64 << bits) - 1
+    };
+    let value = memory.vector_register(rn as usize);
+    let count = memory.vector_register(rm as usize);
+    let read_lane = crate::interpreter::read_lane;
+    let write_lane = crate::interpreter::write_lane;
+    let mut out = [0u8; 16];
+    let lanes = 16 / size as usize;
+    for lane in 0..lanes {
+        let at = lane * size as usize;
+        let v = read_lane(&value[at..at + size as usize]) & mask;
+        let raw = read_lane(&count[at..at + size as usize]) & mask;
+        let shift = crate::arm64::sign_extend(raw, bits);
+        let result = unsigned_saturating_shift(v, shift, bits, round != 0);
+        write_lane(&mut out[at..at + size as usize], result);
+    }
+    memory.set_vector_register(rd as usize, out);
+}
+
+/// One lane of an unsigned saturating shift by a signed count.
+pub fn unsigned_saturating_shift(value: u64, count: i64, bits: u32, round: bool) -> u64 {
+    let mask = if bits == 64 {
+        u64::MAX
+    } else {
+        (1u64 << bits) - 1
+    };
+    let value = value & mask;
+    if count >= i64::from(bits) {
+        return mask;
+    }
+    if count > 0 {
+        let shifted = u128::from(value) << u32::try_from(count).expect("count fits");
+        return if shifted > u128::from(mask) {
+            mask
+        } else {
+            shifted as u64
+        };
+    }
+    let right = u32::try_from(-count).expect("count fits");
+    if right >= bits {
+        return 0;
+    }
+    let mut wide = u128::from(value);
+    if round && right > 0 {
+        wide += 1u128 << (right - 1);
+    }
+    ((wide >> right) as u64) & mask
+}
+
 /// Whether the translator lowers this instruction today.
 ///
 /// The element sizes below are not a list of decisions, they are one rule read
@@ -1371,7 +1457,8 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
                     | arm64::VectorOperation::UnsignedMin
                     | arm64::VectorOperation::UnsignedMax
                     | arm64::VectorOperation::UnsignedSaturatingSub
-                    | arm64::VectorOperation::UnsignedHalvingSub,
+                    | arm64::VectorOperation::UnsignedHalvingSub
+                    | arm64::VectorOperation::UnsignedShiftLeft,
                 size: 1 | 2,
                 ..
             }
@@ -1742,6 +1829,8 @@ const R11: u8 = 11;
 const RCX: u8 = 1;
 
 const RDX: u8 = 2;
+/// The first System V argument register, used by the shift helper's call.
+const RDI: u8 = 7;
 
 unsafe extern "C" {
     fn translation_core_read_memory_bridge();
@@ -5301,6 +5390,32 @@ impl Encoder {
                 self.code.extend_from_slice(select);
                 self.code.extend_from_slice(&[0x66, 0x41, 0x89, 0x40, at]); // mov [r8+at], ax
             }
+        } else if op == Op::UnsignedShiftLeft {
+            // A call rather than sixteen emitted lanes: see
+            // `vector_unsigned_shift_helper` for why this one is a helper.
+            self.load_frame(RDI, CONTEXT_SLOT);
+            self.code.extend_from_slice(&[0x4c, 0x8b, 0x9f]);
+            self.code.extend_from_slice(
+                &(std::mem::offset_of!(GuestContext, memory) as i32).to_le_bytes(),
+            ); // mov r11, [rdi + memory]
+            self.code.extend_from_slice(&[0x4d, 0x8b, 0x9b]);
+            self.code.extend_from_slice(
+                &(std::mem::offset_of!(GuestMemory, vector_shift_bridge) as i32).to_le_bytes(),
+            ); // mov r11, [r11 + bridge]
+            // `mov r32, imm32` takes four immediate bytes even for a value that
+            // fits in one; a single byte here desynchronises the stream and the
+            // block runs off into whatever the next bytes decode as.
+            self.code.extend_from_slice(&[0xbe]);
+            self.code.extend_from_slice(&u32::from(rd).to_le_bytes()); // mov esi, rd
+            self.code.extend_from_slice(&[0xba]);
+            self.code.extend_from_slice(&u32::from(rn).to_le_bytes()); // mov edx, rn
+            self.code.extend_from_slice(&[0xb9]);
+            self.code.extend_from_slice(&u32::from(rm).to_le_bytes()); // mov ecx, rm
+            self.code.extend_from_slice(&[0x41, 0xb8]);
+            self.code.extend_from_slice(&u32::from(size).to_le_bytes()); // mov r8d, size
+            self.code.extend_from_slice(&[0x41, 0xb9]);
+            self.code.extend_from_slice(&0u32.to_le_bytes()); // mov r9d, round
+            self.code.extend_from_slice(&[0x41, 0xff, 0xd3]); // call r11
         } else if op == Op::UnsignedHalvingSub {
             // Lane by lane, and deliberately not `psubb` plus a shift: the
             // difference is signed and the shift is arithmetic, so the wrapped
@@ -5368,7 +5483,7 @@ impl Encoder {
         let wrote_lanes_directly = op == Op::UnsignedMaxPairwise
             || (op == Op::CompareGreaterEqualUnsigned && size == 4)
             || (matches!(op, Op::UnsignedMin | Op::UnsignedMax) && size == 2)
-            || op == Op::UnsignedHalvingSub;
+            || matches!(op, Op::UnsignedHalvingSub | Op::UnsignedShiftLeft);
         if !wrote_lanes_directly {
             self.vector_store(rd, 0, q);
         }
