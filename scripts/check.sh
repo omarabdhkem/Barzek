@@ -18,10 +18,24 @@
 # run without it - they exercise what they can without the binary and say so.
 #
 # Usage:
-#   scripts/check.sh          everything
+#   scripts/check.sh          everything, on a clean build of the crate under
+#                             change
 #   scripts/check.sh --fast   the same minus the slow steps, for the loop
 #                             between commits: no release build, no release
-#                             tests, no bench build, no differential suite
+#                             tests, no bench build, no differential suite, and
+#                             no clean
+#
+# What each mode guarantees:
+#
+#   default   `cargo clean -p translation-core` in both profiles before anything
+#             runs, so every test is compiled against the sources in the tree.
+#             This is the mode CI runs and the mode a bundle is cut on.
+#   --fast    no clean. It can report green on a stale artifact: a test binary
+#             from before an edit, a fingerprint that looks fresh because the
+#             edit and the build landed in the same second, or a release rlib
+#             from an older enum while the debug one is current. All three have
+#             happened here. The opt-out is typed on purpose - the safe path is
+#             the one you get by asking for nothing.
 #
 set -euo pipefail
 
@@ -38,6 +52,12 @@ fi
 step() {
   printf '\n== %s\n' "$1"
 }
+
+if [ "$fast" -eq 0 ]; then
+  step "clean: both profiles of the crate under change"
+  cargo clean -p translation-core
+  cargo clean -p translation-core --release
+fi
 
 step "docs index: every page under docs/ is linked from the index"
 python3 scripts/check-docs-index.py
@@ -76,7 +96,11 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 # has clang, so on CI these tests run or the gate fails; a workstation without
 # clang skips them and says so in the log rather than failing on a tool it
 # cannot install.
-if command -v clang >/dev/null 2>&1; then
+# CI sets this in the workflow as well, and that is the belt to this brace: a
+# runner that lost clang would otherwise take the skip path and report a green
+# run that tested less. Set here too when the toolchain is present, so a
+# developer with clang gets the strict run without having to remember a flag.
+if [ "${OEM_REQUIRE_CROSS_TOOLCHAIN:-}" = "1" ] || command -v clang >/dev/null 2>&1; then
   export OEM_REQUIRE_CROSS_TOOLCHAIN=1
 else
   echo "note: clang is not in PATH, so the cross-compilation tests will skip"
