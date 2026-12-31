@@ -155,3 +155,20 @@ refuses. The scoped claim this replaces was 8 KiB around the four string bodies.
   the immediate form, word `0x4cdf7041`; nothing in the corpus uses the register
   form, so that one is a completeness item and not a coverage one. The other
   arrangements - 8-byte, four-register and the rest - are still refused.
+
+## The refusal count, and where it comes from
+
+The figures quoted while this class was being worked - 741 three-same words and
+240, then 108, 94 and 83 refused - came from an ad-hoc tool that was never
+committed and does not reproduce, so they are superseded and are not a series
+with anything below. The only source of a count from here is
+`crates/translation-core/examples/three_same_census.rs`, which names the file it
+measured, prints its sha256, decides the class from the encoding (bits 28:24 are
+01110, bit 21 and bit 10 set), and counts a word as refused only when the
+translator refuses it for being unsupported. On `busybox-arm64`, sha256
+`61781806ad3650b0b9d2b3fc6971e2bffdca967af1a95375abd0578bafff14fb`, 356,715
+executable words, the class is 88 words, the decoder recognises 82 of them, and
+6 are refused: three `addp v0.16b` (`0x4e20bc00`, `0x4e22bc20`, `0x4e22bc45`),
+two `uminp v0.16b` (`0x6e20ac00`, `0x6e22ac20`) and one `orn v0.16b`
+(`0x4ee01c60`). Any other number, on any other file, is a different measurement
+and has to be labelled as one.

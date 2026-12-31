@@ -101,7 +101,55 @@ fn sha256(path: &str) -> String {
         .to_owned()
 }
 
+/// Refuse to measure with a binary older than the sources it was built from.
+///
+/// Cargo decides freshness from mtimes, and an edit that lands in the same
+/// second as a build can look older than the build: the old binary is then
+/// reused and the run prints the previous edit's answer, which is how a filter
+/// fix was once reported as not applied. Cleaning does not always clear it. So
+/// the binary checks itself against every source file beside it, and a tie
+/// counts as stale because a tie cannot prove which came first.
+fn assert_not_stale() {
+    use std::time::SystemTime;
+
+    fn newest_source(directory: &std::path::Path, newest: &mut (SystemTime, String)) {
+        let Ok(entries) = std::fs::read_dir(directory) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if path.is_dir() {
+                if name != "target" {
+                    newest_source(&path, newest);
+                }
+            } else if name.ends_with(".rs") || name == "Cargo.toml" {
+                if let Ok(stamp) = entry.metadata().and_then(|m| m.modified()) {
+                    if stamp > newest.0 {
+                        *newest = (stamp, path.display().to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut newest = (SystemTime::UNIX_EPOCH, String::new());
+    newest_source(manifest, &mut newest);
+    let binary = std::env::current_exe().expect("current executable");
+    let built = std::fs::metadata(&binary)
+        .and_then(|m| m.modified())
+        .expect("the binary's mtime");
+    assert!(
+        built > newest.0,
+        "STALE ARTIFACT: {} was built before {}, so this run would measure the previous source. Rebuild with a distinct mtime.",
+        binary.display(),
+        newest.1
+    );
+}
+
 fn main() {
+    assert_not_stale();
     let path = std::env::args()
         .nth(1)
         .expect("usage: three_same_census <file>");
@@ -118,6 +166,7 @@ fn main() {
         .count();
     let mut by_opcode: BTreeMap<u32, (u32, u32)> = BTreeMap::new();
     let mut refused = 0u32;
+    let mut refused_words = Vec::new();
     let mut refused_decoded_here = 0u32;
     for word in &three_same {
         let entry = by_opcode.entry((word >> 10) & 0x3f).or_insert((0, 0));
@@ -125,6 +174,7 @@ fn main() {
         if refusal(*word).is_some() {
             refused += 1;
             entry.0 += 1;
+            refused_words.push(*word);
             if matches!(
                 decode(*word, 0),
                 Ok(Arm64Instruction::VectorThreeSame { .. })
@@ -147,6 +197,10 @@ fn main() {
          {} do not, so they belong to another class the same bits also reach",
         refused - refused_decoded_here
     );
+    println!("refused words, with what this decoder makes of each:");
+    for word in &refused_words {
+        println!("  {word:#010x}  {:?}", decode(*word, 0));
+    }
     println!("refused by bits 15:10 (refused, seen):");
     for (opcode, (bad, seen)) in by_opcode {
         if bad > 0 {

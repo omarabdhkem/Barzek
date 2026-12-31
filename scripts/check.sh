@@ -53,6 +53,20 @@ step() {
   printf '\n== %s\n' "$1"
 }
 
+# Cargo decides freshness from mtimes, and an edit that lands in the same second
+# as a build can be judged older than the build: the artifact is then reused and
+# the run prints the previous edit's result. Cleaning does not always clear it,
+# because the fingerprint and the artifact can both be rewritten inside that
+# second. So the binaries are built first, compared against every source file in
+# the tree, and only then run: a green run means the sources in the tree.
+build_tests() {
+  local profile="${1:-}"
+  local log="$2"
+  # shellcheck disable=SC2086
+  cargo test --workspace --locked ${profile:+$profile} --no-run --message-format=json > "$log"
+  python3 scripts/check-artifact-freshness.py --build-log "$log" --root .
+}
+
 if [ "$fast" -eq 0 ]; then
   step "clean: both profiles of the crate under change"
   cargo clean -p translation-core
@@ -106,6 +120,9 @@ else
   echo "note: clang is not in PATH, so the cross-compilation tests will skip"
 fi
 
+step "tests: build, then every test binary must be newer than the tree"
+build_tests "" "$(mktemp)"
+
 step "tests"
 cargo test --workspace --locked
 
@@ -115,6 +132,9 @@ python3 scripts/check-coverage.py
 if [ "$fast" -eq 0 ]; then
   step "build release"
   cargo build --workspace --release --locked
+
+  step "tests (release): build, then every test binary must be newer than the tree"
+  build_tests "--release" "$(mktemp)"
 
   step "tests (release)"
   cargo test --workspace --release --locked
