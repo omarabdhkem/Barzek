@@ -11,7 +11,7 @@ the other validation steps on every pull request.
 
 - [Roadmap](./ROADMAP.md): the plan, the release map, and the v1.1 milestones with their pass criteria. It also records where the plan was wrong.
 - [Scoreboard](./SCOREBOARD.md): owns the current value of every number the project quotes, with the commit and the tool that produced it.
-- [Coverage](./COVERAGE.md): the coverage measurement, the pinned corpus, the greedy order, and the limits of both.
+- [Coverage](./COVERAGE.md): the current coverage figure with its population, input set and commit, then the record of every run this page has carried newest first, the pinned corpus, the greedy order, and the limits of both.
 - [Claims](./CLAIMS.md): the register of every claim the project rests on, marked quoted, derived or inference, with its source.
 - [Autonomy](./AUTONOMY.md): what runs while the owner is away, what is decided without him, what waits, and when the loop stops.
 - [Owner](./OWNER.md): the decisions only the owner can make, what each costs, and what happens if none is made.
