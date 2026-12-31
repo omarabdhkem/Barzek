@@ -1330,7 +1330,9 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             }
             | Arm64Instruction::VectorThreeSame {
                 op: arm64::VectorOperation::SignedSaturatingAdd
-                    | arm64::VectorOperation::UnsignedSaturatingAdd,
+                    | arm64::VectorOperation::UnsignedSaturatingAdd
+                    | arm64::VectorOperation::UnsignedMin
+                    | arm64::VectorOperation::UnsignedMax,
                 size: 1 | 2,
                 ..
             }
@@ -5148,6 +5150,14 @@ impl Encoder {
                 2 => &[0x66, 0x0f, 0x75],
                 _ => &[0x66, 0x0f, 0x76],
             },
+            Op::UnsignedMax => match size {
+                1 => &[0x66, 0x0f, 0xde],
+                _ => &[],
+            },
+            Op::UnsignedMin => match size {
+                1 => &[0x66, 0x0f, 0xda],
+                _ => &[],
+            },
             Op::SignedSaturatingAdd => match size {
                 1 => &[0x66, 0x0f, 0xec],
                 _ => &[0x66, 0x0f, 0xed],
@@ -5227,6 +5237,27 @@ impl Encoder {
             self.code.extend_from_slice(&[0x66, 0x0f, 0x6f, 0xd1]); // movdqa xmm2, xmm1
             self.code.extend_from_slice(&[0x66, 0x0f, 0xdf, 0xd0]); // pandn xmm2, xmm0
             self.code.extend_from_slice(&[0x66, 0x0f, 0x6f, 0xc2]); // movdqa xmm0, xmm2
+        } else if matches!(op, Op::UnsignedMin | Op::UnsignedMax) {
+            // `cmovb` takes the second operand when the first is below it, which
+            // is the larger of the two - so the minimum is `cmova` and the maximum
+            // is `cmovb`. Written the other way round the first time, and the
+            // test said so with both operations answering each other's question.
+            let select: &[u8] = if op == Op::UnsignedMin {
+                &[0x0f, 0x47, 0xc2] // cmova eax, edx
+            } else {
+                &[0x0f, 0x42, 0xc2] // cmovb eax, edx
+            };
+            self.vector_address_into(R8, rd);
+            self.vector_address_into(R9, rn);
+            self.vector_address_into(R10, rm);
+            for lane in 0..8u8 {
+                let at = lane * 2;
+                self.code.extend_from_slice(&[0x41, 0x0f, 0xb7, 0x41, at]); // movzx eax, word [r9+at]
+                self.code.extend_from_slice(&[0x41, 0x0f, 0xb7, 0x52, at]); // movzx edx, word [r10+at]
+                self.code.extend_from_slice(&[0x39, 0xd0]); // cmp eax, edx
+                self.code.extend_from_slice(select);
+                self.code.extend_from_slice(&[0x66, 0x41, 0x89, 0x40, at]); // mov [r8+at], ax
+            }
         } else if op == Op::Bit {
             // `BIT` is the one three-same operation whose destination is also an
             // operand, so it is not one host opcode. With `xmm0` = Vn and
@@ -5246,8 +5277,9 @@ impl Encoder {
         // source - which is what the first version of this did, and the test
         // read as the source unchanged rather than as a wrong maximum. The
         // 32-bit compare writes its lanes the same way, for the same reason.
-        let wrote_lanes_directly =
-            op == Op::UnsignedMaxPairwise || (op == Op::CompareGreaterEqualUnsigned && size == 4);
+        let wrote_lanes_directly = op == Op::UnsignedMaxPairwise
+            || (op == Op::CompareGreaterEqualUnsigned && size == 4)
+            || (matches!(op, Op::UnsignedMin | Op::UnsignedMax) && size == 2);
         if !wrote_lanes_directly {
             self.vector_store(rd, 0, q);
         }

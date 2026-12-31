@@ -3373,6 +3373,12 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
             // has no variant in the enum yet, so it refuses below rather than
             // borrowing the unsigned one.
             (1, 0b00111, _) => VectorOperation::CompareGreaterEqualUnsigned,
+            // UMIN and UMAX at eight- and sixteen-bit lanes. `size` 11 is
+            // undefined for both, and `size` 10 (32-bit lanes) is left to the
+            // refusal until a lowering for it exists: the host has no unsigned
+            // 32-bit minimum, so it is a scalar loop that has not been written.
+            (1, 0b01101, 0b00 | 0b01) => VectorOperation::UnsignedMin,
+            (1, 0b01100, 0b00 | 0b01) => VectorOperation::UnsignedMax,
             (0, 0b10000, _) => VectorOperation::Add,
             (1, 0b10000, _) => VectorOperation::Sub,
             (1, 0b10001, _) => VectorOperation::CompareEqual,

@@ -194,3 +194,55 @@ fn sqadd_saturates_instead_of_wrapping() {
     assert_eq!(translated(word, left, right), expected);
     assert_eq!(interpreted(word, left, right), expected);
 }
+
+fn wide(lanes: [u16; 8]) -> [u8; 16] {
+    let mut out = [0u8; 16];
+    for (index, lane) in lanes.iter().enumerate() {
+        out[index * 2..index * 2 + 2].copy_from_slice(&lane.to_le_bytes());
+    }
+    out
+}
+
+fn expected_wide(pick: fn(u16, u16) -> u16) -> [u8; 16] {
+    let left = [
+        0x8000u16, 0x0001, 0xffff, 0x7fff, 0x0100, 0x00ff, 0x1234, 0x0000,
+    ];
+    let right = [
+        0x0001u16, 0x8000, 0x0002, 0x8000, 0x00ff, 0x0100, 0x0001, 0xffff,
+    ];
+    let mut lanes = [0u16; 8];
+    for lane in 0..8 {
+        lanes[lane] = pick(left[lane], right[lane]);
+    }
+    wide(lanes)
+}
+
+fn wide_left() -> [u8; 16] {
+    wide([
+        0x8000, 0x0001, 0xffff, 0x7fff, 0x0100, 0x00ff, 0x1234, 0x0000,
+    ])
+}
+
+fn wide_right() -> [u8; 16] {
+    wide([
+        0x0001, 0x8000, 0x0002, 0x8000, 0x00ff, 0x0100, 0x0001, 0xffff,
+    ])
+}
+
+#[test]
+fn umin_is_unsigned_across_the_whole_lane() {
+    let word = three_same(1, 0b01101, 1, true, 2, 1, 0);
+    assert_eq!(decoded_op(word), (VectorOperation::UnsignedMin, 2));
+    let expected = expected_wide(|a, b| a.min(b));
+    let actual = translated(word, wide_left(), wide_right());
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn umax_is_unsigned_across_the_whole_lane() {
+    let word = three_same(1, 0b01100, 1, true, 2, 1, 0);
+    assert_eq!(decoded_op(word), (VectorOperation::UnsignedMax, 2));
+    let expected = expected_wide(|a, b| a.max(b));
+    let actual = translated(word, wide_left(), wide_right());
+    assert_eq!(actual, expected);
+}
