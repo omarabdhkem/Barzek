@@ -25,7 +25,7 @@ use crate::memory::GuestMemory;
 /// code map hands a unit change shape, because the key names the entry and not
 /// the bytes: a body that now ends earlier, or a fragment that is now a body of
 /// its own, emits different code for the same entry offset and the same version.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 102;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 104;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -1570,6 +1570,7 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::FpArithmetic { .. }
             | Arm64Instruction::FpCompare { .. }
             | Arm64Instruction::FpConditionalSelect { .. }
+            | Arm64Instruction::FpMoveImmediate { .. }
             | Arm64Instruction::FpNegate { .. }
             | Arm64Instruction::FpMove { .. }
             | Arm64Instruction::DataCacheZero { .. }
@@ -4042,6 +4043,15 @@ impl Encoder {
             }
             Arm64Instruction::FpNegate { rd, rn, absolute } => {
                 self.lower_fp_negate(rd, rn, absolute)
+            }
+            Arm64Instruction::FpMoveImmediate { rd, value } => {
+                // The immediate is a constant: materialise it and store it, with
+                // the upper half of the vector register zeroed as any `D` write
+                // does.
+                self.mov_imm64(RAX, value);
+                self.vector_address_into(R10, rd);
+                self.zero_vector();
+                self.store_vector_low(8);
             }
             Arm64Instruction::FpConditionalSelect {
                 rd,
