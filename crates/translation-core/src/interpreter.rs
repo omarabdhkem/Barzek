@@ -1166,6 +1166,24 @@ impl ReferenceInterpreter {
                             crate::arm64::VectorOperation::UnsignedSaturatingAdd => {
                                 saturating_add(a, b, size, false)
                             }
+                            crate::arm64::VectorOperation::UnsignedSaturatingSub => {
+                                saturating_sub(a, b, size)
+                            }
+                            crate::arm64::VectorOperation::UnsignedAbsoluteDifference => {
+                                // The difference is taken in the lane's own width and
+                                // the sign is thrown away, so the larger minus the
+                                // smaller is the answer either way round.
+                                let mask = if size == 8 {
+                                    u64::MAX
+                                } else {
+                                    (1u64 << (u32::from(size) * 8)) - 1
+                                };
+                                if a >= b {
+                                    (a - b) & mask
+                                } else {
+                                    (b - a) & mask
+                                }
+                            }
                             crate::arm64::VectorOperation::SignedShiftLeft => {
                                 shift_lane(a, b, size)
                             }
@@ -2275,6 +2293,16 @@ fn write_lane(bytes: &mut [u8], value: u64) {
 }
 
 /// Element-wise saturating addition at `size` bytes, signed or unsigned.
+/// Unsigned saturating subtraction, in the lane's own width.
+fn saturating_sub(a: u64, b: u64, size: u8) -> u64 {
+    let mask = if size == 8 {
+        u64::MAX
+    } else {
+        (1u64 << (u32::from(size) * 8)) - 1
+    };
+    a.saturating_sub(b) & mask
+}
+
 fn saturating_add(a: u64, b: u64, size: u8, signed: bool) -> u64 {
     let bits = u32::from(size) * 8;
     if signed {

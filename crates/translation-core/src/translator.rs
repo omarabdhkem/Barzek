@@ -1329,10 +1329,18 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
                 ..
             }
             | Arm64Instruction::VectorThreeSame {
+                // `UABD` is `psubusb` in both directions and an `or`, which is
+                // `max - min`; the word form is the same three instructions.
+                op: arm64::VectorOperation::UnsignedAbsoluteDifference,
+                size: 1 | 2,
+                ..
+            }
+            | Arm64Instruction::VectorThreeSame {
                 op: arm64::VectorOperation::SignedSaturatingAdd
                     | arm64::VectorOperation::UnsignedSaturatingAdd
                     | arm64::VectorOperation::UnsignedMin
-                    | arm64::VectorOperation::UnsignedMax,
+                    | arm64::VectorOperation::UnsignedMax
+                    | arm64::VectorOperation::UnsignedSaturatingSub,
                 size: 1 | 2,
                 ..
             }
@@ -5158,6 +5166,10 @@ impl Encoder {
                 1 => &[0x66, 0x0f, 0xda],
                 _ => &[],
             },
+            Op::UnsignedSaturatingSub => match size {
+                1 => &[0x66, 0x0f, 0xd8],
+                _ => &[0x66, 0x0f, 0xd9],
+            },
             Op::SignedSaturatingAdd => match size {
                 1 => &[0x66, 0x0f, 0xec],
                 _ => &[0x66, 0x0f, 0xed],
@@ -5258,6 +5270,23 @@ impl Encoder {
                 self.code.extend_from_slice(select);
                 self.code.extend_from_slice(&[0x66, 0x41, 0x89, 0x40, at]); // mov [r8+at], ax
             }
+        } else if op == Op::UnsignedAbsoluteDifference {
+            // `max - min` in both directions and an `or`: each saturating
+            // subtract zeroes the lanes where the second operand is larger, so
+            // one of the two carries the difference and the other carries zero.
+            self.code.extend_from_slice(&[0x66, 0x0f, 0x6f, 0xd0]); // movdqa xmm2, xmm0
+            self.code.extend_from_slice(&[0x66, 0x0f, 0x6f, 0xd9]); // movdqa xmm3, xmm1
+            let sub: &[u8] = if size == 1 {
+                &[0x66, 0x0f, 0xd8] // psubusb
+            } else {
+                &[0x66, 0x0f, 0xd9] // psubusw
+            };
+            self.code.extend_from_slice(sub);
+            self.code.push(0xd1); // psubus xmm2, xmm1
+            self.code.extend_from_slice(sub);
+            self.code.push(0xd8); // psubus xmm3, xmm0
+            self.code.extend_from_slice(&[0x66, 0x0f, 0xeb, 0xd3]); // por xmm2, xmm3
+            self.code.extend_from_slice(&[0x66, 0x0f, 0x6f, 0xc2]); // movdqa xmm0, xmm2
         } else if op == Op::Bit {
             // `BIT` is the one three-same operation whose destination is also an
             // operand, so it is not one host opcode. With `xmm0` = Vn and

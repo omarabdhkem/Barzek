@@ -97,6 +97,10 @@ pub enum VectorOperation {
     SignedSaturatingAdd,
     /// `UQADD Vd, Vn, Vm`: unsigned saturating addition.
     UnsignedSaturatingAdd,
+    /// `UQSUB Vd, Vn, Vm`: unsigned saturating subtraction.
+    UnsignedSaturatingSub,
+    /// `UABD Vd, Vn, Vm`: unsigned absolute difference, `|Vn - Vm|` per element.
+    UnsignedAbsoluteDifference,
     /// `SSHL Vd, Vn, Vm`: shift each element left by the low byte of the
     /// corresponding element of the second source, negative shifts going right.
     SignedShiftLeft,
@@ -3384,6 +3388,11 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
             (1, 0b10001, _) => VectorOperation::CompareEqual,
             (0, 0b00001, _) => VectorOperation::SignedSaturatingAdd,
             (1, 0b00001, _) => VectorOperation::UnsignedSaturatingAdd,
+            // UQSUB and UABD at eight- and sixteen-bit lanes. `size` 11 is
+            // undefined for both; `size` 10 stays refused until a 32-bit form
+            // exists, which for UQSUB would need SSE4.1 and for UABD a lane loop.
+            (1, 0b00101, 0b00 | 0b01) => VectorOperation::UnsignedSaturatingSub,
+            (1, 0b01110, 0b00 | 0b01) => VectorOperation::UnsignedAbsoluteDifference,
             // Everything else in this group is refused by name: the engine has
             // no vector unit for it, and an unknown operation must stop the
             // block rather than run as a no-op.
