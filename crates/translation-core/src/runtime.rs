@@ -934,6 +934,57 @@ mod tests {
     }
 
     #[test]
+    fn fadd_adds_two_doubles_and_zeroes_the_upper_half() {
+        // `fadd d0, d1, d2; ret`. The result is a double, and a write to a `D`
+        // register zeroes the upper half of the vector register - a lowering
+        // that stored eight bytes without clearing would leave whatever the
+        // destination held before.
+        let runtime = TranslationRuntime::new(map_of(0x1000, &[0x1e62_2820, 0xd65f_03c0]));
+        let mut memory = GuestMemory::new().expect("guest memory");
+        let mut context = context(&mut memory);
+        let mut one_and_a_half = [0u8; 16];
+        one_and_a_half[..8].copy_from_slice(&1.5f64.to_le_bytes());
+        one_and_a_half[8..].copy_from_slice(&[0xaa; 8]);
+        let mut two_and_a_quarter = [0u8; 16];
+        two_and_a_quarter[..8].copy_from_slice(&2.25f64.to_le_bytes());
+        memory.set_vector_register(1, one_and_a_half);
+        memory.set_vector_register(2, two_and_a_quarter);
+        let mut destination = [0u8; 16];
+        destination[8..].copy_from_slice(&[0xff; 8]);
+        memory.set_vector_register(0, destination);
+
+        runtime.call(0x1000, &mut context).expect("the chain runs");
+
+        let value = memory.vector_register(0);
+        let got = f64::from_le_bytes(value[..8].try_into().unwrap());
+        assert_eq!(
+            got, 3.75,
+            "the two doubles were added, got {got:?} in {value:?}"
+        );
+        assert_eq!(&value[8..], &[0u8; 8], "and the upper half was zeroed");
+    }
+
+    #[test]
+    fn fneg_flips_the_sign_bit_and_leaves_the_payload_alone() {
+        // `fneg d0, d1; ret`. A negation is a sign-bit operation, so a NaN keeps
+        // its payload and `0.0` becomes `-0.0` - a lowering that computed `0.0 -
+        // x` would get the sign of a zero operand wrong.
+        let runtime = TranslationRuntime::new(map_of(0x1000, &[0x1e61_4020, 0xd65f_03c0]));
+        let mut memory = GuestMemory::new().expect("guest memory");
+        let mut context = context(&mut memory);
+        let mut source = [0u8; 16];
+        source[..8].copy_from_slice(&0.0f64.to_le_bytes());
+        memory.set_vector_register(1, source);
+
+        runtime.call(0x1000, &mut context).expect("the chain runs");
+
+        let value = memory.vector_register(0);
+        let negated = f64::from_le_bytes(value[..8].try_into().unwrap());
+        assert!(negated.is_sign_negative(), "the sign bit was flipped");
+        assert_eq!(negated, 0.0, "and the value is still a zero");
+    }
+
+    #[test]
     fn a_post_indexed_ldp_loads_x30_and_returns_through_it() {
         // `ldp x29, x30, [sp], #0x20; ret`: the load writes both registers and
         // the post-index moves SP after it. A lowering that read the pair after

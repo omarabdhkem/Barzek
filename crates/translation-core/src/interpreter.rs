@@ -1,8 +1,8 @@
 //! Safe, bounded interpreter for the reference ARM64 instruction subset.
 
 use crate::arm64::{
-    AddressMode, Arm64Instruction as I, CompareOperation, Condition, FpMoveForm,
-    OneSourceOperation, SelectOp, Shift, decode,
+    AddressMode, Arm64Instruction as I, CompareOperation, Condition, FpArithmeticOperation,
+    FpMoveForm, OneSourceOperation, SelectOp, Shift, decode,
 };
 use crate::{GuestMemory, TranslationError};
 
@@ -517,6 +517,41 @@ impl ReferenceInterpreter {
                             memory.write_width(address, u64::from(width), low)?;
                         }
                     }
+                    next_pc
+                }
+                // `fadd`, `fsub`, `fmul` and `fdiv` on `D` registers: the
+                // reference computes the same operation with `f64`, and writes
+                // a whole sixteen-byte register with the upper half zeroed,
+                // because a write to a `D` register clears the upper half.
+                I::FpArithmetic { rd, rn, rm, op } => {
+                    let a = f64::from_le_bytes(
+                        memory.vector_register(rn as usize)[..8].try_into().unwrap(),
+                    );
+                    let b = f64::from_le_bytes(
+                        memory.vector_register(rm as usize)[..8].try_into().unwrap(),
+                    );
+                    let value = match op {
+                        FpArithmeticOperation::Add => a + b,
+                        FpArithmeticOperation::Sub => a - b,
+                        FpArithmeticOperation::Mul => a * b,
+                        FpArithmeticOperation::Div => a / b,
+                    };
+                    let mut bytes = [0u8; 16];
+                    bytes[..8].copy_from_slice(&value.to_le_bytes());
+                    memory.set_vector_register(rd as usize, bytes);
+                    next_pc
+                }
+                // `fneg` and `fabs`: the sign bit, not the value, so `-0.0`
+                // and a NaN payload come through unchanged.
+                I::FpNegate { rd, rn, absolute } => {
+                    let mut value = memory.vector_register(rn as usize);
+                    if absolute {
+                        value[7] &= 0x7f;
+                    } else {
+                        value[7] ^= 0x80;
+                    }
+                    value[8..].fill(0);
+                    memory.set_vector_register(rd as usize, value);
                     next_pc
                 }
                 // `FMOV`: a move between the two register files, or between two
