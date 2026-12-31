@@ -309,7 +309,7 @@ fn fmov_immediate_expands_the_eight_bit_encoding_on_both_backends() {
         // exponent is all ones in its upper bits, so the smallest value the row
         // can name is 2.0. A test that expected 0.0 here would be asserting an
         // instruction the architecture does not have.
-        (0x1e6e_1000 & !0x1fe000 | (0x00 << 13), 2.0, "imm8 0 is 2.0"),
+        (0x1e6e_1000 & !0x1fe000, 2.0, "imm8 0 is 2.0"),
         (
             0x1e6e_1000 & !0x1fe000 | (0x80 << 13),
             -2.0,

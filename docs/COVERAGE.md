@@ -389,12 +389,13 @@ cargo run -p translation-core --release --example refused_words -- busybox-arm64
 
 | measurement | figure |
 | --- | --- |
-| `REFUSED 522 of 356715` (the tool's own line) | 522 of 356,715 executable words (0.15%); class 243 (scalar double precision) 52 of 160 |
+| `REFUSED 505 of 356715` (the tool's own line) | 505 of 356,715 executable words (0.14%); class 243 (scalar double precision) 35 of 160 |
 
 The count has moved through the day as the class was lowered: 600 refused and
 130 in class 243 at the start, 567 and 97 after the scalar double arithmetic,
-533 and 63 after the comparison, and 522 and 52 after `fcsel` and the two
-`fabs` words, which is the figure in the row above (`6023416`).
+533 and 63 after the comparison, 522 and 52 after `fcsel` and the two `fabs`
+words, and 505 and 35 after the `fmov` immediate row, which is the figure in the
+row above (`5872097`).
 
 ## How to reproduce
 
