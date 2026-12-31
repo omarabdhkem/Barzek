@@ -1414,6 +1414,27 @@ pub enum Arm64Instruction {
         /// Which operation.
         op: VectorOperation,
     },
+    /// `EXT Vd, Vn, Vm, #imm`: the window of `Q`-sized bytes that starts at byte
+    /// `imm` of the concatenation of the two sources.
+    ///
+    /// It shares the three-same encoding with bit 21 clear, and the low four
+    /// bits of the opcode field are its immediate: an `ext` with `imm4` 3
+    /// presents as `(u=1, opcode=3, size=0)`, which the three-same table maps to
+    /// EOR. The field that separates them is bit 21, so the decoder reads it
+    /// before the table does - an instruction decoded as a plausible neighbour
+    /// runs and computes something, which is worse than a refusal.
+    VectorExtract {
+        /// Destination register (`Vd`).
+        rd: u8,
+        /// First source register (`Vn`), the low half of the window's input.
+        rn: u8,
+        /// Second source register (`Vm`), the high half.
+        rm: u8,
+        /// `true` for the 128-bit form, `false` for the 64-bit one.
+        q: bool,
+        /// Byte offset into the concatenation of the two sources.
+        imm4: u8,
+    },
     /// `FMOV` between the floating-point register file and a general-purpose
     /// register, or between two floating-point registers.
     ///
@@ -3412,6 +3433,34 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
             rn,
             q,
             size: 1 << size,
+        });
+    }
+
+    // Advanced SIMD `EXT`: `0 Q 10 01110 size 0 Rm 0 imm4 0 Rn Rd`. It sits
+    // beside the three-same group and differs in three fixed bits - 21, 15 and
+    // 10 are clear - with its immediate in the opcode field's low four bits.
+    // Decoded before three-same because the word would otherwise be read as the
+    // operation that shares those bits: an `ext` with `imm4` 3 presents as the
+    // EOR encoding, and an instruction decoded as a plausible neighbour runs and
+    // computes something instead of stopping.
+    if word & 0xbf20_8400 == 0x2e00_0000 {
+        let q = (word >> 30) & 1 == 1;
+        let rm = ((word >> 16) & 0x1f) as u8;
+        let rn = ((word >> 5) & 0x1f) as u8;
+        let rd = (word & 0x1f) as u8;
+        let imm4 = ((word >> 11) & 0xf) as u8;
+        // The window is the `Q`-sized half of the two sources, so an offset at
+        // or past its length is unallocated rather than a second lap round.
+        let window = if q { 16 } else { 8 };
+        if u32::from(imm4) >= window {
+            return Err(TranslationError::UnsupportedInstruction { word, offset });
+        }
+        return Ok(Arm64Instruction::VectorExtract {
+            rd,
+            rn,
+            rm,
+            q,
+            imm4,
         });
     }
 
