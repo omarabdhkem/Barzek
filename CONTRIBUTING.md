@@ -228,6 +228,29 @@ this paragraph is the list of what is owed.
    followed by a commit. Capture the test exit status explicitly, or run the
    pipeline under `set -o pipefail`.
 
+## Versions, releases and commit messages
+
+These are the rules the owner set for every repository, not only this one. Each is
+listed with **what enforces it**, because a rule with no script behind it is a rule
+nobody follows - and where nothing enforces it, that is stated rather than implied.
+
+| Rule | Enforced by |
+| --- | --- |
+| **SemVer 2.0.0**: a break bumps MAJOR, backward-compatible functionality bumps MINOR, a fix bumps PATCH | `scripts/check-version.py` rule 5 checks the **step** between the newest two tags is one of the three. Whether a change *is* breaking is a judgement, and no script can make it - that part is prose |
+| **The number only goes up**, in one of those three steps | `scripts/check-version.py` rule 5: a backwards or skipped step fails |
+| **`v1.0.0` stays where it is.** It was declared early and moving down breaks every link | `scripts/check-version.py` rule 5, which refuses a step backwards |
+| **Nothing above `0.x` before M7 closes**: a patch bump is fine, any minor or major move is a pre-release | **prose only.** A check needs M7's state, which lives in prose in the milestone documents. The shape it would take: refuse a non-pre-release minor or major bump while `docs/MILESTONE-7.md` carries no closed marker |
+| **Pre-release order** `alpha` then `beta` then `rc` under the target number | **prose only** for the ordering. The checker accepts any label; semver's own precedence orders them, and the tag/version equality below is what stops a label being dropped by accident |
+| **The tag and the file say the same thing**: tag `v1.2.3`, `Cargo.toml` `1.2.3`, labels included | `scripts/check-version.py` rule 4, which compares the whole string, and rules 2-3, which refuse a crate that stops inheriting the workspace version |
+| **Every workspace crate takes the same version** | rules 2 and 3: the member must inherit, and `cargo metadata` must agree |
+| **The bump and the tag land in the same commit** | **prose only.** Nothing in the tree can tell a missing tag from a tag that has not been pushed yet |
+| **Conventional Commits**: `feat:`, `fix:`, `feat!:`, `docs:`, `style:`, `ci:`, `refactor:`, `test:` | **prose only, for now.** The check belongs in `scripts/check-version.py` beside the rules above - it already reads the manifest and the tags - and is not written yet |
+| **No coverage or performance number without its population, its input set, its commit, and the distinction between Lowered, Entered & Returned and Matched qemu** | `scripts/check-claims.py` (every registered figure is in the document it cites, in the named section and column) plus the docs attribution check (a page that declares one run names no other commit as current) |
+
+The rule that outranks the list: **a rule that is not enforced by a script in CI is
+not a rule.** Where the table says "prose only", that is the debt, written down so it
+can be paid rather than forgotten.
+
 ## Two ways a check can be a wall
 
 **A required check must run for every pull request it gates, or it must not be
