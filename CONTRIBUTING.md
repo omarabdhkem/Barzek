@@ -297,8 +297,10 @@ its own, not under `docs/`, which ships. Putting it under `docs/` publishes it.
 
 **What this does not do:** it does not keep anything out of the repository. A file
 that is gitignored is not in the clone either, so another agent cannot continue
-from it. `.gitignore` is for tool state; the release boundary is the two
-mechanisms above.
+from it. `.gitignore` is for tool state - caches and scratch - and **not** for
+documents. `AGENTS.md` and `CLAUDE.md` are therefore **tracked**, so a fresh clone
+has them, and `export-ignore` alone keeps them out of a release. That is the
+settled rule in all three repositories: **tracked, never shipped.**
 
 ## Merge rules
 
