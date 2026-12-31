@@ -105,6 +105,14 @@ def strip_test_modules(text):
         out.append(text[index:marker])
         rest = text[marker + len("#[cfg(test)]"):]
         # A declaration (`mod tests;`) or a body (`mod tests { .. }`).
+        # A test-only import or other item is test wiring too: a lowering file
+        # that pulls in a helper under #[cfg(test)] must not be reported as
+        # reaching it, or the next person adding a test helper gets a failure
+        # they cannot explain.
+        match = re.match(r"\s*(?:#\[[^\]]*\]\s*)*use\s[^;]*;", rest)
+        if match:
+            index = marker + len("#[cfg(test)]") + match.end()
+            continue
         match = re.match(r"\s*(?:#\[[^\]]*\]\s*)*mod\s+[A-Za-z0-9_]+\s*;", rest)
         if match:
             index = marker + len("#[cfg(test)]") + match.end()
