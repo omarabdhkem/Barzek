@@ -901,6 +901,114 @@ mod tests {
     const SUPERVISOR_CALL: [u32; 2] = [0xd400_0001, 0xd65f_03c0];
 
     #[test]
+    fn a_branch_out_of_every_carried_body_is_the_dispatchers_question() {
+        // `b 0x9000`, an address the map does not hold at all. The refusal has to
+        // name 0x9000 and come from the dispatcher, with the state the guest had
+        // when it branched. Refusing at translation time instead blames the unit
+        // that contained the branch, and it makes a function untranslatable
+        // because of where one of its tail branches happens to point - which is
+        // how busybox's exit epilogue became unreachable.
+        let runtime = TranslationRuntime::new(map_of(0x1000, &[0x1400_2000, 0xd65f_03c0]));
+        let mut memory = GuestMemory::new().expect("guest memory");
+        let mut context = context(&mut memory);
+
+        let error = runtime
+            .call(0x1000, &mut context)
+            .expect_err("nowhere to go");
+        match error {
+            EngineError::CallTarget { target, refusal } => {
+                assert_eq!(
+                    target, 0x9000,
+                    "the dispatcher names the address the guest branched to"
+                );
+                assert!(
+                    matches!(
+                        refusal,
+                        Some(TranslationError::CallTargetOutsideImage { .. })
+                    ),
+                    "and says the address is outside the image: {refusal:?}"
+                );
+            }
+            other => panic!("expected a call-target refusal, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_post_indexed_ldp_loads_x30_and_returns_through_it() {
+        // `ldp x29, x30, [sp], #0x20; ret`: the load writes both registers and
+        // the post-index moves SP after it. A lowering that read the pair after
+        // the increment, or dropped the second register, would leave X30 as the
+        // caller's own return address and the `ret` would go back into the body
+        // it just left.
+        let mut map = CodeMap::new();
+        let epilogue: Vec<u8> = [0xa8c2_7bfdu32, 0xd65f_03c0]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect();
+        map.insert(0x1000, epilogue).expect("the epilogue");
+        // `movz x0, #42; movz x30, #0; ret`: the callee answers, then ends the
+        // chain, so the only way to reach 42 is through the loaded X30.
+        let callee: Vec<u8> = [0xd280_0540u32, 0xd280_001e, 0xd65f_03c0]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect();
+        map.insert(0x2000, callee).expect("the callee");
+        let runtime = TranslationRuntime::new(map);
+        let mut memory = GuestMemory::new().expect("guest memory");
+        let mut context = context(&mut memory);
+        let sp = context.sp - 0x20;
+        context.sp = sp;
+        memory.write_u64(sp, 0x29).expect("saved x29");
+        memory.write_u64(sp + 8, 0x2000).expect("saved x30");
+        context.registers[30] = 0x1004;
+
+        let result = runtime.call(0x1000, &mut context).expect("the chain runs");
+        assert_eq!(context.sp, sp + 0x20, "the post-index moved SP");
+        assert_eq!(result, 42, "and the ret went where the stack said");
+    }
+
+    #[test]
+    fn a_unit_whose_last_branch_is_not_taken_reaches_the_body_at_its_end() {
+        // The shape busybox's atexit loop has: the unit ends with a conditional
+        // branch, the branch is not taken, and the address it would have fallen
+        // through to is a body the map holds. The chain has somewhere to go, so
+        // it must go there - ending the chain instead would be a clean return
+        // the guest never made.
+        //
+        //   0x0ff0  ret
+        //   0x1000  subs x0, x0, #1
+        //   0x1004  b.ne 0x0ff0
+        //   0x1008  movz x0, #42
+        //   0x100c  ret
+        let mut map = CodeMap::new();
+        map.insert(0x0ff0, 0xd65f_03c0u32.to_le_bytes().to_vec())
+            .expect("the branch target's body");
+        let unit: Vec<u8> = [0xf100_0400u32, 0x54ff_ff61]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect();
+        map.insert(0x1000, unit).expect("the unit");
+        let tail: Vec<u8> = [0xd280_0540u32, 0xd65f_03c0]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect();
+        map.insert(0x1008, tail).expect("the body after it");
+        let runtime = TranslationRuntime::new(map);
+        let mut memory = GuestMemory::new().expect("guest memory");
+        let mut context = context(&mut memory);
+        context.registers[0] = 1;
+        runtime.enable_trace(64);
+
+        let result = runtime.call(0x1000, &mut context).expect("the chain runs");
+        assert_eq!(
+            runtime.trace(),
+            vec![0x1000, 0x1008],
+            "the chain entered the body at the unit's end"
+        );
+        assert_eq!(result, 42, "and the body's own answer came back");
+    }
+
+    #[test]
     fn a_supervisor_call_ends_the_block_with_its_immediate_and_leaves_the_guest_whole() {
         let runtime = TranslationRuntime::new(map_of(0x1000, &SUPERVISOR_CALL));
         let mut memory = GuestMemory::new().expect("guest memory");
