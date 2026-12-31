@@ -34,6 +34,9 @@ step() {
 step "docs index: every page under docs/ is linked from the index"
 python3 scripts/check-docs-index.py
 
+step "docs attributions: a page that declares one run names no other commit as current"
+python3 scripts/check-doc-attributions.py
+
 step "claims: every registered figure is in the document it cites"
 python3 scripts/check-claims.py
 
