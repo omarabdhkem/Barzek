@@ -61,6 +61,17 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # The gate reads commits, not only the checked-out tree, and the
+          # default depth-1 clone has none of them: `scripts/check-claims.py`
+          # resolves every registered figure with `git show <commit>:<path>` at
+          # the commit its row cites, `scripts/check-cache-version.py` diffs
+          # against `origin/main`, and `scripts/check-version.py` reads the
+          # newest `v*` tag. On a shallow clone the first of those reported
+          # "72 rows: 0 passed, 54 failed, 18 skipped" on a commit that passed
+          # with full history. `paper-claims.yml` fetches full history for the
+          # same reason.
+          fetch-depth: 0
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
