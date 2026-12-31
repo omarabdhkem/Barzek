@@ -901,6 +901,47 @@ mod tests {
     const SUPERVISOR_CALL: [u32; 2] = [0xd400_0001, 0xd65f_03c0];
 
     #[test]
+    fn a_unit_whose_last_branch_is_not_taken_reaches_the_body_at_its_end() {
+        // The shape busybox's atexit loop has: the unit ends with a conditional
+        // branch, the branch is not taken, and the address it would have fallen
+        // through to is a body the map holds. The chain has somewhere to go, so
+        // it must go there - ending the chain instead would be a clean return
+        // the guest never made.
+        //
+        //   0x0ff0  ret
+        //   0x1000  subs x0, x0, #1
+        //   0x1004  b.ne 0x0ff0
+        //   0x1008  movz x0, #42
+        //   0x100c  ret
+        let mut map = CodeMap::new();
+        map.insert(0x0ff0, 0xd65f_03c0u32.to_le_bytes().to_vec())
+            .expect("the branch target's body");
+        let unit: Vec<u8> = [0xf100_0400u32, 0x54ff_ff61]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect();
+        map.insert(0x1000, unit).expect("the unit");
+        let tail: Vec<u8> = [0xd280_0540u32, 0xd65f_03c0]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect();
+        map.insert(0x1008, tail).expect("the body after it");
+        let runtime = TranslationRuntime::new(map);
+        let mut memory = GuestMemory::new().expect("guest memory");
+        let mut context = context(&mut memory);
+        context.registers[0] = 1;
+        runtime.enable_trace(64);
+
+        let result = runtime.call(0x1000, &mut context).expect("the chain runs");
+        assert_eq!(
+            runtime.trace(),
+            vec![0x1000, 0x1008],
+            "the chain entered the body at the unit's end"
+        );
+        assert_eq!(result, 42, "and the body's own answer came back");
+    }
+
+    #[test]
     fn a_supervisor_call_ends_the_block_with_its_immediate_and_leaves_the_guest_whole() {
         let runtime = TranslationRuntime::new(map_of(0x1000, &SUPERVISOR_CALL));
         let mut memory = GuestMemory::new().expect("guest memory");
