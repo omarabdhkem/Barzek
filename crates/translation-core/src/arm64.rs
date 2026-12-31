@@ -1464,6 +1464,18 @@ pub enum Arm64Instruction {
         /// Which of the four operations.
         op: FpArithmeticOperation,
     },
+    /// `fmov` with an immediate: the eight-bit encoding expanded to a value.
+    ///
+    /// This is the one `fmov` row that is not a move between register files: the
+    /// immediate is a small float encoding, not an integer, and the expansion is
+    /// the architecture's, so the value is computed here and carried in the
+    /// variant rather than being expanded twice and possibly twice differently.
+    FpMoveImmediate {
+        /// Destination `D` register.
+        rd: u8,
+        /// The value the eight-bit encoding expands to, as raw bits.
+        value: u64,
+    },
     /// `fcsel`: a conditional select between two `D` registers.
     ///
     /// The select is on the value's bits, not on the number: `fcsel` moves the
@@ -1730,6 +1742,28 @@ impl SystemRegister {
 /// Map the four-bit condition field to a [`Condition`]. Codes 1110 and 1111
 /// are the AL/NV pair; `B.cond` treats 1111 as always taken, while the
 /// conditional-select encodings leave both undefined.
+/// The value an `fmov` immediate's eight bits expand to, as raw bits.
+///
+/// The encoding is the architecture's: one sign bit, a two-bit exponent prefix
+/// whose upper bit is replicated, and a four-bit fraction that the rest of the
+/// mantissa follows with zeros. `double` selects the width the expansion lands
+/// in, which is the whole of the difference between the `S` and `D` rows.
+#[must_use]
+pub fn fmov_immediate(imm8: u8, double: bool) -> u64 {
+    let sign = u64::from(imm8 >> 7);
+    let bit6 = u64::from((imm8 >> 6) & 1);
+    let bit5 = u64::from((imm8 >> 5) & 1);
+    let bit4 = u64::from((imm8 >> 4) & 1);
+    let fraction = u64::from(imm8 & 0xf);
+    if double {
+        let exponent = ((1 - bit6) << 10) | (bit6 * 0x3fc) | (bit5 << 1) | bit4;
+        (sign << 63) | (exponent << 52) | (fraction << 48)
+    } else {
+        let exponent = ((1 - bit6) << 7) | (bit6 * 0x78) | (bit5 << 1) | bit4;
+        (sign << 31) | (exponent << 23) | (fraction << 19)
+    }
+}
+
 fn condition_code(bits: u32) -> Option<Condition> {
     Some(match bits {
         0 => Condition::Eq,
@@ -3664,6 +3698,18 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
             } else {
                 None
             }
+        } else if (word >> 10) & 0x7 == 0b100 && (word >> 5) & 0x1f == 0 {
+            // `fmov <Dd>, #imm8`: the immediate is in bits 20..13, `Rn` is zero
+            // and bits 12..10 are 100. `type` 01 is the double row; the single
+            // row shares the layout and is refused until it is measured.
+            if fp_type == 0b01 {
+                let imm8 = ((word >> 13) & 0xff) as u8;
+                return Ok(Arm64Instruction::FpMoveImmediate {
+                    rd,
+                    value: fmov_immediate(imm8, true),
+                });
+            }
+            None
         } else if (word >> 10) & 0x3 == 0b11 {
             // `fcsel`: the condition is the four bits above the group, and both
             // sources and the destination are `D` registers.

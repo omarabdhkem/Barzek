@@ -294,3 +294,41 @@ fn fabs_clears_the_sign_bit_on_both_backends() {
         "the sign was cleared and the value kept"
     );
 }
+
+#[test]
+fn fmov_immediate_expands_the_eight_bit_encoding_on_both_backends() {
+    // The immediate rows seen in busybox: 1.0, 5.0, 8.0, -1.0, and the two the
+    // encoding has that a naive expansion gets wrong - zero and negative zero,
+    // where the exponent prefix is all ones and the fraction is zero.
+    for (word, expected, why) in [
+        (0x1e6e_1000u32, 1.0f64, "fmov d0, #1.0"),
+        (0x1e62_9008, 5.0, "fmov d8, #5.0"),
+        (0x1e64_1001, 8.0, "fmov d1, #8.0"),
+        (0x1e7e_1000, -1.0, "fmov d0, #-1.0"),
+        // The encoding has no zero: with the exponent prefix bit clear the
+        // exponent is all ones in its upper bits, so the smallest value the row
+        // can name is 2.0. A test that expected 0.0 here would be asserting an
+        // instruction the architecture does not have.
+        (0x1e6e_1000 & !0x1fe000 | (0x00 << 13), 2.0, "imm8 0 is 2.0"),
+        (
+            0x1e6e_1000 & !0x1fe000 | (0x80 << 13),
+            -2.0,
+            "imm8 0x80 is -2.0",
+        ),
+        (
+            0x1e6e_1000 & !0x1fe000 | (0x60 << 13),
+            0.5,
+            "imm8 0x60 is 0.5",
+        ),
+    ] {
+        let destination = (word & 0x1f) as usize;
+        let (_, vectors, _) = run(&[word], &[]);
+        let value = f64::from_le_bytes(vectors[destination][..8].try_into().unwrap());
+        assert_eq!(value, expected, "{why}");
+        assert_eq!(
+            vectors[destination][8..],
+            [0u8; 8],
+            "{why}: the upper half is zeroed"
+        );
+    }
+}

@@ -541,6 +541,12 @@ impl ReferenceInterpreter {
                     memory.set_vector_register(rd as usize, bytes);
                     next_pc
                 }
+                I::FpMoveImmediate { rd, value } => {
+                    let mut register = [0u8; 16];
+                    register[..8].copy_from_slice(&value.to_le_bytes());
+                    memory.set_vector_register(rd as usize, register);
+                    next_pc
+                }
                 I::FpConditionalSelect {
                     rd,
                     rn,
