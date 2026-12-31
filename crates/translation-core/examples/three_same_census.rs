@@ -51,11 +51,13 @@ fn executable_words(d: &[u8]) -> Vec<u32> {
     words
 }
 
-/// Three-same: bits 28:24 are 01110 and bit 21 is set. The class is decided on
-/// the encoding, not on what this engine decodes it to, so a word the decoder
-/// itself rejects still counts as one this class must answer.
+/// Three-same: bits 28:24 are 01110, bit 21 is set and bit 10 is set. The class
+/// is decided on the encoding, not on what this engine decodes it to, so a word
+/// the decoder itself rejects still counts as one this class must answer. The
+/// bit-10 test matters: without it the same bits also sweep up the classes
+/// whose bit 10 is clear, and the count then overstates the class.
 fn is_three_same(word: u32) -> bool {
-    (word >> 24) & 0x1f == 0x0e && (word >> 21) & 1 == 1
+    (word >> 24) & 0x1f == 0x0e && (word >> 21) & 1 == 1 && (word >> 10) & 1 == 1
 }
 
 /// `None` when the word translates, `Some(reason)` when it is refused. A
