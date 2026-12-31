@@ -934,6 +934,38 @@ mod tests {
     }
 
     #[test]
+    fn fcmp_sets_the_guest_flags_from_a_double_comparison() {
+        // `fcmp d0, d1; movz x0, #0; ret`, for the three cases that separate the
+        // flags: less than, equal, and unordered. The host's `ucomisd` sets ZF,
+        // PF and CF with different meanings, so this is where a translation that
+        // passed the host flags through would be visibly wrong.
+        for (left, right, expected, why) in [
+            (1.0f64, 2.0f64, 0u64, "less than: no Z, no C, no V"),
+            (
+                2.0f64,
+                2.0f64,
+                6,
+                "equal: Z and C, because C is greater-than-or-equal",
+            ),
+            (f64::NAN, 1.0f64, 3, "unordered: C and V, no Z"),
+        ] {
+            let runtime =
+                TranslationRuntime::new(map_of(0x1000, &[0x1e61_2000, 0xd280_0000, 0xd65f_03c0]));
+            let mut memory = GuestMemory::new().expect("guest memory");
+            let mut context = context(&mut memory);
+            let mut a = [0u8; 16];
+            a[..8].copy_from_slice(&left.to_le_bytes());
+            let mut b = [0u8; 16];
+            b[..8].copy_from_slice(&right.to_le_bytes());
+            memory.set_vector_register(0, a);
+            memory.set_vector_register(1, b);
+
+            runtime.call(0x1000, &mut context).expect("the chain runs");
+            assert_eq!(context.flags & 0xf, expected, "{why}");
+        }
+    }
+
+    #[test]
     fn fadd_adds_two_doubles_and_zeroes_the_upper_half() {
         // `fadd d0, d1, d2; ret`. The result is a double, and a write to a `D`
         // register zeroes the upper half of the vector register - a lowering

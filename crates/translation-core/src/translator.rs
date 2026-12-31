@@ -25,7 +25,7 @@ use crate::memory::GuestMemory;
 /// code map hands a unit change shape, because the key names the entry and not
 /// the bytes: a body that now ends earlier, or a fragment that is now a body of
 /// its own, emits different code for the same entry offset and the same version.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 98;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 99;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -1568,6 +1568,7 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::VectorDuplicate { .. }
             | Arm64Instruction::VectorDuplicateGeneral { .. }
             | Arm64Instruction::FpArithmetic { .. }
+            | Arm64Instruction::FpCompare { .. }
             | Arm64Instruction::FpNegate { .. }
             | Arm64Instruction::FpMove { .. }
             | Arm64Instruction::DataCacheZero { .. }
@@ -4041,6 +4042,12 @@ impl Encoder {
             Arm64Instruction::FpNegate { rd, rn, absolute } => {
                 self.lower_fp_negate(rd, rn, absolute)
             }
+            Arm64Instruction::FpCompare {
+                rn,
+                rm,
+                with_zero,
+                signaling: _,
+            } => self.lower_fp_compare(rn, rm, with_zero),
             Arm64Instruction::FpMove {
                 rd,
                 rn,
@@ -5474,6 +5481,40 @@ impl Encoder {
         self.zero_vector();
         // movsd [r10], xmm0
         self.code.extend_from_slice(&[0xf2, 0x41, 0x0f, 0x11, 0x02]);
+    }
+
+    /// `fcmp` / `fcmpe` on `D` registers: `ucomisd`, then the guest's flags.
+    ///
+    /// The host and the guest disagree about what the comparison flags mean, so
+    /// the three host flags are read into a guest `NZCV` byte: `N` is always
+    /// zero, `Z` is equality, `C` is "greater than or equal" (and one when the
+    /// operands are unordered, which is the architecture's rule), and `V` is
+    /// "unordered". The signaling form differs only in whether a quiet NaN
+    /// raises the invalid exception, which this emulator does not model, so it
+    /// sets the same flags.
+    fn lower_fp_compare(&mut self, rn: u8, rm: u8, with_zero: bool) {
+        self.vector_address_into(RAX, rn);
+        self.code.extend_from_slice(&[0xf2, 0x0f, 0x10, 0x00]); // movsd xmm0, [rax]
+        if with_zero {
+            self.code.extend_from_slice(&[0x66, 0x0f, 0x57, 0xc9]); // xorpd xmm1, xmm1
+        } else {
+            self.vector_address_into(RAX, rm);
+            self.code.extend_from_slice(&[0xf2, 0x0f, 0x10, 0x08]); // movsd xmm1, [rax]
+        }
+        self.code.extend_from_slice(&[0x66, 0x0f, 0x2e, 0xc1]); // ucomisd xmm0, xmm1
+        self.code.extend_from_slice(&[0x0f, 0x9b, 0xc0]); // setnp al  (ordered)
+        self.code.extend_from_slice(&[0x0f, 0x94, 0xc1]); // sete cl   (equal)
+        self.code.extend_from_slice(&[0x0f, 0x92, 0xc2]); // setb dl   (below)
+        self.code.extend_from_slice(&[0x20, 0xc1]); // and cl, al  (Z)
+        self.code.extend_from_slice(&[0x20, 0xc2]); // and dl, al  (below and ordered)
+        self.code.extend_from_slice(&[0x80, 0xf2, 0x01]); // xor dl, 1 (C)
+        self.code.extend_from_slice(&[0x34, 0x01]); // xor al, 1   (V)
+        self.code.extend_from_slice(&[0xc0, 0xe1, 0x02]); // shl cl, 2
+        self.code.extend_from_slice(&[0xc0, 0xe2, 0x01]); // shl dl, 1
+        self.code.extend_from_slice(&[0x08, 0xd1]); // or cl, dl
+        self.code.extend_from_slice(&[0x08, 0xc1]); // or cl, al
+        self.code.extend_from_slice(&[0x88, 0xc8]); // mov al, cl
+        self.store_byte_frame(NZCV_OFFSET, RAX);
     }
 
     /// `fneg` and `fabs` on a `D` register: flip or clear the sign bit.

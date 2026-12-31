@@ -541,6 +541,33 @@ impl ReferenceInterpreter {
                     memory.set_vector_register(rd as usize, bytes);
                     next_pc
                 }
+                I::FpCompare {
+                    rn,
+                    rm,
+                    with_zero,
+                    signaling: _,
+                } => {
+                    let a = f64::from_le_bytes(
+                        memory.vector_register(rn as usize)[..8].try_into().unwrap(),
+                    );
+                    let b = if with_zero {
+                        0.0
+                    } else {
+                        f64::from_le_bytes(
+                            memory.vector_register(rm as usize)[..8].try_into().unwrap(),
+                        )
+                    };
+                    // The architecture's comparison flags: `N` is zero, `C` is
+                    // "greater than or equal" and is one when the operands are
+                    // unordered, and `V` says the operands were unordered.
+                    nzcv = Nzcv {
+                        n: false,
+                        z: a == b,
+                        c: a >= b,
+                        v: a.is_nan() || b.is_nan(),
+                    };
+                    next_pc
+                }
                 // `fneg` and `fabs`: the sign bit, not the value, so `-0.0`
                 // and a NaN payload come through unchanged.
                 I::FpNegate { rd, rn, absolute } => {

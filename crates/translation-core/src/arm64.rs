@@ -1464,6 +1464,20 @@ pub enum Arm64Instruction {
         /// Which of the four operations.
         op: FpArithmeticOperation,
     },
+    /// `fcmp` or `fcmpe` on a `D` register against another `D` register or
+    /// against zero: the comparison sets the condition flags, and the two
+    /// encodings differ only in whether a quiet NaN raises the invalid
+    /// exception, which this emulator does not model.
+    FpCompare {
+        /// The `D` register compared.
+        rn: u8,
+        /// The `D` register compared against, zero for the `#0.0` form.
+        rm: u8,
+        /// True for the `#0.0` form, where no register is named.
+        with_zero: bool,
+        /// True for `fcmpe`, the signaling form.
+        signaling: bool,
+    },
     /// `fneg` or `fabs` on a `D` register: a sign-bit operation, not an
     /// arithmetic one.
     FpNegate {
@@ -3632,6 +3646,25 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
             } else {
                 None
             }
+        } else if (word >> 10) & 0x3f == 0b001000 {
+            // Floating-point compare. Bit 3 selects the `#0.0` form, which names
+            // no register in `Rm`; bit 4 selects the signaling `fcmpe`.
+            if fp_type == 0b01 {
+                let with_zero = word & 0x8 != 0;
+                let signaling = word & 0x10 != 0;
+                let rm = if with_zero {
+                    0
+                } else {
+                    ((word >> 16) & 0x1f) as u8
+                };
+                return Ok(Arm64Instruction::FpCompare {
+                    rn,
+                    rm,
+                    with_zero,
+                    signaling,
+                });
+            }
+            None
         } else if (word >> 10) & 0x3 == 0b10 {
             // Two-source group: the low two bits of `group` are the group, and
             // the four above them are the opcode, so the group is asked of its
