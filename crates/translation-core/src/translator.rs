@@ -25,7 +25,7 @@ use crate::memory::GuestMemory;
 /// code map hands a unit change shape, because the key names the entry and not
 /// the bytes: a body that now ends earlier, or a fragment that is now a body of
 /// its own, emits different code for the same entry offset and the same version.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 93;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 94;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -3928,8 +3928,8 @@ impl Encoder {
             Arm64Instruction::VectorLoadPreIndex { rt, rn, offset } => {
                 self.lower_vector_load_pre_index(rt, rn, offset)
             }
-            Arm64Instruction::VectorCompareZero { rd, rn } => {
-                self.lower_vector_compare_zero(rd, rn)
+            Arm64Instruction::VectorCompareZero { rd, rn, q } => {
+                self.lower_vector_compare_zero(rd, rn, q)
             }
             Arm64Instruction::VectorThreeSame {
                 rd,
@@ -4410,10 +4410,11 @@ impl Encoder {
     ///
     /// Lane by lane: a byte compare, a set-if-equal and a negation, which turns
     /// the 0/1 flag into the 0x00/0xff mask the architecture defines.
-    fn lower_vector_compare_zero(&mut self, rd: u8, rn: u8) {
+    fn lower_vector_compare_zero(&mut self, rd: u8, rn: u8, q: bool) {
         self.vector_address_into(R10, rn);
         self.vector_address_into(R9, rd);
-        for lane in 0..16u8 {
+        let lanes = if q { 16u8 } else { 8u8 };
+        for lane in 0..lanes {
             // movzx eax, byte [r10 + lane]
             self.code.extend_from_slice(&[0x41, 0x0f, 0xb6, 0x42, lane]);
             // test eax, eax
@@ -4424,6 +4425,11 @@ impl Encoder {
             self.code.extend_from_slice(&[0xf6, 0xd8]);
             // mov [r9 + lane], al
             self.code.extend_from_slice(&[0x41, 0x88, 0x41, lane]);
+        }
+        if !q {
+            // A 64-bit arrangement zeroes the upper half of the destination.
+            self.code
+                .extend_from_slice(&[0x49, 0xc7, 0x41, 0x08, 0, 0, 0, 0]); // mov qword [r9+8], 0
         }
     }
 

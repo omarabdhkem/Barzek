@@ -1304,13 +1304,20 @@ pub enum Arm64Instruction {
         /// For the post-index form, the register the base advances by.
         index: Option<u8>,
     },
-    /// `CMEQ Vd.16B, Vn.16B, #0`: every lane becomes all ones where the source
+    /// `CMEQ Vd.<T>, Vn.<T>, #0`: every lane becomes all ones where the source
     /// lane is zero and all zeros where it is not.
+    ///
+    /// Both arrangements decode: `Q` is the difference between the 16-byte and
+    /// the 8-byte form, and a 64-bit arrangement zeroes the upper half of the
+    /// destination. The 32-bit and 64-bit lanes are refused until each has its
+    /// own lowering, so this carries the arrangement and not a lane size.
     VectorCompareZero {
         /// Destination vector register.
         rd: u8,
         /// Source vector register.
         rn: u8,
+        /// `true` for the 128-bit form, `false` for the 64-bit one.
+        q: bool,
     },
     /// `LDR Qt, [Xn, #imm]!`: a 128-bit load whose base moves **before** the
     /// access.
@@ -3194,10 +3201,15 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
     // to turn a lane into a mask. The mask fixes the 16-byte arrangement - `Q`
     // 1 and `size` 00 - and every other field of the two-register form, so the
     // other arrangements refuse until each has its own test.
-    if word & 0xffff_fc00 == 0x4e20_9800 {
+    // `Q` is free here: the mask leaves bit 30 out, so both the 16-byte and the
+    // 8-byte arrangement decode. `U` and the two-bit operation selector stay
+    // fixed, because the neighbouring forms are the other three comparisons
+    // against zero and each needs its own lowering.
+    if word & 0xbfff_fc00 == 0x0e20_9800 {
+        let q = (word >> 30) & 1 == 1;
         let rn = ((word >> 5) & 0x1f) as u8;
         let rd = (word & 0x1f) as u8;
-        return Ok(Arm64Instruction::VectorCompareZero { rd, rn });
+        return Ok(Arm64Instruction::VectorCompareZero { rd, rn, q });
     }
 
     // Advanced SIMD load/store register, immediate pre-index: `size 111 V 00
