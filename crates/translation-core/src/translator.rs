@@ -1458,7 +1458,8 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
                     | arm64::VectorOperation::UnsignedMax
                     | arm64::VectorOperation::UnsignedSaturatingSub
                     | arm64::VectorOperation::UnsignedHalvingSub
-                    | arm64::VectorOperation::UnsignedShiftLeft,
+                    | arm64::VectorOperation::UnsignedShiftLeft
+                    | arm64::VectorOperation::UnsignedRoundingShiftLeft,
                 size: 1 | 2,
                 ..
             }
@@ -5390,7 +5391,7 @@ impl Encoder {
                 self.code.extend_from_slice(select);
                 self.code.extend_from_slice(&[0x66, 0x41, 0x89, 0x40, at]); // mov [r8+at], ax
             }
-        } else if op == Op::UnsignedShiftLeft {
+        } else if matches!(op, Op::UnsignedShiftLeft | Op::UnsignedRoundingShiftLeft) {
             // A call rather than sixteen emitted lanes: see
             // `vector_unsigned_shift_helper` for why this one is a helper.
             self.load_frame(RDI, CONTEXT_SLOT);
@@ -5414,7 +5415,8 @@ impl Encoder {
             self.code.extend_from_slice(&[0x41, 0xb8]);
             self.code.extend_from_slice(&u32::from(size).to_le_bytes()); // mov r8d, size
             self.code.extend_from_slice(&[0x41, 0xb9]);
-            self.code.extend_from_slice(&0u32.to_le_bytes()); // mov r9d, round
+            let round = u32::from(op == Op::UnsignedRoundingShiftLeft);
+            self.code.extend_from_slice(&round.to_le_bytes()); // mov r9d, round
             self.code.extend_from_slice(&[0x41, 0xff, 0xd3]); // call r11
         } else if op == Op::UnsignedHalvingSub {
             // Lane by lane, and deliberately not `psubb` plus a shift: the
@@ -5483,7 +5485,10 @@ impl Encoder {
         let wrote_lanes_directly = op == Op::UnsignedMaxPairwise
             || (op == Op::CompareGreaterEqualUnsigned && size == 4)
             || (matches!(op, Op::UnsignedMin | Op::UnsignedMax) && size == 2)
-            || matches!(op, Op::UnsignedHalvingSub | Op::UnsignedShiftLeft);
+            || matches!(
+                op,
+                Op::UnsignedHalvingSub | Op::UnsignedShiftLeft | Op::UnsignedRoundingShiftLeft
+            );
         if !wrote_lanes_directly {
             self.vector_store(rd, 0, q);
         }

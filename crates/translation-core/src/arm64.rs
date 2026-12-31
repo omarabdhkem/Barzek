@@ -107,6 +107,9 @@ pub enum VectorOperation {
     /// `UQSHL (register) Vd, Vn, Vm`: each element shifted by a signed count taken
     /// from the second source, saturating toward the largest unsigned value.
     UnsignedShiftLeft,
+    /// `UQRSHL Vd, Vn, Vm`: the same shift, with a right shift rounded by adding
+    /// half of the shift before it shifts.
+    UnsignedRoundingShiftLeft,
     /// `SSHL Vd, Vn, Vm`: shift each element left by the low byte of the
     /// corresponding element of the second source, negative shifts going right.
     SignedShiftLeft,
@@ -3403,6 +3406,7 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
             (1, 0b00100, 0b00 | 0b01) => VectorOperation::UnsignedHalvingSub,
             // `size` 11 is undefined and `size` 10 is left to the refusal.
             (1, 0b01001, 0b00 | 0b01) => VectorOperation::UnsignedShiftLeft,
+            (1, 0b01011, 0b00 | 0b01) => VectorOperation::UnsignedRoundingShiftLeft,
             // Everything else in this group is refused by name: the engine has
             // no vector unit for it, and an unknown operation must stop the
             // block rather than run as a no-op.

@@ -175,3 +175,64 @@ fn uqshl_register_handles_sixteen_bit_lanes() {
     assert_eq!(translated(word, left, right), expected);
     assert_eq!(interpreted(word, left, right), expected);
 }
+
+#[test]
+fn uqrshl_rounds_the_shifted_out_bit() {
+    // U 1, opcode 01011, size 00: `uqrshl v0.16b, v1.16b, v2.16b`.
+    let word = three_same(1, 0b01011, 0, true, 2, 1, 0);
+    assert_eq!(
+        decoded_op(word),
+        (VectorOperation::UnsignedRoundingShiftLeft, 1)
+    );
+    // Values and counts chosen so every rounding case is present: an odd value
+    // shifted right by one rounds up, an even one does not, and a shift by two
+    // rounds on the second bit.
+    let values: [u8; 16] = [
+        0x05, 0x04, 0x07, 0x80, 0x01, 0xff, 0x03, 0x02, 0x10, 0x11, 0x40, 0x80, 0x09, 0x0b, 0x01,
+        0xff,
+    ];
+    let counts: [u8; 16] = [
+        0xff, 0xff, 0xfe, 0xf9, 3, 0xf8, 0xff, 0xff, 1, 0xfe, 1, 0xff, 0xfd, 0xfe, 0xf7, 0x00,
+    ];
+    let mut expected = [0u8; 16];
+    for lane in 0..16 {
+        let shift = i64::from(counts[lane] as i8);
+        expected[lane] = unsigned_saturating_shift(u64::from(values[lane]), shift, 8, true) as u8;
+    }
+    assert_eq!(expected[0], 0x03, "5 >> 1 rounds to 3");
+    assert_eq!(expected[1], 0x02, "4 >> 1 stays 2");
+    assert_eq!(expected[2], 0x02, "7 >> 2 rounds to 2");
+    assert_eq!(translated(word, values, counts), expected);
+    assert_eq!(interpreted(word, values, counts), expected);
+}
+
+#[test]
+fn uqrshl_and_uqshl_differ_only_on_the_rounding_form() {
+    // The same inputs through both operations: a right shift is where they part.
+    let uqshl = three_same(1, 0b01001, 0, true, 2, 1, 0);
+    let uqrshl = three_same(1, 0b01011, 0, true, 2, 1, 0);
+    let values: [u8; 16] = [
+        0x05, 0x07, 0x03, 0x01, 0x09, 0x0b, 0x0d, 0x0f, 0x11, 0x13, 0x15, 0x17, 0x19, 0x1b, 0x1d,
+        0x1f,
+    ];
+    let counts: [u8; 16] = [0xff; 16];
+    let plain = translated(uqshl, values, counts);
+    let rounded = translated(uqrshl, values, counts);
+    assert_ne!(
+        plain, rounded,
+        "a rounding shift answers differently on odd lanes"
+    );
+    for lane in 0..16 {
+        let value = u32::from(values[lane]);
+        assert_eq!(
+            u32::from(plain[lane]),
+            value / 2,
+            "the plain form truncates"
+        );
+        assert_eq!(
+            u32::from(rounded[lane]),
+            value.div_ceil(2),
+            "the rounding form rounds up"
+        );
+    }
+}

@@ -1192,6 +1192,14 @@ impl ReferenceInterpreter {
                                     false,
                                 )
                             }
+                            crate::arm64::VectorOperation::UnsignedRoundingShiftLeft => {
+                                crate::translator::unsigned_saturating_shift(
+                                    a,
+                                    crate::arm64::sign_extend(b, u32::from(size) * 8),
+                                    u32::from(size) * 8,
+                                    true,
+                                )
+                            }
                             crate::arm64::VectorOperation::UnsignedHalvingSub => {
                                 halving_sub(a, b, size)
                             }
