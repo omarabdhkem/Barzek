@@ -158,7 +158,10 @@ fn the_one_register_form_still_decodes_as_it_did() {
 fn the_pair_loads_two_registers_and_leaves_the_base() {
     let source = pattern();
     let (base, written) = translated(&mut sandbox(), &WORDS);
-    assert_eq!(written, source, "both halves land in the order they were read");
+    assert_eq!(
+        written, source,
+        "both halves land in the order they were read"
+    );
     assert_eq!(base, SOURCE, "the plain form leaves the base alone");
 }
 
@@ -188,7 +191,8 @@ fn a_fault_on_the_second_half_writes_neither_register_nor_the_base() {
     memory.set_vector_register(1, [0xaa; 16]);
     memory.set_vector_register(2, [0xbb; 16]);
     let mut map = CodeMap::new();
-    map.insert(BODY, bytes(&POST_INDEX_WORDS)).expect("the body maps");
+    map.insert(BODY, bytes(&POST_INDEX_WORDS))
+        .expect("the body maps");
     let runtime = TranslationRuntime::new(map);
     let mut context = GuestContext::entered_at(BODY);
     context.registers = [0; 31];

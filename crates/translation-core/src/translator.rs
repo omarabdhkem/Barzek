@@ -1321,7 +1321,10 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             // instructions above SSE2, so they stay refused rather than lower to
             // something that is right for the common case and wrong at the edge.
             | Arm64Instruction::VectorThreeSame {
-                op: arm64::VectorOperation::CompareEqual,
+                // `BIC` is bitwise, so the element size is the register width
+                // question and not a lane question: one lowering covers it.
+                op: arm64::VectorOperation::Bic
+                    | arm64::VectorOperation::CompareEqual,
                 size: 1 | 2 | 4,
                 ..
             }
@@ -5216,6 +5219,14 @@ impl Encoder {
                 // mov [r10 + lane], al
                 self.code.extend_from_slice(&[0x41, 0x88, 0x42, lane]);
             }
+        } else if op == Op::Bic {
+            // `BIC` is `Vn & ~Vm` per bit. `pandn xmm0, xmm1` computes
+            // `~xmm0 & xmm1`, which is the operands the wrong way round, so the
+            // second source is moved into the scratch and the first is passed as
+            // the source of the `pandn`: `xmm2 = ~Vm & Vn`.
+            self.code.extend_from_slice(&[0x66, 0x0f, 0x6f, 0xd1]); // movdqa xmm2, xmm1
+            self.code.extend_from_slice(&[0x66, 0x0f, 0xdf, 0xd0]); // pandn xmm2, xmm0
+            self.code.extend_from_slice(&[0x66, 0x0f, 0x6f, 0xc2]); // movdqa xmm0, xmm2
         } else if op == Op::Bit {
             // `BIT` is the one three-same operation whose destination is also an
             // operand, so it is not one host opcode. With `xmm0` = Vn and

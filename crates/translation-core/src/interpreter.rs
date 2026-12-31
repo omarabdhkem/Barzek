@@ -2317,10 +2317,7 @@ fn shift_lane(a: u64, b: u64, size: u8) -> u64 {
     }
 }
 /// Sixteen guest bytes, low half first, as one vector register's worth.
-fn read_sixteen(
-    memory: &GuestMemory,
-    address: u64,
-) -> Result<[u8; 16], crate::TranslationError> {
+fn read_sixteen(memory: &GuestMemory, address: u64) -> Result<[u8; 16], crate::TranslationError> {
     let low = memory.read_width(address, 8)?;
     let high = memory.read_width(address.wrapping_add(8), 8)?;
     let mut value = [0u8; 16];
@@ -2328,7 +2325,6 @@ fn read_sixteen(
     value[8..].copy_from_slice(&high.to_le_bytes());
     Ok(value)
 }
-
 
 fn read_sp_register(registers: &[u64; 31], sp: u64, register: u8) -> u64 {
     if register == 31 {
