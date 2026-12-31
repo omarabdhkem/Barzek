@@ -231,13 +231,17 @@ cargo run -p translation-core --release --example refused_words -- busybox-arm64
 
 | measurement | figure |
 | --- | --- |
-| `REFUSED 505 of 356715` (the tool's own line) | 505 of 356,715 executable words (0.14%); class 243 (scalar double precision) 35 of 160 |
+| `REFUSED 459 of 356715` (the tool's own line) | 459 of 356,715 executable words (0.13%); class 243 (scalar double precision) 0 of 160, class 241 (scalar single precision) 23 of 50 |
 
 The count has moved through the day as the class was lowered: 600 refused and
 130 in class 243 at the start, 567 and 97 after the scalar double arithmetic,
 533 and 63 after the comparison, 522 and 52 after `fcsel` and the two `fabs`
-words, and 505 and 35 after the `fmov` immediate row, which is the figure in the
-row above (`5872097`).
+words, and 505 and 35 after the `fmov` immediate row. The four scalar
+conversions (`scvtf`, `ucvtf`, `fcvtzs`, `fcvtzu` at both integer widths) then
+took class 243 from 35 refused to **none**: 459 words in total, and the whole of
+the double-precision family is lowered. Class 241, the single-precision half of
+the same families, has not moved: 23 of its 50 words are still refused, which is
+the next slice and not part of this one.
 
 ## The five-library corpus, measured 2026-12-29 at `9953b4f`
 

@@ -541,6 +541,40 @@ impl ReferenceInterpreter {
                     memory.set_vector_register(rd as usize, bytes);
                     next_pc
                 }
+                I::FpConvert { rd, rn, op, wide } => {
+                    use crate::arm64::FpConvertOperation as Op;
+                    match op {
+                        Op::IntToFloatSigned | Op::IntToFloatUnsigned => {
+                            let source = if wide {
+                                read_register(&registers, rn)
+                            } else {
+                                read_register(&registers, rn) & 0xffff_ffff
+                            };
+                            let value = match (op, wide) {
+                                (Op::IntToFloatSigned, true) => (source as i64) as f64,
+                                (Op::IntToFloatSigned, false) => (source as u32 as i32) as f64,
+                                (Op::IntToFloatUnsigned, true) => source as f64,
+                                _ => (source as u32) as f64,
+                            };
+                            let mut register = [0u8; 16];
+                            register[..8].copy_from_slice(&value.to_le_bytes());
+                            memory.set_vector_register(rd as usize, register);
+                        }
+                        Op::FloatToIntSigned | Op::FloatToIntUnsigned => {
+                            let value = f64::from_le_bytes(
+                                memory.vector_register(rn as usize)[..8].try_into().unwrap(),
+                            );
+                            let result = match (op, wide) {
+                                (Op::FloatToIntSigned, true) => value as i64 as u64,
+                                (Op::FloatToIntSigned, false) => value as i32 as u64,
+                                (Op::FloatToIntUnsigned, true) => value as u64,
+                                _ => value as u32 as u64,
+                            };
+                            write_register(&mut registers, rd, result);
+                        }
+                    }
+                    next_pc
+                }
                 I::FpMoveImmediate { rd, value } => {
                     let mut register = [0u8; 16];
                     register[..8].copy_from_slice(&value.to_le_bytes());
