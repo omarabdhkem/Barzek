@@ -901,6 +901,40 @@ mod tests {
     const SUPERVISOR_CALL: [u32; 2] = [0xd400_0001, 0xd65f_03c0];
 
     #[test]
+    fn a_post_indexed_ldp_loads_x30_and_returns_through_it() {
+        // `ldp x29, x30, [sp], #0x20; ret`: the load writes both registers and
+        // the post-index moves SP after it. A lowering that read the pair after
+        // the increment, or dropped the second register, would leave X30 as the
+        // caller's own return address and the `ret` would go back into the body
+        // it just left.
+        let mut map = CodeMap::new();
+        let epilogue: Vec<u8> = [0xa8c2_7bfdu32, 0xd65f_03c0]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect();
+        map.insert(0x1000, epilogue).expect("the epilogue");
+        // `movz x0, #42; movz x30, #0; ret`: the callee answers, then ends the
+        // chain, so the only way to reach 42 is through the loaded X30.
+        let callee: Vec<u8> = [0xd280_0540u32, 0xd280_001e, 0xd65f_03c0]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect();
+        map.insert(0x2000, callee).expect("the callee");
+        let runtime = TranslationRuntime::new(map);
+        let mut memory = GuestMemory::new().expect("guest memory");
+        let mut context = context(&mut memory);
+        let sp = context.sp - 0x20;
+        context.sp = sp;
+        memory.write_u64(sp, 0x29).expect("saved x29");
+        memory.write_u64(sp + 8, 0x2000).expect("saved x30");
+        context.registers[30] = 0x1004;
+
+        let result = runtime.call(0x1000, &mut context).expect("the chain runs");
+        assert_eq!(context.sp, sp + 0x20, "the post-index moved SP");
+        assert_eq!(result, 42, "and the ret went where the stack said");
+    }
+
+    #[test]
     fn a_unit_whose_last_branch_is_not_taken_reaches_the_body_at_its_end() {
         // The shape busybox's atexit loop has: the unit ends with a conditional
         // branch, the branch is not taken, and the address it would have fallen
