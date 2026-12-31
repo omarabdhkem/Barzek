@@ -14,6 +14,7 @@ pub mod interpreter;
 pub mod memory;
 pub mod runtime;
 pub mod simd_bridge;
+pub mod state;
 mod translator;
 mod x86_64;
 
