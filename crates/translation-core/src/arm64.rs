@@ -202,6 +202,21 @@ pub enum OneSourceOperation {
 /// and `Rd` index the vector file, in the conversion group exactly one of them
 /// names a general-purpose register, and the element form is the one conversion
 /// row whose destination is a vector register but whose write is a
+/// The four arithmetic operations a two-source floating-point row can name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FpArithmeticOperation {
+    /// `fdiv`.
+    Div,
+    /// `fadd`.
+    Add,
+    /// `fsub`.
+    Sub,
+    /// `fmul`.
+    Mul,
+}
+
+/// Which register files an `fmov` names, and where the value lands.
+///
 /// read-modify-write rather than a whole-register write.
 ///
 /// A field that selects among three things cannot be a bool. The bool this
@@ -1446,6 +1461,33 @@ pub enum Arm64Instruction {
     /// Which file each field names is carried by `form`, not inferred here:
     /// both fields are register numbers and both are in range for either file,
     /// so nothing about the value of `rd` or `rn` says which file they address.
+    /// A scalar floating-point arithmetic operation on `D` registers:
+    /// `fadd`, `fsub`, `fmul` or `fdiv`.
+    ///
+    /// Only the double-precision rows are modelled, because that is what the
+    /// image refuses on. The single-precision rows share the layout and would
+    /// need their own measurement before they are answered.
+    FpArithmetic {
+        /// Destination `D` register.
+        rd: u8,
+        /// First source `D` register.
+        rn: u8,
+        /// Second source `D` register.
+        rm: u8,
+        /// Which of the four operations.
+        op: FpArithmeticOperation,
+    },
+    /// `fneg` or `fabs` on a `D` register: a sign-bit operation, not an
+    /// arithmetic one.
+    FpNegate {
+        /// Destination `D` register.
+        rd: u8,
+        /// Source `D` register.
+        rn: u8,
+        /// True for `fabs`, false for `fneg`.
+        absolute: bool,
+    },
+    /// `fmov`: a move between the register files, in one of the forms below.
     FpMove {
         /// Destination field: a vector register index when the destination is a
         /// floating-point register, a general-purpose register index otherwise.
@@ -3577,7 +3619,14 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
             // One-source group: `fmov <Vd>.<T>, <Vn>.<T>`, opcode 000000. The
             // `sf=1` half is unallocated, and `type` 10 and 11 are the FP16 and
             // reserved rows.
-            if sf == 0 && (word >> 15) & 0x3f == 0 {
+            let opcode = (word >> 15) & 0x3f;
+            if sf == 0 && fp_type == 0b01 && (opcode == 1 || opcode == 2) {
+                // `fabs` and `fneg` on a `D` register: a sign-bit operation.
+                // The single-precision rows are refused with the rest.
+                let absolute = opcode == 1;
+                return Ok(Arm64Instruction::FpNegate { rd, rn, absolute });
+            }
+            if sf == 0 && opcode == 0 {
                 match fp_type {
                     0b00 => Some((FpMoveForm::ScalarToScalar, 4)),
                     0b01 => Some((FpMoveForm::ScalarToScalar, 8)),
@@ -3586,6 +3635,30 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
             } else {
                 None
             }
+        } else if (word >> 10) & 0x3 == 0b10 {
+            // Two-source group: the low two bits of `group` are the group, and
+            // the four above them are the opcode, so the group is asked of its
+            // own two bits rather than of the whole field. `type` 01 is the double-precision row; the
+            // single-precision row (00) shares the layout and is refused until
+            // it is measured, and the FP16 and reserved rows are refused as
+            // they are everywhere else.
+            if fp_type == 0b01 {
+                let opcode = (word >> 12) & 0xf;
+                let op = match opcode {
+                    0b0000 => Some(FpArithmeticOperation::Mul),
+                    0b0001 => Some(FpArithmeticOperation::Div),
+                    0b0010 => Some(FpArithmeticOperation::Add),
+                    0b0011 => Some(FpArithmeticOperation::Sub),
+                    // 1000 is `fnmul`, a negated product; it is a different
+                    // operation and is refused rather than answered as a product.
+                    _ => None,
+                };
+                if let Some(op) = op {
+                    let rm = ((word >> 16) & 0x1f) as u8;
+                    return Ok(Arm64Instruction::FpArithmetic { rd, rn, rm, op });
+                }
+            }
+            None
         } else if group == 0 {
             // Conversion group: `sf`, `type`, `rmode` and `opcode` together name
             // the row, and no subset of them does.

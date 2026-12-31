@@ -25,7 +25,7 @@ use crate::memory::GuestMemory;
 /// code map hands a unit change shape, because the key names the entry and not
 /// the bytes: a body that now ends earlier, or a fragment that is now a body of
 /// its own, emits different code for the same entry offset and the same version.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 97;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 98;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -1567,6 +1567,8 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::VectorModifiedImmediate { .. }
             | Arm64Instruction::VectorDuplicate { .. }
             | Arm64Instruction::VectorDuplicateGeneral { .. }
+            | Arm64Instruction::FpArithmetic { .. }
+            | Arm64Instruction::FpNegate { .. }
             | Arm64Instruction::FpMove { .. }
             | Arm64Instruction::DataCacheZero { .. }
             | Arm64Instruction::ConditionalCompare { .. }
@@ -4033,6 +4035,12 @@ impl Encoder {
                 size,
                 op,
             } => self.lower_vector_three_same(rd, rn, rm, q, size, op),
+            Arm64Instruction::FpArithmetic { rd, rn, rm, op } => {
+                self.lower_fp_arithmetic(rd, rn, rm, op)
+            }
+            Arm64Instruction::FpNegate { rd, rn, absolute } => {
+                self.lower_fp_negate(rd, rn, absolute)
+            }
             Arm64Instruction::FpMove {
                 rd,
                 rn,
@@ -5448,6 +5456,53 @@ impl Encoder {
     /// because the low half of the destination is the half it exists to keep.
     /// The source is read into `RAX` before the destination address is even
     /// computed, so the two fields may name the same register.
+    /// `fadd`, `fsub`, `fmul` or `fdiv` on `D` registers.
+    ///
+    /// The guest's vector registers live in memory, so the operation is a load,
+    /// an operation against the second operand's memory, and a store - no
+    /// register is allocated and nothing has to be kept live across it. The
+    /// write is eight bytes into a register that is zeroed first, because a
+    /// write to a `D` register zeroes the upper half of the vector register.
+    fn lower_fp_arithmetic(&mut self, rd: u8, rn: u8, rm: u8, op: arm64::FpArithmeticOperation) {
+        // Each address is materialised in turn, because the sequence that
+        // computes one uses the frame's scratch register: holding two addresses
+        // at once across it would need a scratch the encoder does not have.
+        self.vector_address_into(RAX, rm);
+        self.code.extend_from_slice(&[0xf2, 0x0f, 0x10, 0x08]); // movsd xmm1, [rax]
+        self.vector_address_into(R10, rn);
+        self.code.extend_from_slice(&[0xf2, 0x41, 0x0f, 0x10, 0x02]); // movsd xmm0, [r10]
+        // addsd / subsd / mulsd / divsd xmm0, xmm1
+        let opcode = match op {
+            arm64::FpArithmeticOperation::Add => 0x58,
+            arm64::FpArithmeticOperation::Sub => 0x5c,
+            arm64::FpArithmeticOperation::Mul => 0x59,
+            arm64::FpArithmeticOperation::Div => 0x5e,
+        };
+        self.code.extend_from_slice(&[0xf2, 0x0f, opcode, 0xc1]);
+        self.vector_address_into(R10, rd);
+        self.zero_vector();
+        // movsd [r10], xmm0
+        self.code.extend_from_slice(&[0xf2, 0x41, 0x0f, 0x11, 0x02]);
+    }
+
+    /// `fneg` and `fabs` on a `D` register: flip or clear the sign bit.
+    ///
+    /// The architecture defines both as sign-bit operations, not arithmetic,
+    /// so this is the bit the value carries rather than a negation computed on
+    /// the number: `-0.0` and a NaN keep their payload.
+    fn lower_fp_negate(&mut self, rd: u8, rn: u8, absolute: bool) {
+        self.vector_address_into(R10, rn);
+        self.code.extend_from_slice(&[0x49, 0x8b, 0x02]); // mov rax, [r10]
+        if absolute {
+            self.code.extend_from_slice(&[0x48, 0x0f, 0xba, 0xf0, 0x3f]); // btr rax, 63
+        } else {
+            self.code.extend_from_slice(&[0x48, 0x0f, 0xba, 0xf8, 0x3f]); // btc rax, 63
+        }
+        self.vector_address_into(R10, rd);
+        self.zero_vector();
+        self.store_vector_low(8);
+    }
+
     fn lower_fp_move(&mut self, rd: u8, rn: u8, form: arm64::FpMoveForm, width: u8) {
         debug_assert!(matches!(width, 4 | 8), "an S or a D register");
         match form {
