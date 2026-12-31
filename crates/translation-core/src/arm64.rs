@@ -1464,6 +1464,21 @@ pub enum Arm64Instruction {
         /// Which of the four operations.
         op: FpArithmeticOperation,
     },
+    /// `fcsel`: a conditional select between two `D` registers.
+    ///
+    /// The select is on the value's bits, not on the number: `fcsel` moves the
+    /// eight bytes of whichever source the condition picks, so `-0.0` and a NaN
+    /// payload travel unchanged.
+    FpConditionalSelect {
+        /// Destination `D` register.
+        rd: u8,
+        /// Source taken when the condition holds.
+        rn: u8,
+        /// Source taken when it does not.
+        rm: u8,
+        /// The condition, read from the guest's flags.
+        condition: Condition,
+    },
     /// `fcmp` or `fcmpe` on a `D` register against another `D` register or
     /// against zero: the comparison sets the condition flags, and the two
     /// encodings differ only in whether a quiet NaN raises the invalid
@@ -3626,7 +3641,10 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
     if word & 0x5f20_0000 == 0x1e20_0000 {
         let fp_type = (word >> 22) & 0x3;
         let group = (word >> 10) & 0x3f;
-        let form = if group == 0b010000 {
+        // The one-source rows are two groups: `010000` carries `fmov` and
+        // `fneg`, and `110000` carries `fabs`. Accepting only the first left the
+        // two `fabs` words in busybox refused while `fneg` decoded.
+        let form = if group == 0b010000 || group == 0b110000 {
             // One-source group: `fmov <Vd>.<T>, <Vn>.<T>`, opcode 000000. The
             // `sf=1` half is unallocated, and `type` 10 and 11 are the FP16 and
             // reserved rows.
@@ -3646,6 +3664,22 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
             } else {
                 None
             }
+        } else if (word >> 10) & 0x3 == 0b11 {
+            // `fcsel`: the condition is the four bits above the group, and both
+            // sources and the destination are `D` registers.
+            if fp_type == 0b01 {
+                let Some(condition) = condition_code((word >> 12) & 0xf) else {
+                    return Err(TranslationError::UnsupportedInstruction { word, offset });
+                };
+                let rm = ((word >> 16) & 0x1f) as u8;
+                return Ok(Arm64Instruction::FpConditionalSelect {
+                    rd,
+                    rn,
+                    rm,
+                    condition,
+                });
+            }
+            None
         } else if (word >> 10) & 0x3f == 0b001000 {
             // Floating-point compare. Bit 3 selects the `#0.0` form, which names
             // no register in `Rm`; bit 4 selects the signaling `fcmpe`.

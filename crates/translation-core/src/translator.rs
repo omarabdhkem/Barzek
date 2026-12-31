@@ -25,7 +25,7 @@ use crate::memory::GuestMemory;
 /// code map hands a unit change shape, because the key names the entry and not
 /// the bytes: a body that now ends earlier, or a fragment that is now a body of
 /// its own, emits different code for the same entry offset and the same version.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 100;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 102;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -1569,6 +1569,7 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::VectorDuplicateGeneral { .. }
             | Arm64Instruction::FpArithmetic { .. }
             | Arm64Instruction::FpCompare { .. }
+            | Arm64Instruction::FpConditionalSelect { .. }
             | Arm64Instruction::FpNegate { .. }
             | Arm64Instruction::FpMove { .. }
             | Arm64Instruction::DataCacheZero { .. }
@@ -4042,6 +4043,12 @@ impl Encoder {
             Arm64Instruction::FpNegate { rd, rn, absolute } => {
                 self.lower_fp_negate(rd, rn, absolute)
             }
+            Arm64Instruction::FpConditionalSelect {
+                rd,
+                rn,
+                rm,
+                condition,
+            } => self.lower_fp_conditional_select(rd, rn, rm, condition),
             Arm64Instruction::FpCompare {
                 rn,
                 rm,
@@ -5481,6 +5488,25 @@ impl Encoder {
         self.zero_vector();
         // movsd [r10], xmm0
         self.code.extend_from_slice(&[0xf2, 0x41, 0x0f, 0x11, 0x02]);
+    }
+
+    /// `fcsel`: one `D` register or the other, chosen by the guest's flags.
+    ///
+    /// The select is on the eight bytes of the value rather than on a number, so
+    /// both are moved as bits and `cmovne` picks one - which is why `-0.0` and a
+    /// NaN payload survive a select they would not survive an arithmetic
+    /// reconstruction.
+    fn lower_fp_conditional_select(&mut self, rd: u8, rn: u8, rm: u8, condition: arm64::Condition) {
+        self.emit_condition(condition);
+        self.vector_address_into(R10, rn);
+        self.code.extend_from_slice(&[0x49, 0x8b, 0x0a]); // mov rcx, [r10]
+        self.vector_address_into(R10, rm);
+        self.code.extend_from_slice(&[0x49, 0x8b, 0x12]); // mov rdx, [r10]
+        self.test_register(RAX, RAX);
+        self.code.extend_from_slice(&[0x48, 0x0f, 0x45, 0xd1]); // cmovne rdx, rcx
+        self.vector_address_into(R10, rd);
+        self.zero_vector();
+        self.code.extend_from_slice(&[0x49, 0x89, 0x12]); // mov [r10], rdx
     }
 
     /// `fcmp` / `fcmpe` on `D` registers: `ucomisd`, then the guest's flags.

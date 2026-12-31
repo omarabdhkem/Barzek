@@ -541,6 +541,23 @@ impl ReferenceInterpreter {
                     memory.set_vector_register(rd as usize, bytes);
                     next_pc
                 }
+                I::FpConditionalSelect {
+                    rd,
+                    rn,
+                    rm,
+                    condition,
+                } => {
+                    let source = if condition_holds(nzcv, condition) {
+                        rn
+                    } else {
+                        rm
+                    };
+                    let value = memory.vector_register(source as usize);
+                    let mut destination = [0u8; 16];
+                    destination[..8].copy_from_slice(&value[..8]);
+                    memory.set_vector_register(rd as usize, destination);
+                    next_pc
+                }
                 I::FpCompare {
                     rn,
                     rm,
