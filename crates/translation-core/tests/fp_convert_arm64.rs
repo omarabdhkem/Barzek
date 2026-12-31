@@ -186,6 +186,11 @@ fn from_register(register: &[u8; 16]) -> f64 {
 const SCVTF_D0_X1: u32 = 0x9e62_0020;
 /// `ucvtf d0, x1`: the same row with opcode 011.
 const UCVTF_D0_X1: u32 = 0x9e63_0020;
+/// `mov w1, #-5`: writes `X1` inside the block, so a conversion that read the
+/// context without committing the frame would convert the wrong value. It is a
+/// `movn`, not a `movz` of `0xfffb`: the `movz` form writes a positive 65531,
+/// which is what the first version of this fixture measured.
+const MOV_W1_NEG5: u32 = 0x1280_0081;
 /// `scvtf d0, w1`: `sf` 0.
 const SCVTF_D0_W1: u32 = 0x1e62_0020;
 /// `fcvtzs x0, d1`: `sf` 1, `type` 01, `rmode` 11, opcode 000.
@@ -194,6 +199,26 @@ const FCVTZS_X0_D1: u32 = 0x9e78_0020;
 const FCVTZS_W0_D1: u32 = 0x1e78_0020;
 /// `fcvtzu x0, d1`: the same row with opcode 001.
 const FCVTZU_X0_D1: u32 = 0x9e79_0020;
+
+/// The source has to be the value the block computed, not the one it was
+/// entered with.
+///
+/// The block keeps its guest registers in its own frame and writes them to the
+/// context when it commits. The first attempt at this slice read the source out
+/// of the context without committing first, so it converted the entry value of
+/// `X1` - zero here - instead of the `-5` the `mov` had just written. Both
+/// backends agreed with each other through that bug, because the interpreter
+/// read the same entry value: a fixture that only converts a register it was
+/// handed cannot tell the two apart, and this one does.
+#[test]
+fn the_source_is_read_after_the_block_computes_it() {
+    let (_, vectors, _) = run(&[MOV_W1_NEG5, SCVTF_D0_W1], &[], [0, 0, 0, 0, 0, 0]);
+    assert_eq!(
+        from_register(&vectors[0]),
+        -5.0,
+        "the conversion used the value X1 was entered with, not the one the block wrote"
+    );
+}
 
 /// The rows next to the four that are modelled, and the reason each is still
 /// refused: the field that selects the operation is `rmode` for the
