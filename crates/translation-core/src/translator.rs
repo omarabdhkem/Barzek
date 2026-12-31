@@ -5447,15 +5447,6 @@ impl Encoder {
         self.vector_store(rd, 0, true);
     }
 
-    /// `FMOV`: move a value between the floating-point register file and a
-    /// general-purpose register, or between two floating-point registers.
-    ///
-    /// Both write paths start from the destination register. The scalar forms
-    /// zero the sixteen bytes and then store the width they move; the element
-    /// form stores eight bytes at offset 8 and touches nothing below it,
-    /// because the low half of the destination is the half it exists to keep.
-    /// The source is read into `RAX` before the destination address is even
-    /// computed, so the two fields may name the same register.
     /// `fadd`, `fsub`, `fmul` or `fdiv` on `D` registers.
     ///
     /// The guest's vector registers live in memory, so the operation is a load,
@@ -5503,6 +5494,15 @@ impl Encoder {
         self.store_vector_low(8);
     }
 
+    /// `FMOV`: move a value between the floating-point register file and a
+    /// general-purpose register, or between two floating-point registers.
+    ///
+    /// Both write paths start from the destination register. The scalar forms
+    /// zero the sixteen bytes and then store the width they move; the element
+    /// form stores eight bytes at offset 8 and touches nothing below it,
+    /// because the low half of the destination is the half it exists to keep.
+    /// The source is read into `RAX` before the destination address is even
+    /// computed, so the two fields may name the same register.
     fn lower_fp_move(&mut self, rd: u8, rn: u8, form: arm64::FpMoveForm, width: u8) {
         debug_assert!(matches!(width, 4 | 8), "an S or a D register");
         match form {

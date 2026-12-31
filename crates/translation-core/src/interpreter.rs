@@ -519,12 +519,10 @@ impl ReferenceInterpreter {
                     }
                     next_pc
                 }
-                // `FMOV`: a move between the two register files, or between two
-                // floating-point registers. Both write paths start from the
-                // destination register: a scalar write zeroes the bytes above
-                // its width, and the element write keeps the low half it finds
-                // there. The source is read before the destination is written,
-                // because the two fields may name the same register.
+                // `fadd`, `fsub`, `fmul` and `fdiv` on `D` registers: the
+                // reference computes the same operation with `f64`, and writes
+                // a whole sixteen-byte register with the upper half zeroed,
+                // because a write to a `D` register clears the upper half.
                 I::FpArithmetic { rd, rn, rm, op } => {
                     let a = f64::from_le_bytes(
                         memory.vector_register(rn as usize)[..8].try_into().unwrap(),
@@ -543,6 +541,8 @@ impl ReferenceInterpreter {
                     memory.set_vector_register(rd as usize, bytes);
                     next_pc
                 }
+                // `fneg` and `fabs`: the sign bit, not the value, so `-0.0`
+                // and a NaN payload come through unchanged.
                 I::FpNegate { rd, rn, absolute } => {
                     let mut value = memory.vector_register(rn as usize);
                     if absolute {
@@ -554,6 +554,12 @@ impl ReferenceInterpreter {
                     memory.set_vector_register(rd as usize, value);
                     next_pc
                 }
+                // `FMOV`: a move between the two register files, or between two
+                // floating-point registers. Both write paths start from the
+                // destination register: a scalar write zeroes the bytes above
+                // its width, and the element write keeps the low half it finds
+                // there. The source is read before the destination is written,
+                // because the two fields may name the same register.
                 I::FpMove {
                     rd,
                     rn,

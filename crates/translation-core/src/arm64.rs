@@ -195,13 +195,6 @@ pub enum OneSourceOperation {
     CountLeadingSignBits,
 }
 
-/// Which register files the two register fields of an `FMOV` name.
-///
-/// The encoding has two groups and three operand classes, and the class is a
-/// property of the row rather than of a bit: in the one-source group both `Rn`
-/// and `Rd` index the vector file, in the conversion group exactly one of them
-/// names a general-purpose register, and the element form is the one conversion
-/// row whose destination is a vector register but whose write is a
 /// The four arithmetic operations a two-source floating-point row can name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FpArithmeticOperation {
@@ -215,8 +208,13 @@ pub enum FpArithmeticOperation {
     Mul,
 }
 
-/// Which register files an `fmov` names, and where the value lands.
+/// Which register files the two register fields of an `FMOV` name.
 ///
+/// The encoding has two groups and three operand classes, and the class is a
+/// property of the row rather than of a bit: in the one-source group both `Rn`
+/// and `Rd` index the vector file, in the conversion group exactly one of them
+/// names a general-purpose register, and the element form is the one conversion
+/// row whose destination is a vector register but whose write is a
 /// read-modify-write rather than a whole-register write.
 ///
 /// A field that selects among three things cannot be a bool. The bool this
@@ -1450,17 +1448,6 @@ pub enum Arm64Instruction {
         /// Byte offset into the concatenation of the two sources.
         imm4: u8,
     },
-    /// `FMOV` between the floating-point register file and a general-purpose
-    /// register, or between two floating-point registers.
-    ///
-    /// There is one register file: an `S` register is bytes 0..4 of its `V`
-    /// register, a `D` register 0..8, and the 128-bit register is all sixteen
-    /// bytes. A write narrower than the register zeroes the bytes above it,
-    /// which is the rule a scalar load already follows.
-    ///
-    /// Which file each field names is carried by `form`, not inferred here:
-    /// both fields are register numbers and both are in range for either file,
-    /// so nothing about the value of `rd` or `rn` says which file they address.
     /// A scalar floating-point arithmetic operation on `D` registers:
     /// `fadd`, `fsub`, `fmul` or `fdiv`.
     ///
@@ -1487,7 +1474,17 @@ pub enum Arm64Instruction {
         /// True for `fabs`, false for `fneg`.
         absolute: bool,
     },
-    /// `fmov`: a move between the register files, in one of the forms below.
+    /// `FMOV` between the floating-point register file and a general-purpose
+    /// register, or between two floating-point registers.
+    ///
+    /// There is one register file: an `S` register is bytes 0..4 of its `V`
+    /// register, a `D` register 0..8, and the 128-bit register is all sixteen
+    /// bytes. A write narrower than the register zeroes the bytes above it,
+    /// which is the rule a scalar load already follows.
+    ///
+    /// Which file each field names is carried by `form`, not inferred here:
+    /// both fields are register numbers and both are in range for either file,
+    /// so nothing about the value of `rd` or `rn` says which file they address.
     FpMove {
         /// Destination field: a vector register index when the destination is a
         /// floating-point register, a general-purpose register index otherwise.
