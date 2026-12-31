@@ -3649,7 +3649,10 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         } else if (word >> 10) & 0x3f == 0b001000 {
             // Floating-point compare. Bit 3 selects the `#0.0` form, which names
             // no register in `Rm`; bit 4 selects the signaling `fcmpe`.
-            if fp_type == 0b01 {
+            if fp_type == 0b01 && word & 0x7 == 0 {
+                // Bits 2..0 are reserved in this row and must be zero. A word
+                // that sets one of them is not a compare, and decoding it as one
+                // would run an instruction the architecture does not define.
                 let with_zero = word & 0x8 != 0;
                 let signaling = word & 0x10 != 0;
                 let rm = if with_zero {
