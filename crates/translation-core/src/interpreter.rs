@@ -1184,6 +1184,9 @@ impl ReferenceInterpreter {
                                     (b - a) & mask
                                 }
                             }
+                            crate::arm64::VectorOperation::UnsignedHalvingSub => {
+                                halving_sub(a, b, size)
+                            }
                             crate::arm64::VectorOperation::SignedShiftLeft => {
                                 shift_lane(a, b, size)
                             }
@@ -2293,6 +2296,23 @@ fn write_lane(bytes: &mut [u8], value: u64) {
 }
 
 /// Element-wise saturating addition at `size` bytes, signed or unsigned.
+/// Unsigned halving subtract: the difference of two unsigned lane values, taken
+/// as a signed value and shifted right arithmetically.
+///
+/// The intermediate is one bit wider than the lane and the shift rounds toward
+/// negative infinity, so `a < b` with an odd difference lands one below zero:
+/// `0 - 1 >> 1` is `-1`, not `0`. A logical shift on the wrapped difference gives
+/// a large positive number there, which is the case the test exists for.
+fn halving_sub(a: u64, b: u64, size: u8) -> u64 {
+    let mask = if size == 8 {
+        u64::MAX
+    } else {
+        (1u64 << (u32::from(size) * 8)) - 1
+    };
+    let difference = a as i64 - b as i64;
+    ((difference >> 1) as u64) & mask
+}
+
 /// Unsigned saturating subtraction, in the lane's own width.
 fn saturating_sub(a: u64, b: u64, size: u8) -> u64 {
     let mask = if size == 8 {

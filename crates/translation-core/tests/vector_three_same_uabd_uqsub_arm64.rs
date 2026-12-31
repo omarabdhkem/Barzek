@@ -208,3 +208,53 @@ fn uqsub_clamps_at_zero_at_sixteen_bits() {
     assert_eq!(translated(word, words_left(), words_right()), expected);
     assert_eq!(interpreted(word, words_left(), words_right()), expected);
 }
+
+#[test]
+fn uhsub_shifts_the_signed_difference_at_eight_bits() {
+    // U 1, opcode 00100, size 00: `uhsub v0.16b, v1.16b, v2.16b`.
+    let word = three_same(1, 0b00100, 0, true, 2, 1, 0);
+    assert_eq!(decoded_op(word), (VectorOperation::UnsignedHalvingSub, 1));
+    let mut expected = [0u8; 16];
+    for (lane, byte) in expected.iter_mut().enumerate() {
+        let difference = i32::from(bytes_left()[lane]) - i32::from(bytes_right()[lane]);
+        *byte = (difference >> 1) as u8;
+    }
+    // Lane 0 is 0x10 - 0x20 = -0x10, halved to -0x08, which is 0xf8 as a byte.
+    // A logical shift on the wrapped difference would give 0x78.
+    assert_eq!(
+        expected[0], 0xf8,
+        "an underflowing lane rounds toward negative infinity"
+    );
+    // Lane 1 is 0x00 - 0x01 = -1, halved to -1: the odd case the shift rounds down.
+    assert_eq!(expected[1], 0xff, "an odd negative difference rounds down");
+    // Lane 2 is 0xff - 0x01 = 0xfe, halved to 0x7f.
+    assert_eq!(
+        expected[2], 0x7f,
+        "and a positive lane halves the other way"
+    );
+    assert_eq!(translated(word, bytes_left(), bytes_right()), expected);
+    assert_eq!(interpreted(word, bytes_left(), bytes_right()), expected);
+}
+
+#[test]
+fn uhsub_shifts_the_signed_difference_at_sixteen_bits() {
+    // U 1, opcode 00100, size 01: `uhsub v0.8h, v1.8h, v2.8h`.
+    let word = three_same(1, 0b00100, 1, true, 2, 1, 0);
+    assert_eq!(decoded_op(word), (VectorOperation::UnsignedHalvingSub, 2));
+    let left = [
+        0x0010u16, 0x0000, 0xffff, 0x8000, 0x0001, 0x7fff, 0x4000, 0x0002,
+    ];
+    let right = [
+        0x0020u16, 0x0001, 0x0001, 0x8001, 0xffff, 0x7ffe, 0x4001, 0x0000,
+    ];
+    let mut lanes = [0u16; 8];
+    for lane in 0..8 {
+        let difference = i32::from(left[lane]) - i32::from(right[lane]);
+        lanes[lane] = (difference >> 1) as u16;
+    }
+    let expected = wide(lanes);
+    assert_eq!(u16::from_le_bytes([expected[0], expected[1]]), 0xfff8);
+    assert_eq!(u16::from_le_bytes([expected[2], expected[3]]), 0xffff);
+    assert_eq!(translated(word, words_left(), words_right()), expected);
+    assert_eq!(interpreted(word, words_left(), words_right()), expected);
+}
