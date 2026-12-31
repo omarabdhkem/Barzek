@@ -297,9 +297,10 @@ fn fabs_clears_the_sign_bit_on_both_backends() {
 
 #[test]
 fn fmov_immediate_expands_the_eight_bit_encoding_on_both_backends() {
-    // The immediate rows seen in busybox: 1.0, 5.0, 8.0, -1.0, and the two the
-    // encoding has that a naive expansion gets wrong - zero and negative zero,
-    // where the exponent prefix is all ones and the fraction is zero.
+    // The immediate rows seen in busybox: 1.0, 5.0, 8.0, -1.0, and the small
+    // values that pin the exponent expansion. The row has no zero: with the
+    // prefix bit clear the exponent is all ones in its upper bits, so the
+    // smallest value it names is 2.0.
     for (word, expected, why) in [
         (0x1e6e_1000u32, 1.0f64, "fmov d0, #1.0"),
         (0x1e62_9008, 5.0, "fmov d8, #5.0"),
@@ -329,6 +330,40 @@ fn fmov_immediate_expands_the_eight_bit_encoding_on_both_backends() {
             vectors[destination][8..],
             [0u8; 8],
             "{why}: the upper half is zeroed"
+        );
+    }
+}
+
+#[test]
+fn the_fmov_immediate_expansion_is_right_at_both_widths() {
+    // The single row is not decoded yet, but the expansion is shared and the
+    // single row is the obvious next slice, so the constant is pinned here: the
+    // prefix bit is replicated over the exponent's width - eight bits for a
+    // double, five for a single - and using four for a single answers a
+    // sixteenth of the value.
+    for (imm8, double, expected) in [
+        (0x70u8, true, 1.0f64),
+        (0x70, false, 1.0),
+        (0x60, true, 0.5),
+        (0x60, false, 0.5),
+        (0xf0, true, -1.0),
+        (0xf0, false, -1.0),
+        (0x00, true, 2.0),
+        (0x00, false, 2.0),
+        (0x14, true, 5.0),
+        (0x14, false, 5.0),
+    ] {
+        let bits = translation_core::arm64::fmov_immediate(imm8, double);
+        let value = if double {
+            f64::from_bits(bits)
+        } else {
+            f64::from(f32::from_bits(bits as u32))
+        };
+        assert_eq!(
+            value,
+            expected,
+            "imm8 {imm8:#04x} at {} width",
+            if double { "double" } else { "single" }
         );
     }
 }

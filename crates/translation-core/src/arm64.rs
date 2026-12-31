@@ -1759,7 +1759,10 @@ pub fn fmov_immediate(imm8: u8, double: bool) -> u64 {
         let exponent = ((1 - bit6) << 10) | (bit6 * 0x3fc) | (bit5 << 1) | bit4;
         (sign << 63) | (exponent << 52) | (fraction << 48)
     } else {
-        let exponent = ((1 - bit6) << 7) | (bit6 * 0x78) | (bit5 << 1) | bit4;
+        // The prefix bit is replicated over the exponent's width, which is
+        // eight bits at 9..2 for a double and five at 6..2 for a single. The
+        // single row used four bits here and answered a sixteenth of the value.
+        let exponent = ((1 - bit6) << 7) | (bit6 * 0x7c) | (bit5 << 1) | bit4;
         (sign << 31) | (exponent << 23) | (fraction << 19)
     }
 }
