@@ -228,6 +228,27 @@ this paragraph is the list of what is owed.
    followed by a commit. Capture the test exit status explicitly, or run the
    pipeline under `set -o pipefail`.
 
+## Two ways a check can be a wall
+
+**A required check must run for every pull request it gates, or it must not be
+required.** `rust-ci.yml` triggers on `pull_request` with `branches: [main]`. A
+pull request opened against a feature branch therefore never runs those jobs, and
+when the base branch is later deleted and GitHub retargets the pull request to
+`main`, **no event is created: a retarget is not a trigger.** The jobs sit at
+"Expected - waiting for status to be reported" for ever, and the pull request
+cannot merge. Close and reopen may not help either. What does work is a new head
+commit: rebase onto `main` and push, which fires `synchronize` against the right
+base. **So a stacked pull request should say in its description which checks have
+not run and why**, or a reader will take a partial green for a complete one.
+
+**Force-push a rebased feature branch; never `main`.** Rewriting a branch you
+just rebased is the normal way to move it. The rule against force-pushing is
+about `main` and about history other people depend on. Use
+`--force-with-lease=refs/heads/<branch>:<expected-sha>`, **with the expected SHA
+from a fresh `ls-remote` in the same run** - this repository is pushed by URL, so
+there is no remote-tracking ref and the bare `--force-with-lease` rejects with
+`stale info`. Without the fresh SHA it is a `--force` with extra typing.
+
 ## Merge rules
 
 A merge is valid only when all five of these hold, and each one is checkable by
