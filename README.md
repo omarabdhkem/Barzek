@@ -2,7 +2,7 @@
 
 # Barzek
 
-**A general-purpose AArch64 to x86_64 binary translation engine, in Rust.**
+**A user-mode cross-ISA dynamic binary translation (DBT) engine: AArch64 to x86_64, in Rust.**
 
 *Named after برزخ (barzakh), the barrier between two worlds.*
 
@@ -18,7 +18,12 @@
 
 ---
 
-Barzek translates AArch64 code to x86_64.
+Barzek translates AArch64 code to x86_64. That makes it a **user-mode cross-ISA
+dynamic binary translator**: it runs one process's libraries inside that process, in the
+family `qemu-user` and Rosetta 2 belong to, on the translating side rather than the
+interpreting one. In the market's terms it is an application compatibility layer, and
+the interface it implements is Android's `NativeBridgeItf`. [`docs/GLOSSARY.md`](docs/GLOSSARY.md)
+says what the field's words mean and what this engine's own words mean.
 
 `translation-core` is the engine: an AArch64 decoder, a reference interpreter, an
 x86_64 translator, W^X executable memory, a persistent code cache, and the guest
@@ -310,6 +315,7 @@ columns, the method and the host caveats are in
 | Document | What is in it |
 | --- | --- |
 | [Translation model](docs/TRANSLATION_MODEL.md) | How code is translated |
+| [Glossary](docs/GLOSSARY.md) | The field's words and this engine's own, each marked with the project it belongs to |
 | [NativeBridge contract](docs/NATIVE_BRIDGE_CONTRACT.md) | ABI, ownership, lifecycle, non-goals |
 | [Oracle](docs/ORACLE.md) | The randomized comparison against qemu |
 | [Testing](docs/TESTING.md) | Test inventory and how to run it |

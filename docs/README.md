@@ -19,6 +19,7 @@ the other validation steps on every pull request.
 - [Conflicts](./CONFLICTS.md): the audit of that conversation against this repository: what the documents contradict, what was decided and never written, and what work stopped being mentioned.
 - [Restructuring](./RESTRUCTURING.md): the scope decision that a vendor ROM, a vendor UI and running a vendor OS on a PC are out of the project, and the two tracks the milestones are ordered on.
 - [Release boundary](./RELEASE_BOUNDARY.md): what the beta contains, what the stable adds on top of it, and what is out of both, each row with its gate or the reason it has none.
+- [Glossary](./GLOSSARY.md): the field's words and this engine's own, each marked with the project it belongs to, with the counts that chose the entries and the commit they were measured at.
 
 ## The repair plan's working notes
 
