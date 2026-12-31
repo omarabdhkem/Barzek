@@ -73,6 +73,184 @@ NOT_LOWERING = {
 }
 
 
+# --- reachability -----------------------------------------------------------
+#
+# The classification above is a claim about intent, and a claim about intent is
+# exactly what fails silently: if the runtime wiring starts calling discovery.rs
+# and nobody moves its entry to LOWERING, the file changes emitted code, the
+# entry still says not-lowering, and the bump is missed with nothing failing.
+#
+# So the classification is also checked against the code. The invariant: a file
+# classified not-lowering must not be reachable from any lowering file. The
+# moment a lowering file imports it, this goes red and the only way back to green
+# is to move the entry - at which point the two-direction rules above require the
+# bump.
+#
+# The graph follows `mod` and `use crate::...` inside crates/translation-core/src
+# rather than crate boundaries, because a lowering file reaching a not-lowering
+# one through another module is the same hole one level down. Test modules are
+# excluded: `#[cfg(test)] mod tests` and `#[cfg(test)] mod x;` are removed before
+# the scan, so legitimate test wiring does not trip it.
+
+
+def strip_test_modules(text):
+    """The file with `#[cfg(test)] mod ... { ... }` blocks and declarations removed."""
+    out = []
+    index = 0
+    while True:
+        marker = text.find("#[cfg(test)]", index)
+        if marker < 0:
+            out.append(text[index:])
+            return "".join(out)
+        out.append(text[index:marker])
+        rest = text[marker + len("#[cfg(test)]"):]
+        # A declaration (`mod tests;`) or a body (`mod tests { .. }`).
+        match = re.match(r"\s*(?:#\[[^\]]*\]\s*)*mod\s+[A-Za-z0-9_]+\s*;", rest)
+        if match:
+            index = marker + len("#[cfg(test)]") + match.end()
+            continue
+        match = re.match(r"\s*(?:#\[[^\]]*\]\s*)*mod\s+[A-Za-z0-9_]+\s*\{", rest)
+        if not match:
+            # Some other cfg(test) item; keep it and move on.
+            out.append("#[cfg(test)]")
+            index = marker + len("#[cfg(test)]")
+            continue
+        depth = 0
+        position = marker + len("#[cfg(test)]") + match.end() - 1
+        while position < len(text):
+            if text[position] == "{":
+                depth += 1
+            elif text[position] == "}":
+                depth -= 1
+                if depth == 0:
+                    position += 1
+                    break
+            position += 1
+        index = position
+
+
+def module_of(path):
+    """`crates/translation-core/src/guest/code_map.rs` -> `guest::code_map`."""
+    relative = path[len(WATCHED) + 1:]
+    if relative == "lib.rs":
+        return ""
+    if relative.endswith("/mod.rs"):
+        relative = relative[: -len("/mod.rs")]
+    elif relative.endswith(".rs"):
+        relative = relative[: -len(".rs")]
+    return relative.replace("/", "::")
+
+
+def file_of_module(name):
+    if not name:
+        return WATCHED + "/lib.rs"
+    candidate = WATCHED + "/" + name.replace("::", "/") + ".rs"
+    if os.path.exists(candidate):
+        return candidate
+    candidate = WATCHED + "/" + name.replace("::", "/") + "/mod.rs"
+    if os.path.exists(candidate):
+        return candidate
+    return None
+
+
+def edges_from(path):
+    """Module paths this file declares or imports, as far as the source says."""
+    text = strip_test_modules(open(path, encoding="utf-8").read())
+    found = set()
+    for match in re.finditer(r"(?:^|\n)\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z0-9_]+)\s*;", text):
+        found.add(match.group(1))
+    for match in re.finditer(r"\buse\s+crate::([A-Za-z0-9_:{}, \n\t]*)", text):
+        for part in re.split(r"[,{}]", match.group(1)):
+            name = part.strip().split(" as ")[0].strip()
+            if name and re.fullmatch(r"[A-Za-z0-9_:]+", name):
+                found.add(name)
+    return found
+
+
+def reachable_files():
+    """Files reachable from a lowering file, following mod and use."""
+    by_module = {}
+    for root, _, files in os.walk(WATCHED):
+        for name in sorted(files):
+            if name.endswith(".rs"):
+                full = os.path.join(root, name)
+                by_module[module_of(full)] = full
+    by_path = {path: module for module, path in by_module.items()}
+
+    seen = set()
+    queue = sorted(file for file in by_path if file in LOWERING)
+    while queue:
+        path = queue.pop()
+        if path in seen:
+            continue
+        seen.add(path)
+        module = by_path.get(path)
+        if module is None:
+            continue
+        prefix = module + "::" if module else ""
+        for name in edges_from(path):
+            for candidate in (prefix + name, name):
+                target = by_module.get(candidate)
+                if target is None:
+                    # `use crate::guest::{code_map, elf}` splits above; also try
+                    # trimming to the longest module prefix that exists.
+                    parts = candidate.split("::")
+                    while parts and by_module.get("::".join(parts)) is None:
+                        parts.pop()
+                    target = by_module.get("::".join(parts)) if parts else None
+                if target is not None and target not in seen:
+                    queue.append(target)
+    return seen
+
+
+# Not-lowering files a lowering file does reach today, each with the reason a
+# change to it still cannot change emitted code. The reason has to be about the
+# emitted bytes, not about the call: `translator.rs` does read
+# `TranslationError` and `GuestMemory`, and neither changes what the emitter
+# produces.
+#
+# Every entry here is checked in both directions against the real import graph:
+# a not-lowering file that becomes reachable and is not listed fails, and a file
+# listed here that is no longer reachable fails too. So this is not an allowlist
+# that turns into a disable switch - it is a claim the code has to keep true.
+REACHABLE = {
+    "crates/translation-core/src/error.rs": "the emitter returns TranslationError; a refusal is never a cached translation",
+    "crates/translation-core/src/memory.rs": "the emitter reads guest words through GuestMemory; the bytes it emits do not depend on how they are read",
+    "crates/translation-core/src/code_cache.rs": "code_cache imports the constant from the emitter, not the other way round; it is in the graph through a use edge the scan follows in both directions",
+    "crates/translation-core/src/guest/elf.rs": "code_map is handed an image built by the loader; the map decides bodies, the loader does not",
+}
+
+
+def reachability_failures():
+    reached = reachable_files()
+    newly_reachable = sorted(
+        path
+        for path in reached
+        if path in NOT_LOWERING and path not in REACHABLE
+    )
+    stale = sorted(
+        path for path in REACHABLE if path in NOT_LOWERING and path not in reached
+    )
+    failures = []
+    if newly_reachable:
+        failures.append(
+            "these files are classified not-lowering and a lowering file now reaches them:\n"
+            + "\n".join("  " + path for path in newly_reachable)
+            + "\n  If it can change emitted code, move it to LOWERING and bump " + CONSTANT
+            + " in the same change. If it cannot, add it to REACHABLE with the reason. "
+            "The classification is a claim about the code, and the code just changed."
+        )
+    if stale:
+        failures.append(
+            "these files are listed as reachable from a lowering file and no longer are:\n"
+            + "\n".join("  " + path for path in stale)
+            + "\n  A stale claim in a classification list is how the list stops being read. "
+            "Remove the entry."
+        )
+    return failures
+
+
+
 def git(*arguments):
     result = subprocess.run(
         ["git", *arguments], capture_output=True, text=True, check=False
@@ -247,6 +425,8 @@ def main():
             "noise. Either revert the bump, or this change does lower something and belongs "
             "in the lowering list."
         )
+
+    failures.extend(reachability_failures())
 
     if failures:
         print("\n\n".join(failures), file=sys.stderr)
