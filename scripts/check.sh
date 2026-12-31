@@ -37,6 +37,9 @@ python3 scripts/check-docs-index.py
 step "claims: every registered figure is in the document it cites"
 python3 scripts/check-claims.py
 
+step "the engine names no consumer"
+scripts/check-core-seam.sh
+
 step "format"
 cargo fmt --all -- --check
 

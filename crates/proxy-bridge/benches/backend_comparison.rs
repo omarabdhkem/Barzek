@@ -53,7 +53,7 @@ use translation_core::{
     TranslationBackend, TranslationRequest, TranslatorBackend,
 };
 
-#[path = "../tests/fixtures/arm64_algorithms.rs"]
+#[path = "../../translation-core/tests/fixtures/arm64_algorithms.rs"]
 mod arm64_algorithms;
 
 /// Number of `u64` values in the guest array; fits inside the 64 KiB guest

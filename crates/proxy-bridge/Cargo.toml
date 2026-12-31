@@ -17,9 +17,18 @@ translation-core = { path = "../translation-core" }
 [dev-dependencies]
 tempfile.workspace = true
 criterion.workspace = true
+libloading.workspace = true
 
 [[bench]]
 name = "dispatch_bench"
+harness = false
+
+[[bench]]
+name = "backend_comparison"
+harness = false
+
+[[bench]]
+name = "bridge_cold_start"
 harness = false
 
 [build-dependencies]
