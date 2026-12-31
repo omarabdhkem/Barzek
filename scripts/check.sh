@@ -95,6 +95,13 @@ step "version: the workspace version matches the newest tag"
 git fetch --tags --force --quiet origin || true
 python3 scripts/check-version.py
 
+step "commit identity: every commit in the range being pushed is authored by the owner"
+# Prose until 31 December 2026: the rule was stated as a requirement, nothing read
+# the author field, and nine commits had already been credited to a stranger's
+# profile. This reads the author of the commits being pushed and nothing else, and
+# it refuses to pass when it cannot see them rather than skipping.
+python3 scripts/check-commit-identity.py
+
 step "format"
 cargo fmt --all -- --check
 
