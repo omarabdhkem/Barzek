@@ -1194,6 +1194,36 @@ const fn indirect_call(instruction: Arm64Instruction) -> Option<(&'static str, u
 }
 
 /// Whether the translator lowers this instruction today.
+///
+/// The element sizes below are not a list of decisions, they are one rule read
+/// off the host. The host is x86-64 with SSE2 as the floor, and SSE2 answers
+/// these questions at these widths and no others:
+///
+/// - integer minimum, maximum, saturating add and saturating subtract exist at
+///   byte and word width (`pminub`/`pmaxub`/`paddsb`/`paddsw`/`psubusb`/
+///   `psubusw` and their signed twins), and at doubleword width only as
+///   *signed* operations or not at all - there is no unsigned 32-bit minimum
+///   and no 32-bit saturating add;
+/// - a byte-wise compare exists (`pcmpeqb`), and a word or doubleword compare
+///   only through the operations that are defined per width (`pcmpeqw`,
+///   `pcmpeqd`);
+/// - there is no variable shift of any width: a shift by a per-lane count is a
+///   scalar loop or nothing.
+///
+/// So an operation is lowered at a width when the host instruction computes
+/// *that width's* answer, and it is refused when the nearest host instruction
+/// would answer a different question. `CMHS` is the worked example: `pminub`
+/// compared against the second source is the byte question, so `CMHS` is
+/// lowered at byte and at doubleword (where the lowering is a scalar loop) and
+/// refused at word, where borrowing the byte form would produce a plausible
+/// wrong mask. `SQADD` is lowered at byte and word and refused at doubleword for
+/// the same reason in the other direction. A width whose lowering would answer
+/// a different question stays refused, and the refusal names the word rather
+/// than lowering to something right for the common case and wrong at the edge.
+///
+/// When a width is missing, the question to ask is which of these three it is:
+/// the host has no instruction for it, the lowering would answer the wrong
+/// question, or nobody has written it yet. Only the third one is a bug.
 const fn is_supported(instruction: Arm64Instruction) -> bool {
     matches!(
         instruction,
