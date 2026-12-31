@@ -24,7 +24,19 @@ script exists to catch. A tag carrying a label therefore requires the version to
 carry the same label, which is what `docs/OWNER.md`'s decided version form means
 by "the tag and the crate version the same".
 
-Only the newest tag is read, so the historical `-alpha` tags do not matter here:
+Rule 5 reads the newest two tags and checks the **step** between them: a version
+may only increase, and only in one of the three legal steps semver defines - a
+patch bump, a minor bump that resets patch to 0, or a major bump that resets both.
+A pre-release on the same core moves between labels instead. Anything else fails.
+
+What rule 5 deliberately does not do is judge whether a change was breaking. That
+cannot be computed from a diff, and a checker that guessed would be wrong often
+enough that people route around it. It enforces the part that is mechanical: the
+number never skips a kind of step, and never goes backwards. So `1.0.0` to `1.2.0`
+fails, `1.0.0` to `2.1.0` fails, `1.2.0` to `1.1.0` fails, and `1.0.0` to `1.0.1`,
+`1.0.1` to `1.1.0`, `1.1.0` to `2.0.0` all pass.
+
+Only the newest tag is read for rule 4, so the historical `-alpha` tags do not matter here:
 they record releases made before this check existed, and their labels live in
 `CHANGELOG.md`. A version ahead of the newest tag is a failure too - the release
 that sets it has not been tagged, so either the tag or the bump is missing.
@@ -88,6 +100,50 @@ def newest_tag() -> str:
     return tags[0]
 
 
+NUMBER = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:-(.+))?$")
+
+
+def parse(tag: str) -> tuple[int, int, int, str]:
+    text = tag.removeprefix("v")
+    match = NUMBER.match(text)
+    if not match:
+        sys.exit(
+            f"tag {tag} is not a version of the form X.Y.Z or X.Y.Z-label; "
+            "this check cannot compare steps it cannot parse"
+        )
+    return int(match.group(1)), int(match.group(2)), int(match.group(3)), match.group(4) or ""
+
+
+def legal_step(previous: str, newest: str) -> str | None:
+    """Why the step from `previous` to `newest` is not one of semver's three."""
+    major, minor, patch, label = parse(previous)
+    next_major, next_minor, next_patch, next_label = parse(newest)
+    if (next_major, next_minor, next_patch) == (major, minor, patch):
+        if next_label == label:
+            return "the two tags carry the same version"
+        return None  # a move between pre-release labels on the same core
+    if next_major == major and next_minor == minor and next_patch == patch + 1:
+        return None
+    if next_major == major and next_minor == minor + 1 and next_patch == 0:
+        return None
+    if next_major == major + 1 and next_minor == 0 and next_patch == 0:
+        return None
+    return (
+        f"{newest} does not follow {previous} in any of semver's three steps: a "
+        "patch bump, a minor bump that resets patch to 0, or a major bump that "
+        "resets both"
+    )
+
+
+def check_step() -> None:
+    tags = run(["git", "tag", "--list", "v*", "--sort=-v:refname"]).split()
+    if len(tags) < 2:
+        return
+    problem = legal_step(tags[1], tags[0])
+    if problem:
+        sys.exit(f"version step: {problem}")
+
+
 def main() -> int:
     version = workspace_version()
     member_versions(version)
@@ -98,6 +154,7 @@ def main() -> int:
             "set [workspace.package] version to the tag without its v, or tag the "
             "release that sets it"
         )
+    check_step()
     print(f"version: {version}, newest tag: {tag}")
     return 0
 
