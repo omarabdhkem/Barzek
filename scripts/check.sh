@@ -40,6 +40,9 @@ python3 scripts/check-doc-attributions.py
 step "claims: every registered figure is in the document it cites"
 python3 scripts/check-claims.py
 
+step "cache version: a change to what the cache key describes bumps it, and nothing else does"
+python3 scripts/check-cache-version.py
+
 step "the engine names no consumer"
 scripts/check-core-seam.sh
 
