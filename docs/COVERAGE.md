@@ -231,17 +231,26 @@ cargo run -p translation-core --release --example refused_words -- busybox-arm64
 
 | measurement | figure |
 | --- | --- |
-| `REFUSED 459 of 356715` (the tool's own line) | 459 of 356,715 executable words (0.13%); class 243 (scalar double precision) 0 of 160, class 241 (scalar single precision) 23 of 50 |
+| `REFUSED 459 of 356715` (the tool's own line) | 459 of 356,715 executable words (0.13%); class 243 (scalar double precision) 0 of 160, class 1267 (the `sf` 1 rows of the same conversion group) 0 of 113, class 241 (scalar single precision) 23 of 50 |
 
 The count has moved through the day as the class was lowered: 600 refused and
 130 in class 243 at the start, 567 and 97 after the scalar double arithmetic,
 533 and 63 after the comparison, 522 and 52 after `fcsel` and the two `fabs`
 words, and 505 and 35 after the `fmov` immediate row. The four scalar
 conversions (`scvtf`, `ucvtf`, `fcvtzs`, `fcvtzu` at both integer widths) then
-took class 243 from 35 refused to **none**: 459 words in total, and the whole of
-the double-precision family is lowered. Class 241, the single-precision half of
-the same families, has not moved: 23 of its 50 words are still refused, which is
-the next slice and not part of this one.
+took the double-precision family from 35 refused to **none**. The 46 words that
+moved are two classes and the table has to be read by class number, not by size:
+class 243 lost 35 of 160 and class 1267 lost 11 of 113, and those two are the
+`sf` 0 and `sf` 1 halves of the same conversion group. Class 241, the
+single-precision half of the same families, has not moved: 23 of its 50 words
+are still refused, which is the next slice and not part of this one.
+
+The before and after tables were diffed row by row, not read off the top of the
+list. That matters: a class that sits below the printed window in one table and
+inside it in the other looks like a class that moved when nothing about it
+changed. The first version of this paragraph read `241` as `243` because two
+rows carried the same-looking number, and claimed a class had moved that had
+not.
 
 ## The five-library corpus, measured 2026-12-29 at `9953b4f`
 
