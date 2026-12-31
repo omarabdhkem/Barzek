@@ -76,7 +76,11 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 # has clang, so on CI these tests run or the gate fails; a workstation without
 # clang skips them and says so in the log rather than failing on a tool it
 # cannot install.
-if command -v clang >/dev/null 2>&1; then
+# CI sets this in the workflow as well, and that is the belt to this brace: a
+# runner that lost clang would otherwise take the skip path and report a green
+# run that tested less. Set here too when the toolchain is present, so a
+# developer with clang gets the strict run without having to remember a flag.
+if [ "${OEM_REQUIRE_CROSS_TOOLCHAIN:-}" = "1" ] || command -v clang >/dev/null 2>&1; then
   export OEM_REQUIRE_CROSS_TOOLCHAIN=1
 else
   echo "note: clang is not in PATH, so the cross-compilation tests will skip"

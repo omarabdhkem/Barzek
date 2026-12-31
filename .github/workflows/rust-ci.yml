@@ -75,6 +75,12 @@ jobs:
       # newest tag, format, debug build, clippy, tests, decoder coverage,
       # release build, release tests, the bench build and the differential suite.
       - name: Run the gate
+        # The gate skips the cross-compilation tests when clang is absent and
+        # prints a note saying so. On a runner that is the wrong answer - a
+        # green run that tested less - so the requirement is asserted here
+        # rather than inherited from whatever the image happens to carry.
+        env:
+          OEM_REQUIRE_CROSS_TOOLCHAIN: "1"
         run: ./scripts/check.sh
 
   differential:
