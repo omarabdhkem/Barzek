@@ -64,6 +64,8 @@ pub struct GuestMemory {
     /// The unsigned saturating shift, called once per instruction rather than
     /// emitted lane by lane: see `translator::vector_unsigned_shift_helper`.
     pub(crate) vector_shift_bridge: usize,
+    /// The address of the scalar conversion helper, for the sandbox to call.
+    pub(crate) fp_convert_bridge: usize,
     /// `ADDP`, `UMINP` and `ORN`, called once per instruction: see
     /// `translator::vector_pairwise_helper`.
     pub(crate) vector_pairwise_bridge: usize,
@@ -174,6 +176,7 @@ impl GuestMemory {
             read_memory_bridge16b,
             write_memory_bridge16b,
             vector_shift_bridge: crate::translator::vector_shift_bridge_address(),
+            fp_convert_bridge: crate::translator::fp_convert_bridge_address(),
             vector_pairwise_bridge: crate::translator::vector_pairwise_bridge_address(),
             atomic_bridge: crate::translator::atomic_load_add_bridge_address(),
             read_exclusive_bridge,

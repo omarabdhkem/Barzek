@@ -25,7 +25,7 @@ use crate::memory::GuestMemory;
 /// code map hands a unit change shape, because the key names the entry and not
 /// the bytes: a body that now ends earlier, or a fragment that is now a body of
 /// its own, emits different code for the same entry offset and the same version.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 104;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 105;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -1219,6 +1219,65 @@ const fn indirect_call(instruction: Arm64Instruction) -> Option<(&'static str, u
     }
 }
 
+/// The scalar conversion helper: an integer to a double or the other way.
+///
+/// This is a helper rather than emitted code because every edge of the
+/// architecture's rule is a case the host instruction answers differently:
+/// `cvttsd2si` returns the integer indefinite for NaN and for anything out of
+/// range, where the architecture saturates; and the unsigned conversions have
+/// no host instruction at all on the 64-bit width. Rust's own float-to-integer
+/// casts are defined as saturating with NaN to zero, which is the architecture's
+/// rule, so the whole instruction is three casts and a match.
+///
+/// `kind` is `bit 0` signed, `bit 1` float-to-int, `bit 2` the 64-bit width.
+pub(crate) extern "C" fn fp_convert_helper(
+    context: *mut GuestContext,
+    rd: u8,
+    rn: u8,
+    kind: u8,
+) -> u64 {
+    // SAFETY: the translated block passes its own live context, the register
+    // numbers come from the encoding, and both register files are inside the
+    // sandbox the context points at.
+    let context = unsafe { &mut *context };
+    let memory = unsafe { &mut *context.memory };
+    let signed = kind & 1 != 0;
+    let to_int = kind & 2 != 0;
+    let wide = kind & 4 != 0;
+    if to_int {
+        let value =
+            f64::from_le_bytes(memory.vector_register(rn as usize)[..8].try_into().unwrap());
+        let result = match (signed, wide) {
+            (true, true) => value as i64 as u64,
+            (true, false) => value as i32 as u64,
+            (false, true) => value as u64,
+            (false, false) => value as u32 as u64,
+        };
+        // The block stores this into its own frame: a write here would be lost
+        // the next time the frame is committed.
+        result
+    } else {
+        // `Rn` 31 is the zero register in this form, not the stack pointer.
+        let source = if rn == 31 {
+            0
+        } else {
+            context.registers[usize::from(rn) & 0x1f]
+        };
+        let value = match (signed, wide) {
+            (true, true) => (source as i64) as f64,
+            (true, false) => (source as u32 as i32) as f64,
+            (false, true) => source as f64,
+            (false, false) => (source as u32) as f64,
+        };
+        let mut register = [0u8; 16];
+        register[..8].copy_from_slice(&value.to_le_bytes());
+        if rd != 31 {
+            memory.set_vector_register(rd as usize, register);
+        }
+        0
+    }
+}
+
 /// The address of the unsigned-shift helper, for the sandbox to call.
 pub(crate) fn vector_shift_bridge_address() -> usize {
     vector_unsigned_shift_helper as *const () as usize
@@ -1227,6 +1286,11 @@ pub(crate) fn vector_shift_bridge_address() -> usize {
 /// The address of the pairwise and logical helper, for the sandbox to call.
 pub(crate) fn vector_pairwise_bridge_address() -> usize {
     vector_pairwise_helper as *const () as usize
+}
+
+/// The address of the scalar conversion helper, for the sandbox to call.
+pub(crate) fn fp_convert_bridge_address() -> usize {
+    fp_convert_helper as *const () as usize
 }
 
 /// The address of the atomic load-add helper, for the sandbox to call.
@@ -1571,6 +1635,7 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::FpCompare { .. }
             | Arm64Instruction::FpConditionalSelect { .. }
             | Arm64Instruction::FpMoveImmediate { .. }
+            | Arm64Instruction::FpConvert { .. }
             | Arm64Instruction::FpNegate { .. }
             | Arm64Instruction::FpMove { .. }
             | Arm64Instruction::DataCacheZero { .. }
@@ -4043,6 +4108,54 @@ impl Encoder {
             }
             Arm64Instruction::FpNegate { rd, rn, absolute } => {
                 self.lower_fp_negate(rd, rn, absolute)
+            }
+            Arm64Instruction::FpConvert { rd, rn, op, wide } => {
+                // A helper call rather than emitted code: see
+                // `fp_convert_helper` for why every edge of this one is a
+                // helper question rather than a lowering question.
+                let kind = u32::from(wide) << 2
+                    | u32::from(matches!(
+                        op,
+                        arm64::FpConvertOperation::FloatToIntSigned
+                            | arm64::FpConvertOperation::FloatToIntUnsigned
+                    )) << 1
+                    | u32::from(matches!(
+                        op,
+                        arm64::FpConvertOperation::IntToFloatSigned
+                            | arm64::FpConvertOperation::FloatToIntSigned
+                    ));
+                // The helper reads the source from the context, so the block's
+                // own copy of the registers has to be committed first: the
+                // frame is the authority while the block runs, and a read of
+                // the context before this point sees the values the block was
+                // entered with, not the ones it has since computed.
+                self.commit_frame();
+                self.load_frame(RDI, CONTEXT_SLOT);
+                self.code.extend_from_slice(&[0x4c, 0x8b, 0x9f]);
+                self.code.extend_from_slice(
+                    &(std::mem::offset_of!(GuestContext, memory) as i32).to_le_bytes(),
+                ); // mov r11, [rdi + memory]
+                self.code.extend_from_slice(&[0x4d, 0x8b, 0x9b]);
+                self.code.extend_from_slice(
+                    &(std::mem::offset_of!(GuestMemory, fp_convert_bridge) as i32).to_le_bytes(),
+                ); // mov r11, [r11 + convert bridge]
+                self.code.extend_from_slice(&[0xbe]);
+                self.code.extend_from_slice(&u32::from(rd).to_le_bytes()); // mov esi, rd
+                self.code.extend_from_slice(&[0xba]);
+                self.code.extend_from_slice(&u32::from(rn).to_le_bytes()); // mov edx, rn
+                self.code.extend_from_slice(&[0xb9]);
+                self.code.extend_from_slice(&kind.to_le_bytes()); // mov ecx, kind
+                self.code.extend_from_slice(&[0x41, 0xff, 0xd3]); // call r11
+                // A conversion to an integer returns the value in RAX and the
+                // block stores it; one to a double has already written the
+                // vector register, which lives in memory and not in the frame.
+                if matches!(
+                    op,
+                    arm64::FpConvertOperation::FloatToIntSigned
+                        | arm64::FpConvertOperation::FloatToIntUnsigned
+                ) {
+                    self.store_register_or_discard(rd, RAX);
+                }
             }
             Arm64Instruction::FpMoveImmediate { rd, value } => {
                 // The immediate is a constant: materialise it and store it, with

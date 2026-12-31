@@ -195,6 +195,19 @@ pub enum OneSourceOperation {
     CountLeadingSignBits,
 }
 
+/// The four conversions that move a value between an integer and a double.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FpConvertOperation {
+    /// `scvtf`: a signed integer to a double.
+    IntToFloatSigned,
+    /// `ucvtf`: an unsigned integer to a double.
+    IntToFloatUnsigned,
+    /// `fcvtzs`: a double to a signed integer, rounded toward zero.
+    FloatToIntSigned,
+    /// `fcvtzu`: a double to an unsigned integer, rounded toward zero.
+    FloatToIntUnsigned,
+}
+
 /// The four arithmetic operations a two-source floating-point row can name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FpArithmeticOperation {
@@ -1463,6 +1476,24 @@ pub enum Arm64Instruction {
         rm: u8,
         /// Which of the four operations.
         op: FpArithmeticOperation,
+    },
+    /// A scalar conversion between an integer and a double: `scvtf`, `ucvtf`,
+    /// `fcvtzs` or `fcvtzu`.
+    ///
+    /// Which register file `rd` and `rn` name follows from the direction: an
+    /// integer-to-double conversion reads a general-purpose register and writes
+    /// a vector one, and the other direction is the reverse. The variant says
+    /// which, because the field is a register number either way.
+    FpConvert {
+        /// Destination: a `D` register for `scvtf`/`ucvtf`, a general-purpose
+        /// register for `fcvtzs`/`fcvtzu`.
+        rd: u8,
+        /// Source, by the same rule.
+        rn: u8,
+        /// Which of the four conversions.
+        op: FpConvertOperation,
+        /// True for the 64-bit integer row (`sf` 1), false for the 32-bit one.
+        wide: bool,
     },
     /// `fmov` with an immediate: the eight-bit encoding expanded to a value.
     ///
@@ -3780,6 +3811,25 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
             // the row, and no subset of them does.
             let rmode = (word >> 19) & 0x3;
             let opcode = (word >> 16) & 0x7;
+            // The conversion rows that move a value between an integer and a
+            // double, at both integer widths. The moves between the files are
+            // below; the rounding conversions that are not these four
+            // (`fcvtas`, `fcvtms` and the rest) stay refused.
+            let converted = match (fp_type, rmode, opcode) {
+                (0b01, 0b00, 0b010) => Some(FpConvertOperation::IntToFloatSigned),
+                (0b01, 0b00, 0b011) => Some(FpConvertOperation::IntToFloatUnsigned),
+                (0b01, 0b11, 0b000) => Some(FpConvertOperation::FloatToIntSigned),
+                (0b01, 0b11, 0b001) => Some(FpConvertOperation::FloatToIntUnsigned),
+                _ => None,
+            };
+            if let Some(op) = converted {
+                return Ok(Arm64Instruction::FpConvert {
+                    rd,
+                    rn,
+                    op,
+                    wide: sf == 1,
+                });
+            }
             match (sf, fp_type, rmode, opcode) {
                 // `fmov <Xd>, <Dn>` and `fmov <Wd>, <Sn>`: the low half of the
                 // vector register out, at each width.
@@ -5726,6 +5776,19 @@ mod tests {
         // fixture names an instruction the engine will never support: it targets
         // baseline AArch64, so SVE and SME stay outside the subset permanently.
         // The word here used to be `SDIV`, which the engine has since learned.
+        // Memory tagging is the same kind of boundary. `ldg` and `stzg` need a
+        // model of where allocation tags live and whether the top byte of an
+        // address is honoured, and the engine has answered neither: they are
+        // out of the subset by decision, not by omission. When a real program
+        // needs them, that is when the model gets designed.
+        assert!(
+            decode(0xd960_0000, 0).is_err(),
+            "LDG must be refused: memory tagging is outside the subset"
+        );
+        assert!(
+            decode(0xd960_0800, 0).is_err(),
+            "STZG must be refused: memory tagging is outside the subset"
+        );
         assert_eq!(
             decode(0x04e0_e3e0, 0),
             Err(TranslationError::UnsupportedInstruction {
