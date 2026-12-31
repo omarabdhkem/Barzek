@@ -375,6 +375,26 @@ target, which is a stricter test than decoding. On this corpus the two agree wor
 which the reviewer checked by decoding every word of the same reductions and getting the
 same pair.
 
+## The refusal census over the pinned busybox, measured 2026-12-31 at `1103683`
+
+The five-library corpus above measures what the engine lowers. This is the other
+question a real program asks: how many of the words in a shipped binary the
+translator refuses. The binary is busybox for AArch64, sha256
+`61781806ad3650b0b9d2b3fc6971e2bffdca967af1a95375abd0578bafff14fb`, and the
+count comes from calling the tool over it rather than from a table:
+
+```
+cargo run -p translation-core --release --example refused_words -- busybox-arm64
+```
+
+| measurement | figure |
+| --- | --- |
+| `REFUSED 533 of 356715` (the tool's own line) | 533 of 356,715 executable words (0.15%); class 243 (scalar double precision) 63 of 160 |
+
+Earlier in the same day the figures were 600 refused and 130 in class 243, then
+567 and 97 after the scalar double arithmetic lowering, then 533 and 63 after
+the comparison.
+
 ## How to reproduce
 
 ```text
