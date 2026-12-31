@@ -104,6 +104,18 @@ pub enum VectorOperation {
     /// `UHSUB Vd, Vn, Vm`: unsigned halving subtract, `(Vn - Vm) >> 1` with the
     /// difference taken as a signed value and the shift arithmetic.
     UnsignedHalvingSub,
+    /// `UQSHL (register) Vd, Vn, Vm`: each element shifted by a signed count taken
+    /// from the second source, saturating toward the largest unsigned value.
+    UnsignedShiftLeft,
+    /// `UQRSHL Vd, Vn, Vm`: the same shift, with a right shift rounded by adding
+    /// half of the shift before it shifts.
+    UnsignedRoundingShiftLeft,
+    /// `ADDP Vd, Vn, Vm`: the sum of each adjacent pair across the two sources.
+    AddPairwise,
+    /// `UMINP Vd, Vn, Vm`: the unsigned minimum of each adjacent pair.
+    UnsignedMinPairwise,
+    /// `ORN Vd, Vn, Vm`: `Vn | ~Vm`, byte-wide.
+    Orn,
     /// `SSHL Vd, Vn, Vm`: shift each element left by the low byte of the
     /// corresponding element of the second source, negative shifts going right.
     SignedShiftLeft,
@@ -3398,6 +3410,21 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
             (1, 0b01110, 0b00 | 0b01) => VectorOperation::UnsignedAbsoluteDifference,
             // `size` 11 is undefined and `size` 10 is left to the refusal.
             (1, 0b00100, 0b00 | 0b01) => VectorOperation::UnsignedHalvingSub,
+            // `size` 11 is undefined and `size` 10 is left to the refusal.
+            (1, 0b01001, 0b00 | 0b01) => VectorOperation::UnsignedShiftLeft,
+            (1, 0b01011, 0b00 | 0b01) => VectorOperation::UnsignedRoundingShiftLeft,
+            // ORN is the fourth selector of the logical group: `size` 11 there
+            // is an operation, not a lane width.
+            (0, 0b00011, 0b11) => VectorOperation::Orn,
+            // ADDP and UMINP read the concatenation of the two sources. `size`
+            // 11 is undefined for both, and `size` 10 stays refused: the host
+            // has a 32-bit pairwise minimum and no 32-bit pairwise add.
+            (0, 0b10111, 0b00 | 0b01) => VectorOperation::AddPairwise,
+            // UMINP's opcode 10101 sits beside UMAXP's 10100, which is mapped
+            // just above to UnsignedMaxPairwise: the two differ in one bit and
+            // the engine already lowers the neighbour, so the pair is read as
+            // min and max of the same family.
+            (1, 0b10101, 0b00 | 0b01) => VectorOperation::UnsignedMinPairwise,
             // Everything else in this group is refused by name: the engine has
             // no vector unit for it, and an unknown operation must stop the
             // block rather than run as a no-op.
@@ -3583,7 +3610,7 @@ fn decode_shift(bits: u32) -> Shift {
     }
 }
 
-fn sign_extend(value: u64, bits: u32) -> i64 {
+pub(crate) fn sign_extend(value: u64, bits: u32) -> i64 {
     let shift = 64 - bits;
     ((value << shift) as i64) >> shift
 }
@@ -4136,8 +4163,20 @@ mod tests {
                 "0x{word:08x} is {name}"
             );
         }
-        // ORN has no variant, so size 11 refuses rather than borrowing one.
-        assert!(decode(0x4ee1_1c20, 0).is_err(), "orn is not modelled");
+        // ORN is the fourth selector of the same group: `orn v0.16b, v1.16b,
+        // v1.16b`. Its size field is the selector, so the decoded instruction
+        // carries the byte width the lowering uses and not the field value.
+        assert_eq!(
+            decode(0x4ee1_1c20, 0).expect("orn decodes"),
+            Arm64Instruction::VectorThreeSame {
+                rd: 0,
+                rn: 1,
+                rm: 1,
+                q: true,
+                size: 8,
+                op: VectorOperation::Orn,
+            }
+        );
         // CMHS is the unsigned compare at every size; the signed CMGE beside it
         // has no variant and refuses.
         assert_eq!(

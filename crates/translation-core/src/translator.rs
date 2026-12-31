@@ -25,7 +25,7 @@ use crate::memory::GuestMemory;
 /// code map hands a unit change shape, because the key names the entry and not
 /// the bytes: a body that now ends earlier, or a fragment that is now a body of
 /// its own, emits different code for the same entry offset and the same version.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 92;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 93;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -1193,7 +1193,212 @@ const fn indirect_call(instruction: Arm64Instruction) -> Option<(&'static str, u
     }
 }
 
+/// The address of the unsigned-shift helper, for the sandbox to call.
+pub(crate) fn vector_shift_bridge_address() -> usize {
+    vector_unsigned_shift_helper as *const () as usize
+}
+
+/// The address of the pairwise and logical helper, for the sandbox to call.
+pub(crate) fn vector_pairwise_bridge_address() -> usize {
+    vector_pairwise_helper as *const () as usize
+}
+
+/// `ADDP`, `UMINP` and `ORN`.
+///
+/// Same exception as the shift helper, for the same reason and at a smaller
+/// size: six words in the whole class on busybox, and semantics that are either
+/// cross-lane (`ADDP`, `UMINP` read the concatenation of the two sources, so
+/// every output lane is a sum or minimum of two named input lanes) or per-bit
+/// with a negation (`ORN`). Hand-emitting those would be right until it was
+/// silently wrong; the emitted path stays the default for everything that runs
+/// hot.
+///
+/// `kind_and_q` carries the operation in its low bits and the `Q` bit in bit 7,
+/// because a 64-bit arrangement zeroes the upper half of the destination and a
+/// helper that ignored that would leave the previous register contents there.
+pub(crate) extern "C" fn vector_pairwise_helper(
+    context: *mut GuestContext,
+    rd: u8,
+    rn: u8,
+    rm: u8,
+    size: u8,
+    kind_and_q: u8,
+) {
+    // SAFETY: the translated block passes its own live context, the register
+    // numbers come from the encoding, and the vector file is inside the sandbox
+    // the context points at.
+    let memory = unsafe { &mut *(*context).memory };
+    let width = usize::from(size);
+    let lanes = 16 / width;
+    let half = if kind_and_q & 0x80 == 0 { 8 } else { 16 };
+    let left = memory.vector_register(rn as usize);
+    let right = memory.vector_register(rm as usize);
+    let read = crate::interpreter::read_lane;
+    let write = crate::interpreter::write_lane;
+    let mut out = [0u8; 16];
+    match kind_and_q & 0x7f {
+        // ADDP: the manual's pairwise rule reads the second source's lanes
+        // first and the first source's after them, so lane 0 is `Vm[0]+Vm[1]`.
+        0 => {
+            let pick = |index: usize| -> u64 {
+                if index < lanes {
+                    read(&right[index * width..(index + 1) * width])
+                } else {
+                    let at = (index - lanes) * width;
+                    read(&left[at..at + width])
+                }
+            };
+            for lane in 0..lanes {
+                write(
+                    &mut out[lane * width..(lane + 1) * width],
+                    pick(lane * 2).wrapping_add(pick(lane * 2 + 1)),
+                );
+            }
+        }
+        // UMINP: the same read, with the unsigned minimum instead of the sum.
+        1 => {
+            let pick = |index: usize| -> u64 {
+                if index < lanes {
+                    read(&right[index * width..(index + 1) * width])
+                } else {
+                    let at = (index - lanes) * width;
+                    read(&left[at..at + width])
+                }
+            };
+            for lane in 0..lanes {
+                write(
+                    &mut out[lane * width..(lane + 1) * width],
+                    pick(lane * 2).min(pick(lane * 2 + 1)),
+                );
+            }
+        }
+        // ORN: `Vn | ~Vm`, per byte.
+        _ => {
+            for lane in 0..lanes {
+                let at = lane * width;
+                let a = read(&left[at..at + width]);
+                let b = read(&right[at..at + width]);
+                write(&mut out[at..at + width], a | !b);
+            }
+        }
+    }
+    out[half..].fill(0);
+    memory.set_vector_register(rd as usize, out);
+}
+
+/// `UQSHL (register)` and `UQRSHL`: an unsigned saturating shift by a per-lane
+/// signed count.
+///
+/// This is a helper rather than emitted code, and that is a deliberate exception
+/// worth naming: a call out to Rust per instruction costs more than the emitted
+/// sequences the other vector operations use, and it is acceptable here because
+/// the operation is rare (33 words of the 88 in this class on busybox, counted
+/// by `examples/three_same_census.rs`) and the semantics are
+/// fiddly enough that hand-emitting sixteen lanes of signed-count shifts would be
+/// right until it was silently wrong. The helper route is for operations that are
+/// rare and semantically awkward; it is not the default, and a hot operation
+/// belongs in the emitted path.
+///
+/// The count is the low `bits` of the corresponding element of the second source,
+/// read as a signed value. A count at or beyond the element width saturates to
+/// the largest value on the left and to zero on the right; a negative count
+/// shifts right; and the rounding form adds half of the shift before shifting.
+pub(crate) extern "C" fn vector_unsigned_shift_helper(
+    context: *mut GuestContext,
+    rd: u8,
+    rn: u8,
+    rm: u8,
+    size: u8,
+    round: u8,
+) {
+    // SAFETY: the translated block passes its own live context, the register
+    // numbers come from the encoding, and the vector file is inside the sandbox
+    // the context points at.
+    let memory = unsafe { &mut *(*context).memory };
+    let bits = u32::from(size) * 8;
+    let mask = if bits == 64 {
+        u64::MAX
+    } else {
+        (1u64 << bits) - 1
+    };
+    let value = memory.vector_register(rn as usize);
+    let count = memory.vector_register(rm as usize);
+    let read_lane = crate::interpreter::read_lane;
+    let write_lane = crate::interpreter::write_lane;
+    let mut out = [0u8; 16];
+    let lanes = 16 / size as usize;
+    for lane in 0..lanes {
+        let at = lane * size as usize;
+        let v = read_lane(&value[at..at + size as usize]) & mask;
+        let raw = read_lane(&count[at..at + size as usize]) & mask;
+        let shift = crate::arm64::sign_extend(raw, bits);
+        let result = unsigned_saturating_shift(v, shift, bits, round != 0);
+        write_lane(&mut out[at..at + size as usize], result);
+    }
+    memory.set_vector_register(rd as usize, out);
+}
+
+/// One lane of an unsigned saturating shift by a signed count.
+pub fn unsigned_saturating_shift(value: u64, count: i64, bits: u32, round: bool) -> u64 {
+    let mask = if bits == 64 {
+        u64::MAX
+    } else {
+        (1u64 << bits) - 1
+    };
+    let value = value & mask;
+    if count >= i64::from(bits) {
+        return mask;
+    }
+    if count > 0 {
+        let shifted = u128::from(value) << u32::try_from(count).expect("count fits");
+        return if shifted > u128::from(mask) {
+            mask
+        } else {
+            shifted as u64
+        };
+    }
+    let right = u32::try_from(-count).expect("count fits");
+    if right >= bits {
+        return 0;
+    }
+    let mut wide = u128::from(value);
+    if round && right > 0 {
+        wide += 1u128 << (right - 1);
+    }
+    ((wide >> right) as u64) & mask
+}
+
 /// Whether the translator lowers this instruction today.
+///
+/// The element sizes below are not a list of decisions, they are one rule read
+/// off the host. The host is x86-64 with SSE2 as the floor, and SSE2 answers
+/// these questions at these widths and no others:
+///
+/// - integer minimum, maximum, saturating add and saturating subtract exist at
+///   byte and word width (`pminub`/`pmaxub`/`paddsb`/`paddsw`/`psubusb`/
+///   `psubusw` and their signed twins), and at doubleword width only as
+///   *signed* operations or not at all - there is no unsigned 32-bit minimum
+///   and no 32-bit saturating add;
+/// - a byte-wise compare exists (`pcmpeqb`), and a word or doubleword compare
+///   only through the operations that are defined per width (`pcmpeqw`,
+///   `pcmpeqd`);
+/// - there is no variable shift of any width: a shift by a per-lane count is a
+///   scalar loop or nothing.
+///
+/// So an operation is lowered at a width when the host instruction computes
+/// *that width's* answer, and it is refused when the nearest host instruction
+/// would answer a different question. `CMHS` is the worked example: `pminub`
+/// compared against the second source is the byte question, so `CMHS` is
+/// lowered at byte and at doubleword (where the lowering is a scalar loop) and
+/// refused at word, where borrowing the byte form would produce a plausible
+/// wrong mask. `SQADD` is lowered at byte and word and refused at doubleword for
+/// the same reason in the other direction. A width whose lowering would answer
+/// a different question stays refused, and the refusal names the word rather
+/// than lowering to something right for the common case and wrong at the edge.
+///
+/// When a width is missing, the question to ask is which of these three it is:
+/// the host has no instruction for it, the lowering would answer the wrong
+/// question, or nobody has written it yet. Only the third one is a bug.
 const fn is_supported(instruction: Arm64Instruction) -> bool {
     matches!(
         instruction,
@@ -1336,12 +1541,28 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
                 ..
             }
             | Arm64Instruction::VectorThreeSame {
+                // `ADDP` and `UMINP` read the concatenation of both sources, and
+                // `ORN` is byte-wide: its `size` field is the operation selector,
+                // so it arrives here at 8 with a byte lowering.
+                op: arm64::VectorOperation::AddPairwise
+                    | arm64::VectorOperation::UnsignedMinPairwise,
+                size: 1 | 2,
+                ..
+            }
+            | Arm64Instruction::VectorThreeSame {
+                op: arm64::VectorOperation::Orn,
+                size: 8,
+                ..
+            }
+            | Arm64Instruction::VectorThreeSame {
                 op: arm64::VectorOperation::SignedSaturatingAdd
                     | arm64::VectorOperation::UnsignedSaturatingAdd
                     | arm64::VectorOperation::UnsignedMin
                     | arm64::VectorOperation::UnsignedMax
                     | arm64::VectorOperation::UnsignedSaturatingSub
-                    | arm64::VectorOperation::UnsignedHalvingSub,
+                    | arm64::VectorOperation::UnsignedHalvingSub
+                    | arm64::VectorOperation::UnsignedShiftLeft
+                    | arm64::VectorOperation::UnsignedRoundingShiftLeft,
                 size: 1 | 2,
                 ..
             }
@@ -1712,6 +1933,8 @@ const R11: u8 = 11;
 const RCX: u8 = 1;
 
 const RDX: u8 = 2;
+/// The first System V argument register, used by the shift helper's call.
+const RDI: u8 = 7;
 
 unsafe extern "C" {
     fn translation_core_read_memory_bridge();
@@ -5271,6 +5494,64 @@ impl Encoder {
                 self.code.extend_from_slice(select);
                 self.code.extend_from_slice(&[0x66, 0x41, 0x89, 0x40, at]); // mov [r8+at], ax
             }
+        } else if matches!(op, Op::AddPairwise | Op::UnsignedMinPairwise | Op::Orn) {
+            // A call rather than emitted lanes: see `vector_pairwise_helper`.
+            let kind: u32 = match op {
+                Op::AddPairwise => 0,
+                Op::UnsignedMinPairwise => 1,
+                _ => 2,
+            };
+            // `ORN` is byte-wide whatever its selector bits say; the other two
+            // carry their lane width.
+            let width = if op == Op::Orn { 1 } else { size };
+            let kind_and_q = kind | if q { 0x80 } else { 0 };
+            self.load_frame(RDI, CONTEXT_SLOT);
+            self.code.extend_from_slice(&[0x4c, 0x8b, 0x9f]);
+            self.code.extend_from_slice(
+                &(std::mem::offset_of!(GuestContext, memory) as i32).to_le_bytes(),
+            ); // mov r11, [rdi + memory]
+            self.code.extend_from_slice(&[0x4d, 0x8b, 0x9b]);
+            self.code.extend_from_slice(
+                &(std::mem::offset_of!(GuestMemory, vector_pairwise_bridge) as i32).to_le_bytes(),
+            ); // mov r11, [r11 + pairwise bridge]
+            self.code.extend_from_slice(&[0xbe]);
+            self.code.extend_from_slice(&u32::from(rd).to_le_bytes()); // mov esi, rd
+            self.code.extend_from_slice(&[0xba]);
+            self.code.extend_from_slice(&u32::from(rn).to_le_bytes()); // mov edx, rn
+            self.code.extend_from_slice(&[0xb9]);
+            self.code.extend_from_slice(&u32::from(rm).to_le_bytes()); // mov ecx, rm
+            self.code.extend_from_slice(&[0x41, 0xb8]);
+            self.code.extend_from_slice(&u32::from(width).to_le_bytes()); // mov r8d, width
+            self.code.extend_from_slice(&[0x41, 0xb9]);
+            self.code.extend_from_slice(&kind_and_q.to_le_bytes()); // mov r9d, kind|q
+            self.code.extend_from_slice(&[0x41, 0xff, 0xd3]); // call r11
+        } else if matches!(op, Op::UnsignedShiftLeft | Op::UnsignedRoundingShiftLeft) {
+            // A call rather than sixteen emitted lanes: see
+            // `vector_unsigned_shift_helper` for why this one is a helper.
+            self.load_frame(RDI, CONTEXT_SLOT);
+            self.code.extend_from_slice(&[0x4c, 0x8b, 0x9f]);
+            self.code.extend_from_slice(
+                &(std::mem::offset_of!(GuestContext, memory) as i32).to_le_bytes(),
+            ); // mov r11, [rdi + memory]
+            self.code.extend_from_slice(&[0x4d, 0x8b, 0x9b]);
+            self.code.extend_from_slice(
+                &(std::mem::offset_of!(GuestMemory, vector_shift_bridge) as i32).to_le_bytes(),
+            ); // mov r11, [r11 + bridge]
+            // `mov r32, imm32` takes four immediate bytes even for a value that
+            // fits in one; a single byte here desynchronises the stream and the
+            // block runs off into whatever the next bytes decode as.
+            self.code.extend_from_slice(&[0xbe]);
+            self.code.extend_from_slice(&u32::from(rd).to_le_bytes()); // mov esi, rd
+            self.code.extend_from_slice(&[0xba]);
+            self.code.extend_from_slice(&u32::from(rn).to_le_bytes()); // mov edx, rn
+            self.code.extend_from_slice(&[0xb9]);
+            self.code.extend_from_slice(&u32::from(rm).to_le_bytes()); // mov ecx, rm
+            self.code.extend_from_slice(&[0x41, 0xb8]);
+            self.code.extend_from_slice(&u32::from(size).to_le_bytes()); // mov r8d, size
+            self.code.extend_from_slice(&[0x41, 0xb9]);
+            let round = u32::from(op == Op::UnsignedRoundingShiftLeft);
+            self.code.extend_from_slice(&round.to_le_bytes()); // mov r9d, round
+            self.code.extend_from_slice(&[0x41, 0xff, 0xd3]); // call r11
         } else if op == Op::UnsignedHalvingSub {
             // Lane by lane, and deliberately not `psubb` plus a shift: the
             // difference is signed and the shift is arithmetic, so the wrapped
@@ -5338,7 +5619,10 @@ impl Encoder {
         let wrote_lanes_directly = op == Op::UnsignedMaxPairwise
             || (op == Op::CompareGreaterEqualUnsigned && size == 4)
             || (matches!(op, Op::UnsignedMin | Op::UnsignedMax) && size == 2)
-            || op == Op::UnsignedHalvingSub;
+            || matches!(
+                op,
+                Op::UnsignedHalvingSub | Op::UnsignedShiftLeft | Op::UnsignedRoundingShiftLeft
+            );
         if !wrote_lanes_directly {
             self.vector_store(rd, 0, q);
         }

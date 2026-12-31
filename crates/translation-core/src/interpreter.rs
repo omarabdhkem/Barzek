@@ -1072,8 +1072,14 @@ impl ReferenceInterpreter {
                     rm,
                     q,
                     size,
-                    op: crate::arm64::VectorOperation::UnsignedMaxPairwise,
-                } => {
+                    op,
+                } if matches!(
+                    op,
+                    crate::arm64::VectorOperation::UnsignedMaxPairwise
+                        | crate::arm64::VectorOperation::UnsignedMinPairwise
+                        | crate::arm64::VectorOperation::AddPairwise
+                ) =>
+                {
                     // The pairwise form reads the concatenation of the two
                     // sources - the second source's lanes first, the first
                     // source's after them - and writes one lane per adjacent
@@ -1094,10 +1100,16 @@ impl ReferenceInterpreter {
                     let mut out = [0u8; 16];
                     for lane in 0..lanes {
                         let at = lane * size as usize;
-                        write_lane(
-                            &mut out[at..at + size as usize],
-                            pick(lane * 2).max(pick(lane * 2 + 1)),
-                        );
+                        let first = pick(lane * 2);
+                        let second = pick(lane * 2 + 1);
+                        let value = match op {
+                            crate::arm64::VectorOperation::UnsignedMaxPairwise => first.max(second),
+                            crate::arm64::VectorOperation::UnsignedMinPairwise => first.min(second),
+                            // The sum wraps at the lane width, which is what the
+                            // architecture says and what `write_lane` masks to.
+                            _ => first.wrapping_add(second),
+                        };
+                        write_lane(&mut out[at..at + size as usize], value);
                     }
                     if !q {
                         out[8..].fill(0);
@@ -1132,9 +1144,14 @@ impl ReferenceInterpreter {
                             // Handled by the arm above, which needs both halves
                             // of the concatenation; this one keeps the match
                             // exhaustive without giving it a second meaning.
-                            crate::arm64::VectorOperation::UnsignedMaxPairwise => {
+                            crate::arm64::VectorOperation::UnsignedMaxPairwise
+                            | crate::arm64::VectorOperation::UnsignedMinPairwise
+                            | crate::arm64::VectorOperation::AddPairwise => {
                                 unreachable!("the pairwise form has its own arm")
                             }
+                            // `ORN` is `Vn | ~Vm`; the complement is taken at the
+                            // lane width by `write_lane`'s mask.
+                            crate::arm64::VectorOperation::Orn => a | !b,
                             crate::arm64::VectorOperation::Bit => {
                                 let d = read_lane(&destination[start..end]);
                                 (d & !b) | (a & b)
@@ -1183,6 +1200,22 @@ impl ReferenceInterpreter {
                                 } else {
                                     (b - a) & mask
                                 }
+                            }
+                            crate::arm64::VectorOperation::UnsignedShiftLeft => {
+                                crate::translator::unsigned_saturating_shift(
+                                    a,
+                                    crate::arm64::sign_extend(b, u32::from(size) * 8),
+                                    u32::from(size) * 8,
+                                    false,
+                                )
+                            }
+                            crate::arm64::VectorOperation::UnsignedRoundingShiftLeft => {
+                                crate::translator::unsigned_saturating_shift(
+                                    a,
+                                    crate::arm64::sign_extend(b, u32::from(size) * 8),
+                                    u32::from(size) * 8,
+                                    true,
+                                )
                             }
                             crate::arm64::VectorOperation::UnsignedHalvingSub => {
                                 halving_sub(a, b, size)
@@ -2280,7 +2313,7 @@ fn read_zero_register(registers: &[u64; 31], register: u8) -> u64 {
 }
 
 /// One lane of a vector register as an unsigned value.
-fn read_lane(bytes: &[u8]) -> u64 {
+pub(crate) fn read_lane(bytes: &[u8]) -> u64 {
     let mut value = 0u64;
     for (index, byte) in bytes.iter().enumerate() {
         value |= u64::from(*byte) << (8 * index);
@@ -2289,7 +2322,7 @@ fn read_lane(bytes: &[u8]) -> u64 {
 }
 
 /// Write one lane back, low byte first.
-fn write_lane(bytes: &mut [u8], value: u64) {
+pub(crate) fn write_lane(bytes: &mut [u8], value: u64) {
     for (index, byte) in bytes.iter_mut().enumerate() {
         *byte = (value >> (8 * index)) as u8;
     }

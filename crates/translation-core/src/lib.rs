@@ -34,4 +34,5 @@ pub use memory::GuestMemory;
 pub use runtime::{CALL_TARGET_FAULT, EngineError, Outcome, TranslationRuntime};
 pub use translator::{
     GUEST_MEMORY_FAULT, GuestContext, Options, STEP_BUDGET_FAULT, TRANSLATOR_CACHE_VERSION,
+    unsigned_saturating_shift,
 };
