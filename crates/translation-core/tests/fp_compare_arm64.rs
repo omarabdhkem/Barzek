@@ -240,3 +240,57 @@ fn an_unallocated_compare_word_is_refused_by_name() {
         );
     }
 }
+
+/// `fcmp d2, d3`: the same row with `Rn` 2 and `Rm` 3.
+const FCMP_D2_D3: u32 = 0x1e63_2040;
+/// `fcsel d0, d1, d0, eq`: the condition is the four bits above the group.
+const FCSEL_D0_D1_D0_EQ: u32 = 0x1e60_0c20;
+
+#[test]
+fn fcsel_picks_a_source_on_both_backends_from_the_flags() {
+    // The select is on the value's bits, so one source is a NaN with a payload:
+    // a lowering that reconstructed the number, or that selected on the number
+    // rather than on the bits, would not carry the payload through.
+    let nan_bits = 0x7ff8_0000_0000_1234u64;
+    let mut nan = [0u8; 16];
+    nan[..8].copy_from_slice(&nan_bits.to_le_bytes());
+    for (left, right, expected, why) in [
+        (
+            2.0f64,
+            2.0f64,
+            nan_bits,
+            "equal: the first source, bit for bit",
+        ),
+        (
+            2.0f64,
+            3.0f64,
+            5.0f64.to_bits(),
+            "not equal: the second source",
+        ),
+    ] {
+        let vectors = [
+            (0, double(5.0)),
+            (1, nan),
+            (2, double(left)),
+            (3, double(right)),
+        ];
+        let (_, vectors, _) = run(&[FCMP_D2_D3, FCSEL_D0_D1_D0_EQ], &vectors);
+        let value = u64::from_le_bytes(vectors[0][..8].try_into().unwrap());
+        assert_eq!(value, expected, "{why}");
+    }
+}
+
+#[test]
+fn fabs_clears_the_sign_bit_on_both_backends() {
+    // `fabs d2, d0` is in the `110000` one-source group, not the `010000` one
+    // `fmov` and `fneg` live in: accepting only the first left the two `fabs`
+    // words in busybox refused while `fneg` decoded, and nothing said why.
+    let mut negative = [0u8; 16];
+    negative[..8].copy_from_slice(&(-7.5f64).to_le_bytes());
+    let (_, vectors, _) = run(&[0x1e60_c002], &[(0, negative)]);
+    assert_eq!(
+        f64::from_le_bytes(vectors[2][..8].try_into().unwrap()),
+        7.5,
+        "the sign was cleared and the value kept"
+    );
+}
