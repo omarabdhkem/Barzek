@@ -25,7 +25,7 @@ use crate::memory::GuestMemory;
 /// code map hands a unit change shape, because the key names the entry and not
 /// the bytes: a body that now ends earlier, or a fragment that is now a body of
 /// its own, emits different code for the same entry offset and the same version.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 96;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 97;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -702,9 +702,25 @@ fn translate_unit_inner(
                 return Err(TranslationError::InvalidBranchTarget { target: absolute });
             }
             if !has_address(absolute as u64) {
-                // With a runtime, a call may leave the body: the target has to
-                // be an address the map holds, and it is resolved on execution.
-                let dispatchable = on_demand.is_some_and(|(_, map)| map.contains(absolute as u64));
+                // A branch that leaves every body this unit carries is the
+                // dispatcher's question, not this one's: the dispatcher names the
+                // address it could not enter, with the guest state that existed
+                // when the branch ran, and the run's discovery is what answers it.
+                // Asking the map here instead made a function untranslatable
+                // because of where one of its tail branches happened to point - a
+                // stub the symbol table does not cover was enough to make the
+                // epilogue that tail-calls it unreachable, which is how busybox's
+                // exit path died.
+                //
+                // A branch that stays inside a carried body is still this
+                // question: its target has to be an instruction the unit emits,
+                // and a mid-instruction address is refused here as it always was.
+                let carried = bodies.iter().any(|body| {
+                    let start = body.address;
+                    let address = absolute as u64;
+                    address >= start && address < start + body.code.len() as u64
+                });
+                let dispatchable = on_demand.is_some() && !carried;
                 if !dispatchable {
                     return Err(TranslationError::InvalidBranchTarget { target: absolute });
                 }
@@ -735,7 +751,16 @@ fn translate_unit_inner(
             *base,
             instructions,
             &has_address,
-            &|address: u64| on_demand.is_some_and(|(_, map)| map.contains(address)),
+            // Same rule as the validation above: on the on-demand path a target
+            // outside every carried body belongs to the dispatcher, which names
+            // it with the guest's state; a target inside one is still refused
+            // here unless it is an address the unit emits.
+            &|address: u64| {
+                on_demand.is_some()
+                    && !bodies.iter().any(|body| {
+                        address >= body.address && address < body.address + body.code.len() as u64
+                    })
+            },
             &|address: u64| branch_targets.contains(&address),
         )?);
     }

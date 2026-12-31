@@ -901,6 +901,39 @@ mod tests {
     const SUPERVISOR_CALL: [u32; 2] = [0xd400_0001, 0xd65f_03c0];
 
     #[test]
+    fn a_branch_out_of_every_carried_body_is_the_dispatchers_question() {
+        // `b 0x9000`, an address the map does not hold at all. The refusal has to
+        // name 0x9000 and come from the dispatcher, with the state the guest had
+        // when it branched. Refusing at translation time instead blames the unit
+        // that contained the branch, and it makes a function untranslatable
+        // because of where one of its tail branches happens to point - which is
+        // how busybox's exit epilogue became unreachable.
+        let runtime = TranslationRuntime::new(map_of(0x1000, &[0x1400_2000, 0xd65f_03c0]));
+        let mut memory = GuestMemory::new().expect("guest memory");
+        let mut context = context(&mut memory);
+
+        let error = runtime
+            .call(0x1000, &mut context)
+            .expect_err("nowhere to go");
+        match error {
+            EngineError::CallTarget { target, refusal } => {
+                assert_eq!(
+                    target, 0x9000,
+                    "the dispatcher names the address the guest branched to"
+                );
+                assert!(
+                    matches!(
+                        refusal,
+                        Some(TranslationError::CallTargetOutsideImage { .. })
+                    ),
+                    "and says the address is outside the image: {refusal:?}"
+                );
+            }
+            other => panic!("expected a call-target refusal, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn a_post_indexed_ldp_loads_x30_and_returns_through_it() {
         // `ldp x29, x30, [sp], #0x20; ret`: the load writes both registers and
         // the post-index moves SP after it. A lowering that read the pair after
