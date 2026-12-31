@@ -25,7 +25,7 @@ use crate::memory::GuestMemory;
 /// code map hands a unit change shape, because the key names the entry and not
 /// the bytes: a body that now ends earlier, or a fragment that is now a body of
 /// its own, emits different code for the same entry offset and the same version.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 92;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 93;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -5523,8 +5523,7 @@ impl Encoder {
             self.code.extend_from_slice(&[0x41, 0xb8]);
             self.code.extend_from_slice(&u32::from(width).to_le_bytes()); // mov r8d, width
             self.code.extend_from_slice(&[0x41, 0xb9]);
-            self.code
-                .extend_from_slice(&u32::from(kind_and_q).to_le_bytes()); // mov r9d, kind|q
+            self.code.extend_from_slice(&kind_and_q.to_le_bytes()); // mov r9d, kind|q
             self.code.extend_from_slice(&[0x41, 0xff, 0xd3]); // call r11
         } else if matches!(op, Op::UnsignedShiftLeft | Op::UnsignedRoundingShiftLeft) {
             // A call rather than sixteen emitted lanes: see

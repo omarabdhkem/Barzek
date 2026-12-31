@@ -123,12 +123,11 @@ fn assert_not_stale() {
                 if name != "target" {
                     newest_source(&path, newest);
                 }
-            } else if name.ends_with(".rs") || name == "Cargo.toml" {
-                if let Ok(stamp) = entry.metadata().and_then(|m| m.modified()) {
-                    if stamp > newest.0 {
-                        *newest = (stamp, path.display().to_string());
-                    }
-                }
+            } else if (name.ends_with(".rs") || name == "Cargo.toml")
+                && let Ok(stamp) = entry.metadata().and_then(|m| m.modified())
+                && stamp > newest.0
+            {
+                *newest = (stamp, path.display().to_string());
             }
         }
     }

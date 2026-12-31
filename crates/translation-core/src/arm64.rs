@@ -4163,8 +4163,20 @@ mod tests {
                 "0x{word:08x} is {name}"
             );
         }
-        // ORN has no variant, so size 11 refuses rather than borrowing one.
-        assert!(decode(0x4ee1_1c20, 0).is_err(), "orn is not modelled");
+        // ORN is the fourth selector of the same group: `orn v0.16b, v1.16b,
+        // v1.16b`. Its size field is the selector, so the decoded instruction
+        // carries the byte width the lowering uses and not the field value.
+        assert_eq!(
+            decode(0x4ee1_1c20, 0).expect("orn decodes"),
+            Arm64Instruction::VectorThreeSame {
+                rd: 0,
+                rn: 1,
+                rm: 1,
+                q: true,
+                size: 8,
+                op: VectorOperation::Orn,
+            }
+        );
         // CMHS is the unsigned compare at every size; the signed CMGE beside it
         // has no variant and refuses.
         assert_eq!(
