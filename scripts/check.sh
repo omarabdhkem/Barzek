@@ -18,10 +18,24 @@
 # run without it - they exercise what they can without the binary and say so.
 #
 # Usage:
-#   scripts/check.sh          everything
+#   scripts/check.sh          everything, on a clean build of the crate under
+#                             change
 #   scripts/check.sh --fast   the same minus the slow steps, for the loop
 #                             between commits: no release build, no release
-#                             tests, no bench build, no differential suite
+#                             tests, no bench build, no differential suite, and
+#                             no clean
+#
+# What each mode guarantees:
+#
+#   default   `cargo clean -p translation-core` in both profiles before anything
+#             runs, so every test is compiled against the sources in the tree.
+#             This is the mode CI runs and the mode a bundle is cut on.
+#   --fast    no clean. It can report green on a stale artifact: a test binary
+#             from before an edit, a fingerprint that looks fresh because the
+#             edit and the build landed in the same second, or a release rlib
+#             from an older enum while the debug one is current. All three have
+#             happened here. The opt-out is typed on purpose - the safe path is
+#             the one you get by asking for nothing.
 #
 set -euo pipefail
 
@@ -38,6 +52,12 @@ fi
 step() {
   printf '\n== %s\n' "$1"
 }
+
+if [ "$fast" -eq 0 ]; then
+  step "clean: both profiles of the crate under change"
+  cargo clean -p translation-core
+  cargo clean -p translation-core --release
+fi
 
 step "docs index: every page under docs/ is linked from the index"
 python3 scripts/check-docs-index.py
