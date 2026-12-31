@@ -25,7 +25,7 @@ use crate::memory::GuestMemory;
 /// code map hands a unit change shape, because the key names the entry and not
 /// the bytes: a body that now ends earlier, or a fragment that is now a body of
 /// its own, emits different code for the same entry offset and the same version.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 95;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 96;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -1018,6 +1018,7 @@ fn discover_unit_blocks(
             | Arm64Instruction::VectorDuplicateGeneral { .. }
             | Arm64Instruction::NarrowShift { .. }
             | Arm64Instruction::VectorCompareZero { .. }
+            | Arm64Instruction::VectorExtract { .. }
             | Arm64Instruction::VectorLoadPreIndex { .. }
             | Arm64Instruction::VectorLoadStructure { .. }
             | Arm64Instruction::VectorLoadStructurePair { .. }
@@ -1557,6 +1558,7 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::NarrowShift { .. }
             | Arm64Instruction::VectorLoadPreIndex { .. }
             | Arm64Instruction::VectorCompareZero { .. }
+            | Arm64Instruction::VectorExtract { .. }
             // The 128-bit vector pair, offset form only: the image's class is
             // this one, and the indexed forms need the writeback the lowerer
             // does not do yet.
@@ -3988,6 +3990,13 @@ impl Encoder {
             Arm64Instruction::VectorCompareZero { rd, rn, q } => {
                 self.lower_vector_compare_zero(rd, rn, q)
             }
+            Arm64Instruction::VectorExtract {
+                rd,
+                rn,
+                rm,
+                q,
+                imm4,
+            } => self.lower_vector_extract(rd, rn, rm, q, imm4),
             Arm64Instruction::AtomicLoadAdd {
                 rt, rn, rs, width, ..
             } => self.lower_atomic_load_add(rt, rn, rs, width),
@@ -4494,6 +4503,44 @@ impl Encoder {
         // The helper returns the old value in RAX; the destination is written
         // through the block's own register path so it survives the exit.
         self.store_register_or_discard(rt, RAX);
+    }
+
+    /// `EXT`: copy the window that starts at byte `imm` of the two sources laid
+    /// end to end.
+    ///
+    /// Emitted rather than called out to a helper, and the reason is the one the
+    /// shift forms do not have: `imm` is a field of the instruction, so the
+    /// splice is at a fixed offset that the translator knows while it is
+    /// emitting. A byte-granular copy at a constant offset is a handful of
+    /// moves; a variable offset would have been a helper.
+    fn lower_vector_extract(&mut self, rd: u8, rn: u8, rm: u8, q: bool, imm4: u8) {
+        self.vector_address_into(R8, rd);
+        self.vector_address_into(R9, rn);
+        self.vector_address_into(R10, rm);
+        let len = if q { 16u8 } else { 8u8 };
+        let start = usize::from(imm4);
+        let len_usize = usize::from(len);
+        for byte in 0..len {
+            let at = start + usize::from(byte);
+            // ModRM for `[r9 + disp8]` is 0x41 and for `[r10 + disp8]` is 0x42:
+            // the register number is the rm field with REX.B set, and the source
+            // of the load is `al` in both.
+            let (modrm, offset) = if at < len_usize {
+                (0x41u8, at)
+            } else {
+                (0x42u8, at - len_usize)
+            };
+            // movzx eax, byte [r9|r10 + offset]
+            self.code
+                .extend_from_slice(&[0x41, 0x0f, 0xb6, modrm, offset as u8]);
+            // mov [r8 + byte], al
+            self.code.extend_from_slice(&[0x41, 0x88, 0x40, byte]);
+        }
+        if !q {
+            // A 64-bit arrangement zeroes the upper half of the destination.
+            self.code
+                .extend_from_slice(&[0x49, 0xc7, 0x41, 0x08, 0, 0, 0, 0]);
+        }
     }
 
     fn lower_vector_compare_zero(&mut self, rd: u8, rn: u8, q: bool) {

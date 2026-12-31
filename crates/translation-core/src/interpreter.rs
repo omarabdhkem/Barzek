@@ -1144,6 +1144,28 @@ impl ReferenceInterpreter {
                     memory.set_vector_register(rd as usize, out);
                     next_pc
                 }
+                I::VectorExtract {
+                    rd,
+                    rn,
+                    rm,
+                    q,
+                    imm4,
+                } => {
+                    let left = memory.vector_register(rn as usize);
+                    let right = memory.vector_register(rm as usize);
+                    let len = if q { 16 } else { 8 };
+                    // The window is taken from the two sources laid end to end,
+                    // low half first: that is the concatenation the manual
+                    // defines, not the two 16-byte registers.
+                    let mut window = [0u8; 32];
+                    window[..len].copy_from_slice(&left[..len]);
+                    window[len..2 * len].copy_from_slice(&right[..len]);
+                    let start = usize::from(imm4);
+                    let mut out = [0u8; 16];
+                    out[..len].copy_from_slice(&window[start..start + len]);
+                    memory.set_vector_register(rd as usize, out);
+                    next_pc
+                }
                 I::VectorThreeSame {
                     rd,
                     rn,
