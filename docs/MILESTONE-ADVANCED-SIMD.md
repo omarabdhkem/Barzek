@@ -179,3 +179,28 @@ file, is a different measurement and has to be labelled as one.
 The three-same class itself closed at 88 of 88, having refused 6 when it started:
 three `addp v0.16b` (`0x4e20bc00`, `0x4e22bc20`, `0x4e22bc45`), two `uminp
 v0.16b` (`0x6e20ac00`, `0x6e22ac20`) and one `orn v0.16b` (`0x4ee01c60`).
+
+## Naming an instruction
+
+A word is named by a disassembler, not by reading a table by eye. The method:
+disassemble the exact word with capstone, assemble the resulting text back with
+keystone, and require that it produces the same word; then read the manual's
+encoding row and check that every fixed field of the row matches the word's
+bits. A tool that does not round-trip is a signal that the naming is not settled,
+and a row read by eye has produced two wrong mnemonics in one night.
+
+The stop that followed the three-same class was named that way: `0x0e209800`
+disassembles to `cmeq v0.8b, v0.8b, #0`, assembles back to `0x0e209800`, and the
+manual's row fixes bits 15:10 as `100110`, which is what the word carries. It is
+the 8-byte arrangement of a compare against zero, and the engine decoded only the
+16-byte one, so the fix is the arrangement and not the comparison.
+
+### When the assembler cannot produce the form
+
+The round-trip is the preferred evidence and the strongest. Keystone cannot
+assemble every extension - the LSE atomics, for one - so the standard has a
+fallback rather than an exception: two independent disassemblers agreeing on the
+text, plus the manual's encoding row matching every fixed field of the word. That
+is weaker evidence than a round-trip and is labelled as weaker wherever it is
+used. Capstone alone is not enough, and a table read by eye is not evidence at
+all.

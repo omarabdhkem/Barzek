@@ -869,12 +869,39 @@ impl ReferenceInterpreter {
                     }
                     next_pc
                 }
-                I::VectorCompareZero { rd, rn } => {
+                I::AtomicLoadAdd {
+                    rt,
+                    rn,
+                    rs,
+                    width,
+                    acquire: _,
+                    release: _,
+                } => {
+                    // One guest thread, so this is a load, an add and a store:
+                    // the ordering bits have nothing to order against. See
+                    // `translator::atomic_load_add_helper` for the promise this
+                    // rests on.
+                    let base = if rn == 31 { sp } else { registers[rn as usize] };
+                    let addend = if rs == 31 { 0 } else { registers[rs as usize] };
+                    let mask = if width == 8 {
+                        u64::MAX
+                    } else {
+                        (1u64 << (u32::from(width) * 8)) - 1
+                    };
+                    let old = memory.read_width(base, u64::from(width))? & mask;
+                    memory.write_width(base, u64::from(width), old.wrapping_add(addend) & mask)?;
+                    if rt != 31 {
+                        registers[rt as usize] = old;
+                    }
+                    next_pc
+                }
+                I::VectorCompareZero { rd, rn, q } => {
                     // Each lane is all ones when the source lane is zero and
                     // zero otherwise, which is what the manual's loop says.
                     let source = memory.vector_register(rn as usize);
                     let mut out = [0u8; 16];
-                    for lane in 0..16usize {
+                    let lanes = if q { 16usize } else { 8 };
+                    for lane in 0..lanes {
                         out[lane] = if source[lane] == 0 { 0xff } else { 0x00 };
                     }
                     memory.set_vector_register(rd as usize, out);

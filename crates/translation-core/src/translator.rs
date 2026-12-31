@@ -25,7 +25,7 @@ use crate::memory::GuestMemory;
 /// code map hands a unit change shape, because the key names the entry and not
 /// the bytes: a body that now ends earlier, or a fragment that is now a body of
 /// its own, emits different code for the same entry offset and the same version.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 93;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 95;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -1203,6 +1203,59 @@ pub(crate) fn vector_pairwise_bridge_address() -> usize {
     vector_pairwise_helper as *const () as usize
 }
 
+/// The address of the atomic load-add helper, for the sandbox to call.
+pub(crate) fn atomic_load_add_bridge_address() -> usize {
+    atomic_load_add_helper as *const () as usize
+}
+
+/// `LDADD`, `LDADDA`, `LDADDL`, `LDADDAL`: read a 32- or 64-bit guest value,
+/// add a register to it, write the sum back, and leave the old value in the
+/// destination register.
+///
+/// **This is exact because the guest has one thread.** The emulator runs one
+/// guest thread: `clone` is answered as a fork that copies the address space and
+/// runs the child to its exit inside the parent's loop, so two guest threads can
+/// never be resident, and the acquire and release bits have nothing to order
+/// against. Under any model with two guest threads this lowering is a wrong
+/// answer, not a slow one - a thread model invalidates it, and the ordered forms
+/// would have to become real barriers.
+pub(crate) extern "C" fn atomic_load_add_helper(
+    context: *mut GuestContext,
+    rn: u8,
+    rs: u8,
+    width: u8,
+) -> u64 {
+    // SAFETY: the translated block passes its own live context, the register
+    // numbers come from the encoding, and the memory is inside the sandbox the
+    // context points at.
+    let context = unsafe { &mut *context };
+    let base = if rn == 31 {
+        context.sp
+    } else {
+        context.registers[rn as usize]
+    };
+    let addend = if rs == 31 {
+        0
+    } else {
+        context.registers[rs as usize]
+    };
+    let memory = unsafe { &mut *context.memory };
+    let mask = if width == 8 {
+        u64::MAX
+    } else {
+        (1u64 << (u32::from(width) * 8)) - 1
+    };
+    let old = memory.read_width(base, u64::from(width)).unwrap_or(0) & mask;
+    let sum = old.wrapping_add(addend) & mask;
+    memory
+        .write_width(base, u64::from(width), sum)
+        .unwrap_or_default();
+    // The old value is returned rather than written into the destination here:
+    // the block keeps the guest's registers in its own frame and writes them
+    // back on exit, so a direct write to the context would be overwritten.
+    old
+}
+
 /// `ADDP`, `UMINP` and `ORN`.
 ///
 /// Same exception as the shift helper, for the same reason and at a smaller
@@ -1538,6 +1591,10 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
                 // `max - min`; the word form is the same three instructions.
                 op: arm64::VectorOperation::UnsignedAbsoluteDifference,
                 size: 1 | 2,
+                ..
+            }
+            | Arm64Instruction::AtomicLoadAdd {
+                width: 4 | 8,
                 ..
             }
             | Arm64Instruction::VectorThreeSame {
@@ -3928,9 +3985,12 @@ impl Encoder {
             Arm64Instruction::VectorLoadPreIndex { rt, rn, offset } => {
                 self.lower_vector_load_pre_index(rt, rn, offset)
             }
-            Arm64Instruction::VectorCompareZero { rd, rn } => {
-                self.lower_vector_compare_zero(rd, rn)
+            Arm64Instruction::VectorCompareZero { rd, rn, q } => {
+                self.lower_vector_compare_zero(rd, rn, q)
             }
+            Arm64Instruction::AtomicLoadAdd {
+                rt, rn, rs, width, ..
+            } => self.lower_atomic_load_add(rt, rn, rs, width),
             Arm64Instruction::VectorThreeSame {
                 rd,
                 rn,
@@ -4410,10 +4470,37 @@ impl Encoder {
     ///
     /// Lane by lane: a byte compare, a set-if-equal and a negation, which turns
     /// the 0/1 flag into the 0x00/0xff mask the architecture defines.
-    fn lower_vector_compare_zero(&mut self, rd: u8, rn: u8) {
+    /// `LDADD` and its ordered forms: a call to `atomic_load_add_helper`.
+    ///
+    /// The acquire and release bits are not passed, because with one guest
+    /// thread they order nothing; the helper's comment says so, and a thread
+    /// model would have to pass them and act on them.
+    fn lower_atomic_load_add(&mut self, rt: u8, rn: u8, rs: u8, width: u8) {
+        self.load_frame(RDI, CONTEXT_SLOT);
+        self.code.extend_from_slice(&[0x4c, 0x8b, 0x9f]);
+        self.code
+            .extend_from_slice(&(std::mem::offset_of!(GuestContext, memory) as i32).to_le_bytes());
+        self.code.extend_from_slice(&[0x4d, 0x8b, 0x9b]);
+        self.code.extend_from_slice(
+            &(std::mem::offset_of!(GuestMemory, atomic_bridge) as i32).to_le_bytes(),
+        );
+        self.code.extend_from_slice(&[0xbe]);
+        self.code.extend_from_slice(&u32::from(rn).to_le_bytes()); // mov esi, rn
+        self.code.extend_from_slice(&[0xba]);
+        self.code.extend_from_slice(&u32::from(rs).to_le_bytes()); // mov edx, rs
+        self.code.extend_from_slice(&[0xb9]);
+        self.code.extend_from_slice(&u32::from(width).to_le_bytes()); // mov ecx, width
+        self.code.extend_from_slice(&[0x41, 0xff, 0xd3]); // call r11
+        // The helper returns the old value in RAX; the destination is written
+        // through the block's own register path so it survives the exit.
+        self.store_register_or_discard(rt, RAX);
+    }
+
+    fn lower_vector_compare_zero(&mut self, rd: u8, rn: u8, q: bool) {
         self.vector_address_into(R10, rn);
         self.vector_address_into(R9, rd);
-        for lane in 0..16u8 {
+        let lanes = if q { 16u8 } else { 8u8 };
+        for lane in 0..lanes {
             // movzx eax, byte [r10 + lane]
             self.code.extend_from_slice(&[0x41, 0x0f, 0xb6, 0x42, lane]);
             // test eax, eax
@@ -4424,6 +4511,11 @@ impl Encoder {
             self.code.extend_from_slice(&[0xf6, 0xd8]);
             // mov [r9 + lane], al
             self.code.extend_from_slice(&[0x41, 0x88, 0x41, lane]);
+        }
+        if !q {
+            // A 64-bit arrangement zeroes the upper half of the destination.
+            self.code
+                .extend_from_slice(&[0x49, 0xc7, 0x41, 0x08, 0, 0, 0, 0]); // mov qword [r9+8], 0
         }
     }
 
