@@ -272,6 +272,36 @@ from a fresh `ls-remote` in the same run** - this repository is pushed by URL, s
 there is no remote-tracking ref and the bare `--force-with-lease` rejects with
 `stale info`. Without the fresh SHA it is a `--force` with extra typing.
 
+## What ships in a release, and where a private file goes
+
+A release artifact carries **the clean engine and the source, ready to work from,
+and nothing else**. Two mechanisms enforce that, and they are the only two:
+
+1. **The packaging workflow decides what a bundle contains.**
+   `.github/workflows/release-artifacts.yml` names its contents in one place:
+   `RUNTIME_FILES` (`LICENSE README.md SHA256SUMS.txt libproxy_bridge.so`),
+   `CORE_SRC_DIRS` (`crates docs`), `CORE_SRC_FILES`
+   (`Cargo.toml Cargo.lock Makefile README.md LICENSE`) and `OPTIONAL_SRC_FILES`
+   (`CONTRIBUTING.md CODE_OF_CONDUCT.md SECURITY.md`). Packaging and verification
+   both read those lists, so the two cannot drift.
+2. **`.gitattributes` keeps developer and agent tooling out of the archives
+   GitHub builds on its own** - `/.github`, `/.opencode`, `/.devcontainer`,
+   `/AGENTS.md`, `/CLAUDE.md`, `/.gitattributes`, `/.gitignore`,
+   `/.git-blame-ignore-revs` are all `export-ignore`.
+
+**Consequence worth knowing before adding a directory:** the bundle lists are
+explicit, so **a new top-level directory is excluded by construction** - it is
+tracked, another agent gets it from the clone, and it never reaches a release.
+A private or development document therefore belongs in a top-level directory of
+its own, not under `docs/`, which ships. Putting it under `docs/` publishes it.
+
+**What this does not do:** it does not keep anything out of the repository. A file
+that is gitignored is not in the clone either, so another agent cannot continue
+from it. `.gitignore` is for tool state - caches and scratch - and **not** for
+documents. `AGENTS.md` and `CLAUDE.md` are therefore **tracked**, so a fresh clone
+has them, and `export-ignore` alone keeps them out of a release. That is the
+settled rule in all three repositories: **tracked, never shipped.**
+
 ## Merge rules
 
 A merge is valid only when all five of these hold, and each one is checkable by
