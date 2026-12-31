@@ -1,5 +1,12 @@
 # A second oracle for the reference interpreter
 
+**The method this page is about is differential testing, and the reference it
+compares against is the interpreter used as a semantic oracle.** Those are the
+field's words and this page uses them, because the second one carries the problem
+inside it: an oracle that can be wrong in the same direction as the thing it checks
+is not an outside check at all. [`GLOSSARY.md`](GLOSSARY.md) defines both terms; this
+page is about the oracles that are not this codebase.
+
 The differential harness compares the translator against the reference
 interpreter. Both are ours. When the interpreter is wrong, the translator
 inherits the same wrong answer, the two agree, and the harness goes green while
