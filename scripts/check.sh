@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 #
-# Every check a merge has to pass, in the order that fails cheapest first, and
-# the whole thing stops at the first failure.
+# Every check a merge has to pass. CI runs this script and nothing else, so the
+# local gate and the CI gate are the same gate; before that they were two lists
+# and they drifted, which is how a pull request went up with a stale cache
+# version after a green local run.
 #
 # The order is the point as much as the list. A format or docs failure costs a
 # second and a full test run costs minutes, so the cheap ones come first; and
@@ -9,11 +11,17 @@
 # certifies nothing. `scripts/check.sh && git commit ...` is the shape: the
 # commit does not happen if any check did not pass.
 #
+# The one thing this cannot do locally is install the aarch64 oracle toolchain:
+# that step downloads a pinned qemu-user-static archive over the network, which
+# is a property of the runner and not of the tree. It stays in
+# `.github/workflows/rust-ci.yml`'s differential job, and the oracle tests here
+# run without it - they exercise what they can without the binary and say so.
+#
 # Usage:
-#   scripts/check.sh          everything, including the release tests and the
-#                             bench build
-#   scripts/check.sh --fast   the same minus the two slow steps, for the loop
-#                             between commits
+#   scripts/check.sh          everything
+#   scripts/check.sh --fast   the same minus the slow steps, for the loop
+#                             between commits: no release build, no release
+#                             tests, no bench build, no differential suite
 #
 set -euo pipefail
 
@@ -46,21 +54,53 @@ python3 scripts/check-cache-version.py
 step "the engine names no consumer"
 scripts/check-core-seam.sh
 
+step "version: the workspace version matches the newest tag"
+# A shallow checkout carries no tags, and the check refuses to pass without one
+# rather than skipping: a version that can drift is what produced the
+# 0.6.0-under-v1.0.0 mismatch.
+git fetch --tags --force --quiet origin || true
+python3 scripts/check-version.py
+
 step "format"
 cargo fmt --all -- --check
+
+step "build debug"
+cargo build --workspace --locked
 
 step "clippy"
 cargo clippy --workspace --all-targets --locked -- -D warnings
 
+# The proxy-bridge cross-compilation tests skip when no cross toolchain is
+# present, and a skip that nobody notices is how a test stops being run. The
+# requirement is therefore "when the toolchain is there, it must be used": CI
+# has clang, so on CI these tests run or the gate fails; a workstation without
+# clang skips them and says so in the log rather than failing on a tool it
+# cannot install.
+if command -v clang >/dev/null 2>&1; then
+  export OEM_REQUIRE_CROSS_TOOLCHAIN=1
+else
+  echo "note: clang is not in PATH, so the cross-compilation tests will skip"
+fi
+
 step "tests"
 cargo test --workspace --locked
 
+step "decoder coverage"
+python3 scripts/check-coverage.py
+
 if [ "$fast" -eq 0 ]; then
+  step "build release"
+  cargo build --workspace --release --locked
+
   step "tests (release)"
   cargo test --workspace --release --locked
 
   step "benches build"
   cargo bench --workspace --no-run --locked
+
+  step "differential: the reference interpreter against the translator"
+  cargo test -p translation-core --test differential --locked
+  cargo test -p translation-core --test randomized_oracle --locked
 fi
 
 printf '\nall checks passed\n'

@@ -25,7 +25,7 @@ use crate::memory::GuestMemory;
 /// code map hands a unit change shape, because the key names the entry and not
 /// the bytes: a body that now ends earlier, or a fragment that is now a body of
 /// its own, emits different code for the same entry offset and the same version.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 90;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 91;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -1020,6 +1020,7 @@ fn discover_unit_blocks(
             | Arm64Instruction::VectorCompareZero { .. }
             | Arm64Instruction::VectorLoadPreIndex { .. }
             | Arm64Instruction::VectorLoadStructure { .. }
+            | Arm64Instruction::VectorLoadStructurePair { .. }
             | Arm64Instruction::VectorLoadStore { .. }
             | Arm64Instruction::VectorLoadStoreRegisterOffset { .. } => {
                 if index + 1 < len {
@@ -1294,6 +1295,7 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
                 ..
             }
             | Arm64Instruction::VectorLoadStructure { .. }
+            | Arm64Instruction::VectorLoadStructurePair { .. }
             | Arm64Instruction::NarrowShift { .. }
             | Arm64Instruction::VectorLoadPreIndex { .. }
             | Arm64Instruction::VectorCompareZero { .. }
@@ -1319,7 +1321,10 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             // instructions above SSE2, so they stay refused rather than lower to
             // something that is right for the common case and wrong at the edge.
             | Arm64Instruction::VectorThreeSame {
-                op: arm64::VectorOperation::CompareEqual,
+                // `BIC` is bitwise, so the element size is the register width
+                // question and not a lane question: one lowering covers it.
+                op: arm64::VectorOperation::Bic
+                    | arm64::VectorOperation::CompareEqual,
                 size: 1 | 2 | 4,
                 ..
             }
@@ -1559,6 +1564,7 @@ fn discover_basic_blocks(
             | Arm64Instruction::VectorCompareZero { .. }
             | Arm64Instruction::VectorLoadPreIndex { .. }
             | Arm64Instruction::VectorLoadStructure { .. }
+            | Arm64Instruction::VectorLoadStructurePair { .. }
             | Arm64Instruction::VectorLoadStore { .. }
             | Arm64Instruction::VectorLoadStoreRegisterOffset { .. } => {
                 if index + 1 < len {
@@ -3675,6 +3681,13 @@ impl Encoder {
                 writeback,
                 index,
             } => self.lower_vector_load_structure(rt, rn, bytes, writeback, index),
+            Arm64Instruction::VectorLoadStructurePair {
+                rt,
+                rt2,
+                rn,
+                writeback,
+                index,
+            } => self.lower_vector_load_structure_pair(rt, rt2, rn, writeback, index),
             Arm64Instruction::NarrowShift { rd, rn, shift } => {
                 self.lower_vector_narrow_shift(rd, rn, shift)
             }
@@ -4044,6 +4057,64 @@ impl Encoder {
                     self.alu_register(0x03, R11, RAX); // add r11, rax
                 }
                 None => self.add_immediate(R11, i32::from(bytes)),
+            }
+            self.store_stack_or_register(rn, R11);
+        }
+    }
+
+    /// `LD1 {Vt.16B, Vt2.16B}, [Xn]`: two sixteen-byte structures.
+    ///
+    /// Both halves are read into the frame before either vector register is
+    /// written, so a fault on the second half leaves the first register as it was
+    /// and leaves the base unwritten - the order a naive implementation gets
+    /// wrong, because the natural way to write this is to load and store one half
+    /// and then the other.
+    fn lower_vector_load_structure_pair(
+        &mut self,
+        rt: u8,
+        rt2: u8,
+        rn: u8,
+        writeback: bool,
+        index: Option<u8>,
+    ) {
+        let base_disp = if rn == 31 {
+            SP_OFFSET
+        } else {
+            register_offset(rn as usize)
+        };
+        self.load_frame(R11, base_disp);
+        self.store_frame(HELPER_ADDRESS_SLOT, R11);
+        self.record_access_pc();
+        self.call_memory_helper16b(true);
+        for half in 0..2usize {
+            self.load_frame(RAX, SCRATCH_SLOT + half * 8);
+            self.store_frame(TEMP_SLOT + half * 8, RAX);
+        }
+        self.load_frame(R11, base_disp);
+        self.add_immediate(R11, 16);
+        self.store_frame(HELPER_ADDRESS_SLOT, R11);
+        self.record_access_pc();
+        self.call_memory_helper16b(true);
+        self.vector_address_into(R10, rt2);
+        for half in 0..2usize {
+            self.load_frame(RAX, SCRATCH_SLOT + half * 8);
+            self.code
+                .extend_from_slice(&[0x49, 0x89, 0x42, (half * 8) as u8]); // mov [r10+half*8], rax
+        }
+        self.vector_address_into(R10, rt);
+        for half in 0..2usize {
+            self.load_frame(RAX, TEMP_SLOT + half * 8);
+            self.code
+                .extend_from_slice(&[0x49, 0x89, 0x42, (half * 8) as u8]);
+        }
+        if writeback {
+            self.load_frame(R11, base_disp);
+            match index {
+                Some(rm) => {
+                    self.load_frame(RAX, register_offset(rm as usize));
+                    self.alu_register(0x03, R11, RAX); // add r11, rax
+                }
+                None => self.add_immediate(R11, 32),
             }
             self.store_stack_or_register(rn, R11);
         }
@@ -5148,6 +5219,14 @@ impl Encoder {
                 // mov [r10 + lane], al
                 self.code.extend_from_slice(&[0x41, 0x88, 0x42, lane]);
             }
+        } else if op == Op::Bic {
+            // `BIC` is `Vn & ~Vm` per bit. `pandn xmm0, xmm1` computes
+            // `~xmm0 & xmm1`, which is the operands the wrong way round, so the
+            // second source is moved into the scratch and the first is passed as
+            // the source of the `pandn`: `xmm2 = ~Vm & Vn`.
+            self.code.extend_from_slice(&[0x66, 0x0f, 0x6f, 0xd1]); // movdqa xmm2, xmm1
+            self.code.extend_from_slice(&[0x66, 0x0f, 0xdf, 0xd0]); // pandn xmm2, xmm0
+            self.code.extend_from_slice(&[0x66, 0x0f, 0x6f, 0xc2]); // movdqa xmm0, xmm2
         } else if op == Op::Bit {
             // `BIT` is the one three-same operation whose destination is also an
             // operand, so it is not one host opcode. With `xmm0` = Vn and
