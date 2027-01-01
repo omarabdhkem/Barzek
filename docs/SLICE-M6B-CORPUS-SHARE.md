@@ -43,12 +43,18 @@ The question is whether a refusal that drags no other body's translation is wort
 
 Four commits, in this order, each green on its own:
 
-1. **the control library** - `scripts/fixtures/control-lib/control.c`, `scripts/build-control-lib.sh` with its three assertions, the built `.so` and its digest beside them, and a README that says why a control is a loaded object and not five bodies. Criteria 1 and 2.
+1. **the control library** - `scripts/control-lib/control.c`, `scripts/control-lib/build-control-lib.sh` with its three assertions, the built `.so` and its digest beside them, and a README that says why a control is a loaded object and not five bodies. Criteria 1 and 2.
 2. **the corpus report** - `scripts/run-share-corpus.py`: runs the harness with `--oracle` per library, parses its buckets, prints the table with the five digests, the input-set hash and the commit, and enforces the two failure conditions. Criteria 3, 4, 5 and 6.
 3. **the job** - CI runs the control and the corpus report at the head and writes the table into the step summary. Criterion 7.
 4. **the record** - the first honest number, in the page that owns it, with what it means: a share of functions that **run** is not a share of functions that **work**, and the difference is where a reader draws the wrong conclusion.
 
 **Who writes what, as the director set it:** the harness's engine half and its oracle half already exist under `crates/`, and `crates/` stays the writer's. This slice's work is `scripts/`, `.github/` and docs, and I write it. The one thing I cannot do here is build the control object: this environment has no clang with an aarch64 target, no lld and no `qemu-aarch64-static`, so the `.so` is built by whoever has the toolchain (the delivery agent does, and built a clang aarch64 object for #272), and the build script is what makes the object checkable by someone who only has the file.
+
+## One criterion cannot be run where this page was written
+
+This environment has no `clang`, no `ld.lld` and no `qemu-aarch64-static`, tested by running them rather than by looking them up. So criterion 1, "the control library builds and its build asserts its own property", **cannot be satisfied here**, and a script that exists is not a script that ran. The build belongs where the toolchain is: the job in commit 3 builds the control and runs the corpus against it, and the build script exits 3 with a named reason rather than producing an object that only looks checked. Until that job is green on a head, criterion 1 is unverified, and this page says so rather than counting a file as evidence.
+
+The control library also moves from the roadmap's path to `scripts/control-lib/`: the control is a tool that a script builds and a job runs, and `crates/` is the engine. The roadmap line moves with it, in the same change, rather than the page quietly claiming the old path was followed.
 
 ## What makes this slice fail rather than ship
 
