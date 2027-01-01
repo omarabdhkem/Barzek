@@ -3784,10 +3784,7 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
                 });
             }
             if sf == 0 && opcode == 0 {
-                Some((
-                    FpMoveForm::ScalarToScalar,
-                    if double { 8 } else { 4 },
-                ))
+                Some((FpMoveForm::ScalarToScalar, if double { 8 } else { 4 }))
             } else {
                 None
             }

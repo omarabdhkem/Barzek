@@ -5621,7 +5621,8 @@ impl Encoder {
         self.vector_address_into(RAX, rm);
         self.code.extend_from_slice(&[prefix, 0x0f, 0x10, 0x08]); // movsd/movss xmm1, [rax]
         self.vector_address_into(R10, rn);
-        self.code.extend_from_slice(&[prefix, 0x41, 0x0f, 0x10, 0x02]); // movsd/movss xmm0, [r10]
+        self.code
+            .extend_from_slice(&[prefix, 0x41, 0x0f, 0x10, 0x02]); // movsd/movss xmm0, [r10]
         // addsd/addss, subsd/subss, mulsd/mulss, divsd/divss xmm0, xmm1
         let opcode = match op {
             arm64::FpArithmeticOperation::Add => 0x58,
@@ -5633,7 +5634,8 @@ impl Encoder {
         self.vector_address_into(R10, rd);
         self.zero_vector();
         // movsd/movss [r10], xmm0
-        self.code.extend_from_slice(&[prefix, 0x41, 0x0f, 0x11, 0x02]);
+        self.code
+            .extend_from_slice(&[prefix, 0x41, 0x0f, 0x11, 0x02]);
     }
 
     /// `fcvt` between single and double.

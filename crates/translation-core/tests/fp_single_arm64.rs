@@ -231,7 +231,13 @@ fn the_four_arithmetic_rows_compute_at_single_width() {
         (FDIV_S0_S1_S2, 1.0, 3.0, 1.0 / 3.0, "one third"),
         (FADD_S0_S1_S2, 0.1, 0.2, 0.1 + 0.2, "a sum that rounds"),
         (FSUB_S0_S1_S2, 3.0, 0.5, 2.5, "an exact difference"),
-        (FMUL_S0_S1_S2, 3.0e38, 10.0, f32::INFINITY, "overflow to infinity"),
+        (
+            FMUL_S0_S1_S2,
+            3.0e38,
+            10.0,
+            f32::INFINITY,
+            "overflow to infinity",
+        ),
         (FDIV_S0_S1_S2, 1.0, 0.0, f32::INFINITY, "division by zero"),
         (
             FADD_S0_S1_S2,
@@ -289,10 +295,30 @@ fn fcsel_selects_four_bytes_on_the_flags() {
     let mut nan = [0u8; 16];
     nan[..4].copy_from_slice(&nan_bits.to_le_bytes());
     for (word, arguments, expected, why) in [
-        (FCSEL_S0_S1_S2_EQ, [2u64, 2, 0, 0, 0, 0], nan_bits, "equal: s1"),
-        (FCSEL_S0_S1_S2_EQ, [2, 3, 0, 0, 0, 0], 0x3fc0_0000, "not equal: s2"),
-        (FCSEL_S0_S1_S2_NE, [2, 3, 0, 0, 0, 0], nan_bits, "not equal: s1"),
-        (FCSEL_S0_S1_S2_NE, [2, 2, 0, 0, 0, 0], 0x3fc0_0000, "equal: s2"),
+        (
+            FCSEL_S0_S1_S2_EQ,
+            [2u64, 2, 0, 0, 0, 0],
+            nan_bits,
+            "equal: s1",
+        ),
+        (
+            FCSEL_S0_S1_S2_EQ,
+            [2, 3, 0, 0, 0, 0],
+            0x3fc0_0000,
+            "not equal: s2",
+        ),
+        (
+            FCSEL_S0_S1_S2_NE,
+            [2, 3, 0, 0, 0, 0],
+            nan_bits,
+            "not equal: s1",
+        ),
+        (
+            FCSEL_S0_S1_S2_NE,
+            [2, 2, 0, 0, 0, 0],
+            0x3fc0_0000,
+            "equal: s2",
+        ),
     ] {
         let vectors = [(1, nan), (2, single_over_poison(1.5)), (0, single(9.0))];
         let (_, registers, _) = run(&[CMP_X0_X1, word], &vectors, arguments);
@@ -308,7 +334,12 @@ fn fneg_and_fabs_flip_the_sign_bit_of_a_single() {
     // the low word unchanged and still pass a test that only looked at a NaN.
     for (word, input, expected, why) in [
         (FNEG_S0_S1, 1.0f32, (-1.0f32).to_bits(), "negate a normal"),
-        (FNEG_S0_S1, 0.0, (-0.0f32).to_bits(), "negate zero keeps the sign"),
+        (
+            FNEG_S0_S1,
+            0.0,
+            (-0.0f32).to_bits(),
+            "negate zero keeps the sign",
+        ),
         (
             FNEG_S0_S1,
             f32::from_bits(0x8000_0001),
@@ -328,7 +359,10 @@ fn fneg_and_fabs_flip_the_sign_bit_of_a_single() {
             "clear the sign and keep a NaN payload",
         ),
     ] {
-        let vectors = [(1, single_over_poison(input)), (0, single_over_poison(-3.0))];
+        let vectors = [
+            (1, single_over_poison(input)),
+            (0, single_over_poison(-3.0)),
+        ];
         let (_, registers, _) = run(&[word], &vectors, [0; 6]);
         assert_eq!(bits_of(&registers[0]), expected, "{why}");
         assert_zero_above_the_value(&registers[0], why);
@@ -365,7 +399,10 @@ fn the_neighbouring_single_rows_are_refused_by_name() {
         (0x1e24_4020, "frintn s0, s1 (one-source, opcode 8)"),
         (0x1e22_4820, "fmax s0, s1, s2 (two-source, opcode 4)"),
         (0x1e22_8820, "fnmul s0, s1, s2 (two-source, opcode 8)"),
-        (0x1e21_2000, "fcmp s0, s1 (the comparison row, still double only)"),
+        (
+            0x1e21_2000,
+            "fcmp s0, s1 (the comparison row, still double only)",
+        ),
         (0x1ee2_0820, "fmul h0, h1, h2 (the FP16 row)"),
     ] {
         let error = decode(word, 0).expect_err("the word is not modelled");

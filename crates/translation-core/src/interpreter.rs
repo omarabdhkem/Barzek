@@ -615,12 +615,10 @@ impl ReferenceInterpreter {
                     let source = memory.vector_register(rn as usize);
                     let mut register = [0u8; 16];
                     if to_double {
-                        let value =
-                            f32::from_le_bytes(source[..4].try_into().unwrap()) as f64;
+                        let value = f32::from_le_bytes(source[..4].try_into().unwrap()) as f64;
                         register[..8].copy_from_slice(&value.to_le_bytes());
                     } else {
-                        let value =
-                            f64::from_le_bytes(source[..8].try_into().unwrap()) as f32;
+                        let value = f64::from_le_bytes(source[..8].try_into().unwrap()) as f32;
                         register[..4].copy_from_slice(&value.to_le_bytes());
                     }
                     memory.set_vector_register(rd as usize, register);

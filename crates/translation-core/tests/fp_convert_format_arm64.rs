@@ -218,7 +218,11 @@ fn narrowing_a_double_rounds_to_nearest_ties_to_even() {
     let halfway_up = 1.0f64 + 2.0f64.powi(-24);
     for (input, expected, why) in [
         (1.0f64 / 3.0, (1.0f64 / 3.0) as f32, "one third"),
-        (halfway_up, 1.0f32, "halfway between 1.0 and the next single"),
+        (
+            halfway_up,
+            1.0f32,
+            "halfway between 1.0 and the next single",
+        ),
         (
             1.0 + 3.0 * 2.0f64.powi(-24),
             f32::from_bits(0x3f80_0002),
@@ -288,7 +292,11 @@ fn the_source_is_read_at_its_own_width_and_the_destination_cleared() {
         2.5f32.to_bits(),
         "the narrowing row read the right value"
     );
-    assert_eq!(&registers[2][4..], &[0u8; 12], "the destination was cleared");
+    assert_eq!(
+        &registers[2][4..],
+        &[0u8; 12],
+        "the destination was cleared"
+    );
 }
 
 #[test]
@@ -305,11 +313,7 @@ fn a_single_survives_a_round_trip_through_a_double() {
         f32::from_bits(1),
         f32::MAX,
     ] {
-        let (_, registers, _) = run(
-            &[FCVT_D1_S0, FCVT_S2_D1],
-            &[(0, single(input))],
-            [0; 6],
-        );
+        let (_, registers, _) = run(&[FCVT_D1_S0, FCVT_S2_D1], &[(0, single(input))], [0; 6]);
         assert_eq!(
             single_bits(&registers[2]),
             input.to_bits(),
@@ -321,7 +325,10 @@ fn a_single_survives_a_round_trip_through_a_double() {
 #[test]
 fn the_unallocated_and_half_precision_rows_are_refused_by_name() {
     for (word, name) in [
-        (0x1e22_4020u32, "opcode 4 with type 00, which is unallocated"),
+        (
+            0x1e22_4020u32,
+            "opcode 4 with type 00, which is unallocated",
+        ),
         (0x1e62_c020, "opcode 5 with type 01, which is unallocated"),
         (0x1ee2_4020, "fcvt s0, h1: the FP16 source"),
         (0x1ee2_c020, "fcvt d0, h1: the FP16 source"),
