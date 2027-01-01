@@ -518,6 +518,12 @@ def validate_blocked_records(report: dict, source: str) -> None:
     explaining it, and that is a shape of the corpus rather than a defect in the
     record: the identity is what has to survive. The report says how many
     records carry none, and that number has to agree with the records.
+
+    This is a gate, not a note. The corpus job runs it as a step that obeys its
+    status, so a report whose three buckets do not reconcile the total fails the
+    job. It used to be run for its side effect with its status discarded, which
+    made it the one check in the set that could not fail the build - and a check
+    that cannot fail is not a check, whatever the comment above it says.
     """
     records = report.get("blocked_functions")
     if not isinstance(records, list):
@@ -583,10 +589,19 @@ def validate_blocked_records(report: dict, source: str) -> None:
         )
     accounted = lowered + len(records) + len(disagreements)
     if accounted != functions:
+        residual = functions - accounted
+        # The sign says which fault it is, and the sentence has to say it too. A
+        # positive residual is a function in none of the buckets; a negative one is a
+        # function counted in more than one. Both used to read "in none of the three
+        # buckets", which named the wrong fault for exactly half the cases it fires on.
+        if residual > 0:
+            which = f"{residual} function(s) are in none of the three buckets"
+        else:
+            which = f"{-residual} function(s) are counted in more than one bucket"
         raise SystemExit(
             f"{source}: {functions} functions but {lowered} lowered + {len(records)} "
             f"blocked-function records + {len(disagreements)} disagreement(s) = {accounted}; "
-            f"{functions - accounted} function(s) are in none of the three buckets"
+            f"{which}"
         )
 
 
@@ -605,6 +620,21 @@ def print_table(report: dict, label: str = "Debian trixie, arm64") -> None:
     print(
         f"{'total':<22}{total['lowered']:>9}{total['functions']:>8}"
         f"{total['percent']:>8.1f}%"
+    )
+    # The reconciliation prints whether or not it holds. A passing run that says
+    # nothing about the three buckets leaves the reader to infer that the identity was
+    # checked from the absence of a failure, which is the shape this report exists to
+    # stop: the numbers are printed, so the proof travels in the log of every run and
+    # not only in the log of the run that failed.
+    records = report.get("blocked_functions") or []
+    disagreements = report.get("disagreements") or []
+    accounted = total["lowered"] + len(records) + len(disagreements)
+    print()
+    print(
+        f"reconciled: {total['functions']} functions = {total['lowered']} lowered"
+        f" + {len(records)} blocked-function records"
+        f" + {len(disagreements)} disagreement(s) = {accounted}"
+        f" (residual {total['functions'] - accounted})"
     )
     print()
     print(f"corpus pinned by SHA-256 ({label}):")
