@@ -965,7 +965,10 @@ fn producer_of(
     let (name, held) = if register == 31 {
         ("sp".to_owned(), context.sp)
     } else {
-        (format!("x{register}"), context.registers[usize::from(register)])
+        (
+            format!("x{register}"),
+            context.registers[usize::from(register)],
+        )
     };
     let head = format!("the instruction at {pc:#x} is {word:#010x}, base {name} = {held:#x}");
     let watched = runtime.watched_register();
