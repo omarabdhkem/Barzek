@@ -393,22 +393,27 @@ classified by a frequency, which is what the Question below works through.
 visible. The move itself is in the two runs above, not in a commit.
 
 **Question.** **Closed**: whether the set can be printed by name at all - it can, and the
-run above prints it. **Opened**: what differs between two runs of the same image on the
-same runner eight minutes apart. That is the question, and it is not "how many runs make
-always dies a fact", because a frequency is not a classification: ten of ten is consistent
-with any per-run death probability above about 0.74, since 0.74 to the tenth is one in
-twenty, so no practical number of runs turns a frequency into an always. What the
-observation does settle is that the probability is not fixed. Under a fixed probability,
-an answer immediately after ten deaths has probability one minus p, at most 0.26 and
-usually far smaller, so something changed between 17:23 and 17:28 that is not the
-function. Three candidates, all checkable: the runner's load and timing, the guest's
-address layout under ASLR, and qemu's own allocation behaviour when the machine is busier
-or the memory map lands differently. The second is the one to test first, because a null
-function pointer that is sometimes not null is exactly what a differing allocation
-produces. Against the function being at fault at all: on the machine that reproduced
-`_obstack_newchunk` twenty times of twenty, this function answers thirty of thirty under
-the pinned build and ten of ten under the second, so the death has never been reproduced
-off the runner.
+run above prints it. **Opened**: what differs between two runs of one image on one runner.
+The set has read **12** at 17:23, **11** at 17:28 and **12** again at 19:41, same corpus,
+same runner, and the member that left at 17:28 came back. That is not a sample drifting
+once, it is a set that moves back, in a place where the set is supposed to be fixed. So
+the question is not how many runs make "always dies" a fact about the function; a
+frequency is not a classification, and ten of ten is consistent with any per-run death
+probability above about 0.74. What the readings settle is that the probability is not
+fixed at all: under a fixed probability an answer immediately after ten deaths has
+probability one minus p, at most 0.26, and it has now happened in both directions within
+three hours. The question is what differs between two runs of one image on one runner,
+with three candidates: the runner's load and timing, the guest's address layout under
+ASLR, and qemu's own allocation behaviour when the machine is busier or the map lands
+differently. ASLR first, because a null function pointer that is sometimes not null is
+exactly what a differing allocation gives you. And against the function being at fault at
+all: on the machine that reproduced `_obstack_newchunk` twenty of twenty, this function
+answers thirty of thirty under the pinned build and ten of ten under 8.2.2.
+
+**A conclusion that outlives this function.** The acceptance set as a corpus-wide constant
+is dead as an idea. Per-run is the only form that survives: a run prints the set it used,
+and the comparison between runs is what carries the finding. Anything downstream that
+treats the set as a fixed number has to stop.
 
 ## Two findings about the checks themselves
 
