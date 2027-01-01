@@ -1,0 +1,9 @@
+# The decode oracle the gate needs: capstone disassembles the known word behind every
+# row of the faulting-PC form table, so a label cannot drift from the encoding it names.
+#
+# Pinned, because an unpinned oracle floats. A label that agrees with capstone today can
+# disagree after a wheel update, with no commit anywhere to explain the change - and then
+# the check's meaning has moved without the table moving. The pin is resolved by
+# scripts/check.sh's callers and by anyone running the check locally, so the decoder is
+# the same object in both places.
+capstone==5.0.7
