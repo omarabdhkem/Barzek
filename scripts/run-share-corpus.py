@@ -264,6 +264,39 @@ def mechanism(reason):
     return text
 
 
+# The guest's stack, as the harness lays it out. Both numbers are read from
+# crates/translation-core/src/memory.rs (DEFAULT_STACK_SIZE and STACK_TOP) and are
+# repeated here rather than imported because this script reads a run, not the crate.
+# The stack is mapped [STACK_TOP - STACK_SIZE, STACK_TOP) and the entry SP is
+# STACK_TOP, so the first byte above the stack is STACK_TOP itself and an access
+# there is outside every region the guest was given.
+STACK_TOP = 0x7FFF_0000_0000
+STACK_SIZE = 64 * 1024
+FAULT_ADDRESS = re.compile(r"at (0x[0-9a-fA-F]+)")
+
+
+def address_band(reason):
+    """Which side of the harness's stack an ambiguous faulting address falls on.
+
+    The ambiguous class is one sentence over hundreds of addresses, and the sentence
+    cannot tell a wild pointer from a read of the caller's frame. The address can:
+    the harness enters the function with SP at the top of a 64 KiB zeroed stack and
+    maps nothing above it, so in AAPCS64 - where the caller's frame and any argument
+    past the eighth live at [SP] and above - a function that reads its incoming stack
+    arguments reads exactly the address that is not mapped. A fault at or above
+    STACK_TOP is that, not the port refusing something it should have mapped.
+    """
+    found = FAULT_ADDRESS.search(reason)
+    if not found:
+        return "no address in the line"
+    address = int(found.group(1), 16)
+    if address >= STACK_TOP:
+        return "at or above the stack top: no caller frame above SP"
+    if address >= STACK_TOP - STACK_SIZE:
+        return "inside the stack range, which should have been mapped"
+    return "below the stack and outside every region: a wild pointer or an unmapped page"
+
+
 def grouped_reasons(row):
     """A library's class lines, grouped by mechanism, heaviest first.
 
@@ -835,6 +868,18 @@ def main():
                   f" words - {entry['count']} functions over {entry['addresses']} addresses:")
             for count, reason in same[:3]:
                 print(f"      {count:6}  {reason}")
+            bands = {}
+            for count, _n, reason in row["reasons"]:
+                if classify("fault", reason) != "ambiguous":
+                    continue
+                band = address_band(reason)
+                bands[band] = bands.get(band, 0) + count
+            if bands:
+                print(f"    the {sum(bands.values())} ambiguous losses in {row['library']},"
+                      " by where the faulting address falls:")
+                for band, count in sorted(bands.items(), key=lambda item: -item[1]):
+                    share = 100.0 * count / row["losses"] if row["losses"] else 0.0
+                    print(f"      {count:6}  {share:5.1f}%  {band}")
             break
         if row["unclassified"]:
             print(f"    {row['unclassified']:6}  {'-':>5}  {'-':>8}  {'unplaced':<18}"
