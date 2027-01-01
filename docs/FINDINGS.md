@@ -346,6 +346,75 @@ with those functions dropped and 1.9% with them counted.
 one, which is slice 3 of [`MILESTONE-NEXT.md`](MILESTONE-NEXT.md): an engine that answers a
 program which faults is wrong about the program, whatever made the program fault.
 
+## 13. A function that died ten times of ten died no times eight minutes later
+
+**Tried.** Give fault parity an acceptance set: the functions the reference kills in every
+one of ten re-runs are the set the engine must fault on before the share can be called a
+share of functions that work. The oracle now prints the function it could not run, so the
+set can be watched for the change that matters - which function joined it or left it.
+
+**Measured.** Two runs of the same corpus and the same pinned image, eight minutes apart.
+Between them the pull request changed only how two scripts print, not how the oracle
+invokes qemu:
+
+- Run `53172709394`, job `164658263733`, 2027-01-01T17:23Z. Matched 1621, differed 20,
+  not compared 12. "20 of 1641 functions both engines answered = 1.2%", "the 12 the
+  reference faulted on are left out", "32 of 1653 functions that reached a verdict = 1.9%".
+  The ten-of-ten set was **12** functions: `libc.so.6` 1, `libsqlite3.so.0.8.6` 10,
+  `libstdc++.so.6.0.33` 1.
+- Run `53173234239`, job `164659921718`, 2027-01-01T17:28Z. Matched 1622, differed 20,
+  not compared 11. "20 of 1642 functions both engines answered = 1.2%", "the 11 the
+  reference faulted on are left out", "31 of 1653 functions that reached a verdict = 1.9%".
+  The ten-of-ten set was **11** functions: `libc.so.6` 1, `libsqlite3.so.0.8.6` 10.
+
+The function that moved is `_ZSt10from_charsPKcS0_RdSt12chars_format` at `0x171c00`
+(1514496) in `libstdc++.so.6.0.33`. It died on signal 11 in ten runs of ten at 17:23. At
+17:28 the reference answered it, and the counts say the engine's answer agreed: matched
+rose by one while differed held at 20, and not compared fell by the same one.
+
+It does not reproduce off the runner. On the machine that reproduced `_obstack_newchunk`
+twenty times of twenty, `_ZSt10from_charsPKcS0_RdSt12chars_format` at `0x171c00` returned
+**thirty of thirty** under the pinned 7.2.22 and **ten of ten** under 8.2.2. So the death
+is real on the runner and has never been reproduced anywhere else, which puts the runner
+rather than the function at the centre of the question below.
+
+**Conclusion.** **Opened.** "Died in all ten re-runs" is evidence about ten runs, not
+about the next one. For this function the reference's death is not a property of the
+function, which is what the block added in `#424` asserts it is - so the block's own
+sentence is the claim to test, and this is the test failing. The consequence is bigger
+than a boundary moving by one: the function moves out of the acceptance set and into
+"answered and matched", so a criterion built on that set would have read 12 in one run
+and 11 in the next, and a report quoting either without the other would be wrong about
+the engine's standing. Nothing here says what to do about it, and a count of runs is
+not the answer either: a function that answers sometimes and dies sometimes is not
+classified by a frequency, which is what the Question below works through.
+
+**Commit.** `#424` for the acceptance-set block and the naming that made the move
+visible. The move itself is in the two runs above, not in a commit.
+
+**Question.** **Closed**: whether the set can be printed by name at all - it can, and the
+run above prints it. **Opened**: what differs between two runs of one image on one runner.
+The set has read **12** at 17:23, **11** at 17:28 and **12** again at 19:41, same corpus,
+same runner, and the member that left at 17:28 came back. That is not a sample drifting
+once, it is a set that moves back, in a place where the set is supposed to be fixed. So
+the question is not how many runs make "always dies" a fact about the function; a
+frequency is not a classification, and ten of ten is consistent with any per-run death
+probability above about 0.74. What the readings settle is that the probability is not
+fixed at all: under a fixed probability an answer immediately after ten deaths has
+probability one minus p, at most 0.26, and it has now happened in both directions within
+three hours. The question is what differs between two runs of one image on one runner,
+with three candidates: the runner's load and timing, the guest's address layout under
+ASLR, and qemu's own allocation behaviour when the machine is busier or the map lands
+differently. ASLR first, because a null function pointer that is sometimes not null is
+exactly what a differing allocation gives you. And against the function being at fault at
+all: on the machine that reproduced `_obstack_newchunk` twenty of twenty, this function
+answers thirty of thirty under the pinned build and ten of ten under 8.2.2.
+
+**A conclusion that outlives this function.** The acceptance set as a corpus-wide constant
+is dead as an idea. Per-run is the only form that survives: a run prints the set it used,
+and the comparison between runs is what carries the finding. Anything downstream that
+treats the set as a fixed number has to stop.
+
 ## Two findings about the checks themselves
 
 Both are recorded in full in [`CONTRIBUTING.md`](../CONTRIBUTING.md) under "Two ways a
