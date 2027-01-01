@@ -42,16 +42,66 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 fast=0
-if [ "${1:-}" = "--fast" ]; then
-  fast=1
-elif [ "$#" -gt 0 ]; then
-  echo "usage: $0 [--fast]" >&2
-  exit 2
-fi
+mode=full
+case "${1:-}" in
+  "") ;;
+  --fast) fast=1 ;;
+  --identity) mode=identity ;;
+  --claims) mode=claims ;;
+  --encodings) mode=encodings ;;
+  *)
+    echo "usage: $0 [--fast|--identity|--claims|--encodings]" >&2
+    exit 2
+    ;;
+esac
 
 step() {
   printf '\n== %s\n' "$1"
 }
+
+# One definition per step, and every workflow that runs a step calls this file
+# with a mode rather than repeating the step. The workflows used to carry their
+# own copies of fmt, clippy and the tests, and a copy that is edited in one place
+# is how the CI gate and the local gate come to disagree while both look green.
+if [ "$mode" = identity ]; then
+  step "commit identity: every commit in the range being pushed is authored by the owner"
+  python3 scripts/check-commit-identity.py
+  step "commit identity: the check itself refuses a stranger and reports an empty range"
+  python3 scripts/test-check-commit-identity.py
+  exit 0
+fi
+
+if [ "$mode" = claims ]; then
+  step "claims: every row is signed"
+  python3 scripts/gen-claims-tex.py --strict
+  step "claims: every figure is in the document it cites"
+  python3 scripts/check-claims.py
+  step "claims: no registered figure is typed into the paper"
+  python3 scripts/check-typed-figures.py
+  step "claims: the committed macros are what the register generates"
+  if ! git diff --quiet -- docs/research/claims.tex; then
+    echo "docs/research/claims.tex is stale: run 'make -f Makefile.paper claims' and commit the result." >&2
+    git diff -- docs/research/claims.tex | head -40
+    exit 1
+  fi
+  exit 0
+fi
+
+if [ "$mode" = encodings ]; then
+  step "encodings: every fixture decodes to the words the oracle names"
+  # `bash -e` does not look inside a pipeline: without pipefail the step would
+  # take `tee`'s status and a failing fixture would go green. The guard asserts
+  # what the step means rather than only what it hopes - at least one word
+  # verified, at least one seen, zero failed - so a change to the check's output
+  # cannot reopen the hole where a gate runs and proves nothing.
+  set -o pipefail
+  python3 scripts/check-encodings.py | tee /tmp/encodings.txt
+  if ! grep -Eq '^[1-9][0-9]* verified of [1-9][0-9]* words, [0-9]+ unverified, 0 failed$' /tmp/encodings.txt; then
+    echo "the summary is not 'N verified of M words, U unverified, 0 failed' with N and M non-zero; read /tmp/encodings.txt." >&2
+    exit 1
+  fi
+  exit 0
+fi
 
 # Cargo decides freshness from mtimes, and an edit that lands in the same second
 # as a build can be judged older than the build: the artifact is then reused and

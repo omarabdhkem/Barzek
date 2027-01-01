@@ -36,18 +36,16 @@ jobs:
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
-      - name: Check formatting
-        run: cargo fmt --all -- --check
-
-      - name: Run Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
-
-      - name: Run tests
-        run: cargo test --workspace
+      - name: The gate, from its one definition
+        # Format, clippy and the tests used to be written out here as three
+        # steps, which made this workflow a second copy of scripts/check.sh that
+        # agreed with it by luck. --fast is the same list minus the slow steps;
+        # the benchmark below is this workflow's own work and stays here.
         env:
           # The cross-compiled AArch64 fixture is mandatory in CI: a missing
           # clang/rust-lld must fail instead of silently skipping the test.
           OEM_REQUIRE_CROSS_TOOLCHAIN: "1"
+        run: ./scripts/check.sh --fast
 
       - name: Run benchmarks
         run: cargo bench --workspace

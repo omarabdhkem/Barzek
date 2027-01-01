@@ -27,16 +27,9 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - name: every row is signed
-        run: python3 scripts/gen-claims-tex.py --strict
-      - name: every figure is in the document it cites
-        run: python3 scripts/check-claims.py
-      - name: no registered figure is typed into the paper
-        run: python3 scripts/check-typed-figures.py
-      - name: the committed macros are what the register generates
-        run: |
-          if ! git diff --quiet -- docs/research/claims.tex; then
-            echo "docs/research/claims.tex is stale: run 'make -f Makefile.paper claims' and commit the result." >&2
-            git diff -- docs/research/claims.tex | head -40
-            exit 1
-          fi
+      - name: the claims register, from its one definition
+        # Four steps that lived here and nowhere else: a person could not run
+        # them without reading this file, and a change here was invisible to the
+        # local gate. scripts/check.sh --claims is the same four, in the same
+        # order, with the same refusals.
+        run: ./scripts/check.sh --claims
