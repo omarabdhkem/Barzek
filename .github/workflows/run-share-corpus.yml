@@ -53,7 +53,11 @@ jobs:
       - name: Rebuild the control object and check it against its committed digest
         run: |
           set -euo pipefail
-          bash scripts/control-lib/build-control-lib.sh
+          bash scripts/control-lib/build-control-lib.sh | tee /tmp/control-build.log
+          # A comment is not a guard. The script prints what it checked; if a
+          # refactor ever turns it into a build-only script, this grep fails the
+          # job instead of a reader noticing.
+          grep -F 'build-control-lib: checks passed: 4 of 4' /tmp/control-build.log
           committed="$(cut -d' ' -f1 scripts/control-lib/control.so.sha256)"
           rebuilt="$(cd scripts/control-lib && sha256sum control.so | cut -d' ' -f1)"
           if [ "$committed" != "$rebuilt" ]; then
