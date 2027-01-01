@@ -37,7 +37,17 @@ run it carries is dated 31 December 2026**, and a later one arrives as a new sec
 with its own commit, date and input-set hash. Nothing here is edited in place to carry
 a new number.
 
-What follows is the rest of that: what the numbers mean, the unit each one measures,
+## The run share, measured 2027-01-01 over the pinned corpus
+
+**The question this answers is not one of the four above, which is why it is a section and not a fifth row.** Of the 9,325 functions the corpus offers, how many did the harness get far enough to run and compare against `qemu-aarch64` and find the same? Not how many lowered (the 20.8% row), not how many entered and returned on the production path (the 31.0% row), and not whether the functions that ran are correct in general: this is a share of functions one fixed input set reached, and a lower bound on correctness.
+
+**The figure, at run 53148064326:** 1,622 of 9,325 = **17.4%**. Of the 1,653 functions that reached a verdict, 1,622 matched, 20 differed, and 11 were functions the reference faulted on after the engine had returned a value. Count those eleven as the disagreements they are and the disagreement rate is **1.9%**, rather than the 1.2% that dropping them gives.
+
+**What does not move.** Nine runs at this input set - 53142757531, 53144290549, 53146687440, 53148064326, 53150581386, 53154290358, 53156238530, 53158316716, 53159273509 - all print 20 disagreements and 1,633 functions matched-plus-not-compared, so all nine had 1,653 functions reach a verdict. Only the boundary between agreement and death moves, by at most seven functions, and that is 0.08 percentage points: the resolution of the instrument. A change that moves the share by less than that is inside the noise and is not progress.
+
+**Instrument and commit.** `scripts/run-share-corpus.py` driving `crates/proxy-bridge/examples/run_share.rs`, comparing through `scripts/run-share-oracle.py` against the pinned `qemu-aarch64`. The script is on main since `#417` (merge commit `fcbd8b7`), which is also the change that counts the faulted functions as disagreements rather than dropping them. The runs are named by their id because a pull request's merge ref disappears when the pull request merges.
+
+What follows is the rest of that: the run share the corpus job publishes, what the numbers mean, the unit each one measures,
 the corpus and its limits, how to reproduce a run, and then every measurement this page
 has carried, newest first, each at the commit it was taken.
 
