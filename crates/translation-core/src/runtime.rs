@@ -1202,6 +1202,62 @@ mod tests {
     }
 
     #[test]
+    fn ldpsw_sign_extends_both_words_and_the_plain_pair_does_not() {
+        // `ldpsw x3, x2, [x0, #0x14]` and `ldp w3, w2, [x0, #0x14]`: the same row
+        // of the pair family with `opc` 0b01 and 0b00. Both load the two words at
+        // 0x8000, and the words are `-1` and `-2`, so the two instructions must
+        // answer different 64-bit values for the same bytes. A lowering that routed
+        // `opc` 0b01 to the zero-extending path answers 0x0000_0000_ffff_ffff and
+        // passes any case written with a positive word.
+        const LDPSW: [u32; 2] = [0x6942_8803, 0xd65f_03c0];
+        const LDP: [u32; 2] = [0x2942_8803, 0xd65f_03c0];
+
+        let signed_runtime = TranslationRuntime::new(map_of(0x1000, &LDPSW));
+        let mut memory = GuestMemory::new().expect("guest memory");
+        let base = memory.stack_pointer() - 0x40;
+        memory
+            .write_width(base + 0x14, 4, 0xffff_ffff)
+            .expect("the first word");
+        memory
+            .write_width(base + 0x18, 4, 0xffff_fffe)
+            .expect("the second word");
+        let mut signed_context = context(&mut memory);
+        signed_context.registers[0] = base;
+        signed_runtime
+            .call(0x1000, &mut signed_context)
+            .expect("the block runs to its return");
+        assert_eq!(
+            signed_context.registers[3],
+            u64::MAX,
+            "ldpsw sign-extends the word -1 into all sixty-four bits"
+        );
+        assert_eq!(
+            signed_context.registers[2],
+            u64::MAX - 1,
+            "and the second word -2 into all ones but the lowest bit"
+        );
+
+        let unsigned_runtime = TranslationRuntime::new(map_of(0x1000, &LDP));
+        let mut memory = GuestMemory::new().expect("guest memory");
+        let base = memory.stack_pointer() - 0x40;
+        memory
+            .write_width(base + 0x14, 4, 0xffff_ffff)
+            .expect("the first word");
+        memory
+            .write_width(base + 0x18, 4, 0xffff_fffe)
+            .expect("the second word");
+        let mut unsigned_context = context(&mut memory);
+        unsigned_context.registers[0] = base;
+        unsigned_runtime
+            .call(0x1000, &mut unsigned_context)
+            .expect("the block runs to its return");
+        assert_eq!(
+            unsigned_context.registers[3], 0xffff_ffff,
+            "the plain pair zero-extends the same word, so the two opcodes are not one lowering"
+        );
+    }
+
+    #[test]
     fn the_exception_immediate_travels_with_the_fault() {
         // `svc #64; ret`: the immediate is not always zero, and a code path that
         // hardcodes zero would pass the test above.

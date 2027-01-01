@@ -2430,6 +2430,34 @@ impl ReferenceInterpreter {
                     }
                     next_pc
                 }
+                I::LoadStorePairSigned {
+                    rt,
+                    rt2,
+                    rn,
+                    offset,
+                    mode,
+                } => {
+                    let original_base = read_sp_register(&registers, sp, rn);
+                    let indexed = add_signed(original_base, offset)?;
+                    let address = match mode {
+                        AddressMode::Offset => indexed,
+                        AddressMode::PreIndex => {
+                            write_sp_register(&mut registers, &mut sp, rn, indexed);
+                            indexed
+                        }
+                        AddressMode::PostIndex => original_base,
+                    };
+                    let second_address = address
+                        .checked_add(4)
+                        .ok_or(TranslationError::MemoryOutOfBounds { address, width: 8 })?;
+                    // Four bytes each, sign-extended: `-1` loaded as a word is all
+                    // ones in the 64-bit register, not `0x0000_0000_ffff_ffff`.
+                    let first = memory.read_width(address, 4)? as u32 as i32 as i64 as u64;
+                    let second = memory.read_width(second_address, 4)? as u32 as i32 as i64 as u64;
+                    write_register(&mut registers, rt, first);
+                    write_register(&mut registers, rt2, second);
+                    next_pc
+                }
                 I::LoadStorePair {
                     rt,
                     rt2,

@@ -1243,6 +1243,21 @@ pub enum Arm64Instruction {
         /// writes the 64-bit register zero-extended, as every 32-bit load does.
         width: u8,
     },
+    /// `LDPSW Xt, Xt2, [Xn, #offset]`: a pair of 32-bit loads, each
+    /// **sign-extended** into its 64-bit destination. The pair family's `opc`
+    /// 0b01, which is a load and has no store form.
+    LoadStorePairSigned {
+        /// First destination register (`Rt`).
+        rt: u8,
+        /// Second destination register (`Rt2`).
+        rt2: u8,
+        /// Base address register (`Xn`).
+        rn: u8,
+        /// Signed byte offset from the base register.
+        offset: i64,
+        /// Addressing mode (offset, pre-index, or post-index).
+        mode: AddressMode,
+    },
     /// `RET X30`.
     Return,
     /// `LDR <T>t, [Xn, #offset]` / `STR <T>t, [Xn, #offset]`: a vector register
@@ -3270,6 +3285,10 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         let width = match opc {
             0b00 => 4u8,
             0b10 => 8,
+            // `LDPSW`: the signed-word form of the same row. It is its own
+            // instruction rather than a flag, because a flag every construction
+            // site has to remember is how a zero-extending path goes unnoticed.
+            0b01 => 4u8,
             _ => return Err(TranslationError::UnsupportedInstruction { word, offset }),
         };
         let mode = match (word >> 23) & 0x3 {
@@ -3283,6 +3302,15 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         check_gpr_or_zero(rt2, offset)?;
         check_gpr_or_sp(rn, offset)?;
         let pair_offset = sign_extend(u64::from((word >> 15) & 0x7f), 7) * i64::from(width);
+        if opc == 0b01 {
+            return Ok(Arm64Instruction::LoadStorePairSigned {
+                rt: rd,
+                rt2,
+                rn,
+                offset: pair_offset,
+                mode,
+            });
+        }
         return Ok(Arm64Instruction::LoadStorePair {
             rt: rd,
             rt2,
