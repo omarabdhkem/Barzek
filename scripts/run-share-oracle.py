@@ -253,7 +253,20 @@ def main(argv):
                     signal_line += "; the second build answered x0=%#x region=%#x" % (
                         returned, digest(region))
                 else:
-                    signal_line += "; the second build died too (return %d)" % alt.returncode
+                    # The second build fails differently from the first - it has a
+                    # guest-fault path that prints and exits instead of dying - so
+                    # its own first line is the only place the fault is named.
+                    alt_lines = [line.strip() for line in
+                                 alt.stderr.decode("utf-8", "replace").splitlines()
+                                 if line.strip()]
+                    # More than the first line: a guest fault is reported as an
+                    # address, an access and an access type, and "invalid read at
+                    # 0x0" is a different datum from "invalid write of size 8 at
+                    # 0x...". Four lines, capped, keeps the reason readable.
+                    detail = (" | ".join(alt_lines[:4])[:400]
+                              if alt_lines else "and said nothing")
+                    signal_line += "; the second build died too (return %d): %s" % (
+                        alt.returncode, detail)
             print("no-answer %s" % signal_line)
             return 0
         print("no-answer %s" % (reason[0] if reason else "qemu exited %d" % run.returncode))
