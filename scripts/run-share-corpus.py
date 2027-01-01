@@ -485,7 +485,10 @@ def main():
     # The functions excluded because the reference engine died are not unmeasured:
     # the engine returned a value for them. A value returned for a program that
     # faults is the most severe disagreement there is, so it is counted as one -
-    # and the share is printed twice, because leaving them out flatters the engine.
+    # and the disagreement rate is printed over both populations it can mean,
+    # each labelled with the population it divides by, because leaving those
+    # functions out flatters the engine and stating one rate without saying which
+    # population it is over lets a reader take either.
     returned_where_faulted = 0
     oracle_unavailable = 0
     for row in rows:
@@ -495,18 +498,39 @@ def main():
             else:
                 returned_where_faulted += count
     if returned_where_faulted or oracle_unavailable:
-        compared_honest = totals["matched"] + totals["differed"] + returned_where_faulted
-        rate = (100.0 * (totals["differed"] + returned_where_faulted) / compared_honest
-                if compared_honest else 0.0)
+        # The same disagreements over the two populations they can be counted against.
+        # Both are printed, each labelled, because a rate without its population is
+        # the ambiguity this whole block exists to remove.
+        answered = totals["matched"] + totals["differed"]
+        rate_answered = (100.0 * totals["differed"] / answered) if answered else 0.0
+        compared_honest = answered + returned_where_faulted
+        counted = totals["differed"] + returned_where_faulted
+        rate_counted = (100.0 * counted / compared_honest) if compared_honest else 0.0
         print()
-        print("and the disagreements with those functions counted as disagreements:")
-        print(f"  {totals['differed']} differed, {returned_where_faulted} returned where the")
-        print(f"  reference faulted, {oracle_unavailable} where the oracle did not run at all")
-        print(f"  {totals['differed'] + returned_where_faulted} of {compared_honest} compared"
-              f" = {rate:.1f}% disagreement")
-        print("  the share above leaves the returned-where-faulted out, and leaving them out")
-        print("  flatters the engine: a value returned for a program that faults is the most")
-        print("  severe disagreement there is, not a function that was never measured")
+        print("the disagreement rate, over both populations it can be counted against:")
+        print(f"  {totals['differed']} of {answered} functions both engines answered"
+              f" = {rate_answered:.1f}%")
+        print(f"    population: matched {totals['matched']} + differed {totals['differed']};")
+        print(f"    the {returned_where_faulted} the reference faulted on are left out")
+        print(f"  {counted} of {compared_honest} functions that reached a verdict"
+              f" = {rate_counted:.1f}%")
+        print(f"    population: matched {totals['matched']} + differed {totals['differed']}"
+              f" + reference faulted {returned_where_faulted};")
+        print("    the same disagreements with those functions counted as disagreements")
+        if oracle_unavailable:
+            print(f"  {oracle_unavailable} functions are in neither population: the oracle")
+            print("    did not run at all, so nothing was measured on either side")
+        print("  the first rate is the one that flatters the engine, because a value")
+        print("  returned for a program that faults is the most severe disagreement there")
+        print("  is, not a function that was never measured")
+    elif totals["differed"]:
+        # Nothing was excluded, so there is one population and one rate. It is still
+        # labelled, because an unlabelled rate is the thing this block was added for.
+        answered = totals["matched"] + totals["differed"]
+        print()
+        print(f"disagreement rate: {totals['differed']} of {answered} functions both engines"
+              f" answered = {100.0 * totals['differed'] / answered:.1f}%"
+              if answered else "disagreement rate: no function was compared")
     crashes = []
     for row in rows:
         for _section, count, reason in row["oracle_reasons"]:
@@ -515,14 +539,16 @@ def main():
     if crashes:
         print()
         print("THE REFERENCE FAULTED WHERE THE ENGINE RETURNED. Read it as an engine")
-        print("defect, not an instrument one: the guest function in the image dereferences a")
-        print("null pointer, qemu runs it and dies at that address, and the engine returned a")
-        print("value for it. Reproduced outside this job - the same image under qemu with")
-        print("-strace shows the fault at si_addr=NULL immediately after the call - so these")
-        print("are functions the engine should have faulted on, and they are counted as")
-        print("disagreements below rather than dropped from the share:")
+        print("defect, not an instrument one: the guest function in the image calls through")
+        print("a null function pointer, qemu runs the call and dies at address zero, and the")
+        print("engine returned a value for it. Reproduced outside this job - -strace shows")
+        print("the fault at si_addr=NULL, and -d in_asm ends the translation log on the")
+        print("branch that goes there - so these are functions the engine should have faulted")
+        print("on, and they are counted as disagreements in the rates above and in the table")
+        print("below rather than dropped from the share:")
         for library, count, reason in crashes:
-            print(f"  {library}: {count} functions, {reason}")
+            plural = "function" if count == 1 else "functions"
+            print(f"  {library}: {count} {plural}, {reason}")
             names = [name for name in next(
                 r for r in rows if r["library"] == library)["oracle_names"] if reason in name]
             for name in names[:10]:
@@ -571,17 +597,19 @@ def main():
         if row["unclassified"]:
             print(f"    {row['unclassified']:6}  {'unplaced':<10}"
                   "  no class line accounted for these")
-    print()
-    print("the oracle would not answer for these, so they are not losses and not in the")
-    print("share: a function the reference engine will not run was never measured, and a")
-    print("crash in the oracle is a defect in the instrument rather than a result")
-    for row in rows:
-        if not row["oracle_reasons"] and not row["oracle_names"]:
-            continue
+    unanswered = [row for row in rows if row["oracle_reasons"] or row["oracle_names"]]
+    if unanswered:
+        print()
+        print("the functions the oracle would not answer for, by library and reason: where the")
+        print("reference faulted, the engine had returned a value for that function, so it is")
+        print("counted as a disagreement in the rates above and not dropped from them; where")
+        print("the oracle did not run at all, nothing was measured on either side and it is in")
+        print("no rate here. The names are listed so the count can be checked one at a time")
+    for row in unanswered:
         total = sum(count for _section, count, _reason in row["oracle_reasons"])
         print()
-        print(f"  {row['library']}: {total} functions excluded, {row['not compared']}"
-              " in the share row's not-compared column")
+        print(f"  {row['library']}: {total} functions the oracle would not answer for,"
+              f" {row['not compared']} in the share row's not-compared column")
         for _section, count, reason in sorted(row["oracle_reasons"], reverse=True):
             print(f"    {count:6}  {reason}")
         if row["oracle_names"]:
