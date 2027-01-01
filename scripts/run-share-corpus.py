@@ -546,13 +546,40 @@ def main():
         print("branch that goes there - so these are functions the engine should have faulted")
         print("on, and they are counted as disagreements in the rates above and in the table")
         print("below rather than dropped from the share:")
+        named_already = set()
         for library, count, reason in crashes:
             plural = "function" if count == 1 else "functions"
             print(f"  {library}: {count} {plural}, {reason}")
-            names = [name for name in next(
-                r for r in rows if r["library"] == library)["oracle_names"] if reason in name]
-            for name in names[:10]:
-                print(f"    {name}")
+            # The harness names the functions it excluded but does not pair a name
+            # with a reason, so the names are printed for the library and labelled
+            # as such. Filtering them by the reason text printed nothing at all,
+            # which is how a list that was promised became a list that never appeared.
+            names = next(r for r in rows if r["library"] == library)["oracle_names"]
+            if names and library not in named_already:
+                named_already.add(library)
+                print(f"    the harness named {len(names)} for this library:"
+                      f" {', '.join(names[:10])}")
+    # The acceptance set for the engine defect above. A function that died in every
+    # one of the ten re-runs is a property of the function under this oracle; one
+    # that died in some of them is a count. Only the first kind can be an acceptance
+    # criterion, because only the first kind is the same set in every run.
+    every_time = []
+    for row in rows:
+        for _section, count, reason in row["oracle_reasons"]:
+            found = re.search(r"and (\d+) of 10 runs", reason)
+            if found and found.group(1) == "10":
+                every_time.append((row["library"], count))
+    if every_time:
+        total = sum(count for _library, count in every_time)
+        print()
+        print(f"fault parity: {total} functions died in all ten runs of the same image, so")
+        print("their death is a property of the function under this oracle rather than of a")
+        print("run, and the engine returned a value for every one of them. Those functions")
+        print("are the acceptance set for fault parity: the engine must fault where the")
+        print("program faults before this share can be called a share of functions that work.")
+        for library, count in every_time:
+            plural = "function" if count == 1 else "functions"
+            print(f"  {library}: {count} {plural} died ten times out of ten")
     print()
     print("why the losses fall where they do, in the classes the milestone is written in:")
     print("every class line the report could read is listed below the table, so unclassified")
