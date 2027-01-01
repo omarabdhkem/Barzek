@@ -279,6 +279,13 @@ FAULT_ADDRESS = re.compile(r"at (0x[0-9a-fA-F]+)")
 # The instruction forms worth naming, by their fixed bits. A full disassembler is not
 # the job here: the question is which form a faulting load or store has, and the top
 # bits of an AArch64 encoding answer that without decoding operands.
+#
+# Every label here is checked against capstone by scripts/check-instruction-forms.py,
+# one known word per row, because a table of names with nothing checking it can grow a
+# wrong row at any time and the histogram's entire output is those names. Two rows in
+# this table were wrong until that check existed: 0xA9400000 was called an unsigned
+# offset, which LDP does not have, and 0xAD400000 was called the integer pair load when
+# it is the SIMD&FP pair with Q registers.
 FORMS = (
     (0xFFC00000, 0xF9400000, "ldr (unsigned offset, 64-bit)"),
     (0xFFC00000, 0xB9400000, "ldr (unsigned offset, 32-bit)"),
@@ -291,19 +298,60 @@ FORMS = (
     (0xFFC00000, 0x79000000, "strh (unsigned offset)"),
     (0xFFE00C00, 0xF8600800, "ldr (register offset)"),
     (0xFFE00C00, 0xF8200800, "str (register offset)"),
-    (0xFF000000, 0x58000000, "ldr (literal)"),
+    (0xFF000000, 0x58000000, "ldr (literal, 64-bit)"),
+    (0xFF000000, 0x18000000, "ldr (literal, 32-bit)"),
     (0xFFC00000, 0x3DC00000, "ldr q (unsigned offset)"),
     (0xFFC00000, 0x3D800000, "str q (unsigned offset)"),
     (0xFFC00000, 0xBD400000, "ldr s (unsigned offset)"),
     (0xFFC00000, 0xFD400000, "ldr d (unsigned offset)"),
-    (0xFFC00000, 0xAD400000, "ldp (signed offset)"),
-    (0xFFC00000, 0xA9400000, "ldp (unsigned offset)"),
-    (0xFFC00000, 0xA9000000, "stp (unsigned offset)"),
+    (0xFFC00000, 0xA9400000, "ldp (signed offset, integer)"),
+    (0xFFC00000, 0xA9000000, "stp (signed offset, integer)"),
+    (0xFFC00000, 0x29400000, "ldp (signed offset, 32-bit)"),
+    (0xFFC00000, 0x29000000, "stp (signed offset, 32-bit)"),
+    (0xFFC00000, 0xAD400000, "ldp q (signed offset)"),
+    (0xFFC00000, 0xAD000000, "stp q (signed offset)"),
+    (0xFFC00000, 0x6D400000, "ldp d (signed offset)"),
+    (0xFFC00000, 0x2D400000, "ldp s (signed offset)"),
     (0x9F000000, 0x90000000, "adrp"),
     (0x9F000000, 0x10000000, "adr"),
-    (0x9F000000, 0x91000000, "add (immediate)"),
-    (0x9F000000, 0xD1000000, "sub (immediate)"),
+    (0xFF800000, 0x91000000, "add (immediate)"),
+    (0xFF800000, 0xD1000000, "sub (immediate)"),
 )
+
+# One known word per row, disassembled by the check so a label cannot drift from the
+# encoding it names. The words are chosen to be valid instructions, not just to match
+# the mask: 0xA9400020 has a zero second register and capstone refuses it.
+FORM_WORDS = {
+    "ldr (unsigned offset, 64-bit)": 0xF9400420,
+    "ldr (unsigned offset, 32-bit)": 0xB9400420,
+    "ldrb (unsigned offset)": 0x39400420,
+    "ldrh (unsigned offset)": 0x79400420,
+    "ldrsw (unsigned offset)": 0xB9800420,
+    "str (unsigned offset, 64-bit)": 0xF9000420,
+    "str (unsigned offset, 32-bit)": 0xB9000420,
+    "strb (unsigned offset)": 0x39000420,
+    "strh (unsigned offset)": 0x79000420,
+    "ldr (register offset)": 0xF8607820,
+    "str (register offset)": 0xF8207820,
+    "ldr (literal, 64-bit)": 0x58000020,
+    "ldr (literal, 32-bit)": 0x18000020,
+    "ldr q (unsigned offset)": 0x3DC00420,
+    "str q (unsigned offset)": 0x3D800420,
+    "ldr s (unsigned offset)": 0xBD400420,
+    "ldr d (unsigned offset)": 0xFD400420,
+    "ldp (signed offset, integer)": 0xA9400420,
+    "stp (signed offset, integer)": 0xA9000420,
+    "ldp (signed offset, 32-bit)": 0x29400420,
+    "stp (signed offset, 32-bit)": 0x29000420,
+    "ldp q (signed offset)": 0xAD400420,
+    "stp q (signed offset)": 0xAD000420,
+    "ldp d (signed offset)": 0x6D400420,
+    "ldp s (signed offset)": 0x2D400420,
+    "adrp": 0x90000000,
+    "adr": 0x10000020,
+    "add (immediate)": 0x91000020,
+    "sub (immediate)": 0xD1000020,
+}
 
 
 def fault_addresses(reason):
