@@ -20,7 +20,7 @@ prints one line: `returned <digest>` or `no-answer <reason>`.
 """
 
 
-import os, struct, sys, subprocess, tempfile
+import os, shutil, struct, sys, subprocess, tempfile
 
 INPUT_BASE = 0x40_0000_0000
 INPUT_SIZE = 4096
@@ -149,6 +149,12 @@ def build(bodies, entry):
     return header + phdr + padding + bytes(segment)
 
 QEMU = os.environ.get("QEMU_AARCH64", "qemu-aarch64-static")
+# A second qemu build, used only to answer one question: does this build die where
+# the first one does? Everything else about the run is held constant - the same
+# image, the same flags, this same script - because a comparison that changes two
+# things answers a question nobody asked. When it is unset the oracle behaves
+# exactly as before.
+QEMU_ALT = os.environ.get("QEMU_ALT")
 # Argument registers the caller overrides, for localizing a disagreement.
 OVERRIDES = {}
 
@@ -229,13 +235,102 @@ def main(argv):
             # second run costs a second and turns a signal number into the place
             # the guest faulted, which is what decides whether the engine should
             # have faulted there too.
+            # -strace as well as the guest-error log: the guest here is a driver
+            # that mmaps, calls and writes its answer, so the tail of the syscall
+            # trace says how far it got - whether the death is in the driver's
+            # setup, at the call, or inside the guest function. That distinguishes
+            # the two candidates without needing a fault address, which neither
+            # build supplies.
             detail = subprocess.run(
-                [QEMU, "-d", "guest_errors", out], capture_output=True, timeout=120)
-            lines = [line.strip() for line in
-                     detail.stderr.decode("utf-8", "replace").splitlines() if line.strip()]
-            signal_line = "qemu died on signal %d" % (-run.returncode)
-            if lines:
-                signal_line += ": " + " | ".join(lines[:2])
+                [QEMU, "-strace", "-d", "guest_errors", out],
+                capture_output=True, timeout=120)
+            err_lines = [line.strip() for line in
+                         detail.stderr.decode("utf-8", "replace").splitlines() if line.strip()]
+            out_lines = [line.strip() for line in
+                         detail.stdout.decode("utf-8", "replace").splitlines() if line.strip()]
+            # How often it dies, not only that it did. The exclusion set moves
+            # between runs, and a function that dies once in three is a different
+            # finding from one that dies every time: the first is a nondeterministic
+            # path, the second is a property of the function under this oracle.
+            # Ten runs, not three. Three cannot separate a function that always
+            # dies from one with a 20% death rate: after a death, three tries give
+            # zero further deaths about half the time for such a function (0.8^3),
+            # so "died 1 of 3" and "died 3 of 3" are both ordinary. Ten brings that
+            # to about one run in nine, which is enough to say "dies every time"
+            # about the stable core and to leave a flickering function as a count.
+            repeats = 0
+            for _ in range(9):
+                again = subprocess.run([QEMU, out], capture_output=True, timeout=120)
+                if again.returncode != 0 or len(again.stdout) < 8:
+                    repeats += 1
+            signal_line = "qemu died on signal %d, and %d of 10 runs of the same image died" % (
+                -run.returncode, 1 + repeats)
+            # Both streams, counted before they are read: an empty trace is only
+            # meaningful if it is known which stream was empty, and qemu has
+            # changed where it writes this between builds.
+            signal_line += " (strace: %d stderr lines, %d stdout lines)" % (
+                len(err_lines), len(out_lines))
+            if err_lines:
+                signal_line += ": last " + " | ".join(err_lines[-4:])[:400]
+            elif out_lines:
+                signal_line += ": stdout last " + " | ".join(out_lines[-4:])[:400]
+            # An empty guest trace is ambiguous on its own - either the guest made
+            # no syscall or qemu died before it could print one - so the host side
+            # is traced too. The pair separates the three states that matter: the
+            # guest reached the call and died in it, the guest died before the
+            # call, or qemu died in its own setup before the guest ran at all.
+            host_strace = shutil.which("strace")
+            if not host_strace:
+                # Said out loud rather than skipped: an absent tool and an empty
+                # trace look identical in a report that only prints the trace.
+                signal_line += "; no host strace on this runner"
+            if host_strace:
+                trace_path = os.path.join(directory, "host.trace")
+                traced = subprocess.run(
+                    [host_strace, "-f", "-o", trace_path, QEMU, out],
+                    capture_output=True, timeout=120)
+                if traced.returncode != 0:
+                    # strace itself failing is not the same as a trace with nothing
+                    # in it: a refused ptrace under a seccomp profile looks exactly
+                    # like a silent crash if only the trace file is read.
+                    first = [line.strip() for line in
+                             traced.stderr.decode("utf-8", "replace").splitlines()
+                             if line.strip()][:1]
+                    signal_line += "; host strace failed (return %d)%s" % (
+                        traced.returncode,
+                        ": " + first[0][:120] if first else "")
+                try:
+                    with open(trace_path, encoding="utf-8", errors="replace") as handle:
+                        host_lines = [line.strip() for line in handle if line.strip()]
+                except OSError:
+                    host_lines = []
+                if host_lines:
+                    signal_line += "; host: " + " | ".join(host_lines[-3:])[:400]
+            if QEMU_ALT:
+                # The same image, the same flags, a different build. A death here
+                # is a death under both builds and means the image is the suspect;
+                # an answer here means the first build is.
+                alt = subprocess.run([QEMU_ALT, out], capture_output=True, timeout=120)
+                if alt.returncode == 0 and len(alt.stdout) >= 8:
+                    returned = struct.unpack("<Q", alt.stdout[:8])[0]
+                    region = alt.stdout[8:8 + INPUT_SIZE]
+                    signal_line += "; the second build answered x0=%#x region=%#x" % (
+                        returned, digest(region))
+                else:
+                    # The second build fails differently from the first - it has a
+                    # guest-fault path that prints and exits instead of dying - so
+                    # its own first line is the only place the fault is named.
+                    alt_lines = [line.strip() for line in
+                                 alt.stderr.decode("utf-8", "replace").splitlines()
+                                 if line.strip()]
+                    # More than the first line: a guest fault is reported as an
+                    # address, an access and an access type, and "invalid read at
+                    # 0x0" is a different datum from "invalid write of size 8 at
+                    # 0x...". Four lines, capped, keeps the reason readable.
+                    detail = (" | ".join(alt_lines[:4])[:400]
+                              if alt_lines else "and said nothing")
+                    signal_line += "; the second build died too (return %d): %s" % (
+                        alt.returncode, detail)
             print("no-answer %s" % signal_line)
             return 0
         print("no-answer %s" % (reason[0] if reason else "qemu exited %d" % run.returncode))

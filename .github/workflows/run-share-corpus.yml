@@ -50,6 +50,29 @@ jobs:
           "$HOME/.local/bin/qemu-aarch64-static" --version
           echo "QEMU_AARCH64=$HOME/.local/bin/qemu-aarch64-static" >> "$GITHUB_ENV"
 
+      - name: Install a second qemu build, for one question only
+        # Not the oracle for the share - the pinned 7.2.0 above is. This build
+        # exists so the report can say whether a function the pinned build dies on
+        # also dies on a different build, which is what decides whether the image
+        # the oracle builds is the suspect or the build is. Both versions are
+        # printed because a version comparison without both versions is not a
+        # citation, and nothing else about the run changes: same images, same
+        # flags, same script.
+        run: |
+          # Fetched by digest from the Ubuntu archive rather than installed with
+          # apt: the first attempt at this step was `apt-get update`, which exits
+          # 100 on this runner and took the whole job down with it. A download
+          # with a sha256 check is the same discipline the pinned build above
+          # already uses, and it does not depend on the runner's apt state.
+          QEMU_ALT_SHA256=a8f4e6121b7d1710885ba00fdb1e5a8256fb396f12ade2da9ed8a3693ad6d1bd
+          curl -fsSL -o /tmp/qemu-user-static.deb \
+            http://archive.ubuntu.com/ubuntu/pool/universe/q/qemu/qemu-user-static_8.2.2+ds-0ubuntu1.16_amd64.deb
+          echo "${QEMU_ALT_SHA256}  /tmp/qemu-user-static.deb" | sha256sum --check --strict
+          mkdir -p /tmp/qemu-alt
+          dpkg-deb -x /tmp/qemu-user-static.deb /tmp/qemu-alt
+          /tmp/qemu-alt/usr/bin/qemu-aarch64-static --version
+          echo "QEMU_ALT=/tmp/qemu-alt/usr/bin/qemu-aarch64-static" >> "$GITHUB_ENV"
+
       - name: Rebuild the control object in the environment that produced its digest
         # Two things here are load-bearing and look tidier than they are.
         #
