@@ -33,3 +33,9 @@ rustc-ice-*.txt
 # Python bytecode from the decode scripts, which are version- and
 # platform-specific and go stale whenever the script changes.
 __pycache__/
+
+# Scratch and logs are never documents. Another repository in this family
+# committed three cargo logs and a stray manifest today, and this file had no
+# rule to stop the same thing here.
+*.tmp
+*.log
