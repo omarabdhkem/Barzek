@@ -129,6 +129,9 @@ python3 scripts/check-docs-index.py
 step "docs index: the check itself refuses a dead link in each link form it reads"
 python3 scripts/test-check-docs-index.py
 
+step "refusal tests: every check in the harness refuses a defect and passes the truth"
+python3 scripts/refusal-tests.py
+
 step "docs attributions: a page that declares one run names no other commit as current"
 python3 scripts/check-doc-attributions.py
 
