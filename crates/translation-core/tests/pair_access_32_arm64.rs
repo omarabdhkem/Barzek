@@ -255,14 +255,33 @@ fn the_64_bit_pair_still_stores_eight_bytes_each() {
 
 #[test]
 fn the_forms_this_change_does_not_cover_are_still_refused() {
-    // 0x283f4d14 is `stnp w20, w19, [x8, #-8]`, the no-allocate pair, and
-    // 0x697f4d14 is `ldpsw x20, x19, [x8, #-8]`, which has no store form.
-    // Capstone reads both; the decoder refuses both, which is honest until
-    // something needs them.
-    for (word, name) in [(0x283f_4d14u32, "stnp"), (0x697f_4d14, "ldpsw")] {
-        assert!(
-            translation_core::arm64::decode(word, 0).is_err(),
-            "{name} (0x{word:08x}) must stay refused"
-        );
-    }
+    // 0x283f4d14 is `stnp w20, w19, [x8, #-8]`, the no-allocate pair. Capstone
+    // reads it; the decoder refuses it, which is honest until something needs it.
+    //
+    // 0x697f4d14, `ldpsw x20, x19, [x8, #-8]`, was in this list and is not any
+    // more. This test is named for the change that added the four- and eight-byte
+    // pair forms, and that change did not cover `ldpsw` - `b2d76f8` did, because
+    // `busybox ls -l` reaches the form at 0x428db0. So the case moved to the
+    // covered set instead of being deleted: the opcodes still refused and the one
+    // now covered stay distinguishable, and the sentence above is what says the
+    // difference was a premise expiring rather than a check being relaxed.
+    assert!(
+        translation_core::arm64::decode(0x283f_4d14u32, 0).is_err(),
+        "stnp (0x283f4d14) must stay refused"
+    );
+    assert!(
+        matches!(
+            translation_core::arm64::decode(0x697f_4d14, 0),
+            Ok(
+                translation_core::arm64::Arm64Instruction::LoadStorePairSigned {
+                    rt: 20,
+                    rt2: 19,
+                    rn: 8,
+                    offset: -8,
+                    ..
+                }
+            )
+        ),
+        "ldpsw (0x697f4d14) decodes as the signed pair, covered by b2d76f8"
+    );
 }
