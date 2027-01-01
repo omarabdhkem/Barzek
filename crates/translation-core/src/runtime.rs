@@ -147,8 +147,10 @@ impl std::fmt::Display for EngineError {
 ///
 /// The block ABI: guest `X0..=X5` arrive in the host argument registers, the
 /// context arrives seventh, and this comes back in `rax:rdx`. `next` is the
-/// guest address the chain continues at, or zero when the chain ended; `result`
-/// is the guest `X0` the chain ended with.
+/// guest address the chain continues at, or zero when a `ret` returned through
+/// the chain root - a fact the block states in `GuestContext::returned`, since
+/// zero is also a guest address a branch can name. `result` is the guest `X0`
+/// the chain ended with.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Outcome {
@@ -158,11 +160,17 @@ pub struct Outcome {
     /// result: a caller that enters a block directly, without a dispatcher, reads
     /// the guest `X0` exactly as it did before this type existed.
     pub result: u64,
-    /// The guest address the chain continues at, or zero when it ended.
+    /// The guest address the chain continues at, or zero when a `ret` returned
+    /// through the chain root.
     ///
     /// Second, in `rdx`, which the block ABI did not previously define. Only the
     /// dispatcher loop reads it, and it is the one thing a direct caller cannot
     /// act on: it has no map to enter the address through.
+    ///
+    /// Zero on its own does not end a chain. The dispatcher reads
+    /// [`GuestContext::returned`](crate::GuestContext) beside it, because a
+    /// `blr` or `br` to address zero hands back the same zero and is a branch to
+    /// an address no body starts at, which faults.
     pub next: u64,
 }
 
@@ -349,6 +357,7 @@ impl TranslationRuntime {
                 fault_address: 0,
                 fault_pc: 0,
                 fault_address_valid: 0,
+                returned: 0,
                 pc,
             };
             let next = step.call(pc, &mut context);
@@ -827,7 +836,12 @@ impl TranslationRuntime {
                 // faulted in; a fault ends the chain.
                 return Err(self.outcome(context).expect("the block set a fault code"));
             }
-            if outcome.next == 0 {
+            if outcome.next == 0 && context.returned != 0 {
+                // The chain ended: the block returned through the root, and it
+                // said so. A zero alone is not enough, because zero is also an
+                // address a branch or a call can name, and a call through a
+                // null function pointer used to end the chain here and hand
+                // back the caller's `X0` as if the program had finished.
                 context.registers[0] = outcome.result;
                 return Ok(outcome.result);
             }
@@ -6757,6 +6771,63 @@ mod tests {
             "and the fault carries the address the register held"
         );
         assert_eq!(context.fault_address_valid, 1, "the address is valid");
+    }
+
+    #[test]
+    fn a_call_through_a_null_pointer_faults_instead_of_ending_the_chain() {
+        // The corpus's shape, and the one this was written for: the guest calls
+        // through a function pointer the input left null - `blr x2` with `x2`
+        // zero - and qemu runs the guest and faults at si_addr 0.
+        //
+        // The engine answered it instead. A block hands control back with
+        // `next == 0` when it returned through the chain root, and a call to
+        // address zero handed back the same zero, so a call to a null pointer
+        // read as a finished run and whatever the caller's `X0` held came back
+        // as the answer. `movz x0, #7; blr x2; movz x0, #9; ret` with `x2` zero
+        // is the smallest program that tells the two apart: a chain that ends
+        // at the call answers 7, which is an answer a program that faulted must
+        // not have.
+        let runtime = TranslationRuntime::new(map_of(
+            0x1000,
+            &[0xd280_00e0, 0xd63f_0040, 0xd280_0120, 0xd65f_03c0],
+        ));
+        let mut memory = GuestMemory::new().expect("guest memory");
+        let mut context = context(&mut memory);
+        let error = runtime
+            .call(0x1000, &mut context)
+            .expect_err("a call to an address no body starts at faults");
+        assert!(
+            matches!(error, EngineError::CallTarget { target: 0, .. }),
+            "the refused target is the address the register held: {error}"
+        );
+        assert_eq!(context.fault, CALL_TARGET_FAULT);
+        assert_eq!(
+            context.fault_address, 0,
+            "and the fault carries the address the register held"
+        );
+        assert_eq!(context.fault_address_valid, 1, "the address is valid");
+    }
+
+    #[test]
+    fn a_branch_to_address_zero_faults_like_any_other_address_no_body_starts_at() {
+        // The same hand-back through `br`: a tail call through a null pointer is
+        // a branch, not a call, and it reaches the entry rule the same way. The
+        // check is on the address, not on the instruction, so both have to fail
+        // here or the fix is about `blr` rather than about branching.
+        let runtime =
+            TranslationRuntime::new(map_of(0x1000, &[0xd280_00e0, 0xd61f_0040, 0xd65f_03c0]));
+        let mut memory = GuestMemory::new().expect("guest memory");
+        let mut context = context(&mut memory);
+        let error = runtime
+            .call(0x1000, &mut context)
+            .expect_err("a branch to an address no body starts at faults");
+        assert!(
+            matches!(error, EngineError::CallTarget { target: 0, .. }),
+            "the refused target is the address the register held: {error}"
+        );
+        assert_eq!(context.fault, CALL_TARGET_FAULT);
+        assert_eq!(context.fault_address, 0);
+        assert_eq!(context.fault_address_valid, 1);
     }
 
     #[test]
