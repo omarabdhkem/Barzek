@@ -18,6 +18,13 @@
         "rust-lang/rust"
       ],
       "enabled": false
+    },
+    {
+      "description": "capstone is the decode oracle the gate's label check runs against, and it is pinned in scripts/requirements-decode.txt on purpose. An unpinned oracle floats: a label that agrees with capstone today can disagree after a wheel update, with no commit anywhere to explain it, and then the check's meaning has changed without the table changing. The oracle moves when someone moves it - they bump the pin, re-run scripts/check-instruction-forms.py, and record in the commit what changed and which labels moved with it. Closed #453 for this reason.",
+      "matchPackageNames": [
+        "capstone"
+      ],
+      "enabled": false
     }
   ]
 }
