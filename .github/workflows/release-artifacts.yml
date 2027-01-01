@@ -62,11 +62,21 @@ jobs:
 
       # A tag must never publish code that has not passed the same gate as a
       # pull request.
-      - name: The gate, from its one definition
+      - name: The gate, from its one definition, in full
         # These three steps were a second copy of scripts/check.sh with --locked
         # added by hand. A release is cut from a tree the one gate has passed, so
         # it calls the gate rather than repeating it.
-        run: ./scripts/check.sh --fast
+        #
+        # No --fast here, and the reason is the assumption that --fast would rest on:
+        # a pull request run tests the head, and a merge commit's tree is main's tree
+        # plus that pull request's changes. When main has moved since the pull request
+        # branched - which happens most days - the tagged tree is one no pull request
+        # ran, and a fast gate would re-check formatting, clippy, the debug tests and
+        # the docs on a tree whose release-profile tests and differential suite were
+        # verified on a different one. That is the shape of a release that fails after
+        # the tag, which is the one failure this job exists to prevent. Ten minutes on
+        # a tag is the cheaper side of that trade.
+        run: ./scripts/check.sh
 
       - name: Build workspace
         run: cargo build --workspace --release --locked --target "$TARGET"
