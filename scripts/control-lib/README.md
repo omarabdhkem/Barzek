@@ -72,4 +72,10 @@ A static aarch64 image with a `_start` that calls all five exports and exits wit
 
 The second row is the negative control, and the first attempt at it is worth keeping. Changing the last argument from 6 to 7 left both sides at 246, because `control_sum_six(1,2,3,4,5,7)` is 28 exactly as `(1,2,3,4,5,6)` is - the `(a ^ f) & 7` term gives back what the sum gains. A mutation that cannot move the observed value is not a control, however green it looks. With 9 the sides separate, so the comparison is observed both agreeing and disagreeing.
 
+### The exit status is a lossy channel, by design
+
+An 8-bit exit status is a fold, not a comparison of values. It proves agreement on the reduced value and nothing more. Collisions in it exist by construction: `control_sum_six(1,2,3,4,5,6)` and `control_sum_six(1,2,3,4,5,7)` are both 28, because the `(a ^ f) & 7` term gains exactly what the sum gains when the last argument moves by one, so those two arguments are indistinguishable through the exit status and no amount of care in the harness changes that. A collision is therefore not evidence of a bug, and a difference is not proof of correctness.
+
+A sharper oracle exists and is deliberately not built here: the same image can write all five returns to a file and the comparison becomes the whole values rather than their fold. That is a change to the oracle, not a patch to this record.
+
 This settles the oracle's half of the milestone criterion and not the criterion: the harness with `--oracle` against the engine's run path is what settles it.
