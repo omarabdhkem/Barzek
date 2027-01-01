@@ -20,7 +20,7 @@ prints one line: `returned <digest>` or `no-answer <reason>`.
 """
 
 
-import os, shutil, struct, sys, subprocess, tempfile
+import ctypes, os, shutil, struct, sys, subprocess, tempfile
 
 INPUT_BASE = 0x40_0000_0000
 INPUT_SIZE = 4096
@@ -155,6 +155,60 @@ QEMU = os.environ.get("QEMU_AARCH64", "qemu-aarch64-static")
 # things answers a question nobody asked. When it is unset the oracle behaves
 # exactly as before.
 QEMU_ALT = os.environ.get("QEMU_ALT")
+
+# `personality(ADDR_NO_RANDOMIZE)`: the guest runs with the host's address-space
+# randomization off.
+#
+# The placement of the guest's stack and mappings decides whether some functions
+# find a pointer they can use, and that made the reference nondeterministic: two
+# functions per corpus run died 10 of 10 times inside the run, a different pair
+# each run, and none died with the flag set. Five runs on the same tree, same
+# command, the only difference being the flag:
+#
+#   randomization on   matched 1620  differed 20  not compared 2  faulted 7641
+#   randomization on   matched 1620  differed 20  not compared 2  faulted 7641
+#   randomization off  matched 1622  differed 20  not compared 0  faulted 7641
+#   randomization off  matched 1622  differed 20  not compared 0  faulted 7641
+#
+# The two functions that were unanswered came back as matched, and nothing else
+# moved. A reference that is reproducible only most of the time cannot be a
+# baseline: the acceptance set the corpus reports has to be the same set twice,
+# or a lockfile over it records noise instead of change.
+ADDR_NO_RANDOMIZE = 0x0040000
+
+
+def _disable_address_randomization():
+    """Run in the child, between fork and exec, and in no other process.
+
+    Setting it here rather than in this script's own process is the point: the
+    oracle's temp files, its own heap and anything it later spawns keep whatever
+    the caller gave them, and only the guest is pinned.
+    """
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.personality(ADDR_NO_RANDOMIZE) == -1:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
+
+
+def run_qemu(command, **kwargs):
+    """Run one qemu child with randomization off, and refuse if it cannot be set.
+
+    A fallback would be worse than a failure here: the run would go on with
+    randomization on and nothing in the output would say the reference had
+    changed character, which is exactly the silent difference this fixes.
+    """
+    try:
+        return subprocess.run(
+            command, preexec_fn=_disable_address_randomization, **kwargs)
+    except (OSError, subprocess.SubprocessError) as error:
+        print(
+            "run-share-oracle: FAILED: personality(ADDR_NO_RANDOMIZE) did not "
+            "take: %s. Refusing to measure, because a reference with "
+            "randomization on is the nondeterminism this script removes."
+            % error,
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
 # Argument registers the caller overrides, for localizing a disagreement.
 OVERRIDES = {}
 
@@ -222,7 +276,7 @@ def main(argv):
             handle.write(build(bodies, address))
         os.chmod(out, 0o755)
         try:
-            run = subprocess.run([QEMU, out], capture_output=True, timeout=120)
+            run = run_qemu([QEMU, out], capture_output=True, timeout=120)
         except subprocess.TimeoutExpired:
             print("no-answer qemu did not finish in 120s")
             return 0
@@ -241,7 +295,7 @@ def main(argv):
             # setup, at the call, or inside the guest function. That distinguishes
             # the two candidates without needing a fault address, which neither
             # build supplies.
-            detail = subprocess.run(
+            detail = run_qemu(
                 [QEMU, "-strace", "-d", "guest_errors", out],
                 capture_output=True, timeout=120)
             err_lines = [line.strip() for line in
@@ -260,7 +314,7 @@ def main(argv):
             # about the stable core and to leave a flickering function as a count.
             repeats = 0
             for _ in range(9):
-                again = subprocess.run([QEMU, out], capture_output=True, timeout=120)
+                again = run_qemu([QEMU, out], capture_output=True, timeout=120)
                 if again.returncode != 0 or len(again.stdout) < 8:
                     repeats += 1
             signal_line = "qemu died on signal %d, and %d of 10 runs of the same image died" % (
@@ -286,7 +340,7 @@ def main(argv):
                 signal_line += "; no host strace on this runner"
             if host_strace:
                 trace_path = os.path.join(directory, "host.trace")
-                traced = subprocess.run(
+                traced = run_qemu(
                     [host_strace, "-f", "-o", trace_path, QEMU, out],
                     capture_output=True, timeout=120)
                 if traced.returncode != 0:
@@ -310,7 +364,7 @@ def main(argv):
                 # The same image, the same flags, a different build. A death here
                 # is a death under both builds and means the image is the suspect;
                 # an answer here means the first build is.
-                alt = subprocess.run([QEMU_ALT, out], capture_output=True, timeout=120)
+                alt = run_qemu([QEMU_ALT, out], capture_output=True, timeout=120)
                 if alt.returncode == 0 and len(alt.stdout) >= 8:
                     returned = struct.unpack("<Q", alt.stdout[:8])[0]
                     region = alt.stdout[8:8 + INPUT_SIZE]
