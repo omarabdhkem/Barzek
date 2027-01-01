@@ -58,12 +58,12 @@ fn a_body_that_writes_one_register_leaves_the_other_thirty_bit_identical() {
     );
     assert_eq!(context.fault, 0, "the body finished without a fault");
     assert_eq!(context.registers[0], 123, "X0 is the body's result");
-    for index in 1..31 {
+    for (index, was) in before.iter().enumerate().take(31).skip(1) {
         assert_eq!(
-            context.registers[index], before[index],
+            context.registers[index], *was,
             "X{index} came back as {:#x}, not {:#x}: the register file at the \
              boundary is not the caller's",
-            context.registers[index], before[index]
+            context.registers[index], *was
         );
     }
     assert_eq!(context.flags, 0, "the flags are the caller's");
@@ -132,11 +132,11 @@ fn a_chain_leaves_the_registers_it_does_not_write_bit_identical() {
         123
     );
     assert_eq!(context.fault, 0);
-    for index in 1..31 {
+    for (index, was) in before.iter().enumerate().take(31).skip(1) {
         assert_eq!(
-            context.registers[index], before[index],
+            context.registers[index], *was,
             "X{index} came back as {:#x}, not {:#x}, across a chain",
-            context.registers[index], before[index]
+            context.registers[index], *was
         );
     }
 }

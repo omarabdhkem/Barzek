@@ -301,7 +301,7 @@ impl GuestMemory {
     /// requires at a function entry, and inside a mapped region, so the first
     /// push cannot land in unmapped guest memory.
     pub fn set_stack_pointer(&mut self, sp: u64) -> Result<(), TranslationError> {
-        if sp % 16 != 0 {
+        if !sp.is_multiple_of(16) {
             return Err(TranslationError::InvalidStackPointer {
                 address: sp,
                 reason: "not 16-byte aligned",

@@ -1248,15 +1248,14 @@ pub(crate) extern "C" fn fp_convert_helper(
     if to_int {
         let value =
             f64::from_le_bytes(memory.vector_register(rn as usize)[..8].try_into().unwrap());
-        let result = match (signed, wide) {
+        // The block stores this into its own frame: a write here would be lost
+        // the next time the frame is committed.
+        match (signed, wide) {
             (true, true) => value as i64 as u64,
             (true, false) => value as i32 as u64,
             (false, true) => value as u64,
             (false, false) => value as u32 as u64,
-        };
-        // The block stores this into its own frame: a write here would be lost
-        // the next time the frame is committed.
-        result
+        }
     } else {
         // `Rn` 31 is the zero register in this form, not the stack pointer.
         let source = if rn == 31 {
