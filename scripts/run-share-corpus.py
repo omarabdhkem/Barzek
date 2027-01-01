@@ -275,7 +275,53 @@ STACK_SIZE = 64 * 1024
 FAULT_ADDRESS = re.compile(r"at (0x[0-9a-fA-F]+)")
 
 
-def address_band(reason):
+def manifest_span(path):
+    """The object's own address range, from the manifest and its image.
+
+    A faulting address inside this range is a valid virtual address in the wrong
+    address space: the image is loaded at a base, and an address that skips the base
+    lands exactly here. The manifest names the image, and its PT_LOAD segments give
+    the range; when readelf is not available the span of the function rows is used
+    instead, which is narrower but still inside the image.
+    """
+    functions = []
+    image = None
+    for line in Path(path).read_text().splitlines():
+        fields = line.split("\t")
+        if not fields:
+            continue
+        if fields[0] == "image" and len(fields) > 1:
+            image = fields[1]
+        if fields[0] == "function" and len(fields) >= 5:
+            try:
+                address = int(fields[2], 16)
+                size = int(fields[4], 16)
+            except ValueError:
+                continue
+            functions.append((address, address + max(size, 1)))
+    if image:
+        try:
+            listing = subprocess.run(["readelf", "-lW", image],
+                                     capture_output=True, text=True, check=True).stdout
+        except (OSError, subprocess.CalledProcessError):
+            listing = ""
+        spans = []
+        for line in listing.splitlines():
+            parts = line.split()
+            if len(parts) >= 6 and parts[0] == "LOAD":
+                try:
+                    offset, vaddr, filesz = int(parts[1], 16), int(parts[2], 16), int(parts[4], 16)
+                except ValueError:
+                    continue
+                spans.append((vaddr, vaddr + filesz))
+        if spans:
+            return min(start for start, _ in spans), max(end for _, end in spans)
+    if functions:
+        return min(start for start, _ in functions), max(end for _, end in functions)
+    return None
+
+
+def address_band(reason, span=None):
     """Which side of the harness's stack an ambiguous faulting address falls on.
 
     The ambiguous class is one sentence over hundreds of addresses, and the sentence
@@ -294,6 +340,9 @@ def address_band(reason):
         return "at or above the stack top: no caller frame above SP"
     if address >= STACK_TOP - STACK_SIZE:
         return "inside the stack range, which should have been mapped"
+    if span and span[0] <= address < span[1]:
+        return ("inside the object's own address range: a virtual address used "
+                "without the image base")
     return "below the stack and outside every region: a wild pointer or an unmapped page"
 
 
@@ -608,6 +657,7 @@ def main():
         row["share"] = 100.0 * row["matched"] / row["functions"] if row["functions"] else 0.0
         row["classes"] = {name: 0 for name in CLASSES}
         row["reasons"] = []
+        row["span"] = manifest_span(path)
         row["oracle_reasons"] = oracle_reasons
         row["oracle_names"] = oracle_names
         for section, count, reason in reasons:
@@ -872,7 +922,7 @@ def main():
             for count, _n, reason in row["reasons"]:
                 if classify("fault", reason) != "ambiguous":
                     continue
-                band = address_band(reason)
+                band = address_band(reason, row.get("span"))
                 bands[band] = bands.get(band, 0) + count
             if bands:
                 print(f"    the {sum(bands.values())} ambiguous losses in {row['library']},"
