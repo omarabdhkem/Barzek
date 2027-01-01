@@ -132,21 +132,18 @@ jobs:
         run: cargo build --release --example run_share --locked
 
       - name: Download the pinned corpus and write its manifests
-        # blocker-report.py is a report: it exits non-zero when its own claims do
-        # not reconcile, which is a fact about the blocker table and not about the
-        # manifests this job needs. So its status is reported and not obeyed, and
-        # what this step requires is the five manifests themselves - missing one
-        # fails here with its name rather than as an empty table later.
+        # blocker-report.py gates this step. It used to be run with `|| status=$?`
+        # and its refusal echoed and dropped, because it was failing on a two-bucket
+        # reconciliation identity and this job only needs the manifests. That identity
+        # was corrected in #427 and the report passes on main, so the gate is a true
+        # green rather than a new red: a check that has never passed is not a check,
+        # and a report whose refusal nobody reads is a report nobody keeps.
         run: |
           set -euo pipefail
-          status=0
           python3 scripts/blocker-report.py \
             --library libc6 --library zlib1g --library libsqlite3-0 \
             --library libssl3t64 --library libstdc++6 \
-            --json-out /tmp/blocker-report.json || status=$?
-          if [ "$status" -ne 0 ]; then
-            echo "blocker-report.py exited $status; its report is not this job's result, the manifests are" >&2
-          fi
+            --json-out /tmp/blocker-report.json
           for library in libc6 zlib1g libsqlite3-0 libssl3t64 libstdc++6; do
             manifest="/tmp/barzek-blocker-corpus/$library.manifest"
             if [ ! -s "$manifest" ]; then
@@ -157,6 +154,11 @@ jobs:
           done
 
       - name: Publish the corpus share
+        # --floor is the lowest share any recorded run has printed: 17.3% at run
+        # 53144290549, 1615 of 9325. Every other run of the ten before this one printed
+        # 17.4%, so the floor sits one flicker below the number the page quotes and a
+        # fall below it stops the job. It is not a target. Lowering it is a change to
+        # this workflow, in a pull request that says what fell and why.
         run: |
           set -euo pipefail
           PATH="$HOME/.local/bin:$PATH" python3 scripts/run-share-corpus.py \
@@ -166,7 +168,7 @@ jobs:
             --manifest /tmp/barzek-blocker-corpus/libsqlite3-0.manifest \
             --manifest /tmp/barzek-blocker-corpus/libssl3t64.manifest \
             --manifest /tmp/barzek-blocker-corpus/libstdc++6.manifest \
-            --census docs/COVERAGE.md | tee /tmp/share.txt
+            --census docs/COVERAGE.md --floor 17.3 | tee /tmp/share.txt
           {
             echo "## Corpus share at $GITHUB_SHA"
             echo
