@@ -2,5 +2,22 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
     "config:recommended"
+  ],
+  "packageRules": [
+    {
+      "description": "The Rust toolchain is pinned deliberately at 1.90.0 - in rust-toolchain.toml and in the workflows' toolchain lines - because it is the version the gate's clippy runs on and the version the tree is clean under. A bump is a decision someone makes with clippy's output in front of them, not a dependency to be kept current automatically. Closed #394 for this reason.",
+      "matchManagers": [
+        "rust-toolchain"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "The same toolchain by package name, for any manager that names it directly.",
+      "matchPackageNames": [
+        "rust",
+        "rust-lang/rust"
+      ],
+      "enabled": false
+    }
   ]
 }
