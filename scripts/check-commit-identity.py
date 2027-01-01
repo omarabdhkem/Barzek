@@ -88,6 +88,8 @@ pushed, and the range would look empty and pass by not looking.
 Usage: scripts/check-commit-identity.py [--base REF] [--ref REF] [--repo .]
 Exit status is 1 when a commit carries a wrong address, or when the range
 cannot be determined.
+
+Who runs it: scripts/check.sh --identity, and .github/workflows/commit-identity.yml.
 """
 
 from __future__ import annotations
