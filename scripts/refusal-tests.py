@@ -39,6 +39,7 @@ SCRIPTS = ROOT / "scripts"
 # added to the gate without someone showing what it refuses.
 REQUIRED = [
     "check-artifact-figures.py",
+    "check-instruction-forms.py",
     "check-cache-version.py",
     "check-claims.py",
     "check-coverage.py",
@@ -429,11 +430,72 @@ def artifact_figures_case() -> list[tuple[str, bool, str]]:
     return results
 
 
+GOOD_FORMS = """FORMS = (
+    (0xFFC00000, 0xF9400000, "ldr (unsigned offset, 64-bit)"),
+    (0xFF800000, 0x91000000, "add (immediate)"),
+    (0xFF800000, 0xD1000000, "sub (immediate)"),
+)
+
+FORM_WORDS = {
+    "ldr (unsigned offset, 64-bit)": 0xF9400420,
+    "add (immediate)": 0x91000020,
+    "sub (immediate)": 0xD1000020,
+}
+
+
+def instruction_form(word):
+    for mask, value, name in FORMS:
+        if word & mask == value:
+            return name
+    return f"unrecognised 0x{word:08x}"
+"""
+
+
+def instruction_forms_case() -> list[tuple[str, bool, str]]:
+    """A form table wrong in the ways this table has actually been wrong.
+
+    Two directions, because it has failed in both. A label that disagrees with capstone
+    is a wrong name in the output. A mask that is too loose or too tight is worse: the
+    row either swallows another form's encodings - every SUB counted as an ADD, which is
+    what 0x9F000000 did - or can never match at all, and both report a number for
+    something the table never looked at. A row with no known word is a row nobody
+    checked, which is how the two wrong labels got in.
+    """
+    cases = [
+        ("a label that disagrees with capstone",
+         GOOD_FORMS.replace('"ldr (unsigned offset, 64-bit)"', '"ldrb (unsigned offset)"'),
+         "capstone reads", True),
+        ("a mask too tight to ever match",
+         GOOD_FORMS.replace("(0xFF800000, 0xD1000000", "(0x9F000000, 0xD1000000", 1),
+         "does not match the row's mask", True),
+        ("a mask too loose, swallowing the row before it",
+         GOOD_FORMS.replace("(0xFF800000, 0x91000000", "(0x9F000000, 0x91000000", 1),
+         "the table reads", True),
+        ("a row with no known word",
+         GOOD_FORMS.replace('    "sub (immediate)": 0xD1000020,\n', '', 1),
+         "no known word", True),
+        ("the truth: every row agrees with capstone",
+         GOOD_FORMS, "every label agrees with capstone", False),
+    ]
+    results: list[tuple[str, bool, str]] = []
+    for name, text, wanted, should_fail in cases:
+        with tempfile.TemporaryDirectory() as work:
+            module = Path(work) / "table.py"
+            module.write_text(text, encoding="utf-8")
+            done = subprocess.run([sys.executable, str(SCRIPTS / "check-instruction-forms.py"),
+                                   "--module", str(module)], capture_output=True, text=True)
+            output = (done.stdout + done.stderr).strip()
+            agreed = (done.returncode != 0) == should_fail and wanted in output
+            results.append((name, agreed, output))
+    return results
+
+
 CASES = {"check-cache-version.py": cache_version_case,
          "check-artifact-figures.py": artifact_figures_case,
          "check-claims.py": claims_case,
          "check-coverage.py": coverage_case,
          "check-docs-index.py": docs_index_case,
+         "check-instruction-forms.py": instruction_forms_case,
          "check-programs-lock.py": programs_lock_case,
          "check-typed-figures.py": typed_figures_case}
 

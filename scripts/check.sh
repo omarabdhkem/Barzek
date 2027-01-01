@@ -132,6 +132,9 @@ python3 scripts/refusal-tests.py
 step "docs attributions: a page that declares one run names no other commit as current"
 python3 scripts/check-doc-attributions.py
 
+step "instruction forms: every label in the faulting-PC table agrees with capstone"
+python3 scripts/check-instruction-forms.py
+
 step "artifact figures: a page states the size and digest the object has"
 python3 scripts/check-artifact-figures.py
 

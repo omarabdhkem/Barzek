@@ -86,6 +86,13 @@ jobs:
       # newest tag, commit identity, format, debug build, clippy, tests, decoder
       # coverage, release build, release tests, the bench build and the
       # differential suite.
+      - name: Install the decode oracle
+        # capstone checks the faulting-PC form table. Pinned in a file rather than
+        # inline, because an unpinned oracle floats: a label that agrees today can
+        # disagree after a wheel update with no commit to explain it, and then the
+        # check's meaning has changed without the table changing.
+        run: python3 -m pip install -r scripts/requirements-decode.txt
+
       - name: Run the gate
         # The gate skips the cross-compilation tests when clang is absent and
         # prints a note saying so. On a runner that is the wrong answer - a
