@@ -237,6 +237,115 @@ the answer for the two functions that started it.
 **Where it lives.** [`CALLS.md`](CALLS.md) step 2 and
 [`COVERAGE.md`](COVERAGE.md).
 
+## 9 to 12. One investigation, four eliminations
+
+Findings 9 to 12 are one investigation in four steps, written in the order the steps
+closed. The observation was the same each time: eleven to eighteen functions per run were
+dropped from the corpus share because `qemu-aarch64` died on them after the engine had
+returned a value. Each step removed one candidate explanation, and the last one left the
+engine. That is the part worth transferring. Four checks that came back empty is a list;
+four checks where each one eliminates a suspect is a method, and the method is what the
+next investigation needs.
+
+**Population.** Nine corpus runs at one input set, every one of them with the same shape:
+1,622-odd functions matched, 20 differed, and between eleven and eighteen the reference
+killed (run ids in [`MILESTONE-NEXT.md`](MILESTONE-NEXT.md)). Plus one function rebuilt
+and run outside the job, `_obstack_newchunk`, twenty times under each of two qemu builds.
+
+## 9. The reference is not dying on a store outside the mapped regions
+
+**Tried.** Re-run every function the reference killed with `-d guest_errors`, on the
+theory that the guest was writing outside the regions the oracle maps for it.
+
+**Measured.** The log is empty for every function, in every run. A store outside a mapped
+region leaves a line there. The case that made this look decisive was `__isnan`, which
+takes its argument in a register and touches no memory, so it cannot be dying on a guest
+access at all.
+
+**Conclusion.** **The candidate is removed, and so is the argument that made it look
+settled.** A function that touches no memory can still branch through a null pointer, and
+that is what was happening. An argument from what a function does not do is weaker than it
+looks: it bounds the ways a function can fault, and it does not bound the ways the
+machinery around it can.
+
+**Commit.** `scripts/run-share-oracle.py` records the guest-error log with the run; the
+runs are named in [`MILESTONE-NEXT.md`](MILESTONE-NEXT.md).
+
+**Question.** **Opened** the next one: not a store, so what is killing the guest?
+
+## 10. The reference is not dying in a syscall, and the host is not involved
+
+**Tried.** `-strace` on the guest and `strace` on the host, on the theory that the guest
+was trapping into a host that was not there.
+
+**Measured.** The guest maps five regions at `0x4000000000` and a stack at `0x300000`,
+then dies: `SIGSEGV`, `si_code=1`, `si_addr=NULL`. No syscall between the last mapping and
+the fault. Run 53159273509 recorded zero syscalls on both streams, which is a report about
+the guest rather than about the tool: an absent `strace` is now a hard failure with a named
+reason, and a stream that produced nothing says so, because a blank column had already been
+read once as evidence that nothing happened.
+
+**Conclusion.** **The candidate is removed.** The death is not in a syscall and the host is
+not implicated. It also produced the rule this instrument now follows everywhere: an absent
+tool must fail loudly with a reason, and a silent stream must be reported as silent rather
+than printed as empty.
+
+**Commit.** `#413`, merge commit `942e022`, `scripts/run-share-oracle.py`.
+
+**Question.** **Opened** the last two: the image the oracle builds, or the build that runs
+it.
+
+## 11. The image the oracle builds is well formed, and the fault is a branch to zero
+
+**Tried.** Rebuild one excluded function's image with the oracle's own `build()`
+(`_obstack_newchunk`, from the libc the oracle pins) and inspect it outside the job, where
+the harness cannot be the thing that is wrong.
+
+**Measured.** `readelf -h` and `readelf -l`: entry `0x4009a000`, inside a single `PT_LOAD`
+at `0x40000000`, file offset `0x1000`, alignment `0x1000`; the segment contents agree and
+the three structural checks the harness makes all pass. Run plain, the image dies twenty
+times of twenty. `-d in_asm` ends the translation log on the block `0x40099050 mov x0, x20`
+and `0x40099054 blr x2`, with nothing translated after it: the guest branches through a
+function pointer that is null, which it loaded out of the obstack the image hands the
+function.
+
+**Conclusion.** **The candidate is removed, and the mechanism is now named.** The image is
+not malformed. The guest calls through a null function pointer, qemu executes the call
+faithfully and dies at address zero. Note what this corrects: "the guest dereferences a
+null pointer" was the earlier phrasing, and a call through a null pointer is a different
+mechanism with different evidence.
+
+**Commit.** Local reproduction, recorded here and in
+[`MILESTONE-NEXT.md`](MILESTONE-NEXT.md); the image rebuild uses the oracle's own `build()`.
+
+**Question.** **Opened** one candidate, the last one.
+
+## 12. Not the pinned build either, which leaves the engine
+
+**Tried.** Run the same image under a second qemu build: 8.2.2 (Ubuntu
+`8.2.2+ds-0ubuntu1.16`, deb sha256
+`a8f4e6121b7d1710885ba00fdb1e5a8256fb396f12ade2da9ed8a3693ad6d1bd`, fetched by digest
+rather than from apt, because the apt route exits 100 on this runner and took a job down
+with it).
+
+**Measured.** It dies in the same place, twenty runs of twenty, at the same `si_addr=NULL`.
+The pinned 7.2.22 dies identically. `__isnan`, the one function whose CI death looked like
+a second instance, answers twenty runs of twenty under both builds, so its death is
+environment-scoped until it is reproduced.
+
+**Conclusion.** **Closed, and it reverses the reading the corpus report was built on.** The
+reference is not the broken instrument. The program the oracle builds for these functions
+is one that faults, and the engine returned a value for it. That is the engine at its most
+wrong, and it had been sitting in a "not compared" column that read as neutral. Since
+`#417` it is counted as a named disagreement subclass and the rate is printed twice, 1.2%
+with those functions dropped and 1.9% with them counted.
+
+**Commit.** `#413` for the second build and `#417`, merge commit `fcbd8b7`, for the count.
+
+**Question.** **Closed** the question of which side is wrong. **Opened** the engine-side
+one, which is slice 3 of [`MILESTONE-NEXT.md`](MILESTONE-NEXT.md): an engine that answers a
+program which faults is wrong about the program, whatever made the program fault.
+
 ## Two findings about the checks themselves
 
 Both are recorded in full in [`CONTRIBUTING.md`](../CONTRIBUTING.md) under "Two ways a
