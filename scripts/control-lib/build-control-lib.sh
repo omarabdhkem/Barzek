@@ -68,6 +68,7 @@ fi
 cp "$work/control.so" "$object_file"
 ( cd "$here" && sha256sum control.so > control.so.sha256 )
 
+echo "build-control-lib: checks passed: 4 of 4 (no DT_NEEDED; no TLS relocation; relocation types within RELATIVE/ABS64/GLOB_DAT/JUMP_SLOT; all five exports present)"
 echo "build-control-lib: built $object_file"
 echo "build-control-lib: $(cat "$digest_file")"
 "$readelf" -d "$object_file" | sed -n '1,12p'
