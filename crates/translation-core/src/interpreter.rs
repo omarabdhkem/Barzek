@@ -607,6 +607,25 @@ impl ReferenceInterpreter {
                     memory.set_vector_register(rd as usize, register);
                     next_pc
                 }
+                // `fcvt` between the two formats: the value is rounded to the
+                // destination's precision, which is the architecture's current
+                // rounding mode - nearest, ties to even - the same one a Rust
+                // cast uses.
+                I::FpConvertFormat { rd, rn, to_double } => {
+                    let source = memory.vector_register(rn as usize);
+                    let mut register = [0u8; 16];
+                    if to_double {
+                        let value =
+                            f32::from_le_bytes(source[..4].try_into().unwrap()) as f64;
+                        register[..8].copy_from_slice(&value.to_le_bytes());
+                    } else {
+                        let value =
+                            f64::from_le_bytes(source[..8].try_into().unwrap()) as f32;
+                        register[..4].copy_from_slice(&value.to_le_bytes());
+                    }
+                    memory.set_vector_register(rd as usize, register);
+                    next_pc
+                }
                 I::FpConditionalSelect {
                     rd,
                     rn,

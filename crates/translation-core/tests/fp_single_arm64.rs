@@ -30,7 +30,6 @@
 //!     1e21c020  fsqrt s0, s1         1e244020  frintn s0, s1
 //!     1e224820  fmax s0, s1, s2      1e228820  fnmul s0, s1, s2
 //!     1e212000  fcmp s0, s1          1ee20820  fmul h0, h1, h2
-//!     1e22c020  fcvt d0, s1          (this slice; the next one accepts it)
 
 use translation_core::arm64::decode;
 use translation_core::{
@@ -368,7 +367,6 @@ fn the_neighbouring_single_rows_are_refused_by_name() {
         (0x1e22_8820, "fnmul s0, s1, s2 (two-source, opcode 8)"),
         (0x1e21_2000, "fcmp s0, s1 (the comparison row, still double only)"),
         (0x1ee2_0820, "fmul h0, h1, h2 (the FP16 row)"),
-        (0x1e22_c020, "fcvt d0, s1 (the next slice's row)"),
     ] {
         let error = decode(word, 0).expect_err("the word is not modelled");
         assert!(

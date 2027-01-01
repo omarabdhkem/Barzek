@@ -1500,6 +1500,25 @@ pub enum Arm64Instruction {
         /// True for the 64-bit integer row (`sf` 1), false for the 32-bit one.
         wide: bool,
     },
+    /// `fcvt` between the two floating-point formats: a value converted from
+    /// single to double or from double to single.
+    ///
+    /// This is a row of its own and not a width of the rows around it. It sits
+    /// in the one-source group, where `type` names the source precision and the
+    /// opcode names the destination, and each of the two valid combinations is
+    /// one direction: opcode 4 with `type` 01 is a single destination, opcode 5
+    /// with `type` 00 is a double one. The other two combinations are
+    /// unallocated, and the half-precision rows are refused with the rest of
+    /// `type` 11.
+    FpConvertFormat {
+        /// Destination register, an `S` or a `D` by `to_double`.
+        rd: u8,
+        /// Source register, of the other width.
+        rn: u8,
+        /// True when the destination is a `D` register (single to double),
+        /// false when it is an `S` register (double to single).
+        to_double: bool,
+    },
     /// `fmov` with an immediate: the eight-bit encoding expanded to a value.
     ///
     /// This is the one `fmov` row that is not a move between register files: the
@@ -3748,6 +3767,20 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
                     rn,
                     absolute,
                     double,
+                });
+            }
+            if sf == 0 && ((opcode == 4 && double) || (opcode == 5 && !double)) {
+                // `fcvt` between the two formats: `type` names the source
+                // precision and the opcode names the destination, and each of
+                // the two valid combinations is one direction. opcode 4 with
+                // `type` 01 is a single destination, opcode 5 with `type` 00 a
+                // double one. The other two combinations are unallocated and
+                // fall through to the refusal below, rather than being answered
+                // as the direction next to them.
+                return Ok(Arm64Instruction::FpConvertFormat {
+                    rd,
+                    rn,
+                    to_double: opcode == 5,
                 });
             }
             if sf == 0 && opcode == 0 {

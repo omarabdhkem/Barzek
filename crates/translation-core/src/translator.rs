@@ -1636,6 +1636,7 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::FpConditionalSelect { .. }
             | Arm64Instruction::FpMoveImmediate { .. }
             | Arm64Instruction::FpConvert { .. }
+            | Arm64Instruction::FpConvertFormat { .. }
             | Arm64Instruction::FpNegate { .. }
             | Arm64Instruction::FpMove { .. }
             | Arm64Instruction::DataCacheZero { .. }
@@ -4116,6 +4117,9 @@ impl Encoder {
                 absolute,
                 double,
             } => self.lower_fp_negate(rd, rn, absolute, double),
+            Arm64Instruction::FpConvertFormat { rd, rn, to_double } => {
+                self.lower_fp_convert_format(rd, rn, to_double)
+            }
             Arm64Instruction::FpConvert { rd, rn, op, wide } => {
                 // A helper call rather than emitted code: see
                 // `fp_convert_helper` for why every edge of this one is a
@@ -5630,6 +5634,32 @@ impl Encoder {
         self.zero_vector();
         // movsd/movss [r10], xmm0
         self.code.extend_from_slice(&[prefix, 0x41, 0x0f, 0x11, 0x02]);
+    }
+
+    /// `fcvt` between single and double.
+    ///
+    /// A load, a conversion and a store, with no helper: unlike the conversions
+    /// between an integer and a float there is no saturation edge to answer,
+    /// because the destination's range is far larger than the source's in the
+    /// widening direction and the narrowing direction is the rounding the host
+    /// instruction already does - nearest, ties to even, which is the
+    /// architecture's default and the only mode this engine models.
+    fn lower_fp_convert_format(&mut self, rd: u8, rn: u8, to_double: bool) {
+        self.vector_address_into(RAX, rn);
+        if to_double {
+            self.code.extend_from_slice(&[0xf3, 0x0f, 0x10, 0x00]); // movss xmm0, [rax]
+            self.code.extend_from_slice(&[0xf3, 0x0f, 0x5a, 0xc0]); // cvtss2sd xmm0, xmm0
+        } else {
+            self.code.extend_from_slice(&[0xf2, 0x0f, 0x10, 0x00]); // movsd xmm0, [rax]
+            self.code.extend_from_slice(&[0xf2, 0x0f, 0x5a, 0xc0]); // cvtsd2ss xmm0, xmm0
+        }
+        self.vector_address_into(R10, rd);
+        self.zero_vector();
+        if to_double {
+            self.code.extend_from_slice(&[0xf2, 0x41, 0x0f, 0x11, 0x02]); // movsd [r10], xmm0
+        } else {
+            self.code.extend_from_slice(&[0xf3, 0x41, 0x0f, 0x11, 0x02]); // movss [r10], xmm0
+        }
     }
 
     /// `fcsel`: one register or the other, chosen by the guest's flags.
