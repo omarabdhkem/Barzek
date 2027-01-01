@@ -124,10 +124,13 @@ pub struct GuestContext {
     ///   of its own body rather than branching anywhere. An address here would
     ///   be one the engine made up, which is worse than none.
     ///
-    /// A `br` or `blr` to a register nothing resolved never reaches the run
-    /// time at all: the body is refused at translation and the refusal names the
-    /// register and the offset. That is why the address-less cases are guards
-    /// and not the branches a reader is most likely to be chasing.
+    /// A `br` or `blr` whose target the translation resolved is a jump it emits
+    /// itself and never reaches the dispatcher. One that nothing resolved does:
+    /// the block hands the register to the entry rule above, which is why a call
+    /// through a null pointer is refused there, with the address the register
+    /// held, rather than at translation. That is also why the address-less cases
+    /// are the guards and not the branches a reader is most likely to be
+    /// chasing.
     pub fault_address_valid: u64,
     /// The guest address this block was entered at.
     ///
@@ -154,6 +157,21 @@ pub struct GuestContext {
     /// last field on purpose: the bridge stubs write `fault_address_valid` and
     /// `pc` at fixed offsets, and a field added in front of them moves both.
     pub fault_pc: u64,
+    /// 1 when the block that last handed control back did so with a `ret`, and
+    /// 0 when it did so with a branch or a call.
+    ///
+    /// The dispatcher ends a chain on a hand-back that names the root's own
+    /// return address, and it reads this beside that address. The zero that says
+    /// "the outermost `ret` returned to the host" is also an address a `blr` or
+    /// `br` can name - a call through a null function pointer is exactly that -
+    /// and from the value alone the two are the same number. With this flag the
+    /// end of a chain is something the block says rather than something a zero
+    /// implies, so a branch to an address no body starts at faults whether the
+    /// address is zero or not.
+    ///
+    /// Written on every exit through the epilogue, so it describes the
+    /// hand-back the dispatcher is holding and not an earlier one.
+    pub returned: u64,
 }
 
 impl GuestContext {
@@ -184,6 +202,7 @@ impl GuestContext {
             fault_address: 0,
             fault_pc: 0,
             fault_address_valid: 0,
+            returned: 0,
             pc: address,
         }
     }

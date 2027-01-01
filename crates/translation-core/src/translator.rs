@@ -25,7 +25,7 @@ use crate::memory::GuestMemory;
 /// code map hands a unit change shape, because the key names the entry and not
 /// the bytes: a body that now ends earlier, or a fragment that is now a body of
 /// its own, emits different code for the same entry offset and the same version.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 109;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 110;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -125,6 +125,15 @@ const STEPS_SLOT: usize = SCRATCH_SLOT + 16;
 /// address in the same host frame. Zero means the chain ended here.
 const NEXT_SLOT: usize = STEPS_SLOT + 8;
 
+/// Frame slot saying the hand-back is a return: 1 when the block ended on a
+/// `ret` that named the chain root's address, 0 for every other exit.
+///
+/// The dispatcher ends a chain on a zero `next` only when this is set. Without
+/// it a call or a branch to address zero handed back the same zero a root's
+/// `ret` does, and the engine answered a program that faults - which is what
+/// eleven functions in the corpus do on every run.
+const RETURN_SLOT: usize = NEXT_SLOT + 8;
+
 /// Bytes the translated function reserves on the host stack.
 ///
 /// The frame holds the register file, stack pointer, flags, context pointer,
@@ -141,10 +150,11 @@ const NEXT_SLOT: usize = STEPS_SLOT + 8;
 /// System V ABI requires before a call. The bridge then pushes one word before
 /// calling the Rust helper, which puts the helper's entry back at eight past.
 ///
-/// The sixteen bytes past the last slot are the next-address slot and the eight
-/// that keep the parity: a frame of 336 bytes would be zero modulo sixteen and
-/// would put every host call inside the block on a misaligned stack.
-const FRAME_SIZE: usize = NEXT_SLOT + 16;
+/// The sixteen bytes past the last slot are the next-address slot, the
+/// return-kind slot, and the eight that keep the parity: a frame of 336 bytes
+/// would be zero modulo sixteen and would put every host call inside the block
+/// on a misaligned stack.
+const FRAME_SIZE: usize = RETURN_SLOT + 8;
 
 /// The most bodies one on-demand unit may carry.
 ///
@@ -2836,10 +2846,12 @@ impl Encoder {
         // allowance once, when it enters the chain.
         self.load_base(R11, std::mem::offset_of!(GuestContext, steps) as i32);
         self.store_frame(STEPS_SLOT, RAX);
-        // A block that ends the chain leaves this at zero; the exits that hand
-        // an address out overwrite it.
+        // A block that ends the chain leaves both of these at zero; the exits
+        // that hand an address out overwrite the first, and the one exit that
+        // returns through the root overwrites the second.
         self.code.extend_from_slice(&[0x31, 0xc0]); // xor eax, eax
         self.store_frame(NEXT_SLOT, RAX);
+        self.store_frame(RETURN_SLOT, RAX);
     }
 
     /// Charge `steps` guest instructions against the call's budget.
@@ -2987,6 +2999,12 @@ impl Encoder {
         // chain continues at, or zero. Nothing here calls the dispatcher; the dispatcher is the loop
         // that entered this block, and it is the only host frame the chain grows.
         self.load_frame(RDX, NEXT_SLOT);
+        self.load_frame(RAX, RETURN_SLOT);
+        self.store_base(
+            R11,
+            std::mem::offset_of!(GuestContext, returned) as i32,
+            RAX,
+        );
         self.load_frame(RAX, register_offset(0));
         self.adjust_rsp(0, FRAME_SIZE as u32); // add rsp, FRAME_SIZE
         self.code.push(0xc3); // ret
@@ -6960,11 +6978,22 @@ impl Encoder {
     fn emit_return_dispatch(&mut self, labels: &[usize], fixups: &mut Vec<Fixup>) {
         self.load_frame(RAX, register_offset(30));
         self.test_register(RAX, RAX);
-        let rel32 = self.jcc_rel32(0x4); // je leave when X30 == 0
-        fixups.push(Fixup {
-            rel32_offset: rel32,
-            target: FixupTarget::Leave,
-        });
+        // X30 == 0 is the root's own return address, and the one hand-back that
+        // is not an address the chain could continue at. It says so explicitly
+        // rather than leaving the zero to say it alone: a `blr` or `br` to
+        // address zero hands back the same zero, and the dispatcher cannot tell
+        // a finished chain from a branch there. This is the return every chain
+        // ends on, so the marking costs one store on the way out and nothing on
+        // the path a chain takes to get there.
+        let not_root = self.jcc_rel32(0x5); // jne the ordinary dispatch
+        self.mov_imm64(RAX, 1);
+        self.store_frame(RETURN_SLOT, RAX);
+        // Both paths leave through the one epilogue below, so marking the root's
+        // return costs a store and a jump and not a second copy of the block's
+        // exit sequence.
+        let root_leave = self.jmp_rel32();
+        let not_root_site = self.code.len();
+        self.patch_rel32(not_root, not_root_site);
         for (index, &label) in labels.iter().enumerate().skip(1) {
             if label == usize::MAX {
                 continue;
@@ -6983,6 +7012,8 @@ impl Encoder {
         // could not return.
         self.load_frame(RAX, register_offset(30));
         self.store_frame(NEXT_SLOT, RAX);
+        let leave_site = self.code.len();
+        self.patch_rel32(root_leave, leave_site);
         self.leave();
     }
 
@@ -6999,11 +7030,15 @@ impl Encoder {
     ) {
         self.load_frame(RAX, register_offset(30));
         self.test_register(RAX, RAX);
-        let rel32 = self.jcc_rel32(0x4); // je leave when X30 == 0
-        fixups.push(Fixup {
-            rel32_offset: rel32,
-            target: FixupTarget::Leave,
-        });
+        // The root's own return, marked as a return before it leaves: see
+        // `emit_return_dispatch`. A unit ends its chain the same way a single
+        // body does, so the dispatcher needs the same statement here.
+        let not_root = self.jcc_rel32(0x5); // jne the ordinary dispatch
+        self.mov_imm64(RAX, 1);
+        self.store_frame(RETURN_SLOT, RAX);
+        let root_leave = self.jmp_rel32();
+        let not_root_site = self.code.len();
+        self.patch_rel32(not_root, not_root_site);
         for &(address, target) in return_targets {
             self.guest_address(R11, address);
             self.alu_register(0x3b, RAX, R11); // cmp rax, r11
@@ -7021,6 +7056,8 @@ impl Encoder {
         if self.runtime.is_some() {
             self.load_frame(RAX, register_offset(30));
             self.store_frame(NEXT_SLOT, RAX);
+            let leave_site = self.code.len();
+            self.patch_rel32(root_leave, leave_site);
             self.leave();
             return;
         }
@@ -7040,6 +7077,14 @@ impl Encoder {
             std::mem::offset_of!(GuestContext, fault_address_valid) as i32,
             RAX,
         );
+        // This unit's caller emits the invalid-branch stub next, so the fault
+        // path jumps over the root's return rather than falling into it.
+        let over_the_root_return = self.jmp_rel32();
+        let leave_site = self.code.len();
+        self.patch_rel32(root_leave, leave_site);
+        self.leave();
+        let end = self.code.len();
+        self.patch_rel32(over_the_root_return, end);
     }
 
     /// Record the site a fault happened at, before jumping to a fault stub.

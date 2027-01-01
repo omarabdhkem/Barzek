@@ -49,6 +49,7 @@ LOWERING = {
     "crates/translation-core/src/x86_64.rs": "the host encoder: it produces the bytes",
     "crates/translation-core/src/code_map.rs": "decides the body a unit is emitted for, and the key names the entry rather than the bytes",
     "crates/translation-core/src/guest/code_map.rs": "builds the map the translator is handed, so it decides the bodies too",
+    "crates/translation-core/src/state.rs": "the guest context the emitted code writes at fixed offsets: a field added or moved is a change to the bytes the block produces",
 
 }
 
