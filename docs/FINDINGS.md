@@ -346,6 +346,52 @@ with those functions dropped and 1.9% with them counted.
 one, which is slice 3 of [`MILESTONE-NEXT.md`](MILESTONE-NEXT.md): an engine that answers a
 program which faults is wrong about the program, whatever made the program fault.
 
+## 13. A function that died ten times of ten died no times eight minutes later
+
+**Tried.** Give fault parity an acceptance set: the functions the reference kills in every
+one of ten re-runs are the set the engine must fault on before the share can be called a
+share of functions that work. The oracle now prints the function it could not run, so the
+set can be watched for the change that matters - which function joined it or left it.
+
+**Measured.** Two runs of the same corpus and the same pinned image, eight minutes apart.
+Between them the pull request changed only how two scripts print, not how the oracle
+invokes qemu:
+
+- Run `53172709394`, job `164658263733`, 2027-01-01T17:23Z. Matched 1621, differed 20,
+  not compared 12. "20 of 1641 functions both engines answered = 1.2%", "the 12 the
+  reference faulted on are left out", "32 of 1653 functions that reached a verdict = 1.9%".
+  The ten-of-ten set was **12** functions: `libc.so.6` 1, `libsqlite3.so.0.8.6` 10,
+  `libstdc++.so.6.0.33` 1.
+- Run `53173234239`, job `164659921718`, 2027-01-01T17:28Z. Matched 1622, differed 20,
+  not compared 11. "20 of 1642 functions both engines answered = 1.2%", "the 11 the
+  reference faulted on are left out", "31 of 1653 functions that reached a verdict = 1.9%".
+  The ten-of-ten set was **11** functions: `libc.so.6` 1, `libsqlite3.so.0.8.6` 10.
+
+The function that moved is `_ZSt10from_charsPKcS0_RdSt12chars_format` at `0x171c00`
+(1514496) in `libstdc++.so.6.0.33`. It died on signal 11 in ten runs of ten at 17:23. At
+17:28 the reference answered it, and the counts say the engine's answer agreed: matched
+rose by one while differed held at 20, and not compared fell by the same one.
+
+**Conclusion.** **Opened.** "Died in all ten re-runs" is evidence about ten runs, not
+about the next one. For this function the reference's death is not a property of the
+function, which is what the block added in `#424` asserts it is - so the block's own
+sentence is the claim to test, and this is the test failing. The consequence is bigger
+than a boundary moving by one: the function moves out of the acceptance set and into
+"answered and matched", so a criterion built on that set would have read 12 in one run
+and 11 in the next, and a report quoting either without the other would be wrong about
+the engine's standing. Nothing here says what to do about it. A function that answers
+sometimes and dies sometimes needs a classification that is a property of a run set
+rather than of one run.
+
+**Commit.** `#424` for the acceptance-set block and the naming that made the move
+visible. The move itself is in the two runs above, not in a commit.
+
+**Question.** **Closed**: whether the set can be printed by name at all - it can, and the
+run above prints it. **Opened**: how many runs, and over what, make "always dies" a fact
+about the function rather than about ten invocations; and whether
+`_ZSt10from_chars` at `0x171c00` is the only function that crosses the boundary between
+two runs of one corpus.
+
 ## Two findings about the checks themselves
 
 Both are recorded in full in [`CONTRIBUTING.md`](../CONTRIBUTING.md) under "Two ways a
