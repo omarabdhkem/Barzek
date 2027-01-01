@@ -1909,7 +1909,15 @@ fn compare_every_fixture_case(options: Options) {
         for case in &fixture.cases {
             let expected = interpreter_run(&interpreter, &code, case);
             let translated = translator_run(&translator, &code, case, options);
-            compare_case(fixture.name, case, &expected, translated, &code, &mut tally);
+            compare_case(
+                fixture.name,
+                case,
+                &expected,
+                translated,
+                &code,
+                false,
+                &mut tally,
+            );
         }
     }
     // The same comparison for the fixtures whose body reaches its callee through
@@ -1931,6 +1939,7 @@ fn compare_every_fixture_case(options: Options) {
                 &expected,
                 translated,
                 &image,
+                true,
                 &mut tally,
             );
         }
@@ -1982,6 +1991,7 @@ fn compare_case(
     expected: &ObservedRun,
     translated: Result<ObservedRun, TranslationError>,
     code: &[u8],
+    through_a_chain: bool,
     tally: &mut Tally,
 ) {
     let slot = case.result_register as usize;
@@ -2006,10 +2016,14 @@ fn compare_case(
                     name, case.label, translated.state.result, expected.state.result
                 ));
             }
-            // Every register is compared except X30, which the two sides end on
-            // differently by construction: a chain that returns through its root
-            // puts the host's own X30 back, and the reference model leaves the
-            // value the body ended on. Everything the body computed is X0..X29.
+            // X30 is compared like every other register, but each side is held
+            // to the value its own contract names rather than to the other
+            // side's: a chain that returns through its root puts the host's own
+            // X30 back, and the reference model leaves the value the body ended
+            // on. Both are specific claims about this row - the host's value is
+            // what the harness's context held before the call, and the frame is
+            // what the body was handed - so a change to either is a failure, not
+            // an exclusion.
             let registers_agree = translated.state.registers[..30]
                 == expected.state.registers[..30]
                 && translated.state.sp == expected.state.sp
@@ -2018,6 +2032,33 @@ fn compare_case(
                 tally.failures.push(format!(
                     "{}/{}: final guest state differs: translated {:?} != interpreter {:?}",
                     name, case.label, translated.state, expected.state
+                ));
+            }
+            // X30 is compared like every other register, but each side is held to
+            // the value its own contract names rather than to the other side's.
+            // Through a chain the translated run restores the host's own X30,
+            // which this harness entered with as 0, and the reference model ends
+            // on the frame the body was handed. Without a chain both sides were
+            // entered directly with 0 and both must still hold it. Either way it
+            // is a claim about this row, so a lowering that puts the wrong value
+            // in the link register fails here instead of being skipped.
+            let (expected_translated, expected_interpreted) = if through_a_chain {
+                (0, translation_core::HOST_FRAME)
+            } else {
+                (0, 0)
+            };
+            if translated.state.registers[30] != expected_translated {
+                tally.failures.push(format!(
+                    "{}/{}: translated X30 must be {expected_translated:#x} at this exit, \
+                     not {:#x}",
+                    name, case.label, translated.state.registers[30]
+                ));
+            }
+            if expected.state.registers[30] != expected_interpreted {
+                tally.failures.push(format!(
+                    "{}/{}: the reference model's X30 must be {expected_interpreted:#x} at \
+                     this exit, not {:#x}",
+                    name, case.label, expected.state.registers[30]
                 ));
             }
             if translated.memory != expected.memory {
