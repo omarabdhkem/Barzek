@@ -20,7 +20,7 @@ prints one line: `returned <digest>` or `no-answer <reason>`.
 """
 
 
-import os, struct, sys, subprocess, tempfile
+import os, shutil, struct, sys, subprocess, tempfile
 
 INPUT_BASE = 0x40_0000_0000
 INPUT_SIZE = 4096
@@ -235,13 +235,40 @@ def main(argv):
             # second run costs a second and turns a signal number into the place
             # the guest faulted, which is what decides whether the engine should
             # have faulted there too.
+            # -strace as well as the guest-error log: the guest here is a driver
+            # that mmaps, calls and writes its answer, so the tail of the syscall
+            # trace says how far it got - whether the death is in the driver's
+            # setup, at the call, or inside the guest function. That distinguishes
+            # the two candidates without needing a fault address, which neither
+            # build supplies.
             detail = subprocess.run(
-                [QEMU, "-d", "guest_errors", out], capture_output=True, timeout=120)
+                [QEMU, "-strace", "-d", "guest_errors", out],
+                capture_output=True, timeout=120)
             lines = [line.strip() for line in
                      detail.stderr.decode("utf-8", "replace").splitlines() if line.strip()]
             signal_line = "qemu died on signal %d" % (-run.returncode)
             if lines:
-                signal_line += ": " + " | ".join(lines[:2])
+                signal_line += ": last " + " | ".join(lines[-4:])[:400]
+            else:
+                signal_line += ": and the guest made no syscall it could print"
+            # An empty guest trace is ambiguous on its own - either the guest made
+            # no syscall or qemu died before it could print one - so the host side
+            # is traced too. The pair separates the three states that matter: the
+            # guest reached the call and died in it, the guest died before the
+            # call, or qemu died in its own setup before the guest ran at all.
+            host_strace = shutil.which("strace")
+            if host_strace:
+                trace_path = os.path.join(directory, "host.trace")
+                subprocess.run(
+                    [host_strace, "-f", "-o", trace_path, QEMU, out],
+                    capture_output=True, timeout=120)
+                try:
+                    with open(trace_path, encoding="utf-8", errors="replace") as handle:
+                        host_lines = [line.strip() for line in handle if line.strip()]
+                except OSError:
+                    host_lines = []
+                if host_lines:
+                    signal_line += "; host: " + " | ".join(host_lines[-3:])[:400]
             if QEMU_ALT:
                 # The same image, the same flags, a different build. A death here
                 # is a death under both builds and means the image is the suspect;
