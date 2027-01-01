@@ -204,3 +204,36 @@ text, plus the manual's encoding row matching every fixed field of the word. Tha
 is weaker evidence than a round-trip and is labelled as weaker wherever it is
 used. Capstone alone is not enough, and a table read by eye is not evidence at
 all.
+
+## The fifth body: `ADDHN`, and what it cost
+
+The four bodies above were the milestone's acceptance set, and this page said it
+made no claim about SIMD at large. A corpus run found a fifth: `envz_merge`
+translated, then died inside its callee at `0xa44c0`, an FDE start with no
+symbol, because that body refused `0x0e214022` at `+0x68` - which capstone reads
+as `addhn v2.8b, v1.8h, v1.8h` - and the same word again at `+0x7c`. `SHRN`
+already decoded, so the gap was the narrowing add and not the narrowing shift.
+
+The whole three-different-length family is now decoded and lowered: `ADDHN` and
+`SUBHN` at opcode `0100`/`0110`, `RADDHN` and `RSUBHN` with `U` set, at every
+arrangement the encoding defines (destination elements of 1, 2 and 4 bytes, both
+halves of the destination). `size` 11 is a reserved row and the decoder refuses
+it inside the branch that would otherwise read it, so no arrangement is invented
+for it.
+
+Two things are worth keeping from it. The first is that the earlier diagnosis of
+this word as a `MOVI` from arithmetic on the word itself was wrong, and the
+disassembly - not the plan - settled it; a plan that survives a contradicting
+disassembly is a plan that will be wrong again. The second is a lowering bug the
+class test caught and the corpus test could not: the second operand's load was
+emitted with the ModRM field for `eax`, so `subhn` added the first source to
+itself. The four-arrangement test found it in one run because its expected bytes
+come from the manual; the strlen body would have failed as a hang, not as a
+number.
+
+Evidence at the head this section is written at: `tests/strlen_narrow_arm64.rs`
+runs the corpus bytes and holds both backends to the input's length at four
+offsets, and `tests/vector_narrow_arithmetic_arm64.rs` holds every arrangement to
+the manual's loop. Before the lowering, the first test failed on word
+`0x0e214022` at code offset 104 - the same word and offset the corpus run
+reported.

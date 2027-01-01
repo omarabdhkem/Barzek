@@ -1396,6 +1396,36 @@ pub enum Arm64Instruction {
         /// Bits to shift right, 1 to 8.
         shift: u8,
     },
+    /// `ADDHN`/`SUBHN`/`RADDHN`/`RSUBHN`: add or subtract two vectors at twice
+    /// the destination's element width and keep the high half of the result,
+    /// narrowed into the destination's elements.
+    ///
+    /// The source is always a full 128-bit register: `ADDHN Vd.8B, Vn.8H, Vm.8H`
+    /// reads eight halfwords and writes eight bytes, and the `2` form of each
+    /// mnemonic writes the upper half of the destination instead of the lower
+    /// one. Both read the whole source, so `q` selects where the result goes and
+    /// not what is read - the mistake that would make `ADDHN2` read the wrong
+    /// half of its inputs.
+    NarrowArithmetic {
+        /// Destination vector register, the narrow side.
+        rd: u8,
+        /// First source vector register, the wide side.
+        rn: u8,
+        /// Second source vector register, the wide side.
+        rm: u8,
+        /// `true` for the `ADDHN2`-style form: the result lands in the upper
+        /// half of the destination and the lower half is left alone. `false`
+        /// writes the lower half and clears the upper.
+        q: bool,
+        /// Destination element size in bytes: 1, 2 or 4. The source elements
+        /// are twice this, and `size` 11 is a reserved row the decoder refuses.
+        size: u8,
+        /// `true` for `SUBHN`/`RSUBHN`, `false` for `ADDHN`/`RADDHN`.
+        subtract: bool,
+        /// `true` for the rounding forms, which add `1 << (element bits - 1)`
+        /// before the shift.
+        round: bool,
+    },
     /// `DUP Vd.<T>, Vn.<T>[index]`: broadcast one element of a vector register
     /// into every lane of the destination. This is how a memset gets its fill
     /// byte into all sixteen lanes.
@@ -3500,6 +3530,38 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         let rd = (word & 0x1f) as u8;
         let shift = 8 - ((word >> 16) & 0x7) as u8;
         return Ok(Arm64Instruction::NarrowShift { rd, rn, shift });
+    }
+
+    // Advanced SIMD three different lengths: `ADDHN`, `SUBHN`, `RADDHN` and
+    // `RSUBHN`, encoded `0 Q U 01110 size 1 Rm opcode 00 Rn Rd`. The mask fixes
+    // bit 31, the class field `01110`, bit 21, and the opcode's bits 15, 14 and
+    // 12; it leaves `Q` (which half of the destination), `U` (rounding), `size`
+    // and bit 13 (add against subtract) free, so exactly the four mnemonics in
+    // this family decode and the rest of the class - the multiply-long group,
+    // whose opcodes differ - falls through to the refusal.
+    //
+    // `size` 11 is a reserved row, not a fourth width: the encoding row marks it
+    // undefined. It is refused inside this branch rather than by the tail, so a
+    // word carrying it is reported as this family's reserved encoding instead of
+    // reading as an unknown class, and so no arrangement can be invented for it.
+    if word & 0x9f20_dc00 == 0x0e20_4000 {
+        let size = (word >> 22) & 0x3;
+        if size == 0b11 {
+            return Err(TranslationError::UnsupportedInstruction { word, offset });
+        }
+        let q = (word >> 30) & 1 == 1;
+        let rm = ((word >> 16) & 0x1f) as u8;
+        let rn = ((word >> 5) & 0x1f) as u8;
+        let rd = (word & 0x1f) as u8;
+        return Ok(Arm64Instruction::NarrowArithmetic {
+            rd,
+            rn,
+            rm,
+            q,
+            size: (1 << size) as u8,
+            subtract: (word >> 13) & 1 == 1,
+            round: (word >> 29) & 1 == 1,
+        });
     }
 
     // Advanced SIMD load multiple structures, the two forms glibc's string
