@@ -589,6 +589,15 @@ pub enum Arm64Instruction {
         /// Second multiplicand (`Xm`).
         rm: u8,
     },
+    /// `SMULH Xd, Xn, Xm`: the high 64 bits of the signed 128-bit product.
+    MultiplyHighSigned {
+        /// Destination register (`Xd`).
+        rd: u8,
+        /// First multiplicand (`Xn`).
+        rn: u8,
+        /// Second multiplicand (`Xm`).
+        rm: u8,
+    },
     /// `EXTR Xd, Xn, Xm, #lsb`: a funnel shift across the register pair,
     /// which is the `ROR Xd, Xm, #lsb` alias when `Xn` and `Xm` are equal.
     Extract {
@@ -2309,6 +2318,24 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         check_gpr_or_zero(rn, offset)?;
         check_gpr_or_zero(rm, offset)?;
         return Ok(Arm64Instruction::MultiplyHighUnsigned { rd, rn, rm });
+    }
+
+    // SMULH Xd, Xn, Xm: the signed sibling, the same row of the table with
+    // `op31` 0b010. It was left out with the widening multiplies, and the
+    // difference from UMULH is the sign of the multiply and nothing else - which
+    // is why a decoder that ignored `op31` would answer the unsigned product for
+    // a negative pair and every case with two positive operands would pass.
+    if sf == 1
+        && op54 == 0
+        && multiply_group == 0b1_1011
+        && op31 == 0b010
+        && multiply_subtract == 0
+        && ra == 31
+    {
+        check_gpr_or_zero(rd, offset)?;
+        check_gpr_or_zero(rn, offset)?;
+        check_gpr_or_zero(rm, offset)?;
+        return Ok(Arm64Instruction::MultiplyHighSigned { rd, rn, rm });
     }
 
     let logical_group = (word >> 24) & 0x1f;
@@ -5759,7 +5786,7 @@ mod tests {
     }
 
     #[test]
-    fn decodes_unsigned_multiply_high_and_rejects_the_signed_form() {
+    fn decodes_both_high_multiplies() {
         // umulh x8, x8, x9
         assert_eq!(
             decode(0x9bc97d08, 0),
@@ -5769,11 +5796,17 @@ mod tests {
                 rm: 9,
             })
         );
-        // smulh x8, x8, x9 is the signed form, which stays unsupported.
-        assert!(matches!(
+        // smulh x8, x8, x9: the same row of the table with `op31` 0b010. It was
+        // refused until a real program needed it - `busybox ls -l` reaches it at
+        // 0x488460 - and the sign is the whole difference from the form above.
+        assert_eq!(
             decode(0x9b497d08, 0),
-            Err(TranslationError::UnsupportedInstruction { .. })
-        ));
+            Ok(Arm64Instruction::MultiplyHighSigned {
+                rd: 8,
+                rn: 8,
+                rm: 9,
+            })
+        );
     }
 
     #[test]

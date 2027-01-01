@@ -1839,6 +1839,16 @@ impl ReferenceInterpreter {
                     write_register(&mut registers, rd, (product >> 64) as u64);
                     next_pc
                 }
+                I::MultiplyHighSigned { rd, rn, rm } => {
+                    // The signed product, in a 128-bit container so the shift
+                    // takes the high half with the sign extended: a negative
+                    // pair answers a high half of all ones, which the unsigned
+                    // form would answer as a large positive number.
+                    let product = i128::from(read_register(&registers, rn) as i64)
+                        * i128::from(read_register(&registers, rm) as i64);
+                    write_register(&mut registers, rd, (product >> 64) as u64);
+                    next_pc
+                }
                 I::Extract { rd, rn, rm, lsb } => {
                     // Xn is the high half and Xm the low half: the result is
                     // (Xm >> lsb) | (Xn << (64 - lsb)). These two were the other

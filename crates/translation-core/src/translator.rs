@@ -25,7 +25,7 @@ use crate::memory::GuestMemory;
 /// code map hands a unit change shape, because the key names the entry and not
 /// the bytes: a body that now ends earlier, or a fragment that is now a body of
 /// its own, emits different code for the same entry offset and the same version.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 112;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 113;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -1591,6 +1591,7 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::MultiplySub { .. }
             | Arm64Instruction::MultiplySub32 { .. }
             | Arm64Instruction::MultiplyHighUnsigned { .. }
+            | Arm64Instruction::MultiplyHighSigned { .. }
             | Arm64Instruction::Extract { .. }
             | Arm64Instruction::Extract32 { .. }
             | Arm64Instruction::AndImmediate { .. }
@@ -3228,6 +3229,16 @@ impl Encoder {
                 self.load_operand(RAX, rn);
                 self.load_operand(R11, rm);
                 self.mul_register(R11);
+                self.store_register_or_discard(rd, RDX);
+            }
+            Arm64Instruction::MultiplyHighSigned { rd, rn, rm } => {
+                // The signed `imul r/m64` is the one-operand form with the same
+                // ModRM shape as `mul` and a reg field of 5 instead of 4: it
+                // leaves the high half of the signed product in RDX, which is
+                // what SMULH wants.
+                self.load_operand(RAX, rn);
+                self.load_operand(R11, rm);
+                self.imul_one_operand(R11);
                 self.store_register_or_discard(rd, RDX);
             }
             Arm64Instruction::Extract { rd, rn, rm, lsb } => {
@@ -7144,6 +7155,14 @@ impl Encoder {
 
     /// `shrd dst, src, imm8`: `dst = dst >> imm | src << (width - imm)`, the
     /// funnel shift `EXTR` performs across the register pair.
+    /// `imul r/m64`: the one-operand signed multiply, `F7 /5`, which leaves the
+    /// high half of the product in RDX and is the signed twin of `mul_register`.
+    fn imul_one_operand(&mut self, source: u8) {
+        self.rex(0, 0, source);
+        self.code.push(0xf7);
+        self.code.push(0xc0 | (5 << 3) | (source & 7));
+    }
+
     fn shrd_immediate(&mut self, wide: bool, destination: u8, source: u8, amount: u8) {
         // SHRD with an immediate is `0F AC /r ib`; `0F AD` is the CL form and
         // leaves the amount byte to be decoded as the next instruction. The
