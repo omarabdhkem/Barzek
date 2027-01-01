@@ -157,6 +157,12 @@ jobs:
           done
 
       - name: Publish the corpus share
+        # --lock is the committed acceptance set for fault parity. The set is a property
+        # of a run rather than of the corpus - one function has read 12, 11, 12 and 11
+        # inside an hour - so the file cannot say what the set is, only what it was. A
+        # run that reads a different set fails, and the fix is to commit the new set in a
+        # pull request whose message says which member moved and whether the cause was
+        # found. Until the file exists the run prints it and passes, once.
         run: |
           set -euo pipefail
           PATH="$HOME/.local/bin:$PATH" python3 scripts/run-share-corpus.py \
@@ -166,6 +172,7 @@ jobs:
             --manifest /tmp/barzek-blocker-corpus/libsqlite3-0.manifest \
             --manifest /tmp/barzek-blocker-corpus/libssl3t64.manifest \
             --manifest /tmp/barzek-blocker-corpus/libstdc++6.manifest \
+            --lock scripts/fault-parity.lock \
             --census docs/COVERAGE.md | tee /tmp/share.txt
           {
             echo "## Corpus share at $GITHUB_SHA"
