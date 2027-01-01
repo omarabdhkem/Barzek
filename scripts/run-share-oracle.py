@@ -222,6 +222,22 @@ def main(argv):
             return 0
     if run.returncode != 0 or len(run.stdout) < 8:
         reason = run.stderr.decode("utf-8", "replace").strip().splitlines()
+        if run.returncode < 0:
+            # A guest fault kills qemu-user itself and it exits with the signal
+            # and no message, so the answer said only "qemu exited -11" and the
+            # address was lost. Re-run once with qemu's own guest-error log: the
+            # second run costs a second and turns a signal number into the place
+            # the guest faulted, which is what decides whether the engine should
+            # have faulted there too.
+            detail = subprocess.run(
+                [QEMU, "-d", "guest_errors", out], capture_output=True, timeout=120)
+            lines = [line.strip() for line in
+                     detail.stderr.decode("utf-8", "replace").splitlines() if line.strip()]
+            signal_line = "qemu died on signal %d" % (-run.returncode)
+            if lines:
+                signal_line += ": " + " | ".join(lines[:2])
+            print("no-answer %s" % signal_line)
+            return 0
         print("no-answer %s" % (reason[0] if reason else "qemu exited %d" % run.returncode))
         return 0
     returned = struct.unpack("<Q", run.stdout[:8])[0]
