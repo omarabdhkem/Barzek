@@ -59,10 +59,19 @@ jobs:
         # citation, and nothing else about the run changes: same images, same
         # flags, same script.
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq qemu-user-static
-          /usr/bin/qemu-aarch64-static --version
-          echo "QEMU_ALT=/usr/bin/qemu-aarch64-static" >> "$GITHUB_ENV"
+          # Fetched by digest from the Ubuntu archive rather than installed with
+          # apt: the first attempt at this step was `apt-get update`, which exits
+          # 100 on this runner and took the whole job down with it. A download
+          # with a sha256 check is the same discipline the pinned build above
+          # already uses, and it does not depend on the runner's apt state.
+          QEMU_ALT_SHA256=a8f4e6121b7d1710885ba00fdb1e5a8256fb396f12ade2da9ed8a3693ad6d1bd
+          curl -fsSL -o /tmp/qemu-user-static.deb \
+            http://archive.ubuntu.com/ubuntu/pool/universe/q/qemu/qemu-user-static_8.2.2+ds-0ubuntu1.16_amd64.deb
+          echo "${QEMU_ALT_SHA256}  /tmp/qemu-user-static.deb" | sha256sum --check --strict
+          mkdir -p /tmp/qemu-alt
+          dpkg-deb -x /tmp/qemu-user-static.deb /tmp/qemu-alt
+          /tmp/qemu-alt/usr/bin/qemu-aarch64-static --version
+          echo "QEMU_ALT=/tmp/qemu-alt/usr/bin/qemu-aarch64-static" >> "$GITHUB_ENV"
 
       - name: Rebuild the control object in the environment that produced its digest
         # Two things here are load-bearing and look tidier than they are.
