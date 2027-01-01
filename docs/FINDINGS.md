@@ -372,6 +372,12 @@ The function that moved is `_ZSt10from_charsPKcS0_RdSt12chars_format` at `0x171c
 17:28 the reference answered it, and the counts say the engine's answer agreed: matched
 rose by one while differed held at 20, and not compared fell by the same one.
 
+It does not reproduce off the runner. On the machine that reproduced `_obstack_newchunk`
+twenty times of twenty, `_ZSt10from_charsPKcS0_RdSt12chars_format` at `0x171c00` returned
+**thirty of thirty** under the pinned 7.2.22 and **ten of ten** under 8.2.2. So the death
+is real on the runner and has never been reproduced anywhere else, which puts the runner
+rather than the function at the centre of the question below.
+
 **Conclusion.** **Opened.** "Died in all ten re-runs" is evidence about ten runs, not
 about the next one. For this function the reference's death is not a property of the
 function, which is what the block added in `#424` asserts it is - so the block's own
@@ -379,18 +385,30 @@ sentence is the claim to test, and this is the test failing. The consequence is 
 than a boundary moving by one: the function moves out of the acceptance set and into
 "answered and matched", so a criterion built on that set would have read 12 in one run
 and 11 in the next, and a report quoting either without the other would be wrong about
-the engine's standing. Nothing here says what to do about it. A function that answers
-sometimes and dies sometimes needs a classification that is a property of a run set
-rather than of one run.
+the engine's standing. Nothing here says what to do about it, and a count of runs is
+not the answer either: a function that answers sometimes and dies sometimes is not
+classified by a frequency, which is what the Question below works through.
 
 **Commit.** `#424` for the acceptance-set block and the naming that made the move
 visible. The move itself is in the two runs above, not in a commit.
 
 **Question.** **Closed**: whether the set can be printed by name at all - it can, and the
-run above prints it. **Opened**: how many runs, and over what, make "always dies" a fact
-about the function rather than about ten invocations; and whether
-`_ZSt10from_chars` at `0x171c00` is the only function that crosses the boundary between
-two runs of one corpus.
+run above prints it. **Opened**: what differs between two runs of the same image on the
+same runner eight minutes apart. That is the question, and it is not "how many runs make
+always dies a fact", because a frequency is not a classification: ten of ten is consistent
+with any per-run death probability above about 0.74, since 0.74 to the tenth is one in
+twenty, so no practical number of runs turns a frequency into an always. What the
+observation does settle is that the probability is not fixed. Under a fixed probability,
+an answer immediately after ten deaths has probability one minus p, at most 0.26 and
+usually far smaller, so something changed between 17:23 and 17:28 that is not the
+function. Three candidates, all checkable: the runner's load and timing, the guest's
+address layout under ASLR, and qemu's own allocation behaviour when the machine is busier
+or the memory map lands differently. The second is the one to test first, because a null
+function pointer that is sometimes not null is exactly what a differing allocation
+produces. Against the function being at fault at all: on the machine that reproduced
+`_obstack_newchunk` twenty times of twenty, this function answers thirty of thirty under
+the pinned build and ten of ten under the second, so the death has never been reproduced
+off the runner.
 
 ## Two findings about the checks themselves
 
