@@ -39,6 +39,7 @@ binary is a named failure instead of a slow surprise.
 """
 
 import argparse
+import os
 import re
 import subprocess
 import sys
@@ -356,6 +357,64 @@ def run_one(harness, manifest, address, depth):
     return line[0] if line else f"no output, exit {done.returncode}"
 
 
+def fault_parity_lock(path, live, run_id):
+    """Compare the live fault-parity set against the committed one.
+
+    The set is a property of a run, not of the corpus: the same corpus has read 12,
+    11 and 12 again inside an hour, because the reference's death for one function is
+    not fixed. So a committed expectation cannot say what the set is - but it can say
+    what the set was, and a change to it is then a commit rather than a line in a log
+    nobody keeps. The fix for a legitimate change is to commit the new set, which puts
+    the change in the diff, dated, with whoever made it on the commit.
+    """
+    lines = []
+    for library, name, address in live:
+        lines.append(f"{library}\t{name}\t{address}\tfirst seen {run_id}")
+    body = "\n".join(lines) + ("\n" if lines else "")
+    header = (
+        "# The fault-parity acceptance set: the functions the reference kills in every\n"
+        "# one of ten re-runs. One line per member, tab separated:\n"
+        "#   <library>\t<name>\t<address>\t<where it was first seen>\n"
+        "# A corpus run fails when its live set differs from this file. The fix is to\n"
+        "# commit the new set, and the commit message says which member joined or left\n"
+        "# and whether the cause was found - the moves are the finding, not the number.\n"
+    )
+    target = Path(path)
+    if not target.exists():
+        print()
+        print(f"no fault-parity lock at {path}: this run cannot compare its set against one.")
+        print("Commit the block below as that file to start the record, and from then on a")
+        print("change to the set is a commit rather than a line in a log:")
+        print()
+        print("-----8<-----")
+        print(header + body, end="")
+        print("-----8<-----")
+        return 0
+    committed = {}
+    for line in target.read_text().splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        fields = line.split("\t")
+        if len(fields) < 3:
+            fail(12, f"{path}: a lock line has {len(fields)} fields, not 3", [
+                f"line: {line}", "a lock line is <library> <name> <address>, tab separated"])
+        committed[(fields[0], fields[1], fields[2])] = line
+    live_set = {(library, name, address) for library, name, address in live}
+    joined = sorted(live_set - set(committed))
+    left = sorted(set(committed) - live_set)
+    if joined or left:
+        fail(13, "the fault-parity set moved, and the move is the finding", [
+            *(f"joined: {library} {name} at {address}" for library, name, address in joined),
+            *(f"left:   {library} {name} at {address}" for library, name, address in left),
+            f"the committed set is {path}, and this run read {len(live_set)} members",
+            "commit the new set in a pull request whose message says which member moved and",
+            "whether the cause was found - a set that changes quietly is the finding lost",
+        ])
+    print()
+    print(f"fault parity matches the committed set at {path}: {len(live_set)} members")
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--manifest", action="append", default=[],
@@ -372,6 +431,9 @@ def main():
     parser.add_argument("--floor", type=float, default=None,
                         help="fail when the corpus share falls below this percentage; the value "
                              "is committed in the workflow, so lowering it is a reviewed change")
+    parser.add_argument("--lock", default=None,
+                        help="the committed fault-parity set; a run fails when the live set "
+                             "differs from it, and the fix is to commit the new set")
     parser.add_argument("--workdir", default="target/run-share-corpus")
     args = parser.parse_args()
 
@@ -589,15 +651,18 @@ def main():
     # criterion, because only the first kind is the same set in every run.
     every_time = []
     every_time_names = []
+    every_time_members = []
     unnamed = 0
     for row in rows:
         for _section, count, reason in row["oracle_reasons"]:
             found = re.search(r"and (\d+) of 10 runs", reason)
             if found and found.group(1) == "10":
                 every_time.append((row["library"], count))
-                named = [entry["name"] for entry in row["oracle_names"]
+                named = [(entry["name"], entry["address"]) for entry in row["oracle_names"]
                          if entry["reason"][:160] == reason[:160]]
-                every_time_names.extend(named)
+                every_time_names.extend(name for name, _address in named)
+                every_time_members.extend((row["library"], name, address)
+                                          for name, address in named)
                 unnamed += max(0, count - len(named))
     if every_time:
         total = sum(count for _library, count in every_time)
@@ -699,6 +764,10 @@ def main():
     print()
     for row in rows:
         print(f"  {row['library']}: {row['digest'] or 'no digest'} ({row['package']})")
+
+    if args.lock:
+        fault_parity_lock(args.lock, every_time_members,
+                          os.environ.get("GITHUB_RUN_ID", "an unrecorded run"))
 
     # A table where a class was placed for a loss that does not exist is wrong, and
     # a clamp would have hidden exactly that. Say so and stop the run.

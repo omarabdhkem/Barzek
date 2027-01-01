@@ -1,0 +1,6 @@
+# The fault-parity acceptance set: the functions the reference kills in every
+# one of ten re-runs. One line per member, tab separated:
+#   <library>	<name>	<address>	<where it was first seen>
+# A corpus run fails when its live set differs from this file. The fix is to
+# commit the new set, and the commit message says which member joined or left
+# and whether the cause was found - the moves are the finding, not the number.
