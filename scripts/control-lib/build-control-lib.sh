@@ -25,7 +25,14 @@ done
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
+# The control has to be code the engine can translate, or it measures the
+# translator's instruction coverage instead of the harness's run path. At -O2
+# clang vectorised control_memory_copy's byte loop into a SIMD load/store the
+# translator refuses (0xfc408542), which made the control fail for a reason that
+# has nothing to do with whether the harness works. Scalar by construction is the
+# property this control needs; instruction coverage is measured by the corpus.
 "$clang" --target=aarch64-linux-gnu -O2 -fPIC -ffreestanding -nostdlib \
+    -fno-vectorize -fno-slp-vectorize \
     -fno-stack-protector -fno-asynchronous-unwind-tables -c "$source_file" -o "$work/control.o"
 "$ld" -shared --no-undefined --fatal-warnings -o "$work/control.so" "$work/control.o"
 
