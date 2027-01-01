@@ -13,13 +13,14 @@ must be the mnemonic the row's label starts with. Every row needs a word, and ev
 needs a row - a missing word is a row nobody checked, and a word no row claims is a row
 whose mask is wrong.
 
-Usage: scripts/check-instruction-forms.py
+Usage: scripts/check-instruction-forms.py [--module PATH]
 Exit status is 1 when a row's label disagrees with capstone, when a row has no word, or
 when a word is claimed by no row.
 """
 
 from __future__ import annotations
 
+import argparse
 import importlib.util
 import sys
 from pathlib import Path
@@ -33,8 +34,7 @@ except ImportError:
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def load_engine():
-    path = ROOT / "scripts" / "run-share-corpus.py"
+def load_engine(path):
     spec = importlib.util.spec_from_file_location("run_share_corpus", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -42,7 +42,12 @@ def load_engine():
 
 
 def main() -> int:
-    module = load_engine()
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--module", default=str(ROOT / "scripts" / "run-share-corpus.py"),
+                        help="the file holding FORMS and FORM_WORDS; the run-share script "
+                             "by default, and a broken copy when this check is itself tested")
+    args = parser.parse_args()
+    module = load_engine(args.module)
     forms = {label: (mask, value) for mask, value, label in module.FORMS}
     words = module.FORM_WORDS
     disassembler = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
