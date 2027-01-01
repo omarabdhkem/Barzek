@@ -112,6 +112,11 @@ def parse_harness(text, depth):
     section = None
     buckets = {}
     reasons = []
+    # The oracle refusing to answer is not a loss: those functions never entered
+    # the compared population, so their reasons are kept apart from the class
+    # lines rather than counted into a table about losses.
+    oracle_reasons = []
+    oracle_names = []
     for line in text.splitlines():
         stripped = line.strip()
         if stripped.startswith("library: "):
@@ -134,7 +139,17 @@ def parse_harness(text, depth):
             # the class is read as a bucket name and dropped.
             count, _, reason = stripped.partition("  ")
             if count.strip().isdigit():
-                reasons.append((section, int(count.strip()), reason.strip()))
+                entry = (section, int(count.strip()), reason.strip())
+                if section.startswith("not addressable"):
+                    oracle_reasons.append(entry)
+                else:
+                    reasons.append(entry)
+            continue
+        elif (current_depth == depth and section
+              and section.startswith("not addressable")
+              and stripped.startswith("first: ")):
+            oracle_names.extend(
+                name.strip() for name in stripped[len("first: "):].split(",") if name.strip())
             continue
         elif current_depth == depth and ":" in stripped:
             key, _, value = stripped.partition(":")
@@ -144,7 +159,7 @@ def parse_harness(text, depth):
                 buckets[key] = int(value)
                 section = key
             continue
-    return header, buckets, reasons
+    return header, buckets, reasons, oracle_reasons, oracle_names
 
 
 # What a fault reason means, in the four classes the milestone is written in.
@@ -365,7 +380,7 @@ def main():
     # 1. The control first. If it does not come back matched, nothing below means
     # anything, so the run stops before measuring the corpus at all.
     manifest = control_manifest(args.control, args.workdir)
-    header, buckets, _control_reasons = parse_harness(
+    header, buckets, _control_reasons, _oracle_reasons, _oracle_names = parse_harness(
         run_harness(args.harness, manifest, args.oracle, args.depths), args.depths)
     matched = buckets.get("matched qemu", 0)
     if matched != len(CONTROL_EXPORTS):
@@ -390,7 +405,7 @@ def main():
                                    "unclassified")}
     class_totals = {name: 0 for name in CLASSES}
     for path in args.manifest:
-        header, buckets, reasons = parse_harness(
+        header, buckets, reasons, oracle_reasons, oracle_names = parse_harness(
             run_harness(args.harness, path, args.oracle, args.depths), args.depths)
         if header.get("functions in manifest") is None:
             fail(4, f"the harness printed no manifest size for {path}")
@@ -408,13 +423,18 @@ def main():
         row["share"] = 100.0 * row["matched"] / row["functions"] if row["functions"] else 0.0
         row["classes"] = {name: 0 for name in CLASSES}
         row["reasons"] = []
+        row["oracle_reasons"] = oracle_reasons
+        row["oracle_names"] = oracle_names
         for section, count, reason in reasons:
             name = classify(section, reason)
             row["classes"][name] += count
             row["reasons"].append((count, name, reason))
         row["classified"] = sum(row["classes"].values())
         row["losses"] = row["faulted"] + row["refused"]
-        row["unclassified"] = max(0, row["losses"] - row["classified"])
+        # Not clamped. A clamp makes "more classes than losses" - a table that
+        # cannot be true - look exactly like a table that closes, and that is how
+        # the not-addressable reasons sat inside a population they were never in.
+        row["unclassified"] = row["losses"] - row["classified"]
         rows.append(row)
         for name in totals:
             if name == "functions":
@@ -462,6 +482,23 @@ def main():
           f"{totals['functions']} = {corpus_share:.1f}%")
     print("that is a share of functions this fixed input set reached, and a lower bound on")
     print("correctness - not a share of functions that work, and not a coverage claim")
+    crashes = []
+    for row in rows:
+        for _section, count, reason in row["oracle_reasons"]:
+            if re.search(r"exited -\d+|signal", reason):
+                crashes.append((row["library"], count, reason))
+    if crashes:
+        print()
+        print("THE ORACLE CRASHED, and that is a defect in the instrument rather than a")
+        print("per-function outcome: a reference engine that dies on some functions and not")
+        print("others moves them between runs, so no share measured while this is true is a")
+        print("baseline. Named here so it can be fixed rather than counted:")
+        for library, count, reason in crashes:
+            print(f"  {library}: {count} functions, {reason}")
+            names = [name for name in next(
+                r for r in rows if r["library"] == library)["oracle_names"] if reason in name]
+            for name in names[:10]:
+                print(f"    {name}")
     print()
     print("why the losses fall where they do, in the classes the milestone is written in:")
     print("every class line the report could read is listed below the table, so unclassified")
@@ -494,13 +531,9 @@ def main():
     for row in rows:
         placed = sum(count for count, _name, _reason in row["reasons"])
         print()
-        note = ""
-        if placed > row["losses"]:
-            note = ("  (more placed than losses: the harness prints per depth and one"
-                    " function can fault at more than one)")
         print(f"  {row['library']}: {row['losses']} losses = {row['faulted']} faulted"
               f" + {row['refused']} refused; {placed} placed by a printed class,"
-              f" {row['unclassified']} unplaced{note}")
+              f" {row['unclassified']} unplaced")
         ordered = sorted(row["reasons"], reverse=True)
         for count, name, reason in ordered[:CLASS_LINES_SHOWN]:
             print(f"    {count:6}  {name:<18}  {reason}")
@@ -511,8 +544,34 @@ def main():
             print(f"    {row['unclassified']:6}  {'unplaced':<10}"
                   "  no class line accounted for these")
     print()
+    print("the oracle would not answer for these, so they are not losses and not in the")
+    print("share: a function the reference engine will not run was never measured, and a")
+    print("crash in the oracle is a defect in the instrument rather than a result")
+    for row in rows:
+        if not row["oracle_reasons"] and not row["oracle_names"]:
+            continue
+        total = sum(count for _section, count, _reason in row["oracle_reasons"])
+        print()
+        print(f"  {row['library']}: {total} functions excluded, {row['not compared']}"
+              " in the share row's not-compared column")
+        for _section, count, reason in sorted(row["oracle_reasons"], reverse=True):
+            print(f"    {count:6}  {reason}")
+        if row["oracle_names"]:
+            print(f"    first: {', '.join(row['oracle_names'])}")
+    print()
     for row in rows:
         print(f"  {row['library']}: {row['digest'] or 'no digest'} ({row['package']})")
+
+    # A table where a class was placed for a loss that does not exist is wrong, and
+    # a clamp would have hidden exactly that. Say so and stop the run.
+    broken = [row for row in rows if row["unclassified"] < 0]
+    if broken:
+        fail(8, "the class table places more losses than the corpus has", [
+            *(f"{row['library']}: {row['classified']} placed against {row['losses']} losses"
+              for row in broken),
+            "a class was counted for a function that is not a loss - the table is wrong,",
+            "and subtracting to zero would have made it look like a table that closes",
+        ])
     return 0
 
 
