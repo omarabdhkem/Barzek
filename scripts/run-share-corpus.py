@@ -369,6 +369,9 @@ def main():
                         help="where the translate share is read from, at run time")
     parser.add_argument("--control", default="scripts/control-lib/control.so",
                         help="the control object the run must enter first")
+    parser.add_argument("--floor", type=float, default=None,
+                        help="fail when the corpus share falls below this percentage; the value "
+                             "is committed in the workflow, so lowering it is a reviewed change")
     parser.add_argument("--workdir", default="target/run-share-corpus")
     args = parser.parse_args()
 
@@ -465,6 +468,17 @@ def main():
             f" at {census['commit'] or 'an unnamed commit'}",
             f"read from {args.census}:{census['line_number']}: {census['line']}",
             "a share above the translate share is a harness bug, not a result",
+        ])
+
+    # 3b. The share cannot fall without someone saying so. A floor is not a target: it is
+    # the number this job has published at, written down, so a regression is a reviewed
+    # change to the floor rather than a quieter number in a log nobody keeps.
+    if args.floor is not None and corpus_share < args.floor:
+        fail(9, "the corpus share fell below the floor this job publishes against", [
+            f"share: {corpus_share:.1f}% ({totals['matched']} of {totals['functions']})",
+            f"floor: {args.floor:.1f}%",
+            "the floor is committed beside the run in the workflow, with the run it came",
+            "from in a comment; lowering it belongs in the pull request that says what fell",
         ])
 
     # 4. Publish.
@@ -602,6 +616,14 @@ def main():
             print(f"  {unnamed} of them are counted but not named: the harness lists at most")
             print("  40 per library, and an entry is named here only when its reason text")
             print("  agrees with the line it was grouped under")
+            # The cap explains an unnamed member only when the set is at least the cap.
+            # Below it, a member that cannot be named is the naming that broke.
+            set_size = sum(count for _library, count in every_time)
+            if set_size < 40:
+                fail(11, "the fault-parity set has a member the harness did not name", [
+                    f"{unnamed} of {set_size} members are unnamed, and the harness names up to",
+                    "40 per library - so the cap is not the reason and the pairing is broken",
+                ])
         print("  the reason lines group functions that died for the same reason; these names")
         print("  are the individual cases, and comparing them run to run is how a function")
         print("  that joins or leaves the set shows up. That comparison is the point: a set")
@@ -687,6 +709,18 @@ def main():
               for row in broken),
             "a class was counted for a function that is not a loss - the table is wrong,",
             "and subtracting to zero would have made it look like a table that closes",
+        ])
+    # The other direction, and the one that has bitten this instrument three times: a
+    # loss no printed class line accounted for. It was printed and never failed, so a
+    # class line that stopped being read would have shown up as a number in a log.
+    unplaced = [row for row in rows if row["unclassified"] > 0]
+    if unplaced:
+        fail(10, "a loss no printed class line accounted for", [
+            *(f"{row['library']}: {row['unclassified']} of {row['losses']} losses unplaced"
+              for row in unplaced),
+            "an unplaced loss is the harness not naming it or the report not reading it,",
+            "and the two look the same here - so it stops the run rather than sitting in a",
+            "column, because this is the class of bug that hid 240 engine losses once",
         ])
     return 0
 
