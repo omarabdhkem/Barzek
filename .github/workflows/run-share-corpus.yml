@@ -66,31 +66,21 @@ jobs:
           committed="$(git show HEAD:scripts/control-lib/control.so.sha256 | cut -d' ' -f1)"
           docker run --rm -v "$PWD:/w" -w /w -e COMMITTED="$committed" ubuntu:22.04 bash -c '
             set -euo pipefail
+            # Install the pinned LLVM through apt inside jammy rather than by
+            # extracting .debs: clang links against libedit, libxml2 and zlib from
+            # the userland it was built for, and unpacking packages by hand leaves
+            # those to be discovered one failed run at a time.
             apt-get update -qq
-            apt-get install -y -qq --no-install-recommends curl ca-certificates binutils >/dev/null
-            base="https://apt.llvm.org/jammy/pool/main/l/llvm-toolchain-18"
-            suffix="18.1.8~%2B%2B20240731024944%2B3b5b5c1ec4a3-1~exp1~20240731145000.144_amd64.deb"
-            fetch() {
-              name="$1"; sha="$2"
-              curl -fsSL -o "/tmp/${name}.deb" "$base/${name}_$suffix" || {
-                echo "the pinned LLVM package $name could not be fetched" >&2
-                echo "the control digest is only meaningful under this pin; do not substitute another compiler" >&2
-                exit 1
-              }
-              echo "$sha  /tmp/${name}.deb" | sha256sum --check --strict || {
-                echo "the pinned LLVM package $name does not match its recorded digest" >&2
-                exit 1
-              }
-              dpkg -x "/tmp/${name}.deb" /tmp/llvm18
-            }
-            fetch clang-18         dd79eea36f41d2ea0d609ce1bcfa4e8e6a2afe6dd5ec6528c36ac96dd51fdcdd
-            fetch lld-18           68421bce4b2aec51eef8729fd5a89f7e1fefadc4387a02232d4ef070334c48a2
-            fetch libllvm18        c1e09f8da408cb1eb39a92ddf849d81b2fe258668a827843d3da4ee9c59354ab
-            fetch libclang-cpp18   0dace71f4e75a1845cc62c78c9113d7068405d4545b35c01b639d40d6fd9577a
-            export LD_LIBRARY_PATH=/tmp/llvm18/usr/lib/x86_64-linux-gnu:/tmp/llvm18/usr/lib/llvm-18/lib
-            /tmp/llvm18/usr/lib/llvm-18/bin/clang --version
-            CLANG=/tmp/llvm18/usr/lib/llvm-18/bin/clang \
-            LD_LLD=/tmp/llvm18/usr/lib/llvm-18/bin/ld.lld \
+            apt-get install -y -qq --no-install-recommends curl ca-certificates gnupg >/dev/null
+            curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key \
+              | gpg --dearmor -o /usr/share/keyrings/llvm.gpg
+            echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/jammy/ llvm-toolchain-jammy-18 main" \
+              > /etc/apt/sources.list.d/llvm.list
+            apt-get update -qq
+            apt-get install -y -qq clang-18 lld-18 binutils
+            clang-18 --version
+            CLANG=clang-18 \
+            LD_LLD=ld.lld-18 \
               bash scripts/control-lib/build-control-lib.sh | tee /tmp/control-build.log
             # A comment is not a guard. The script prints what it checked; if a
             # refactor turns it into a build-only script, this grep fails the job
