@@ -109,7 +109,9 @@ def parse_harness(text, depth):
         header[key] = None
     block = None
     current_depth = None
+    section = None
     buckets = {}
+    reasons = []
     for line in text.splitlines():
         stripped = line.strip()
         if stripped.startswith("library: "):
@@ -132,7 +134,57 @@ def parse_harness(text, depth):
             value = value.strip()
             if re.fullmatch(r"\d+", value):
                 buckets[key] = int(value)
-    return header, buckets
+                section = key
+            continue
+        elif current_depth == depth and section and re.match(r"^\d+\s{2,}\S", stripped):
+            # The harness prints its largest fault and refusal classes under the
+            # bucket they belong to, as "  {count}  {reason}". They are what a
+            # classification can be built from, and they are printed for the top
+            # few only - which is why the report carries an unclassified
+            # remainder rather than pretending the listed ones are all of them.
+            count, _, reason = stripped.partition("  ")
+            if section in ("refused", "entered and faulted") and count.strip().isdigit():
+                reasons.append((section, int(count.strip()), reason.strip()))
+    return header, buckets, reasons
+
+
+# What a fault reason means, in the four classes the milestone is written in.
+#
+# The harness's memory-fault reasons are pure arithmetic over the regions the
+# guest was given, so the mapping is a table rather than a judgement:
+#
+#   at address 0x0 / below the first page  -> INPUT SET: x2..x7 are zero in the
+#       fixed input, so a function that dereferences its second argument faults
+#       here because of the shape of the input, not because of the engine.
+#   in none of the regions the guest was given -> AMBIGUOUS: it can be a wild
+#       pointer from a garbage argument (input set) or a mis-translation (engine),
+#       and nothing in the output says which. Resolving it toward the cheap answer
+#       is how a class like this stops being a measurement.
+#   inside an input region / inside a region the guest was given / inside the
+#       thread pointer's page -> AMBIGUOUS, leaning engine: the address was one
+#       the guest had, so a fault there is not the input set withholding memory.
+#   an svc exception / a callee was refused / a translation refusal -> ENGINE.
+#   the oracle gave no answer -> HARNESS.
+CLASSES = ("input set", "engine", "harness", "ambiguous")
+
+
+def classify(section, reason):
+    text = reason.lower()
+    if section == "refused":
+        return "engine"
+    if "raised an exception" in text or "a callee was refused" in text:
+        return "engine"
+    if "at address 0x0" in text or "below the first page" in text:
+        return "input set"
+    if "in none of the regions" in text:
+        return "ambiguous"
+    if "inside an input region" in text or "inside a region the guest was given" in text:
+        return "ambiguous"
+    if "inside the thread pointer" in text:
+        return "ambiguous"
+    if "no answer" in text or "cannot find itself" in text or "child did not start" in text:
+        return "harness"
+    return "ambiguous"
 
 
 BUCKET_NAMES = {
@@ -301,7 +353,7 @@ def main():
     # 1. The control first. If it does not come back matched, nothing below means
     # anything, so the run stops before measuring the corpus at all.
     manifest = control_manifest(args.control, args.workdir)
-    header, buckets = parse_harness(
+    header, buckets, _control_reasons = parse_harness(
         run_harness(args.harness, manifest, args.oracle, args.depths), args.depths)
     matched = buckets.get("matched qemu", 0)
     if matched != len(CONTROL_EXPORTS):
@@ -322,9 +374,11 @@ def main():
     rows = []
     totals = {name: 0 for name in ("functions", "lowered", "refused", "no body",
                                    "returned", "faulted", "matched", "differed",
-                                   "not compared")}
+                                   "not compared", "classified", "losses",
+                                   "unclassified")}
+    class_totals = {name: 0 for name in CLASSES}
     for path in args.manifest:
-        header, buckets = parse_harness(
+        header, buckets, reasons = parse_harness(
             run_harness(args.harness, path, args.oracle, args.depths), args.depths)
         if header.get("functions in manifest") is None:
             fail(4, f"the harness printed no manifest size for {path}")
@@ -340,12 +394,20 @@ def main():
                 "an oracle that answers nothing and a corpus that agrees look the same in the output",
             ])
         row["share"] = 100.0 * row["matched"] / row["functions"] if row["functions"] else 0.0
+        row["classes"] = {name: 0 for name in CLASSES}
+        for section, count, reason in reasons:
+            row["classes"][classify(section, reason)] += count
+        row["classified"] = sum(row["classes"].values())
+        row["losses"] = row["faulted"] + row["refused"]
+        row["unclassified"] = max(0, row["losses"] - row["classified"])
         rows.append(row)
         for name in totals:
             if name == "functions":
                 totals[name] += row["functions"]
             else:
                 totals[name] += row.get(name, 0)
+        for name in CLASSES:
+            class_totals[name] += row["classes"][name]
 
     corpus_share = 100.0 * totals["matched"] / totals["functions"] if totals["functions"] else 0.0
 
@@ -385,6 +447,29 @@ def main():
           f"{totals['functions']} = {corpus_share:.1f}%")
     print("that is a share of functions this fixed input set reached, and a lower bound on")
     print("correctness - not a share of functions that work, and not a coverage claim")
+    print()
+    print("why the losses fall where they do, in the four classes the milestone is written in:")
+    print("the harness prints its largest fault and refusal classes per depth, so the last")
+    print("column is what it did not print - a limit of the instrument, not a rounding")
+    print()
+    head2 = ("library",) + CLASSES + ("unclassified", "of losses")
+    print("  ".join(f"{name:>12}" if name != "library" else f"{name:<20}" for name in head2))
+    for row in rows:
+        print(f"{row['library']:<20}" + "  ".join(
+            f"{value:>12}" for value in (
+                row["classes"]["input set"], row["classes"]["engine"],
+                row["classes"]["harness"], row["classes"]["ambiguous"],
+                row["unclassified"], row["losses"])))
+    print(f"{'corpus':<20}" + "  ".join(
+        f"{value:>12}" for value in (
+            class_totals["input set"], class_totals["engine"],
+            class_totals["harness"], class_totals["ambiguous"],
+            totals["unclassified"], totals["losses"])))
+    print()
+    print("an input-set loss is a function that dereferenced a pointer the fixed input never")
+    print("gave it; an engine loss is an instruction or a mechanism the engine lacks; a harness")
+    print("loss is the oracle answering nothing; ambiguous is where the output does not say")
+    print("which, and it is left visible rather than resolved toward the cheap answer")
     for row in rows:
         print(f"  {row['library']}: {row['digest'] or 'no digest'} ({row['package']})")
     return 0
