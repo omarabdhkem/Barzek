@@ -58,7 +58,14 @@ jobs:
         #    links against jammy libraries; on a newer runner it dies with a
         #    missing libxml2 or libLLVM, which reads like a broken package rather
         #    than a mismatched userland. This container IS the pin.
-        # 2. The committed digest is read out of git BEFORE the build. The build
+        # 2. The control is built with -fno-vectorize -fno-slp-vectorize and the
+        #    corpus is not. That difference is deliberate and it is not the
+        #    control being made easy: the control must be code the engine can
+        #    translate, so that a share of zero means the harness is broken; the
+        #    corpus is left to measure the engine, vectorised bodies and all.
+        #    Tidying the flags so the two match puts the control back to measuring
+        #    instruction coverage, and the instrument stops working quietly.
+        # 3. The committed digest is read out of git BEFORE the build. The build
         #    script writes control.so.sha256 itself, so reading it afterwards
         #    compares the object against a digest the same run just produced:
         #    two lines that look redundant, one of which makes the check unable
