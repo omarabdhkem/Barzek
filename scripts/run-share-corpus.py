@@ -128,6 +128,14 @@ def parse_harness(text, depth):
             header["input set"] = stripped[len("input set: "):]
         elif stripped.startswith("depth ") and stripped.endswith(":"):
             current_depth = int(stripped.split()[1].rstrip(":"))
+        elif current_depth == depth and section and re.match(r"^\d+\s{2,}\S", stripped):
+            # A class line comes first: "  {count}  {reason}", and a reason can
+            # contain a colon, so this test has to run before the bucket test or
+            # the class is read as a bucket name and dropped.
+            count, _, reason = stripped.partition("  ")
+            if count.strip().isdigit():
+                reasons.append((section, int(count.strip()), reason.strip()))
+            continue
         elif current_depth == depth and ":" in stripped:
             key, _, value = stripped.partition(":")
             key = key.strip()
@@ -136,15 +144,6 @@ def parse_harness(text, depth):
                 buckets[key] = int(value)
                 section = key
             continue
-        elif current_depth == depth and section and re.match(r"^\d+\s{2,}\S", stripped):
-            # The harness prints its largest fault and refusal classes under the
-            # bucket they belong to, as "  {count}  {reason}". They are what a
-            # classification can be built from, and they are printed for the top
-            # few only - which is why the report carries an unclassified
-            # remainder rather than pretending the listed ones are all of them.
-            count, _, reason = stripped.partition("  ")
-            if count.strip().isdigit():
-                reasons.append((section, int(count.strip()), reason.strip()))
     return header, buckets, reasons
 
 
@@ -395,8 +394,11 @@ def main():
             ])
         row["share"] = 100.0 * row["matched"] / row["functions"] if row["functions"] else 0.0
         row["classes"] = {name: 0 for name in CLASSES}
+        row["reasons"] = []
         for section, count, reason in reasons:
-            row["classes"][classify(section, reason)] += count
+            name = classify(section, reason)
+            row["classes"][name] += count
+            row["reasons"].append((count, name, reason))
         row["classified"] = sum(row["classes"].values())
         row["losses"] = row["faulted"] + row["refused"]
         row["unclassified"] = max(0, row["losses"] - row["classified"])
@@ -449,8 +451,8 @@ def main():
     print("correctness - not a share of functions that work, and not a coverage claim")
     print()
     print("why the losses fall where they do, in the four classes the milestone is written in:")
-    print("the harness prints its largest fault and refusal classes per depth, so the last")
-    print("column is what it did not print - a limit of the instrument, not a rounding")
+    print("every class line the report could read is listed below the table, so unclassified")
+    print("is not a guess: it is the part of the losses that no class line reached")
     print()
     head2 = ("library",) + CLASSES + ("unclassified", "of losses")
     print("  ".join(f"{name:>12}" if name != "library" else f"{name:<20}" for name in head2))
@@ -470,6 +472,27 @@ def main():
     print("gave it; an engine loss is an instruction or a mechanism the engine lacks; a harness")
     print("loss is the oracle answering nothing; ambiguous is where the output does not say")
     print("which, and it is left visible rather than resolved toward the cheap answer")
+    print()
+    print("every class line that reached the report, with the count the harness printed:")
+    print("the arithmetic is shown per library so a reader can check the table against it,")
+    print("and an unplaced loss is one no class line accounted for - the harness not naming")
+    print("it and the report not reading it look the same here, and both are visible")
+    for row in rows:
+        placed = sum(count for count, _name, _reason in row["reasons"])
+        print()
+        note = ""
+        if placed > row["losses"]:
+            note = ("  (more placed than losses: the harness prints per depth and one"
+                    " function can fault at more than one)")
+        print(f"  {row['library']}: {row['losses']} losses = {row['faulted']} faulted"
+              f" + {row['refused']} refused; {placed} placed by a printed class,"
+              f" {row['unclassified']} unplaced{note}")
+        for count, name, reason in sorted(row["reasons"], reverse=True):
+            print(f"    {count:6}  {name:<10}  {reason}")
+        if row["unclassified"]:
+            print(f"    {row['unclassified']:6}  {'unplaced':<10}"
+                  "  no class line accounted for these")
+    print()
     for row in rows:
         print(f"  {row['library']}: {row['digest'] or 'no digest'} ({row['package']})")
     return 0
