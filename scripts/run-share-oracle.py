@@ -286,9 +286,19 @@ def main(argv):
                 signal_line += "; no host strace on this runner"
             if host_strace:
                 trace_path = os.path.join(directory, "host.trace")
-                subprocess.run(
+                traced = subprocess.run(
                     [host_strace, "-f", "-o", trace_path, QEMU, out],
                     capture_output=True, timeout=120)
+                if traced.returncode != 0:
+                    # strace itself failing is not the same as a trace with nothing
+                    # in it: a refused ptrace under a seccomp profile looks exactly
+                    # like a silent crash if only the trace file is read.
+                    first = [line.strip() for line in
+                             traced.stderr.decode("utf-8", "replace").splitlines()
+                             if line.strip()][:1]
+                    signal_line += "; host strace failed (return %d)%s" % (
+                        traced.returncode,
+                        ": " + first[0][:120] if first else "")
                 try:
                     with open(trace_path, encoding="utf-8", errors="replace") as handle:
                         host_lines = [line.strip() for line in handle if line.strip()]
