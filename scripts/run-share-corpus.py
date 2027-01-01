@@ -148,8 +148,19 @@ def parse_harness(text, depth):
         elif (current_depth == depth and section
               and section.startswith("not addressable")
               and stripped.startswith("first: ")):
-            oracle_names.extend(
-                name.strip() for name in stripped[len("first: "):].split(",") if name.strip())
+            # The harness lists one entry per function as "name at 0xADDR: reason",
+            # and a reason contains commas, so splitting on every comma turned one
+            # function into three fragments and ten into thirty. The entry starts at
+            # "name at 0x", and that is the only comma boundary that counts.
+            text = stripped[len("first: "):]
+            found = list(re.finditer(r"(?:^|, )([^\s,]+) at (0x[0-9a-f]+): ", text))
+            for index, match in enumerate(found):
+                end = found[index + 1].start() if index + 1 < len(found) else len(text)
+                oracle_names.append({
+                    "name": match.group(1),
+                    "address": match.group(2),
+                    "reason": text[match.end():end].rstrip(", "),
+                })
             continue
         elif current_depth == depth and ":" in stripped:
             key, _, value = stripped.partition(":")
@@ -549,10 +560,54 @@ def main():
         for library, count, reason in crashes:
             plural = "function" if count == 1 else "functions"
             print(f"  {library}: {count} {plural}, {reason}")
-            names = [name for name in next(
-                r for r in rows if r["library"] == library)["oracle_names"] if reason in name]
-            for name in names[:10]:
-                print(f"    {name}")
+            # Names beside the reason, from the harness's own per-function list. The
+            # reason lines group functions, so the line above can stand for several;
+            # the names below are the individual cases, which is what a writer needs.
+            entries = next(r for r in rows if r["library"] == library)["oracle_names"]
+            named = [entry["name"] for entry in entries
+                     if entry["reason"][:160] == reason[:160]]
+            if named:
+                print(f"    named: {', '.join(named[:12])}"
+                      + (f" and {len(named) - 12} more" if len(named) > 12 else ""))
+    # The acceptance set for the engine defect above. A function that died in every
+    # one of the ten re-runs is a property of the function under this oracle; one
+    # that died in some of them is a count. Only the first kind can be an acceptance
+    # criterion, because only the first kind is the same set in every run.
+    every_time = []
+    every_time_names = []
+    unnamed = 0
+    for row in rows:
+        for _section, count, reason in row["oracle_reasons"]:
+            found = re.search(r"and (\d+) of 10 runs", reason)
+            if found and found.group(1) == "10":
+                every_time.append((row["library"], count))
+                named = [entry["name"] for entry in row["oracle_names"]
+                         if entry["reason"][:160] == reason[:160]]
+                every_time_names.extend(named)
+                unnamed += max(0, count - len(named))
+    if every_time:
+        total = sum(count for _library, count in every_time)
+        print()
+        print(f"fault parity: {total} functions died in all ten runs of the same image, so")
+        print("their death is a property of the function under this oracle rather than of a")
+        print("run, and the engine returned a value for every one of them. Those functions")
+        print("are the acceptance set for fault parity: the engine must fault where the")
+        print("program faults before this share can be called a share of functions that work.")
+        for library, count in every_time:
+            plural = "function" if count == 1 else "functions"
+            print(f"  {library}: {count} {plural} died ten times out of ten")
+        if every_time_names:
+            print(f"  named: {', '.join(sorted(every_time_names))}")
+        if unnamed:
+            print(f"  {unnamed} of them are counted but not named: the harness lists at most")
+            print("  40 per library, and an entry is named here only when its reason text")
+            print("  agrees with the line it was grouped under")
+        print("  the reason lines group functions that died for the same reason; these names")
+        print("  are the individual cases, and comparing them run to run is how a function")
+        print("  that joins or leaves the set shows up. That comparison is the point: a set")
+        print("  that changes between two runs at one corpus is a finding about the oracle,")
+        print("  not a detail to absorb, because this set is the acceptance criterion for")
+        print("  fault parity and it has to mean the same thing in every run to be one.")
     print()
     print("why the losses fall where they do, in the classes the milestone is written in:")
     print("every class line the report could read is listed below the table, so unclassified")
@@ -613,7 +668,12 @@ def main():
         for _section, count, reason in sorted(row["oracle_reasons"], reverse=True):
             print(f"    {count:6}  {reason}")
         if row["oracle_names"]:
-            print(f"    first: {', '.join(row['oracle_names'])}")
+            # The entries are dicts since the name and the reason were paired, and this
+            # line was the one consumer still joining them as strings. It prints the
+            # address with the name because the address is what an image is rebuilt
+            # from, and the reason is already on the line above.
+            print("    first: " + ", ".join(
+                f"{entry['name']} at {entry['address']}" for entry in row["oracle_names"]))
     print()
     for row in rows:
         print(f"  {row['library']}: {row['digest'] or 'no digest'} ({row['package']})")
