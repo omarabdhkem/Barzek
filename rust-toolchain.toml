@@ -8,5 +8,5 @@
 # this pin was written after were exactly that - reported by 1.90, invisible to
 # whatever stable was when main was last merged.
 [toolchain]
-channel = "1.90.0"
+channel = "1.101.0"
 components = ["rustfmt", "clippy"]

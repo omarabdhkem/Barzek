@@ -75,7 +75,7 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
-          toolchain: 1.90.0
+          toolchain: 1.101.0
           components: rustfmt, clippy
       # One step, because the list used to live here and in `scripts/check.sh`
       # at the same time and the two drifted: the local gate grew the cache
@@ -104,7 +104,7 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
-          toolchain: 1.90.0
+          toolchain: 1.101.0
       - name: Run differential suite
         run: cargo test -p translation-core --test differential --locked
       - name: Run randomized oracle
@@ -144,7 +144,7 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
-          toolchain: 1.90.0
+          toolchain: 1.101.0
           targets: aarch64-unknown-linux-gnu
       - name: Install the aarch64 oracle
         run: |
@@ -189,7 +189,7 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
-          toolchain: 1.90.0
+          toolchain: 1.101.0
           targets: aarch64-unknown-linux-gnu
       - name: Install the aarch64 oracle
         run: |
@@ -230,7 +230,7 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
-          toolchain: 1.90.0
+          toolchain: 1.101.0
           targets: aarch64-unknown-linux-gnu
       - name: Install the aarch64 oracle
         run: |
@@ -282,7 +282,7 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
-          toolchain: 1.90.0
+          toolchain: 1.101.0
           targets: aarch64-unknown-linux-gnu
       - name: Install the aarch64 oracle
         run: |
@@ -335,7 +335,7 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
-          toolchain: 1.90.0
+          toolchain: 1.101.0
           targets: aarch64-unknown-linux-gnu
       - name: Install the aarch64 oracle
         run: |
@@ -389,7 +389,7 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
-          toolchain: 1.90.0
+          toolchain: 1.101.0
           # The caller is an aarch64 program built by the same toolchain: the
           # standard library for the target plus rust-lld is enough to link a
           # freestanding binary, so no cross gcc is needed.
