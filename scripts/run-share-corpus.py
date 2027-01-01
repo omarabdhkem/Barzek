@@ -148,8 +148,19 @@ def parse_harness(text, depth):
         elif (current_depth == depth and section
               and section.startswith("not addressable")
               and stripped.startswith("first: ")):
-            oracle_names.extend(
-                name.strip() for name in stripped[len("first: "):].split(",") if name.strip())
+            # The harness lists one entry per function as "name at 0xADDR: reason",
+            # and a reason contains commas, so splitting on every comma turned one
+            # function into three fragments and ten into thirty. The entry starts at
+            # "name at 0x", and that is the only comma boundary that counts.
+            text = stripped[len("first: "):]
+            found = list(re.finditer(r"(?:^|, )([^\s,]+) at (0x[0-9a-f]+): ", text))
+            for index, match in enumerate(found):
+                end = found[index + 1].start() if index + 1 < len(found) else len(text)
+                oracle_names.append({
+                    "name": match.group(1),
+                    "address": match.group(2),
+                    "reason": text[match.end():end].rstrip(", "),
+                })
             continue
         elif current_depth == depth and ":" in stripped:
             key, _, value = stripped.partition(":")
@@ -546,35 +557,34 @@ def main():
         print("branch that goes there - so these are functions the engine should have faulted")
         print("on, and they are counted as disagreements in the rates above and in the table")
         print("below rather than dropped from the share:")
-        named_already = set()
         for library, count, reason in crashes:
             plural = "function" if count == 1 else "functions"
             print(f"  {library}: {count} {plural}, {reason}")
-            # The harness names the functions it excluded but does not pair a name
-            # with a reason, so the names are printed for the library and labelled
-            # as such. Filtering them by the reason text printed nothing at all,
-            # which is how a list that was promised became a list that never appeared.
-            names = next(r for r in rows if r["library"] == library)["oracle_names"]
-            if names and library not in named_already:
-                named_already.add(library)
-                print(f"    the harness named {len(names)} for this library:"
-                      f" {', '.join(names[:10])}")
+            # Names beside the reason, from the harness's own per-function list. The
+            # reason lines group functions, so the line above can stand for several;
+            # the names below are the individual cases, which is what a writer needs.
+            entries = next(r for r in rows if r["library"] == library)["oracle_names"]
+            named = [entry["name"] for entry in entries
+                     if entry["reason"][:160] == reason[:160]]
+            if named:
+                print(f"    named: {', '.join(named[:12])}"
+                      + (f" and {len(named) - 12} more" if len(named) > 12 else ""))
     # The acceptance set for the engine defect above. A function that died in every
     # one of the ten re-runs is a property of the function under this oracle; one
     # that died in some of them is a count. Only the first kind can be an acceptance
     # criterion, because only the first kind is the same set in every run.
     every_time = []
     every_time_names = []
+    unnamed = 0
     for row in rows:
         for _section, count, reason in row["oracle_reasons"]:
             found = re.search(r"and (\d+) of 10 runs", reason)
             if found and found.group(1) == "10":
                 every_time.append((row["library"], count))
-                # The oracle names the function it could not run, so the acceptance
-                # set can be printed as cases. A count per library cannot show a
-                # function that left the set and one that joined it in the same run.
-                name = reason.split(": ", 1)[0]
-                every_time_names.append(name)
+                named = [entry["name"] for entry in row["oracle_names"]
+                         if entry["reason"][:160] == reason[:160]]
+                every_time_names.extend(named)
+                unnamed += max(0, count - len(named))
     if every_time:
         total = sum(count for _library, count in every_time)
         print()
@@ -587,14 +597,17 @@ def main():
             plural = "function" if count == 1 else "functions"
             print(f"  {library}: {count} {plural} died ten times out of ten")
         if every_time_names:
-            print(f"  the reason lines name {len(every_time_names)} of them:"
-                  f" {', '.join(every_time_names)}")
-            print("  (the harness groups functions that died for the same reason under one")
-            print("  line, so one name can stand for a group; the counts above are the set)")
-        print("  a function that joins or leaves this set between two runs is a finding")
-        print("  about the oracle, not a detail to absorb silently: this set is the")
-        print("  acceptance criterion for fault parity, and it has to mean the same thing")
-        print("  in every run or it is not a criterion.")
+            print(f"  named: {', '.join(sorted(every_time_names))}")
+        if unnamed:
+            print(f"  {unnamed} of them are counted but not named: the harness lists at most")
+            print("  40 per library, and an entry is named here only when its reason text")
+            print("  agrees with the line it was grouped under")
+        print("  the reason lines group functions that died for the same reason; these names")
+        print("  are the individual cases, and comparing them run to run is how a function")
+        print("  that joins or leaves the set shows up. That comparison is the point: a set")
+        print("  that changes between two runs at one corpus is a finding about the oracle,")
+        print("  not a detail to absorb, because this set is the acceptance criterion for")
+        print("  fault parity and it has to mean the same thing in every run to be one.")
     print()
     print("why the losses fall where they do, in the classes the milestone is written in:")
     print("every class line the report could read is listed below the table, so unclassified")
