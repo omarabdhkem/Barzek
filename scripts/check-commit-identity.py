@@ -101,6 +101,14 @@ import sys
 # The owner's addresses, exactly. One line to change if an account changes.
 OWNER = (
     "146740407+omarabdhkem@users.noreply.github.com",
+    # A mistyped form of the line above, and it is the owner's: the numeric id is
+    # the main account's, and the login segment `abdhkem` is not a GitHub account
+    # at all. Checked 1 Jan 2027 - api.github.com/user/146740407 answers login
+    # `omarabdhkem`, name `m7x_dev`; api.github.com/users/abdhkem answers 404. A
+    # noreply address is attributed by its id, so a commit authored as this counts
+    # on that account; accepting it here keeps a typo from reading as a stranger's
+    # work while the address stays exact rather than a pattern.
+    "146740407+abdhkem@users.noreply.github.com",
     "omarabdhkem@gmail.com",
     "474404207@giza2.moe.edu.eg",
 )
