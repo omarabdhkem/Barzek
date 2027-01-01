@@ -48,68 +48,63 @@ jobs:
           "$HOME/.local/bin/qemu-aarch64-static" --version
           echo "QEMU_AARCH64=$HOME/.local/bin/qemu-aarch64-static" >> "$GITHUB_ENV"
 
-      - name: Pin the LLVM that produced the committed control object
-        # This pin is what makes control.so.sha256 meaningful. If the runner image
-        # moves or a package disappears, this job fails by design: the fix is to
-        # rebuild the object under the new pin and commit the new digest with a
-        # note saying which pin produced it. Do not fall back to the runner's
-        # clang - a digest asserted against a compiler that did not produce it is
-        # the failure this pin exists to prevent.
-        run: |
-          set -euo pipefail
-          base="https://apt.llvm.org/jammy/pool/main/l/llvm-toolchain-18"
-          suffix="18.1.8~%2B%2B20240731024944%2B3b5b5c1ec4a3-1~exp1~20240731145000.144_amd64.deb"
-          fetch() {
-            name="$1"; sha="$2"
-            curl -fsSL -o "/tmp/${name}.deb" "$base/${name}_$suffix" || {
-              echo "the pinned LLVM package $name could not be fetched" >&2
-              echo "the control digest is only meaningful under this pin; do not substitute another compiler" >&2
-              exit 1
-            }
-            echo "$sha  /tmp/$name.deb" | sha256sum --check --strict || {
-              echo "the pinned LLVM package $name does not match its recorded digest" >&2
-              exit 1
-            }
-            dpkg -x "/tmp/$name.deb" /tmp/llvm18
-          }
-          fetch clang-18         dd79eea36f41d2ea0d609ce1bcfa4e8e6a2afe6dd5ec6528c36ac96dd51fdcdd
-          fetch lld-18           68421bce4b2aec51eef8729fd5a89f7e1fefadc4387a02232d4ef070334c48a2
-          fetch libllvm18        c1e09f8da408cb1eb39a92ddf849d81b2fe258668a827843d3da4ee9c59354ab
-          fetch libclang-cpp18   0dace71f4e75a1845cc62c78c9113d7068405d4545b35c01b639d40d6fd9577a
-          {
-            echo "CLANG=/tmp/llvm18/usr/lib/llvm-18/bin/clang"
-            echo "LD_LLD=/tmp/llvm18/usr/lib/llvm-18/bin/ld.lld"
-            echo "LD_LIBRARY_PATH=/tmp/llvm18/usr/lib/x86_64-linux-gnu:/tmp/llvm18/usr/lib/llvm-18/lib"
-          } >> "$GITHUB_ENV"
-          # The library path has to be on this command too: $GITHUB_ENV applies
-          # to later steps, not to the step that writes it, and clang without it
-          # dies with "cannot open shared object file" - which reads like a broken
-          # package rather than a missing path.
-          LD_LIBRARY_PATH=/tmp/llvm18/usr/lib/x86_64-linux-gnu:/tmp/llvm18/usr/lib/llvm-18/lib \
-            /tmp/llvm18/usr/lib/llvm-18/bin/clang --version
-
-      - name: Rebuild the control object and check it against its committed digest
-        # The committed digest is read out of git BEFORE the build, and that order
-        # is the whole check. The build script writes control.so.sha256 itself, so
-        # reading it afterwards compares the object against a digest the same run
-        # just produced: two lines that look redundant, one of which makes the
-        # check unable to fail. Do not tidy the `git show` away.
+      - name: Rebuild the control object in the environment that produced its digest
+        # Two things here are load-bearing and look tidier than they are.
+        #
+        # 1. The build runs in ubuntu:22.04, because the committed digest was
+        #    produced there with clang 18.1.8 from apt.llvm.org. The jammy clang
+        #    links against jammy libraries; on a newer runner it dies with a
+        #    missing libxml2 or libLLVM, which reads like a broken package rather
+        #    than a mismatched userland. This container IS the pin.
+        # 2. The committed digest is read out of git BEFORE the build. The build
+        #    script writes control.so.sha256 itself, so reading it afterwards
+        #    compares the object against a digest the same run just produced:
+        #    two lines that look redundant, one of which makes the check unable
+        #    to fail. Do not tidy the `git show` away.
         run: |
           set -euo pipefail
           committed="$(git show HEAD:scripts/control-lib/control.so.sha256 | cut -d' ' -f1)"
-          bash scripts/control-lib/build-control-lib.sh | tee /tmp/control-build.log
-          # A comment is not a guard. The script prints what it checked; if a
-          # refactor ever turns it into a build-only script, this grep fails the
-          # job instead of a reader noticing.
-          grep -F 'build-control-lib: checks passed: 4 of 4' /tmp/control-build.log
-          rebuilt="$(cd scripts/control-lib && sha256sum control.so | cut -d' ' -f1)"
-          if [ "$committed" != "$rebuilt" ]; then
-            echo "the control object no longer rebuilds to its committed digest" >&2
-            echo "committed: $committed" >&2
-            echo "rebuilt:   $rebuilt" >&2
-            exit 1
-          fi
-          echo "control object rebuilds to $rebuilt"
+          docker run --rm -v "$PWD:/w" -w /w -e COMMITTED="$committed" ubuntu:22.04 bash -c '
+            set -euo pipefail
+            apt-get update -qq
+            apt-get install -y -qq --no-install-recommends curl binutils >/dev/null
+            base="https://apt.llvm.org/jammy/pool/main/l/llvm-toolchain-18"
+            suffix="18.1.8~%2B%2B20240731024944%2B3b5b5c1ec4a3-1~exp1~20240731145000.144_amd64.deb"
+            fetch() {
+              name="$1"; sha="$2"
+              curl -fsSL -o "/tmp/${name}.deb" "$base/${name}_$suffix" || {
+                echo "the pinned LLVM package $name could not be fetched" >&2
+                echo "the control digest is only meaningful under this pin; do not substitute another compiler" >&2
+                exit 1
+              }
+              echo "$sha  /tmp/${name}.deb" | sha256sum --check --strict || {
+                echo "the pinned LLVM package $name does not match its recorded digest" >&2
+                exit 1
+              }
+              dpkg -x "/tmp/${name}.deb" /tmp/llvm18
+            }
+            fetch clang-18         dd79eea36f41d2ea0d609ce1bcfa4e8e6a2afe6dd5ec6528c36ac96dd51fdcdd
+            fetch lld-18           68421bce4b2aec51eef8729fd5a89f7e1fefadc4387a02232d4ef070334c48a2
+            fetch libllvm18        c1e09f8da408cb1eb39a92ddf849d81b2fe258668a827843d3da4ee9c59354ab
+            fetch libclang-cpp18   0dace71f4e75a1845cc62c78c9113d7068405d4545b35c01b639d40d6fd9577a
+            export LD_LIBRARY_PATH=/tmp/llvm18/usr/lib/x86_64-linux-gnu:/tmp/llvm18/usr/lib/llvm-18/lib
+            /tmp/llvm18/usr/lib/llvm-18/bin/clang --version
+            CLANG=/tmp/llvm18/usr/lib/llvm-18/bin/clang \
+            LD_LLD=/tmp/llvm18/usr/lib/llvm-18/bin/ld.lld \
+              bash scripts/control-lib/build-control-lib.sh | tee /tmp/control-build.log
+            # A comment is not a guard. The script prints what it checked; if a
+            # refactor turns it into a build-only script, this grep fails the job
+            # instead of a reader noticing.
+            grep -F "build-control-lib: checks passed: 4 of 4" /tmp/control-build.log
+            rebuilt="$(cd scripts/control-lib && sha256sum control.so | cut -d" " -f1)"
+            if [ "$COMMITTED" != "$rebuilt" ]; then
+              echo "the control object no longer rebuilds to its committed digest" >&2
+              echo "committed: $COMMITTED" >&2
+              echo "rebuilt:   $rebuilt" >&2
+              exit 1
+            fi
+            echo "control object rebuilds to $rebuilt"
+          '
 
       - name: Build the harness
         run: cargo build --release --example run_share --locked
