@@ -279,8 +279,10 @@ fn main() {
                     tally.returned += 1;
                     *tally.returned_digests.entry(region).or_default() += 1;
                     if let Some(script) = oracle.as_deref() {
-                        match oracle_answer(script, &manifest, function.address, depth) {
-                            Some((reference_x0, reference_region, _))
+                        // The outcome rather than the answer, so the reason the
+                        // oracle gave no answer is kept instead of counted away.
+                        match oracle_outcome(script, &manifest, function.address, depth) {
+                            OracleOutcome::Returned(reference_x0, reference_region, _)
                                 if same_answer(
                                     returned,
                                     region,
@@ -291,7 +293,11 @@ fn main() {
                             {
                                 tally.matched += 1
                             }
-                            Some((reference_x0, _reference_region, reference_bytes)) => {
+                            OracleOutcome::Returned(
+                                reference_x0,
+                                _reference_region,
+                                reference_bytes,
+                            ) => {
                                 tally.mismatched += 1;
                                 if tally.mismatch_names.len() < 6 {
                                     tally.mismatch_names.push(format!(
@@ -301,7 +307,20 @@ fn main() {
                                     ));
                                 }
                             }
-                            None => tally.not_addressable += 1,
+                            OracleOutcome::NoAnswer(reason) => {
+                                tally.not_addressable += 1;
+                                *tally
+                                    .not_addressable_reasons
+                                    .entry(reason.chars().take(160).collect())
+                                    .or_default() += 1;
+                            }
+                            OracleOutcome::Unavailable => {
+                                tally.not_addressable += 1;
+                                *tally
+                                    .not_addressable_reasons
+                                    .entry("the oracle did not run".to_owned())
+                                    .or_default() += 1;
+                            }
                         }
                     }
                 }
@@ -354,6 +373,9 @@ fn main() {
                 "  not addressable by the harness (qemu gave no answer): {}",
                 tally.not_addressable
             );
+            for (reason, count) in &tally.not_addressable_reasons {
+                println!("    {count:5}  {reason}");
+            }
         }
         println!(
             "  killed the process (a guest write outside its own space): {}",
@@ -397,6 +419,10 @@ struct Tally {
     matched: usize,
     mismatched: usize,
     not_addressable: usize,
+    /// Why the oracle gave no answer, so a run-to-run difference can be read
+    /// instead of guessed at: a timeout at the margin and a qemu that refused
+    /// the image look identical when only the count is kept.
+    not_addressable_reasons: BTreeMap<String, usize>,
     mismatch_names: Vec<String>,
     refused: BTreeMap<String, usize>,
     faulted_reasons: BTreeMap<String, usize>,
