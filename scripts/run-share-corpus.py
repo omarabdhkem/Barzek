@@ -1,0 +1,319 @@
+#!/usr/bin/env python3
+"""Run the pinned corpus through the run-share harness and publish one share.
+
+`crates/proxy-bridge/examples/run_share.rs` measures one library and prints what
+it found. This driver is what turns that into the corpus number the milestone
+criterion asks for: every library in the pinned corpus, entered with the same
+fixed input set, compared against `qemu-aarch64` through
+`scripts/run-share-oracle.py`, with the corpus identity and the commit printed
+beside the share.
+
+It is a driver and not a second instrument. It parses the harness's own output
+and never recomputes a bucket from anything else, so the two cannot disagree
+about what "matched" means without the parse failing.
+
+Three things make it fail rather than print:
+
+  1. the control library does not come back matched through this same path, so a
+     share of zero cannot be told apart from a harness that never ran anything;
+  2. the share is larger than the translate share `docs/COVERAGE.md` reports for
+     the head this runs on - a harness that reports more functions running than
+     lower is measuring itself, not the engine - and the census figure is read
+     from that file at run time rather than carried here as a constant, so the
+     two instruments cannot drift apart silently;
+  3. the oracle answers nothing for a library at all, which is the absent-oracle
+     case the harness itself refuses to measure through.
+
+Every failure prints the reason, the numbers and the file it read, and exits
+non-zero. A warning is not enough: a number that contradicts the census has to
+stop the run.
+
+Usage:
+    run-share-corpus.py --manifest a.manifest --manifest b.manifest \
+        --harness target/release/examples/run_share \
+        --census docs/COVERAGE.md
+
+The harness binary is passed in rather than built here, so that this script is
+the same one whether a developer runs it or CI does, and so that a missing
+binary is a named failure instead of a slow surprise.
+"""
+
+import argparse
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+CONTROL_LIBRARY = "control.so"
+CONTROL_EXPORTS = (
+    "control_sum_six",
+    "control_nested_call",
+    "control_memory_copy",
+    "control_bit_branches",
+    "control_condition_matrix",
+)
+
+# One `**1,942 of 9,325 functions lower, 20.8%**` line, and the heading above it
+# that names the commit it was measured at.
+CENSUS_LINE = re.compile(r"\*\*([\d,]+) of ([\d,]+) functions lower, ([\d.]+)%\*\*")
+CENSUS_COMMIT = re.compile(r"measured [^`\n]*`([0-9a-f]{7,40})`")
+
+
+def fail(code, reason, detail=None):
+    print(f"run-share-corpus: FAILED: {reason}", file=sys.stderr)
+    if detail:
+        for line in detail:
+            print(f"  {line}", file=sys.stderr)
+    sys.exit(code)
+
+
+def read_census(path):
+    """The newest translate share in the census, with the commit it names."""
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except OSError as error:
+        fail(3, f"cannot read the census at {path}: {error}")
+    lines = text.splitlines()
+    for index, line in enumerate(lines):
+        match = CENSUS_LINE.search(line)
+        if not match:
+            continue
+        lowered = int(match.group(1).replace(",", ""))
+        total = int(match.group(2).replace(",", ""))
+        share = float(match.group(3))
+        commit = None
+        for above in range(index, max(-1, index - 12), -1):
+            found = CENSUS_COMMIT.search(lines[above])
+            if found:
+                commit = found.group(1)
+                break
+        return {
+            "lowered": lowered,
+            "total": total,
+            "share": share,
+            "commit": commit,
+            "line": line.strip(),
+            "line_number": index + 1,
+        }
+    fail(3, f"no translate share found in {path}", [
+        "the census line looks like '**1,942 of 9,325 functions lower, 20.8%**'",
+        "without it there is nothing for the harness share to be checked against",
+    ])
+
+
+def parse_harness(text, depth):
+    """Parse one harness run into the buckets the criterion names."""
+    header = {}
+    for key in ("library", "package", "deb_sha256", "functions in manifest",
+                "translator_cache_version", "input set"):
+        header[key] = None
+    block = None
+    current_depth = None
+    buckets = {}
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("library: "):
+            header["library"] = stripped[len("library: "):]
+        elif stripped.startswith("package: "):
+            header["package"] = stripped[len("package: "):]
+        elif stripped.startswith("deb_sha256: "):
+            header["deb_sha256"] = stripped[len("deb_sha256: "):]
+        elif stripped.startswith("functions in manifest: "):
+            header["functions in manifest"] = int(stripped.split(": ")[1])
+        elif stripped.startswith("translator_cache_version: "):
+            header["translator_cache_version"] = stripped.split(": ")[1]
+        elif stripped.startswith("input set: "):
+            header["input set"] = stripped[len("input set: "):]
+        elif stripped.startswith("depth ") and stripped.endswith(":"):
+            current_depth = int(stripped.split()[1].rstrip(":"))
+        elif current_depth == depth and ":" in stripped:
+            key, _, value = stripped.partition(":")
+            key = key.strip()
+            value = value.strip()
+            if re.fullmatch(r"\d+", value):
+                buckets[key] = int(value)
+    return header, buckets
+
+
+BUCKET_NAMES = {
+    "lowered": "lowered",
+    "refused": "refused",
+    "no body to offer": "no body",
+    "entered and returned": "returned",
+    "entered and faulted": "faulted",
+    "matched qemu": "matched",
+    "mismatched qemu": "differed",
+    "not addressable by the harness (qemu gave no answer)": "not compared",
+}
+
+
+def run_harness(harness, manifest, oracle, depth, limit=None):
+    command = [harness, "--manifest", str(manifest), "--depths", str(depth)]
+    if oracle:
+        command += ["--oracle", str(oracle)]
+    if limit:
+        command += ["--limit", str(limit)]
+    try:
+        done = subprocess.run(command, capture_output=True, text=True)
+    except OSError as error:
+        fail(4, f"cannot run the harness at {harness}: {error}")
+    if done.returncode != 0:
+        fail(4, f"the harness exited {done.returncode} for {manifest}", [
+            line for line in done.stderr.strip().splitlines()[:6]
+        ])
+    return done.stdout
+
+
+def control_manifest(object_path, workdir):
+    """A manifest for the control object, from its own dynamic symbols."""
+    try:
+        symbols = subprocess.run(
+            ["nm", "-D", "--defined-only", str(object_path)],
+            capture_output=True, text=True, check=True,
+        ).stdout
+    except (OSError, subprocess.CalledProcessError) as error:
+        fail(5, f"cannot read the control object's symbols at {object_path}: {error}")
+    rows = []
+    for line in symbols.splitlines():
+        fields = line.split()
+        if len(fields) != 3:
+            continue
+        address, kind, name = fields
+        if kind not in ("T", "t"):
+            continue
+        if name not in CONTROL_EXPORTS:
+            continue
+        rows.append((name, int(address, 16)))
+    missing = [name for name in CONTROL_EXPORTS if name not in {row[0] for row in rows}]
+    if missing:
+        fail(5, f"the control object does not export {', '.join(missing)}")
+    path = Path(workdir) / "control.manifest"
+    body = [
+        "library\tcontrol.so",
+        "package\tbuilt by scripts/control-lib/build-control-lib.sh",
+        f"image\t{Path(object_path).resolve()}",
+    ]
+    body += [f"function\t{name}\t0x{address:x}\t0x{address:x}\t0x40" for name, address in rows]
+    path.write_text("\n".join(body) + "\n", encoding="utf-8")
+    return path
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--manifest", action="append", default=[],
+                        help="one manifest per library, as the harness takes it")
+    parser.add_argument("--harness", required=True, help="the built run_share example")
+    parser.add_argument("--oracle", default="scripts/run-share-oracle.py",
+                        help="the qemu half; absent means no comparison happens")
+    parser.add_argument("--depths", type=int, default=0,
+                        help="which depth's block to publish (default 0)")
+    parser.add_argument("--census", default="docs/COVERAGE.md",
+                        help="where the translate share is read from, at run time")
+    parser.add_argument("--control", default="scripts/control-lib/control.so",
+                        help="the control object the run must enter first")
+    parser.add_argument("--workdir", default="target/run-share-corpus")
+    args = parser.parse_args()
+
+    if not args.manifest:
+        fail(2, "no manifests given", [
+            "pass --manifest once per library, from scripts/corpus.lock",
+            "a corpus share measured over zero libraries is not a measurement",
+        ])
+    if not Path(args.harness).exists():
+        fail(2, f"no harness binary at {args.harness}", [
+            "build it first: cargo build --release --example run_share",
+        ])
+    if not Path(args.oracle).exists():
+        fail(2, f"no oracle at {args.oracle}", [
+            "without it nothing is compared, and a share of functions that ran is not a share of functions that work",
+        ])
+    census = read_census(args.census)
+    Path(args.workdir).mkdir(parents=True, exist_ok=True)
+
+    # 1. The control first. If it does not come back matched, nothing below means
+    # anything, so the run stops before measuring the corpus at all.
+    manifest = control_manifest(args.control, args.workdir)
+    header, buckets = parse_harness(
+        run_harness(args.harness, manifest, args.oracle, args.depths), args.depths)
+    matched = buckets.get("matched qemu", 0)
+    if matched != len(CONTROL_EXPORTS):
+        fail(5, "the control library did not come back matched through this path", [
+            f"matched {matched} of {len(CONTROL_EXPORTS)} control exports",
+            f"library {header.get('library')!r}, oracle {args.oracle}",
+            "a corpus share measured without a working control is a share of nothing",
+        ])
+
+    # 2. The corpus.
+    rows = []
+    totals = {name: 0 for name in ("functions", "lowered", "refused", "no body",
+                                   "returned", "faulted", "matched", "differed",
+                                   "not compared")}
+    for path in args.manifest:
+        header, buckets = parse_harness(
+            run_harness(args.harness, path, args.oracle, args.depths), args.depths)
+        if header.get("functions in manifest") is None:
+            fail(4, f"the harness printed no manifest size for {path}")
+        row = {"library": header.get("library") or Path(path).stem,
+               "package": header.get("package") or "",
+               "digest": header.get("deb_sha256") or "",
+               "functions": header["functions in manifest"]}
+        for key, name in BUCKET_NAMES.items():
+            row[name] = buckets.get(key, 0)
+        if row["matched"] + row["differed"] == 0:
+            fail(6, f"the oracle answered nothing for {row['library']}", [
+                f"manifest {path}, oracle {args.oracle}",
+                "an oracle that answers nothing and a corpus that agrees look the same in the output",
+            ])
+        row["share"] = 100.0 * row["matched"] / row["functions"] if row["functions"] else 0.0
+        rows.append(row)
+        for name in totals:
+            if name == "functions":
+                totals[name] += row["functions"]
+            else:
+                totals[name] += row.get(name, 0)
+
+    corpus_share = 100.0 * totals["matched"] / totals["functions"] if totals["functions"] else 0.0
+
+    # 3. The two numbers that must agree.
+    if corpus_share > census["share"]:
+        fail(7, "the harness reports more functions running than the census reports lowering", [
+            f"harness: {totals['matched']} of {totals['functions']} = {corpus_share:.1f}%",
+            f"census:  {census['lowered']} of {census['total']} = {census['share']:.1f}%"
+            f" at {census['commit'] or 'an unnamed commit'}",
+            f"read from {args.census}:{census['line_number']}: {census['line']}",
+            "a share above the translate share is a harness bug, not a result",
+        ])
+
+    # 4. Publish.
+    print(f"run-share-corpus: depth {args.depths}, oracle {args.oracle}")
+    print(f"census: {census['lowered']} of {census['total']} functions lower, "
+          f"{census['share']:.1f}% at {census['commit'] or 'an unnamed commit'} "
+          f"({args.census}:{census['line_number']})")
+    print()
+    head = ("library", "functions", "lowered", "matched", "differed",
+            "not compared", "faulted", "share")
+    print("  ".join(f"{name:>12}" if name != "library" else f"{name:<20}" for name in head))
+    for row in rows:
+        print(f"{row['library']:<20}" + "  ".join(
+            f"{value:>12}" for value in (
+                row["functions"], row["lowered"], row["matched"], row["differed"],
+                row["not compared"], row["faulted"], f"{row['share']:.1f}%")))
+    print(f"{'corpus':<20}" + "  ".join(
+        f"{value:>12}" for value in (
+            totals["functions"], totals["lowered"], totals["matched"], totals["differed"],
+            totals["not compared"], totals["faulted"], f"{corpus_share:.1f}%")))
+    print()
+    print("the buckets are conditional on the faulted one: a function that did not enter is")
+    print("not counted in any of them, so these counts are not a partition of the corpus")
+    print()
+    print(f"share of functions that ran and matched qemu: {totals['matched']} of "
+          f"{totals['functions']} = {corpus_share:.1f}%")
+    print("that is a share of functions this fixed input set reached, and a lower bound on")
+    print("correctness - not a share of functions that work, and not a coverage claim")
+    for row in rows:
+        print(f"  {row['library']}: {row['digest'] or 'no digest'} ({row['package']})")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
