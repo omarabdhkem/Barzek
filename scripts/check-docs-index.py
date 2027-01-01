@@ -11,6 +11,13 @@ files under it, which is how the paper sources under `research/` are listed. Bot
 directions are checked, because an index that omits a page and an index that points at a
 page nobody can open are the same defect seen from opposite ends.
 
+Three link forms are read, because the repository writes all three: inline `[text](target)`,
+a reference definition `[label]: target`, and a raw `<a href="target">`. It read only the
+first, which failed both ways - a page listed by reference style was reported as unlinked,
+a false red, and a reference definition pointing at a page that is gone was never resolved
+at all, a false green. The second is the one that mattered: catching a link that goes
+nowhere is this check's whole job, and a whole link style was outside what it read.
+
 Usage: scripts/check-docs-index.py [--index docs/README.md]
 Exit status is 1 when a page is unlinked, or when a link resolves to nothing.
 """
@@ -23,12 +30,17 @@ import sys
 from pathlib import Path
 
 LINK = re.compile(r"\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
+# A reference definition at the start of a line: [label]: target "optional title".
+REFDEF = re.compile(r"^ {0,3}\[[^\]]+\]:\s*<?([^\s>]+)>?(?:\s+\"[^\"]*\")?\s*$", re.M)
+# A raw anchor. The index is markdown, but a hand-written table can carry one.
+ANCHOR = re.compile(r"<a\s[^>]*href=[\"']([^\"']+)[\"']", re.I)
 
 
 def linked_paths(index_text: str, docs_dir: Path) -> list[Path]:
     """Resolve every local link on the index page, ignoring URLs and bare anchors."""
     targets: list[Path] = []
-    for raw in LINK.findall(index_text):
+    found = LINK.findall(index_text) + REFDEF.findall(index_text) + ANCHOR.findall(index_text)
+    for raw in found:
         if raw.startswith(("http://", "https://", "mailto:", "#")):
             continue
         target = raw.split("#", 1)[0]
@@ -73,17 +85,28 @@ def main() -> int:
         if not target.exists() and target != index
     ]
 
+    def shown(path: Path) -> str:
+        """A path for a message, relative to whatever it is actually under.
+
+        The failure path used to call relative_to(root) unconditionally, so a check run
+        with --index outside the repository crashed with a traceback instead of printing
+        the page it was unhappy about - and a traceback is a message nobody can act on.
+        """
+        for base in (root, docs_dir):
+            try:
+                return str(path.relative_to(base))
+            except ValueError:
+                continue
+        return str(path)
+
     for page in unlinked:
         print(
-            f"docs index: {page.relative_to(root)} is not linked from "
-            f"{index.relative_to(root)}",
+            f"docs index: {shown(page)} is not linked from {shown(index)}",
             file=sys.stderr,
         )
     for target in sorted(set(dead)):
         print(
-            f"docs index: {index.relative_to(root)} links "
-            f"{target.relative_to(docs_dir) if docs_dir in target.parents else target}, "
-            "which does not exist",
+            f"docs index: {shown(index)} links {shown(target)}, which does not exist",
             file=sys.stderr,
         )
 
