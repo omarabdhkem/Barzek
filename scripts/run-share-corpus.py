@@ -564,11 +564,17 @@ def main():
     # that died in some of them is a count. Only the first kind can be an acceptance
     # criterion, because only the first kind is the same set in every run.
     every_time = []
+    every_time_names = []
     for row in rows:
         for _section, count, reason in row["oracle_reasons"]:
             found = re.search(r"and (\d+) of 10 runs", reason)
             if found and found.group(1) == "10":
                 every_time.append((row["library"], count))
+                # The oracle names the function it could not run, so the acceptance
+                # set can be printed as cases. A count per library cannot show a
+                # function that left the set and one that joined it in the same run.
+                name = reason.split(": ", 1)[0]
+                every_time_names.append(name)
     if every_time:
         total = sum(count for _library, count in every_time)
         print()
@@ -580,6 +586,15 @@ def main():
         for library, count in every_time:
             plural = "function" if count == 1 else "functions"
             print(f"  {library}: {count} {plural} died ten times out of ten")
+        if every_time_names:
+            print(f"  the reason lines name {len(every_time_names)} of them:"
+                  f" {', '.join(every_time_names)}")
+            print("  (the harness groups functions that died for the same reason under one")
+            print("  line, so one name can stand for a group; the counts above are the set)")
+        print("  a function that joins or leaves this set between two runs is a finding")
+        print("  about the oracle, not a detail to absorb silently: this set is the")
+        print("  acceptance criterion for fault parity, and it has to mean the same thing")
+        print("  in every run or it is not a criterion.")
     print()
     print("why the losses fall where they do, in the classes the milestone is written in:")
     print("every class line the report could read is listed below the table, so unclassified")
