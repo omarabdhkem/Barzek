@@ -39,6 +39,7 @@ binary is a named failure instead of a slow surprise.
 """
 
 import argparse
+import bisect
 import os
 import re
 import subprocess
@@ -273,6 +274,123 @@ def mechanism(reason):
 STACK_TOP = 0x7FFF_0000_0000
 STACK_SIZE = 64 * 1024
 FAULT_ADDRESS = re.compile(r"at (0x[0-9a-fA-F]+)")
+
+
+# The instruction forms worth naming, by their fixed bits. A full disassembler is not
+# the job here: the question is which form a faulting load or store has, and the top
+# bits of an AArch64 encoding answer that without decoding operands.
+FORMS = (
+    (0xFFC00000, 0xF9400000, "ldr (unsigned offset, 64-bit)"),
+    (0xFFC00000, 0xB9400000, "ldr (unsigned offset, 32-bit)"),
+    (0xFFC00000, 0x39400000, "ldrb (unsigned offset)"),
+    (0xFFC00000, 0x79400000, "ldrh (unsigned offset)"),
+    (0xFFC00000, 0xB9800000, "ldrsw (unsigned offset)"),
+    (0xFFC00000, 0xF9000000, "str (unsigned offset, 64-bit)"),
+    (0xFFC00000, 0xB9000000, "str (unsigned offset, 32-bit)"),
+    (0xFFC00000, 0x39000000, "strb (unsigned offset)"),
+    (0xFFC00000, 0x79000000, "strh (unsigned offset)"),
+    (0xFFE00C00, 0xF8600800, "ldr (register offset)"),
+    (0xFFE00C00, 0xF8200800, "str (register offset)"),
+    (0xFF000000, 0x58000000, "ldr (literal)"),
+    (0xFFC00000, 0x3DC00000, "ldr q (unsigned offset)"),
+    (0xFFC00000, 0x3D800000, "str q (unsigned offset)"),
+    (0xFFC00000, 0xBD400000, "ldr s (unsigned offset)"),
+    (0xFFC00000, 0xFD400000, "ldr d (unsigned offset)"),
+    (0xFFC00000, 0xAD400000, "ldp (signed offset)"),
+    (0xFFC00000, 0xA9400000, "ldp (unsigned offset)"),
+    (0xFFC00000, 0xA9000000, "stp (unsigned offset)"),
+    (0x9F000000, 0x90000000, "adrp"),
+    (0x9F000000, 0x10000000, "adr"),
+    (0x9F000000, 0x91000000, "add (immediate)"),
+    (0x9F000000, 0xD1000000, "sub (immediate)"),
+)
+
+
+def fault_addresses(reason):
+    """The address the guest touched and the PC that touched it, from a fault line."""
+    found = FAULT_ADDRESS.findall(reason)
+    if len(found) >= 2:
+        return int(found[0], 16), int(found[1], 16)
+    if found:
+        return int(found[0], 16), None
+    return None, None
+
+
+def unbased_faults(row):
+    """The ambiguous fault lines whose address was a valid vaddr used without the base."""
+    span = row.get("span")
+    if not span:
+        return []
+    found = []
+    for count, _name, reason in row["reasons"]:
+        if classify("fault", reason) != "ambiguous":
+            continue
+        address, pc = fault_addresses(reason)
+        if address is not None and pc is not None and span[0] <= address < span[1]:
+            found.append(reason)
+    return found
+
+
+def encoding_histogram(row, reasons):
+    """(form -> count, unplaceable, note) for the encoding at each faulting PC.
+
+    The engine records an address and a PC when a guest access faults, and nothing at
+    all when one succeeds, so this cannot say whether the same function based some
+    other access correctly. It says which form faults, and the note says so rather
+    than letting the table imply more than it can.
+    """
+    image, functions = manifest_functions(row["manifest"])
+    if not image or not functions:
+        return {}, 0, "the manifest names no image, so no encoding could be read"
+    functions.sort()
+    starts = [start for start, _size, _offset in functions]
+    try:
+        image_bytes = Path(image).read_bytes()
+    except OSError as error:
+        return {}, 0, f"the image could not be read: {error}"
+    forms = {}
+    outside = 0
+    for reason in reasons:
+        _address, pc = fault_addresses(reason)
+        index = bisect.bisect_right(starts, pc) - 1
+        if index < 0:
+            outside += 1
+            continue
+        start, size, offset = functions[index]
+        if not (start <= pc < start + max(size, 1)):
+            outside += 1
+            continue
+        at = offset + (pc - start)
+        word = image_bytes[at:at + 4]
+        name = instruction_form(int.from_bytes(word, "little")) if len(word) == 4 else "past the image"
+        forms[name] = forms.get(name, 0) + 1
+    return forms, outside, ""
+
+
+def instruction_form(word):
+    """The name of an AArch64 instruction's form, or its encoding when unknown."""
+    for mask, value, name in FORMS:
+        if word & mask == value:
+            return name
+    return f"unrecognised 0x{word:08x}"
+
+
+def manifest_functions(path):
+    """(address, size, file offset) for every function row in a manifest."""
+    rows = []
+    image = None
+    for line in Path(path).read_text().splitlines():
+        fields = line.split("\t")
+        if not fields:
+            continue
+        if fields[0] == "image" and len(fields) > 1:
+            image = fields[1]
+        if fields[0] == "function" and len(fields) >= 5:
+            try:
+                rows.append((int(fields[2], 16), int(fields[4], 16), int(fields[3], 16)))
+            except ValueError:
+                continue
+    return image, rows
 
 
 def manifest_span(path):
@@ -657,6 +775,7 @@ def main():
         row["share"] = 100.0 * row["matched"] / row["functions"] if row["functions"] else 0.0
         row["classes"] = {name: 0 for name in CLASSES}
         row["reasons"] = []
+        row["manifest"] = path
         row["span"] = manifest_span(path)
         row["oracle_reasons"] = oracle_reasons
         row["oracle_names"] = oracle_names
@@ -930,6 +1049,20 @@ def main():
                 for band, count in sorted(bands.items(), key=lambda item: -item[1]):
                     share = 100.0 * count / row["losses"] if row["losses"] else 0.0
                     print(f"      {count:6}  {share:5.1f}%  {band}")
+            unbased = unbased_faults(row)
+            if unbased:
+                print(f"    the {len(unbased)} unbased faults in {row['library']}, by the "
+                      "encoding at the faulting PC:")
+                forms, outside, note = encoding_histogram(row, unbased)
+                for name, count in sorted(forms.items(), key=lambda item: -item[1])[:8]:
+                    share = 100.0 * count / len(unbased) if unbased else 0.0
+                    print(f"      {count:6}  {share:5.1f}%  {name}")
+                if len(forms) > 8:
+                    print(f"           ... {len(forms) - 8} more encodings")
+                if outside:
+                    print(f"      {outside:6}  no function row covers the PC, so no encoding")
+                if note:
+                    print(f"      {note}")
             break
         if row["unclassified"]:
             print(f"    {row['unclassified']:6}  {'-':>5}  {'-':>8}  {'unplaced':<18}"
