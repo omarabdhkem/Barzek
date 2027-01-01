@@ -26,8 +26,8 @@ What it accepts:
   The exemption is the address form, not a list of bots that would go stale.
 
 Everything else fails, including the plain `username@users.noreply.github.com`
-form that 916 older commits carry: those are history and stay as they are, and
-the rule applies to what is pushed from now on.
+form that 45 older commits carry at `6dc2ae1`: those are history and stay as
+they are, and the rule applies to what is pushed from now on.
 
 The range, in order of preference:
 

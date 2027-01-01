@@ -78,16 +78,17 @@ or when it cannot resolve the range, rather than skipping: a check that cannot s
 the history has not checked anything.
 
 This requirement stood as prose until 31 December 2026, and the history says what
-prose bought: at `6dc2ae1`, 871 of main's 1,302 commits carry the required address and
-45 of the last 60 carry something else - `omar@example.com`, `agent@instinct.com`,
-`engine@barzek.local`, `maabar@example.invalid`. The nine from 28 December are the only
+prose bought: at `6dc2ae1`, 871 of main's 1,302 commits carry the primary numeric
+address and 13 the m7xdev one; 45 carry the plain
+`omarabdhkem@users.noreply.github.com` form, and 45 of the last 60 carry something
+else - `omar@example.com`, `agent@instinct.com`, `engine@barzek.local`,
+`maabar@example.invalid`, or the plain form. The nine from 28 December are the only
 ones that reached a stranger, because the other addresses are placeholders GitHub
 cannot attribute to an account at all; a placeholder is still a wrong author field,
 which is why the check refuses it rather than only refusing the one that did damage.
-The plain
-`omarabdhkem@users.noreply.github.com` form that 916 commits carry is refused by the
-check as well, since it names the account rather than its id. Those commits are
-history and stay as they are: the check reads what is pushed from now on.
+The plain form is refused by the check as well, since it names the account rather
+than its id. Those commits are history and stay as they are: the check reads what is
+pushed from now on.
 
 ## The validation gate
 
