@@ -417,8 +417,8 @@ fn the_rows_this_slice_does_not_model_refuse() {
         ),
         (0x1e22_0022, "scvtf s2, w1: a conversion, not a move"),
         (
-            0x1e20_c022,
-            "fabs s2, s1: a one-source operation, not a move",
+            0x1e21_c022,
+            "fsqrt s2, s1: a one-source operation, not a move",
         ),
     ];
     for (word, name) in cases {

@@ -4103,12 +4103,19 @@ impl Encoder {
                 size,
                 op,
             } => self.lower_vector_three_same(rd, rn, rm, q, size, op),
-            Arm64Instruction::FpArithmetic { rd, rn, rm, op } => {
-                self.lower_fp_arithmetic(rd, rn, rm, op)
-            }
-            Arm64Instruction::FpNegate { rd, rn, absolute } => {
-                self.lower_fp_negate(rd, rn, absolute)
-            }
+            Arm64Instruction::FpArithmetic {
+                rd,
+                rn,
+                rm,
+                op,
+                double,
+            } => self.lower_fp_arithmetic(rd, rn, rm, op, double),
+            Arm64Instruction::FpNegate {
+                rd,
+                rn,
+                absolute,
+                double,
+            } => self.lower_fp_negate(rd, rn, absolute, double),
             Arm64Instruction::FpConvert { rd, rn, op, wide } => {
                 // A helper call rather than emitted code: see
                 // `fp_convert_helper` for why every edge of this one is a
@@ -4157,21 +4164,22 @@ impl Encoder {
                     self.store_register_or_discard(rd, RAX);
                 }
             }
-            Arm64Instruction::FpMoveImmediate { rd, value } => {
+            Arm64Instruction::FpMoveImmediate { rd, value, double } => {
                 // The immediate is a constant: materialise it and store it, with
-                // the upper half of the vector register zeroed as any `D` write
+                // the bytes above the value's width zeroed as any scalar write
                 // does.
                 self.mov_imm64(RAX, value);
                 self.vector_address_into(R10, rd);
                 self.zero_vector();
-                self.store_vector_low(8);
+                self.store_vector_low(if double { 8 } else { 4 });
             }
             Arm64Instruction::FpConditionalSelect {
                 rd,
                 rn,
                 rm,
                 condition,
-            } => self.lower_fp_conditional_select(rd, rn, rm, condition),
+                double,
+            } => self.lower_fp_conditional_select(rd, rn, rm, condition, double),
             Arm64Instruction::FpCompare {
                 rn,
                 rm,
@@ -5584,52 +5592,88 @@ impl Encoder {
         self.vector_store(rd, 0, true);
     }
 
-    /// `fadd`, `fsub`, `fmul` or `fdiv` on `D` registers.
+    /// `fadd`, `fsub`, `fmul` or `fdiv` at either precision.
     ///
     /// The guest's vector registers live in memory, so the operation is a load,
     /// an operation against the second operand's memory, and a store - no
     /// register is allocated and nothing has to be kept live across it. The
-    /// write is eight bytes into a register that is zeroed first, because a
-    /// write to a `D` register zeroes the upper half of the vector register.
-    fn lower_fp_arithmetic(&mut self, rd: u8, rn: u8, rm: u8, op: arm64::FpArithmeticOperation) {
+    /// write is four or eight bytes into a register that is zeroed first,
+    /// because a scalar write zeroes the bytes above the value's width. The only
+    /// difference between the two rows is the `F2`/`F3` prefix and the store
+    /// width: `movsd` and `movss` and the `sd`/`ss` arithmetic share their
+    /// opcodes and ModRM bytes.
+    fn lower_fp_arithmetic(
+        &mut self,
+        rd: u8,
+        rn: u8,
+        rm: u8,
+        op: arm64::FpArithmeticOperation,
+        double: bool,
+    ) {
+        let prefix = if double { 0xf2 } else { 0xf3 };
         // Each address is materialised in turn, because the sequence that
         // computes one uses the frame's scratch register: holding two addresses
         // at once across it would need a scratch the encoder does not have.
         self.vector_address_into(RAX, rm);
-        self.code.extend_from_slice(&[0xf2, 0x0f, 0x10, 0x08]); // movsd xmm1, [rax]
+        self.code.extend_from_slice(&[prefix, 0x0f, 0x10, 0x08]); // movsd/movss xmm1, [rax]
         self.vector_address_into(R10, rn);
-        self.code.extend_from_slice(&[0xf2, 0x41, 0x0f, 0x10, 0x02]); // movsd xmm0, [r10]
-        // addsd / subsd / mulsd / divsd xmm0, xmm1
+        self.code.extend_from_slice(&[prefix, 0x41, 0x0f, 0x10, 0x02]); // movsd/movss xmm0, [r10]
+        // addsd/addss, subsd/subss, mulsd/mulss, divsd/divss xmm0, xmm1
         let opcode = match op {
             arm64::FpArithmeticOperation::Add => 0x58,
             arm64::FpArithmeticOperation::Sub => 0x5c,
             arm64::FpArithmeticOperation::Mul => 0x59,
             arm64::FpArithmeticOperation::Div => 0x5e,
         };
-        self.code.extend_from_slice(&[0xf2, 0x0f, opcode, 0xc1]);
+        self.code.extend_from_slice(&[prefix, 0x0f, opcode, 0xc1]);
         self.vector_address_into(R10, rd);
         self.zero_vector();
-        // movsd [r10], xmm0
-        self.code.extend_from_slice(&[0xf2, 0x41, 0x0f, 0x11, 0x02]);
+        // movsd/movss [r10], xmm0
+        self.code.extend_from_slice(&[prefix, 0x41, 0x0f, 0x11, 0x02]);
     }
 
-    /// `fcsel`: one `D` register or the other, chosen by the guest's flags.
+    /// `fcsel`: one register or the other, chosen by the guest's flags.
     ///
-    /// The select is on the eight bytes of the value rather than on a number, so
-    /// both are moved as bits and `cmovne` picks one - which is why `-0.0` and a
-    /// NaN payload survive a select they would not survive an arithmetic
-    /// reconstruction.
-    fn lower_fp_conditional_select(&mut self, rd: u8, rn: u8, rm: u8, condition: arm64::Condition) {
+    /// The select is on the bytes of the value rather than on a number, so both
+    /// are moved as bits and `cmovne` picks one - which is why `-0.0` and a NaN
+    /// payload survive a select they would not survive an arithmetic
+    /// reconstruction. Four bytes are moved for the `S` row and eight for the
+    /// `D` row, and the destination is zeroed first so a narrow select does not
+    /// leave the bytes above it holding the register's previous value.
+    fn lower_fp_conditional_select(
+        &mut self,
+        rd: u8,
+        rn: u8,
+        rm: u8,
+        condition: arm64::Condition,
+        double: bool,
+    ) {
         self.emit_condition(condition);
         self.vector_address_into(R10, rn);
-        self.code.extend_from_slice(&[0x49, 0x8b, 0x0a]); // mov rcx, [r10]
+        if double {
+            self.code.extend_from_slice(&[0x49, 0x8b, 0x0a]); // mov rcx, [r10]
+        } else {
+            self.code.extend_from_slice(&[0x41, 0x8b, 0x0a]); // mov ecx, [r10]
+        }
         self.vector_address_into(R10, rm);
-        self.code.extend_from_slice(&[0x49, 0x8b, 0x12]); // mov rdx, [r10]
+        if double {
+            self.code.extend_from_slice(&[0x49, 0x8b, 0x12]); // mov rdx, [r10]
+        } else {
+            self.code.extend_from_slice(&[0x41, 0x8b, 0x12]); // mov edx, [r10]
+        }
         self.test_register(RAX, RAX);
-        self.code.extend_from_slice(&[0x48, 0x0f, 0x45, 0xd1]); // cmovne rdx, rcx
+        if double {
+            self.code.extend_from_slice(&[0x48, 0x0f, 0x45, 0xd1]); // cmovne rdx, rcx
+        } else {
+            self.code.extend_from_slice(&[0x0f, 0x45, 0xd1]); // cmovne edx, ecx
+        }
         self.vector_address_into(R10, rd);
         self.zero_vector();
-        self.code.extend_from_slice(&[0x49, 0x89, 0x12]); // mov [r10], rdx
+        if double {
+            self.code.extend_from_slice(&[0x49, 0x89, 0x12]); // mov [r10], rdx
+        } else {
+            self.code.extend_from_slice(&[0x41, 0x89, 0x12]); // mov [r10], edx
+        }
     }
 
     /// `fcmp` / `fcmpe` on `D` registers: `ucomisd`, then the guest's flags.
@@ -5666,22 +5710,33 @@ impl Encoder {
         self.store_byte_frame(NZCV_OFFSET, RAX);
     }
 
-    /// `fneg` and `fabs` on a `D` register: flip or clear the sign bit.
+    /// `fneg` and `fabs` at either precision: flip or clear the sign bit.
     ///
     /// The architecture defines both as sign-bit operations, not arithmetic,
     /// so this is the bit the value carries rather than a negation computed on
-    /// the number: `-0.0` and a NaN keep their payload.
-    fn lower_fp_negate(&mut self, rd: u8, rn: u8, absolute: bool) {
+    /// the number: `-0.0` and a NaN keep their payload. The bit is the top of
+    /// the value's own width, bit 31 for an `S` register and bit 63 for a `D`,
+    /// and the destination is zeroed above that width.
+    fn lower_fp_negate(&mut self, rd: u8, rn: u8, absolute: bool, double: bool) {
         self.vector_address_into(R10, rn);
-        self.code.extend_from_slice(&[0x49, 0x8b, 0x02]); // mov rax, [r10]
-        if absolute {
-            self.code.extend_from_slice(&[0x48, 0x0f, 0xba, 0xf0, 0x3f]); // btr rax, 63
+        if double {
+            self.code.extend_from_slice(&[0x49, 0x8b, 0x02]); // mov rax, [r10]
+            if absolute {
+                self.code.extend_from_slice(&[0x48, 0x0f, 0xba, 0xf0, 0x3f]); // btr rax, 63
+            } else {
+                self.code.extend_from_slice(&[0x48, 0x0f, 0xba, 0xf8, 0x3f]); // btc rax, 63
+            }
         } else {
-            self.code.extend_from_slice(&[0x48, 0x0f, 0xba, 0xf8, 0x3f]); // btc rax, 63
+            self.code.extend_from_slice(&[0x41, 0x8b, 0x02]); // mov eax, [r10]
+            if absolute {
+                self.code.extend_from_slice(&[0x0f, 0xba, 0xf0, 0x1f]); // btr eax, 31
+            } else {
+                self.code.extend_from_slice(&[0x0f, 0xba, 0xf8, 0x1f]); // btc eax, 31
+            }
         }
         self.vector_address_into(R10, rd);
         self.zero_vector();
-        self.store_vector_low(8);
+        self.store_vector_low(if double { 8 } else { 4 });
     }
 
     /// `FMOV`: move a value between the floating-point register file and a
