@@ -50,6 +50,20 @@ jobs:
           "$HOME/.local/bin/qemu-aarch64-static" --version
           echo "QEMU_AARCH64=$HOME/.local/bin/qemu-aarch64-static" >> "$GITHUB_ENV"
 
+      - name: Install a second qemu build, for one question only
+        # Not the oracle for the share - the pinned 7.2.0 above is. This build
+        # exists so the report can say whether a function the pinned build dies on
+        # also dies on a different build, which is what decides whether the image
+        # the oracle builds is the suspect or the build is. Both versions are
+        # printed because a version comparison without both versions is not a
+        # citation, and nothing else about the run changes: same images, same
+        # flags, same script.
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-user-static
+          /usr/bin/qemu-aarch64-static --version
+          echo "QEMU_ALT=/usr/bin/qemu-aarch64-static" >> "$GITHUB_ENV"
+
       - name: Rebuild the control object in the environment that produced its digest
         # Two things here are load-bearing and look tidier than they are.
         #
