@@ -25,7 +25,7 @@ use crate::memory::GuestMemory;
 /// code map hands a unit change shape, because the key names the entry and not
 /// the bytes: a body that now ends earlier, or a fragment that is now a body of
 /// its own, emits different code for the same entry offset and the same version.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 110;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 111;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -6977,21 +6977,19 @@ impl Encoder {
 
     fn emit_return_dispatch(&mut self, labels: &[usize], fixups: &mut Vec<Fixup>) {
         self.load_frame(RAX, register_offset(30));
-        self.test_register(RAX, RAX);
-        // X30 == 0 is the root's own return address, and the one hand-back that
-        // is not an address the chain could continue at. It says so explicitly
-        // rather than leaving the zero to say it alone: a `blr` or `br` to
-        // address zero hands back the same zero, and the dispatcher cannot tell
-        // a finished chain from a branch there. This is the return every chain
-        // ends on, so the marking costs one store on the way out and nothing on
-        // the path a chain takes to get there.
+        // `HOST_FRAME` is `u64::MAX`, which is the sign-extended imm32 -1.
+        self.cmp_immediate(RAX, -1);
+        // `X30 == HOST_FRAME` is the root's own return address, and the one
+        // hand-back that is not an address the chain could continue at. It says
+        // so explicitly as well as by the value, because a `br` or `blr` can
+        // name the same address: the dispatcher needs the statement, not the
+        // number. A return to any other address, zero included, is a return the
+        // entry rule decides - and zero is not a body, so it faults.
         let not_root = self.jcc_rel32(0x5); // jne the ordinary dispatch
-        self.mov_imm64(RAX, 1);
-        self.store_frame(RETURN_SLOT, RAX);
-        // Both paths leave through the one epilogue below, so marking the root's
-        // return costs a store and a jump and not a second copy of the block's
-        // exit sequence.
-        let root_leave = self.jmp_rel32();
+        // R11 rather than RAX, because RAX holds the return address every path
+        // below hands back and this must not be the reason it is reloaded.
+        self.mov_imm64(R11, 1);
+        self.store_frame(RETURN_SLOT, R11);
         let not_root_site = self.code.len();
         self.patch_rel32(not_root, not_root_site);
         for (index, &label) in labels.iter().enumerate().skip(1) {
@@ -7012,31 +7010,36 @@ impl Encoder {
         // could not return.
         self.load_frame(RAX, register_offset(30));
         self.store_frame(NEXT_SLOT, RAX);
-        let leave_site = self.code.len();
-        self.patch_rel32(root_leave, leave_site);
         self.leave();
     }
 
     /// Dispatch a return inside a translation unit.
     ///
-    /// `X30 == 0` is the outermost return: leave to the host. An `X30` that
-    /// names the instruction after any call in the unit jumps there, whichever
-    /// body it belongs to. Anything else falls through into the branch-target
-    /// fault below, which is the same refusal the single-body dispatch gives.
+    /// `X30 == HOST_FRAME` is the outermost return: leave to the host. An `X30`
+    /// that names the instruction after any call in the unit jumps there,
+    /// whichever body it belongs to. Anything else falls through into the
+    /// branch-target fault below, which is the same refusal the single-body
+    /// dispatch gives.
     fn emit_unit_return_dispatch(
         &mut self,
         return_targets: &[(u64, FixupTarget)],
         fixups: &mut Vec<Fixup>,
     ) {
         self.load_frame(RAX, register_offset(30));
-        self.test_register(RAX, RAX);
+        // `HOST_FRAME` is `u64::MAX`, which is the sign-extended imm32 -1.
+        self.cmp_immediate(RAX, -1);
         // The root's own return, marked as a return before it leaves: see
         // `emit_return_dispatch`. A unit ends its chain the same way a single
         // body does, so the dispatcher needs the same statement here.
         let not_root = self.jcc_rel32(0x5); // jne the ordinary dispatch
-        self.mov_imm64(RAX, 1);
-        self.store_frame(RETURN_SLOT, RAX);
-        let root_leave = self.jmp_rel32();
+        // R11, so RAX keeps the return address the hand-back below stores.
+        self.mov_imm64(R11, 1);
+        self.store_frame(RETURN_SLOT, R11);
+        // Where the root's return goes depends on whether a dispatcher will read
+        // the hand-back: with one it stores X30 like any other hand-back, and
+        // without one it leaves to the host here, since a static unit has no
+        // `next` to hand anywhere.
+        let root_jump = self.jmp_rel32();
         let not_root_site = self.code.len();
         self.patch_rel32(not_root, not_root_site);
         for &(address, target) in return_targets {
@@ -7054,13 +7057,17 @@ impl Encoder {
         // fixed set of bodies and an address outside it is the branch-target
         // fault, which is what the caller of this stub emits next.
         if self.runtime.is_some() {
+            let hand_back = self.code.len();
+            self.patch_rel32(root_jump, hand_back);
             self.load_frame(RAX, register_offset(30));
             self.store_frame(NEXT_SLOT, RAX);
-            let leave_site = self.code.len();
-            self.patch_rel32(root_leave, leave_site);
             self.leave();
             return;
         }
+        fixups.push(Fixup {
+            rel32_offset: root_jump,
+            target: FixupTarget::Leave,
+        });
         // No runtime: an address this unit does not hold is the branch-target
         // fault, and RAX still holds the address the guest returned to, so it is
         // recorded. The stub that follows sets the fault itself; this only fills
@@ -7077,14 +7084,6 @@ impl Encoder {
             std::mem::offset_of!(GuestContext, fault_address_valid) as i32,
             RAX,
         );
-        // This unit's caller emits the invalid-branch stub next, so the fault
-        // path jumps over the root's return rather than falling into it.
-        let over_the_root_return = self.jmp_rel32();
-        let leave_site = self.code.len();
-        self.patch_rel32(root_leave, leave_site);
-        self.leave();
-        let end = self.code.len();
-        self.patch_rel32(over_the_root_return, end);
     }
 
     /// Record the site a fault happened at, before jumping to a fault stub.
@@ -7621,7 +7620,14 @@ mod tests {
         let executable = ExecutableCode::from_code(&block).expect("seal translated block");
         let mut memory = GuestMemory::new().expect("guest memory");
         let mut context = GuestContext {
-            registers: [0; GUEST_REGISTERS],
+            registers: {
+                // A direct entry into a block is a host entry, the same thing
+                // `TranslationRuntime::call` does, so the guest starts with the
+                // host's frame in X30 and its own `ret` names it.
+                let mut registers = [0; GUEST_REGISTERS];
+                registers[30] = crate::HOST_FRAME;
+                registers
+            },
             sp: memory.stack_pointer(),
             flags: 0,
             thread_pointer: 0,
@@ -7687,7 +7693,7 @@ mod tests {
         // faulting load, and the block's own `ret`. The return-dispatch path
         // jumps to the block's leave rather than carrying a copy of its own.
         // Five exits now: the dispatched conditional branch, the faulting load,
-        // the return that ends the chain (`X30 == 0`), the return that hands its
+        // the return that ends the chain (`X30 == HOST_FRAME`), the return that hands its
         // address to the dispatcher, and the invalid-branch stub, which is what
         // a unit without a runtime falls through to. Every one leaves through the
         // epilogue.
@@ -7857,7 +7863,14 @@ mod tests {
         let block = translate_from_map(map, entry).expect("translate from the map");
         let executable = ExecutableCode::from_code(&block).expect("seal translated block");
         let mut context = GuestContext {
-            registers: [0; GUEST_REGISTERS],
+            registers: {
+                // A direct entry into a block is a host entry, the same thing
+                // `TranslationRuntime::call` does, so the guest starts with the
+                // host's frame in X30 and its own `ret` names it.
+                let mut registers = [0; GUEST_REGISTERS];
+                registers[30] = crate::HOST_FRAME;
+                registers
+            },
             sp: memory.stack_pointer(),
             flags: 0,
             thread_pointer: 0,
@@ -7955,7 +7968,14 @@ mod tests {
             .map_region(0x1000, 42u64.to_le_bytes().to_vec())
             .expect("map");
         let mut context = GuestContext {
-            registers: [0; GUEST_REGISTERS],
+            registers: {
+                // A direct entry into a block is a host entry, the same thing
+                // `TranslationRuntime::call` does, so the guest starts with the
+                // host's frame in X30 and its own `ret` names it.
+                let mut registers = [0; GUEST_REGISTERS];
+                registers[30] = crate::HOST_FRAME;
+                registers
+            },
             sp: memory.stack_pointer(),
             flags: 0,
             thread_pointer: 0,
@@ -8148,7 +8168,10 @@ mod tests {
         let (result, context) = run(&[0xd65f_03c0], [11, 22, 33, 44, 55, 66]);
         assert_eq!(result, 11);
         assert_eq!(context.registers[..6], [11, 22, 33, 44, 55, 66]);
-        assert_eq!(context.registers[6..], [0; 25]);
+        // X6..X29 came in as zeros; X30 came in as the host frame, which is
+        // what a host entry puts there.
+        assert_eq!(context.registers[6..30], [0; 24]);
+        assert_eq!(context.registers[30], crate::HOST_FRAME);
     }
 
     #[test]
@@ -8314,7 +8337,14 @@ mod tests {
         let mut memory = GuestMemory::new().expect("guest memory");
         memory.map_zeroed(0x1000, 16).expect("map guest memory");
         let mut context = GuestContext {
-            registers: [0; GUEST_REGISTERS],
+            registers: {
+                // A direct entry into a block is a host entry, the same thing
+                // `TranslationRuntime::call` does, so the guest starts with the
+                // host's frame in X30 and its own `ret` names it.
+                let mut registers = [0; GUEST_REGISTERS];
+                registers[30] = crate::HOST_FRAME;
+                registers
+            },
             sp: memory.stack_pointer(),
             flags: 0,
             thread_pointer: 0,
@@ -8353,7 +8383,14 @@ mod tests {
         let mut memory = GuestMemory::new().expect("guest memory");
         memory.map_zeroed(0x1000, 16).expect("map guest memory");
         let mut context = GuestContext {
-            registers: [0; GUEST_REGISTERS],
+            registers: {
+                // A direct entry into a block is a host entry, the same thing
+                // `TranslationRuntime::call` does, so the guest starts with the
+                // host's frame in X30 and its own `ret` names it.
+                let mut registers = [0; GUEST_REGISTERS];
+                registers[30] = crate::HOST_FRAME;
+                registers
+            },
             sp: memory.stack_pointer(),
             flags: 0,
             thread_pointer: 0,
@@ -8582,7 +8619,7 @@ mod tests {
     fn lowers_branch_link_and_return() {
         let function = [
             0x9400_0003, // bl +12 -> offset 12
-            0xd280_001e, // movz x30, #0
+            0x9280_001e, // movn x30, #0 -> the host frame
             0xd65f_03c0, // ret -> returns to host
             0xd280_0540, // movz x0, #42
             0xd65f_03c0, // ret -> returns to offset 4
@@ -8590,7 +8627,11 @@ mod tests {
         let (result, context) = run(&function, [0; 6]);
         assert_eq!(result, 42);
         assert_eq!(context.registers[0], 42);
-        assert_eq!(context.registers[30], 0);
+        assert_eq!(
+            context.registers[30],
+            crate::HOST_FRAME,
+            "the body named the host frame, and the block hands it back unchanged"
+        );
     }
 
     #[test]

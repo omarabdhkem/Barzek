@@ -32,6 +32,20 @@ use crate::translator::{GuestContext, translate_from_map_on_demand};
 /// from [`crate::STEP_BUDGET_FAULT`], which is `2`.
 pub const CALL_TARGET_FAULT: u64 = 3;
 
+/// The return address the chain root's frame carries, and the only one that
+/// ends a chain.
+///
+/// It is not a guest address: a loader places an image far below this, so a
+/// `br` or `blr` here faults like any other address no body starts at. [`call`]
+/// writes it into `X30` before it enters the root, so the outermost `ret` names
+/// it - and a guest that returns to zero, which is what a null return address or
+/// a corrupted stack looks like, no longer names the host's frame by accident.
+///
+/// Zero was the marker before this, and zero is a guest address a program can
+/// really branch to: that is the defect the previous commit fixed for branches
+/// and this one fixes for returns.
+pub const HOST_FRAME: u64 = u64::MAX;
+
 /// What ended a guest run without a result.
 ///
 /// The engine's own failure channel, separate from the value: a run either
@@ -644,7 +658,7 @@ impl TranslationRuntime {
         context.fault_address = 0;
         context.fault_address_valid = 0;
         let saved_return = context.registers[30];
-        context.registers[30] = 0;
+        context.registers[30] = HOST_FRAME;
         let result = self.run_chain(target, context);
         if context.fault == 0 {
             // The chain returned through the root, so the guest is finished with
@@ -836,7 +850,7 @@ impl TranslationRuntime {
                 // faulted in; a fault ends the chain.
                 return Err(self.outcome(context).expect("the block set a fault code"));
             }
-            if outcome.next == 0 && context.returned != 0 {
+            if outcome.next == HOST_FRAME && context.returned != 0 {
                 // The chain ended: the block returned through the root, and it
                 // said so. A zero alone is not enough, because zero is also an
                 // address a branch or a call can name, and a call through a
@@ -1043,9 +1057,9 @@ mod tests {
             .flat_map(|word| word.to_le_bytes())
             .collect();
         map.insert(0x1000, epilogue).expect("the epilogue");
-        // `movz x0, #42; movz x30, #0; ret`: the callee answers, then ends the
+        // `movz x0, #42; movn x30, #0 (the host frame); ret`: the callee answers, then ends the
         // chain, so the only way to reach 42 is through the loaded X30.
-        let callee: Vec<u8> = [0xd280_0540u32, 0xd280_001e, 0xd65f_03c0]
+        let callee: Vec<u8> = [0xd280_0540u32, 0x9280_001e, 0xd65f_03c0]
             .iter()
             .flat_map(|word| word.to_le_bytes())
             .collect();
@@ -1306,7 +1320,7 @@ mod tests {
         .expect("body A");
         map.insert(
             0x4008,
-            [0x9100_03e2u32, 0xd280_001e, 0xd65f_03c0] // mov x2, sp; mov x30, #0; ret
+            [0x9100_03e2u32, 0x9280_001e, 0xd65f_03c0] // mov x2, sp; movn x30, #0 (the host frame); ret
                 .iter()
                 .flat_map(|word| word.to_le_bytes())
                 .collect(),
@@ -1591,7 +1605,7 @@ mod tests {
                 0xaa13_03e0,    // mov x0, x19
                 0xaa14_03e1,    // mov x1, x20
                 0xaa15_03e2,    // mov x2, x21
-                0xd280_001e,    // mov x30, #0
+                0x9280_001e,    // movn x30, #0 (the host frame)
                 0xd65f_03c0,    // ret
             ]
             .iter()
@@ -1639,7 +1653,7 @@ mod tests {
                 0x9400_000cu32, // bl 0x9660
                 0xaa13_03e0,    // mov x0, x19
                 0xaa14_03e1,    // mov x1, x20
-                0xd280_001e,    // mov x30, #0
+                0x9280_001e,    // movn x30, #0 (the host frame)
                 0xd65f_03c0,    // ret
             ]
             .iter()
@@ -1744,7 +1758,7 @@ mod tests {
                 0xd280_0013,
                 0xd280_0014,
                 0xa941_5bf5,
-                0xd280_001e,
+                0x9280_001e,
                 0xd65f_03c0,
             ]
             .iter()
@@ -3435,7 +3449,7 @@ mod tests {
                 0xaa14_03e1,    // mov x1, x20
                 0xaa15_03e2,    // mov x2, x21
                 0xaa16_03e3,    // mov x3, x22
-                0xd280_001e,    // mov x30, #0
+                0x9280_001e,    // movn x30, #0 (the host frame)
                 0xd65f_03c0,    // ret
             ]
             .iter()
@@ -3555,7 +3569,7 @@ mod tests {
                     0x9101_03ff,    // add sp, sp, #64
                     0xaa13_03e0,    // mov x0, x19
                     0xaa14_03e1,    // mov x1, x20
-                    0xd280_001e,    // mov x30, #0
+                    0x9280_001e,    // movn x30, #0 (the host frame)
                     0xd65f_03c0,    // ret
                 ]
                 .iter()
@@ -3571,7 +3585,7 @@ mod tests {
                     0xd295_5553, // mov x19, #0xaaaa
                     0xd297_7774, // mov x20, #0xbbbb
                     restore,     // ldp x19, x20, [sp, #offset]
-                    // No `mov x30, #0` here: the callee returns through the
+                    // No `movn x30, #0 (the host frame)` here: the callee returns through the
                     // link register the call set, which is the point of the
                     // test.
                     0xd65f_03c0, // ret
@@ -3667,7 +3681,7 @@ mod tests {
                 0xd280_0105,
                 0xd280_0004,
                 0xd280_0920,
-                0xd280_001e,
+                0x9280_001e,
                 0xd65f_03c0,
             ]
             .iter()
@@ -3881,7 +3895,7 @@ mod tests {
         .expect("the caller");
         map.insert(
             0xa110,
-            [0x9101_23e5u32, 0x9100_23f3, 0xd280_001e, 0xd65f_03c0] // add x5, sp, #72; add x19, sp, #8; mov x30, #0; ret
+            [0x9101_23e5u32, 0x9100_23f3, 0x9280_001e, 0xd65f_03c0] // add x5, sp, #72; add x19, sp, #8; movn x30, #0 (the host frame); ret
                 .iter()
                 .flat_map(|word| word.to_le_bytes())
                 .collect(),
@@ -3946,7 +3960,7 @@ mod tests {
         // raise the exception, so anything that changes is the boundary.
         let words = [
             0xd400_0001, // 0x9000: svc #0
-            0xd280_001e, // 0x9004: mov x30, #0
+            0x9280_001e, // 0x9004: movn x30, #0 (the host frame)
             0xd65f_03c0, // 0x9008: ret
         ];
         let runtime = TranslationRuntime::new(map_of(0x9000, &words));
@@ -4000,7 +4014,7 @@ mod tests {
         let mut map = CodeMap::new();
         map.insert(
             0xa000,
-            [0x9400_0004u32, 0xd280_001e, 0xd65f_03c0] // bl 0xa010; mov x30, #0; ret
+            [0x9400_0004u32, 0x9280_001e, 0xd65f_03c0] // bl 0xa010; movn x30, #0 (the host frame); ret
                 .iter()
                 .flat_map(|word| word.to_le_bytes())
                 .collect(),
@@ -4008,7 +4022,7 @@ mod tests {
         .expect("the caller");
         map.insert(
             0xa010,
-            [0xd400_0001u32, 0xd280_001e, 0xd65f_03c0] // svc #0; mov x30, #0; ret
+            [0xd400_0001u32, 0x9280_001e, 0xd65f_03c0] // svc #0; movn x30, #0 (the host frame); ret
                 .iter()
                 .flat_map(|word| word.to_le_bytes())
                 .collect(),
@@ -4046,7 +4060,7 @@ mod tests {
             0xd400_0001, // 0x8008: svc #0
             0xaa13_03e0, // 0x800c: mov x0, x19
             0xaa05_03e1, // 0x8010: mov x1, x5
-            0xd280_001e, // 0x8014: mov x30, #0
+            0x9280_001e, // 0x8014: movn x30, #0 (the host frame)
             0xd65f_03c0, // 0x8018: ret
         ];
         let mut map = map_of(0x8000, &words);
@@ -4711,7 +4725,7 @@ mod tests {
         .expect("the call");
         map.insert(
             0x1004,
-            [0xd280_001eu32, 0xd65f_03c0] // mov x30, #0; ret
+            [0x9280_001eu32, 0xd65f_03c0] // movn x30, #0 (the host frame); ret
                 .iter()
                 .flat_map(|word| word.to_le_bytes())
                 .collect(),
@@ -4761,7 +4775,7 @@ mod tests {
         .expect("the caller");
         map.insert(
             0x2008,
-            [0x9100_43ffu32, 0xd280_001e, 0xd65f_03c0] // add sp, sp, #16; mov x30, #0; ret
+            [0x9100_43ffu32, 0x9280_001e, 0xd65f_03c0] // add sp, sp, #16; movn x30, #0 (the host frame); ret
                 .iter()
                 .flat_map(|word| word.to_le_bytes())
                 .collect(),
@@ -4838,7 +4852,7 @@ mod tests {
         .expect("the call");
         map.insert(
             0x1004,
-            [0xd280_001eu32, 0xd65f_03c0] // mov x30, #0; ret
+            [0x9280_001eu32, 0xd65f_03c0] // movn x30, #0 (the host frame); ret
                 .iter()
                 .flat_map(|word| word.to_le_bytes())
                 .collect(),
@@ -5013,7 +5027,9 @@ mod tests {
             .expect("the call");
         // The continuation clears its return address and returns, which ends
         // the chain with the callee's value still in x0.
-        let continuation: Vec<u8> = [0xaa1f_03feu32, 0xd65f_03c0]
+        // movn x30, #0 - the host frame - then ret: the caller's continuation
+        // ends the chain.
+        let continuation: Vec<u8> = [0x9280_001eu32, 0xd65f_03c0]
             .iter()
             .flat_map(|word| word.to_le_bytes())
             .collect();
@@ -6470,6 +6486,9 @@ mod tests {
         let mut memory = GuestMemory::new().expect("memory");
         let make_context = context;
         let mut context = make_context(&mut memory);
+        // The host is continuing a chain whose root frame it owns, so X30 holds
+        // the host frame and the body's `ret` ends the chain.
+        context.registers[30] = HOST_FRAME;
         runtime
             .resume(0x1004, &mut context)
             .expect("the resume continues the chain");
@@ -6536,8 +6555,8 @@ mod tests {
             .expect_err("this run faults");
         assert_ne!(context.fault, 0, "the load at address zero faulted");
         assert_eq!(
-            context.registers[30], 0,
-            "the guest's X30 stays as the chain left it, not the host's"
+            context.registers[30], HOST_FRAME,
+            "the guest's X30 stays as the chain left it, not the host's 0xdead_beef"
         );
     }
 
@@ -6624,9 +6643,9 @@ mod tests {
             "the second call's return address"
         );
 
-        // The root's own return address is zero, as the host sets it; the ret in
-        // `two` then ends the chain rather than looping.
-        context.registers[30] = 0;
+        // The root's own return address is the host frame, as `call` sets it;
+        // the ret in `two` then ends the chain rather than looping.
+        context.registers[30] = HOST_FRAME;
         runtime
             .resume(0x2024, &mut context)
             .expect("the resume continues the chain");
@@ -6635,13 +6654,16 @@ mod tests {
             "the chain returned through the root and ended"
         );
 
-        // And a chain root still ends at X30 = 0, which is what the clearing
-        // exists for: the original behaviour is pinned, not lost.
+        // And a chain root still ends at X30 = HOST_FRAME, which is what the
+        // clearing exists for: the original behaviour is pinned, not lost.
         let mut fresh = make_context(&mut memory);
         runtime
             .call(0x1008, &mut fresh)
-            .expect("a root's ret to zero ends the chain with a result");
-        assert_eq!(fresh.fault, 0, "a root's ret to zero ends the chain");
+            .expect("a root's ret to the host frame ends the chain with a result");
+        assert_eq!(
+            fresh.fault, 0,
+            "a root's ret to the host frame ends the chain"
+        );
     }
 
     #[test]
@@ -6827,6 +6849,36 @@ mod tests {
         );
         assert_eq!(context.fault, CALL_TARGET_FAULT);
         assert_eq!(context.fault_address, 0);
+        assert_eq!(context.fault_address_valid, 1);
+    }
+
+    #[test]
+    fn a_return_to_address_zero_faults_instead_of_ending_the_chain() {
+        // The other half of the same ambiguity, one instruction over. A `ret`
+        // whose `X30` is zero is a return to an address no body starts at - what
+        // a null return address or a corrupted stack looks like - and it used to
+        // end the chain and answer, because zero was the value the root wrote
+        // into `X30`, so a return to zero and the root returning were the same
+        // number. `call` writes `HOST_FRAME` instead, which no guest address can
+        // be, so the root's own return is the only return that ends a chain.
+        //
+        // `mov x30, #0` here is the corrupted case; `movn x30, #0` would be the
+        // host frame, and is what a test uses to end a chain from inside a body.
+        let runtime = TranslationRuntime::new(map_of(
+            0x1000,
+            &[0xd280_00e0, 0xd280_001e, 0xd65f_03c0], // movz x0, #7; mov x30, #0; ret
+        ));
+        let mut memory = GuestMemory::new().expect("guest memory");
+        let mut context = context(&mut memory);
+        let error = runtime
+            .call(0x1000, &mut context)
+            .expect_err("a return to an address no body starts at faults");
+        assert!(
+            matches!(error, EngineError::CallTarget { target: 0, .. }),
+            "the refused target is the address the guest returned to: {error}"
+        );
+        assert_eq!(context.fault, CALL_TARGET_FAULT);
+        assert_eq!(context.fault_address, 0, "and the fault carries it");
         assert_eq!(context.fault_address_valid, 1);
     }
 

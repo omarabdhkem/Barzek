@@ -218,12 +218,14 @@ it replaces a contract the whole engine currently assumes.
    `UnresolvedCallTarget { slot }`. Lazy binding through `_dl_runtime_resolve`
    is out of scope and is refused, not emulated.
 5. **The return rule.** `BL` writes `X30`. `RET` returns to `X30`, from any
-   function, including one in a different translated body. `X30 == 0` is not an
-   address: it is the outermost return, and it leaves to the host with no fault,
-   which is the case the current dispatch already handles. Any other `X30` that
-   resolves to no block is an **explicit error**: a named refusal with a value the
-   caller can act on, the same standard as every other refusal in this contract —
-   never a fallthrough, never a silent exit to the host, never a jump to zero.
+   function, including one in a different translated body. `X30 == HOST_FRAME`
+   (`u64::MAX`, which is not a guest address) is the outermost return, and it
+   leaves to the host with no fault; `call` writes that value into `X30` before
+   it enters the root, so a guest that returns to zero is returning to an address
+   no body starts at and faults like any other. Any `X30` that resolves to no
+   block is an **explicit error**: a named refusal with a value the caller can
+   act on, the same standard as every other refusal in this contract — never a
+   fallthrough, never a silent exit to the host, never a jump to zero.
    The addresses a return may legally name are exactly the instruction after a
    call in the unit: a return to the end of a body, or to an instruction inside
    one that no call returns to, is refused the same way, by both backends.
@@ -232,9 +234,9 @@ it replaces a contract the whole engine currently assumes.
    at an address it never reached.
 
    **What works today, before what does not:** a return inside one body.
-   `emit_return_dispatch` (`translator.rs:1896-1915`) reads `X30`, leaves to the
-   host when it is zero, and otherwise jumps to whichever in-body label carries
-   that offset. `NESTED_CALL` in the differential suite exercises exactly that: a
+   `emit_return_dispatch` reads `X30`, leaves to the host when it is
+   `HOST_FRAME`, and otherwise jumps to whichever in-body label carries that
+   offset. `NESTED_CALL` in the differential suite exercises exactly that: a
    `bl` to a callee later in the same byte range, and two `ret`s.
 
    **What does not:** a return from a different body. The dispatch resolves an

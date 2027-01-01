@@ -1705,8 +1705,18 @@ fn interpreter_run_unit(
         )
     });
     let mut memory = case.memory.clone();
+    // The chain hands a body the host frame in X30, and a fixture that copies
+    // X30 into another register carries it: the oracle starts from the same
+    // entry state or the comparison is about the entry, not about the code.
+    let mut entry = translation_core::interpreter::GuestState {
+        registers: [0u64; 31],
+        sp: memory.stack_pointer(),
+        flags: Nzcv::default(),
+    };
+    entry.registers[..case.arguments.len()].copy_from_slice(&case.arguments);
+    entry.registers[30] = translation_core::HOST_FRAME;
     let state = plan
-        .execute_with_state(case.arguments, &mut memory, MAX_STEPS)
+        .execute_from_state(&entry, &mut memory, MAX_STEPS)
         .unwrap_or_else(|error| panic!("interpreter failed on {}: {error}", case.label));
     ObservedRun { state, memory }
 }
@@ -1996,7 +2006,15 @@ fn compare_case(
                     name, case.label, translated.state.result, expected.state.result
                 ));
             }
-            if translated.state != expected.state {
+            // Every register is compared except X30, which the two sides end on
+            // differently by construction: a chain that returns through its root
+            // puts the host's own X30 back, and the reference model leaves the
+            // value the body ended on. Everything the body computed is X0..X29.
+            let registers_agree = translated.state.registers[..30]
+                == expected.state.registers[..30]
+                && translated.state.sp == expected.state.sp
+                && translated.state.flags == expected.state.flags;
+            if !registers_agree {
                 tally.failures.push(format!(
                     "{}/{}: final guest state differs: translated {:?} != interpreter {:?}",
                     name, case.label, translated.state, expected.state

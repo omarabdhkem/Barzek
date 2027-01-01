@@ -320,6 +320,13 @@ impl ReferenceInterpreter {
     /// The reference model initializes ARM64 X0-X5 from the host arguments,
     /// X6-X30 to zero, and SP to the top of the sandbox stack. Guest pointer
     /// arguments are virtual addresses into `memory`, never host pointers.
+    ///
+    /// `X30 == 0` ends the body here, and that is this model's own contract
+    /// rather than the chain's rule: the reference executor runs one body with
+    /// no chain and no host frame, so "the body returned" has to be a value the
+    /// body can hold. The chain's rule is the dispatcher's, and it is stricter -
+    /// a `ret` to zero there is a return to an address no body starts at, and
+    /// faults.
     pub fn execute(
         &self,
         arguments: [u64; 6],
@@ -2457,7 +2464,13 @@ impl ReferenceInterpreter {
                 }
                 I::Return => {
                     let link = registers[30];
-                    if link == 0 {
+                    // Two ways to say "this body is finished", and both are the
+                    // caller's convention rather than the body's: zero is this
+                    // model's own entry value, and `HOST_FRAME` is what a chain
+                    // root hands a body. The reference executor runs one body
+                    // with no chain, so it ends at either; the dispatcher is the
+                    // one place that must not confuse them.
+                    if link == 0 || link == crate::HOST_FRAME {
                         return Ok(ExecutionStop::Returned(ExecutionState {
                             result: registers[0],
                             registers,
