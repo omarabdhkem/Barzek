@@ -26,6 +26,10 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # The identity step refuses on a shallow clone, and the base it is
+          # given is a commit that a depth-1 fetch does not have.
+          fetch-depth: 0
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
@@ -45,6 +49,11 @@ jobs:
           # The cross-compiled AArch64 fixture is mandatory in CI: a missing
           # clang/rust-lld must fail instead of silently skipping the test.
           OEM_REQUIRE_CROSS_TOOLCHAIN: "1"
+          # The gate's first step refuses when it cannot see the range being
+          # pushed, and on a push to main the default base resolves to HEAD.
+          # Without this the job failed 25 seconds in, before it benchmarked
+          # anything, and stayed red on main.
+          COMMIT_IDENTITY_BASE: ${{ github.event.before || github.event.pull_request.base.sha }}
         run: ./scripts/check.sh --fast
 
       - name: Run benchmarks
