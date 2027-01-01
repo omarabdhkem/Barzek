@@ -116,7 +116,7 @@ fn sources(size: usize) -> ([u8; 16], [u8; 16]) {
     let mut left = [0u8; 16];
     let mut right = [0u8; 16];
     let element = size * 2;
-    for lane in 0..(8 / size) {
+    for (lane, pair) in lanes.iter().enumerate().take(8 / size) {
         let at = lane * element;
         let (a, b) = if size == 4 {
             // Two 64-bit elements: one pair that overflows 64 bits when added
@@ -128,9 +128,9 @@ fn sources(size: usize) -> ([u8; 16], [u8; 16]) {
             }
         } else if size == 2 {
             // Four 32-bit elements, taken from the low half of the table.
-            (lanes[lane][0] as u32 as u64, lanes[lane][1] as u32 as u64)
+            (pair[0] as u32 as u64, pair[1] as u32 as u64)
         } else {
-            (lanes[lane][0] as u16 as u64, lanes[lane][1] as u16 as u64)
+            (pair[0] as u16 as u64, pair[1] as u16 as u64)
         };
         left[at..at + element].copy_from_slice(&a.to_le_bytes()[..element]);
         right[at..at + element].copy_from_slice(&b.to_le_bytes()[..element]);
