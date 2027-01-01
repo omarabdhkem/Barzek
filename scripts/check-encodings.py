@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+import shutil
 import sys
 
 FIXTURES = "crates/translation-core/tests/differential.rs"
@@ -39,14 +40,39 @@ COMMENT = re.compile(r"//\s*(.+?)\s*$")
 ENCODING = re.compile(r"// encoding: \[([^\]]+)\]")
 
 
+def require_llvm_mc() -> None:
+    """Refuse, naming the tool, when llvm-mc cannot be run at all.
+
+    Without it every fixture word would be reported as "not an A64
+    instruction", which is a wrong answer about the fixtures rather than a
+    statement about this machine. A check that cannot run must say so.
+    """
+    if shutil.which("llvm-mc") is None:
+        print(
+            "check-encodings: llvm-mc is not on PATH, so no fixture word was "
+            "compared. Install LLVM 15 or newer (CI pins LLVM 18 in the "
+            "Encoding oracle job), or run this where llvm-mc exists.",
+            file=sys.stderr,
+        )
+        raise SystemExit(1)
+
+
 def llvm_mc(args: list[str], text: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        ["llvm-mc", "-triple=aarch64", *args],
-        input=text,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    try:
+        return subprocess.run(
+            ["llvm-mc", "-triple=aarch64", *args],
+            input=text,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError as error:
+        print(
+            f"check-encodings: cannot run llvm-mc ({error}). Nothing was "
+            "compared; this is a missing tool, not a fixture defect.",
+            file=sys.stderr,
+        )
+        raise SystemExit(1)
 
 
 def assemble(mnemonic: str) -> bytes | None:
@@ -169,6 +195,7 @@ def decode_words(path: str) -> list[tuple[int, int]]:
 
 
 def main() -> int:
+    require_llvm_mc()
     failures = 0
     unverified = 0
     total = 0
