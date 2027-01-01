@@ -83,6 +83,8 @@ Rebuild one of the excluded functions' images with the oracle's own `build()` (`
 
 So the guest dereferences a null pointer in the plainest way there is: it calls through a pointer that is null, qemu executes the call faithfully and dies at address zero, and the engine returned a value for the same program. The reference is not the broken instrument here.
 
+**And the part of that which belongs to the input.** The pointer is the obstack's `chunkfun`, and the oracle's driver is what builds that struct, so part of what faults is the shape of the input rather than anything the engine did. That does not move the disagreement and it is not why the class is counted as one: the same bytes with the same input fault under the reference and returned a value under the engine, and a program that faults must fault in the engine too. An engine that answers a program which faults is wrong about the program, whatever made the program fault. This is written here rather than left for a reader to find, because a reader who finds it alone concludes the page oversold, and a reader who meets it with the answer attached sees a page that went looking for its own weak point.
+
 **Four candidates, eliminated one at a time.** Each was a plausible way for the instrument to be at fault, and the order below is the order they were closed:
 
 1. **A guest store outside the mapped regions.** The oracle re-runs each dead function with `-d guest_errors` and the log is empty every time; a store outside a mapped region leaves a line there. `__isnan` made this look decisive, because it takes its argument in a register and touches no memory and so cannot be dying on a guest access. It was not decisive, and the second candidate is why.
