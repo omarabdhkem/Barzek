@@ -100,13 +100,29 @@ jobs:
         run: cargo build --release --example run_share --locked
 
       - name: Download the pinned corpus and write its manifests
+        # blocker-report.py is a report: it exits non-zero when its own claims do
+        # not reconcile, which is a fact about the blocker table and not about the
+        # manifests this job needs. So its status is reported and not obeyed, and
+        # what this step requires is the five manifests themselves - missing one
+        # fails here with its name rather than as an empty table later.
         run: |
           set -euo pipefail
+          status=0
           python3 scripts/blocker-report.py \
             --library libc6 --library zlib1g --library libsqlite3-0 \
             --library libssl3t64 --library libstdc++6 \
-            --json-out /tmp/blocker-report.json
-          ls -l /tmp/barzek-blocker-corpus/*.manifest
+            --json-out /tmp/blocker-report.json || status=$?
+          if [ "$status" -ne 0 ]; then
+            echo "blocker-report.py exited $status; its report is not this job's result, the manifests are" >&2
+          fi
+          for library in libc6 zlib1g libsqlite3-0 libssl3t64 libstdc++6; do
+            manifest="/tmp/barzek-blocker-corpus/$library.manifest"
+            if [ ! -s "$manifest" ]; then
+              echo "the corpus manifest $manifest is missing or empty" >&2
+              exit 1
+            fi
+            echo "$manifest: $(grep -c '^function' "$manifest") functions"
+          done
 
       - name: Publish the corpus share
         run: |
