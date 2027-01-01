@@ -277,6 +277,17 @@ def git(*arguments):
 def resolve_base(explicit):
     if explicit:
         return explicit
+    # The base the push started from, when a workflow knows it. The same variable
+    # check-commit-identity.py reads: on a push to main the branch pointer IS the
+    # commit being pushed, so origin/main gives an empty range and this check would
+    # pass on a diff that does not exist.
+    for variable in ("CACHE_VERSION_BASE", "COMMIT_IDENTITY_BASE"):
+        from_environment = os.environ.get(variable)
+        if from_environment and subprocess.run(
+            ["git", "rev-parse", "--verify", "--quiet", from_environment],
+            capture_output=True, text=True, check=False,
+        ).returncode == 0:
+            return from_environment
     for candidate in ("origin/main", "main"):
         if subprocess.run(
             ["git", "rev-parse", "--verify", "--quiet", candidate],
@@ -360,6 +371,22 @@ def main():
     merge_base = git("merge-base", base, "HEAD").strip()
     if not merge_base:
         sys.exit("cache version check: " + base + " and HEAD have no merge base")
+    # A base that resolves to HEAD itself is the nastier half of having no base at
+    # all: the clone looks complete, the check runs, and the diff it reads is empty.
+    # Nothing lowering changed is then a true statement about an empty set, which
+    # reads exactly like a tree that was checked.
+    head_sha = git("rev-parse", "HEAD").strip()
+    # Only when the tree is clean as well: a working tree with uncommitted changes is a
+    # real diff against HEAD and a legitimate thing to check before committing.
+    dirty = git("status", "--porcelain").strip()
+    if merge_base == head_sha and not dirty:
+        sys.exit(
+            "cache version check: the base " + base + " resolves to HEAD itself ("
+            + head_sha[:12] + "), so the diff is empty and nothing was checked. "
+            "Pass --base REF, or set CACHE_VERSION_BASE or COMMIT_IDENTITY_BASE to the "
+            "commit the work started from. A local main pointing at your own branch is "
+            "the usual cause."
+        )
 
     changed = changed_paths(merge_base)
     watched = [path for path in changed if path.startswith(WATCHED + "/")]

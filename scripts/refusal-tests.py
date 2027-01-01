@@ -68,6 +68,10 @@ def cache_version_case() -> list[tuple[str, bool, str]]:
         git(repo, "init", "-q")
         git(repo, "add", "-A")
         git(repo, "commit", "-q", "-m", "base")
+        # The base is the commit the work started from, not HEAD: HEAD would make the
+        # diff empty, and the check now refuses an empty diff rather than reporting on it.
+        base_commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo,
+                                     capture_output=True, text=True, check=True).stdout.strip()
 
         constant = repo / "crates" / "translation-core" / "src" / "translator.rs"
         arm = repo / "crates" / "translation-core" / "src" / "arm64.rs"
@@ -76,7 +80,7 @@ def cache_version_case() -> list[tuple[str, bool, str]]:
         # 1. A lowering file changes and the constant does not: the defect this check exists for.
         arm.write_text(arm.read_text() + "\n// a change to what is emitted\n")
         done = subprocess.run([sys.executable, str(SCRIPTS / "check-cache-version.py"),
-                               "--base", "HEAD"], cwd=repo, capture_output=True, text=True)
+                               "--base", base_commit], cwd=repo, capture_output=True, text=True)
         results.append((
             "a lowering file changed and the constant did not",
             done.returncode != 0 and "did not (still" in (done.stdout + done.stderr),
@@ -91,21 +95,36 @@ def cache_version_case() -> list[tuple[str, bool, str]]:
         assert bumped != before, "the constant was not found to bump"
         constant.write_text(bumped)
         done = subprocess.run([sys.executable, str(SCRIPTS / "check-cache-version.py"),
-                               "--base", "HEAD"], cwd=repo, capture_output=True, text=True)
+                               "--base", base_commit], cwd=repo, capture_output=True, text=True)
         results.append((
             "the constant changed and no lowering file changed",
             done.returncode != 0 and "bump" in (done.stdout + done.stderr).lower(),
             (done.stdout + done.stderr).strip(),
         ))
 
-        # 3. The truth: a lowering file changed and the constant moved with it. A harness
+        # 3. A base that resolves to HEAD itself: the clone looks complete, the check
+        #    runs, and the diff it reads is empty. This is the case that let a slice go
+        #    out without the bump - the guard reported on an empty set, which reads
+        #    exactly like a tree that was checked. The tree is cleaned first, because
+        #    uncommitted work is a real diff against HEAD and the check is right to
+        #    read it.
+        git(repo, "checkout", "-q", "--", ".")
+        done = subprocess.run([sys.executable, str(SCRIPTS / "check-cache-version.py"),
+                               "--base", "HEAD"], cwd=repo, capture_output=True, text=True)
+        results.append((
+            "a base that resolves to HEAD, so the diff is empty",
+            done.returncode != 0 and "resolves to HEAD itself" in (done.stdout + done.stderr),
+            (done.stdout + done.stderr).strip(),
+        ))
+
+        # 4. The truth: a lowering file changed and the constant moved with it. A harness
         #    of refusals alone cannot tell a check that refuses the defect from one that
         #    refuses every diff, and this is the case that tells them apart.
         git(repo, "checkout", "-q", "--", ".")
         arm.write_text(arm.read_text() + "\n// a second change to what is emitted\n")
         constant.write_text(bumped)
         done = subprocess.run([sys.executable, str(SCRIPTS / "check-cache-version.py"),
-                               "--base", "HEAD"], cwd=repo, capture_output=True, text=True)
+                               "--base", base_commit], cwd=repo, capture_output=True, text=True)
         results.append((
             "a lowering file changed and the constant moved with it",
             done.returncode == 0,
