@@ -81,7 +81,12 @@ jobs:
             echo "LD_LLD=/tmp/llvm18/usr/lib/llvm-18/bin/ld.lld"
             echo "LD_LIBRARY_PATH=/tmp/llvm18/usr/lib/x86_64-linux-gnu:/tmp/llvm18/usr/lib/llvm-18/lib"
           } >> "$GITHUB_ENV"
-          /tmp/llvm18/usr/lib/llvm-18/bin/clang --version
+          # The library path has to be on this command too: $GITHUB_ENV applies
+          # to later steps, not to the step that writes it, and clang without it
+          # dies with "cannot open shared object file" - which reads like a broken
+          # package rather than a missing path.
+          LD_LIBRARY_PATH=/tmp/llvm18/usr/lib/x86_64-linux-gnu:/tmp/llvm18/usr/lib/llvm-18/lib \
+            /tmp/llvm18/usr/lib/llvm-18/bin/clang --version
 
       - name: Rebuild the control object and check it against its committed digest
         run: |
