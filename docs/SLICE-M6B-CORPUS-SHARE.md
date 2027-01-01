@@ -50,11 +50,17 @@ Four commits, in this order, each green on its own:
 
 **Who writes what, as the director set it:** the harness's engine half and its oracle half already exist under `crates/`, and `crates/` stays the writer's. This slice's work is `scripts/`, `.github/` and docs, and I write it. The one thing I cannot do here is build the control object: this environment has no clang with an aarch64 target, no lld and no `qemu-aarch64-static`, so the `.so` is built by whoever has the toolchain (the delivery agent does, and built a clang aarch64 object for #272), and the build script is what makes the object checkable by someone who only has the file.
 
-## One criterion cannot be run where this page was written
+## Criterion 1 was run, in the end
 
-This environment has no `clang`, no `ld.lld` and no `qemu-aarch64-static`, tested by running them rather than by looking them up. So criterion 1, "the control library builds and its build asserts its own property", **cannot be satisfied here**, and a script that exists is not a script that ran. The build belongs where the toolchain is: the job in commit 3 builds the control and runs the corpus against it, and the build script exits 3 with a named reason rather than producing an object that only looks checked. Until that job is green on a head, criterion 1 is unverified, and this page says so rather than counting a file as evidence.
+An earlier version of this section said criterion 1 - "the control library builds and its build asserts its own property" - could not be satisfied in the environment where this page was written. That was true of the first attempt and it is not true now, so it is struck by writing what happened instead.
 
-The control library also moves from the roadmap's path to `scripts/control-lib/`: the control is a tool that a script builds and a job runs, and `crates/` is the engine. The roadmap line moves with it, in the same change, rather than the page quietly claiming the old path was followed.
+The environment had no `clang`, no `ld.lld` and no `qemu-aarch64-static` in `PATH`, and no writable apt list. The toolchain is still installable without root, and it was installed and used. The recipe, from the delivery agent that built a clang aarch64 object for #272: download `clang-18`, `lld-18`, `libllvm18` and `libclang-cpp18` for jammy from `apt.llvm.org`, extract each with `dpkg -x` into one tree, put that tree's `/usr/lib/x86_64-linux-gnu` and `/usr/lib/llvm-18/lib` on `LD_LIBRARY_PATH`, and use the `clang` and `ld.lld` inside it. `libllvm18` is not optional: without it clang dies with a shared-library error that reads like every test being refused rather than like a broken toolchain.
+
+`scripts/control-lib/build-control-lib.sh` then built `control.so` - 2,928 bytes, SHA-256 `c4cd4fc624a9f2e24d421a7f53f903a16ba6fde186957e07e0e66795390d66b6` - and all four assertions passed: no `DT_NEEDED`, no TLS relocation, no relocation type outside `RELATIVE`, `ABS64`, `GLOB_DAT` and `JUMP_SLOT` (the object has no relocations at all, which is the stronger result), and all five exports present.
+
+So criterion 1 is met by a run, on this branch, at the commit that added the object, and not by the existence of a script. What remains unverified is criterion 1 on a CI head - the job in commit 3 has not run - and everything that needs `qemu-aarch64`, which is still absent here.
+
+The control library lives under `scripts/control-lib/` rather than at the roadmap's old path, because the control is a tool that a script builds and a job runs, and `crates/` is the engine. The roadmap line moved with it in the same change.
 
 ## What makes this slice fail rather than ship
 
