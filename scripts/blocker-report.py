@@ -566,18 +566,27 @@ def validate_blocked_records(report: dict, source: str) -> None:
             f"{unattributed} records carry an empty cause set"
         )
 
-    blocked = functions - lowered
-    if len(records) != blocked:
-        disagreements = report.get("disagreements")
-        note = (
-            f"; the report also carries {len(disagreements)} disagreement(s), which is one way a "
-            "blocked function can be counted without a record"
-            if isinstance(disagreements, list) and disagreements
-            else ""
-        )
+    # Three buckets, not two. A function is lowered, blocked with a record, or a
+    # disagreement - lowered by the verdict and blocked by the word scan at once - and
+    # the disagreement is recorded rather than netted out, which is what
+    # docs/FINDINGS.md finding 8 established. This check used to assert
+    # `records == functions - lowered`, a two-bucket identity on a three-bucket
+    # instrument, so it failed by exactly the number of disagreements on a corpus whose
+    # every function was accounted for. The replacement is stricter, not looser: the
+    # three buckets have to sum to the total, and a function in none of them is named
+    # as the residual.
+    disagreements = report.get("disagreements")
+    if not isinstance(disagreements, list):
         raise SystemExit(
-            f"{source}: {len(records)} blocked-function records for {blocked} blocked functions "
-            f"({functions} functions, {lowered} lowered){note}"
+            f"{source}: the report carries no disagreements array, so a function that is "
+            "lowered and blocked at once cannot be told from one that is missing"
+        )
+    accounted = lowered + len(records) + len(disagreements)
+    if accounted != functions:
+        raise SystemExit(
+            f"{source}: {functions} functions but {lowered} lowered + {len(records)} "
+            f"blocked-function records + {len(disagreements)} disagreement(s) = {accounted}; "
+            f"{functions - accounted} function(s) are in none of the three buckets"
         )
 
 
