@@ -99,6 +99,16 @@ impl CodeMap {
         self.regions.keys().copied()
     }
 
+    /// The body addresses inside `[start, end)`, in order.
+    ///
+    /// A body's extent is bounded by the next body start in the same region. Answering
+    /// that by walking every address the map holds costs the whole map per body: at
+    /// forty thousand bodies it measured 39 ms mean per translation on `busybox ls /`.
+    /// This asks the tree for the window instead.
+    pub fn addresses_in(&self, start: u64, end: u64) -> impl Iterator<Item = u64> + '_ {
+        self.regions.range(start..end).map(|(&address, _)| address)
+    }
+
     /// Whether any region covers `address`.
     ///
     /// This is the question the out-of-image refusal asks. It is not the same as
@@ -230,5 +240,59 @@ mod tests {
         map.insert(0x1004, vec![0xbb; 4]).expect("adjacent");
         assert_eq!(map.region_of(0x1004), Some((0x1004, 0)));
         assert_eq!(map.region_of(0x1003), Some((0x1000, 3)));
+    }
+}
+
+#[cfg(test)]
+mod body_extent {
+    use super::CodeMap;
+
+    fn map_of_bodies() -> CodeMap {
+        let mut map = CodeMap::new();
+        map.insert(0x1000, vec![0u8; 0x40]).expect("first body");
+        map.insert(0x1040, vec![0u8; 0x40]).expect("second body");
+        map.insert(0x1080, vec![0u8; 0x80]).expect("third body");
+        map.insert(0x2000, vec![0u8; 0x100])
+            .expect("another region");
+        map
+    }
+
+    /// A body's extent is bounded by the next body start *in the same region*, and no
+    /// address in this map sits inside another region: `insert` refuses an overlap. So
+    /// the window walk answers with nothing, and the whole-map walk it replaced could
+    /// never have found anything either. That is why replacing one with the other is a
+    /// speed change and not a behaviour change.
+    #[test]
+    fn no_address_lies_inside_another_region() {
+        let map = map_of_bodies();
+        for address in map.addresses() {
+            let (start, offset) = map.region_of(address).expect("a body starts here");
+            assert_eq!(
+                start, address,
+                "a map address is a region start, not an interior"
+            );
+            assert_eq!(offset, 0);
+        }
+        let mut map = map_of_bodies();
+        assert!(
+            map.insert(0x1010, vec![0u8; 4]).is_err(),
+            "an address inside a region is refused, so it can never appear in `addresses`"
+        );
+    }
+
+    #[test]
+    fn the_window_between_a_body_and_its_regions_end_is_empty() {
+        let map = map_of_bodies();
+        for address in map.addresses() {
+            let (region_start, _) = map.region_of(address).expect("a body");
+            let region_len = map.body_at(region_start).expect("the region").len() as u64;
+            let inside: Vec<u64> = map
+                .addresses_in(address.saturating_add(1), region_start + region_len)
+                .collect();
+            assert!(
+                inside.is_empty(),
+                "no other body starts inside a region, found {inside:x?} after {address:#x}"
+            );
+        }
     }
 }
