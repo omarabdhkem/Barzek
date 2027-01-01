@@ -62,6 +62,13 @@ jobs:
 
       # A tag must never publish code that has not passed the same gate as a
       # pull request.
+      - name: Install the decode oracle
+        # capstone checks the faulting-PC form table. Pinned in a file rather than
+        # inline, because an unpinned oracle floats: a label that agrees today can
+        # disagree after a wheel update with no commit to explain it, and then the
+        # check's meaning has changed without the table changing.
+        run: python3 -m pip install -r scripts/requirements-decode.txt
+
       - name: The gate, from its one definition, in full
         # These three steps were a second copy of scripts/check.sh with --locked
         # added by hand. A release is cut from a tree the one gate has passed, so
