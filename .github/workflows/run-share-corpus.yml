@@ -89,14 +89,19 @@ jobs:
             /tmp/llvm18/usr/lib/llvm-18/bin/clang --version
 
       - name: Rebuild the control object and check it against its committed digest
+        # The committed digest is read out of git BEFORE the build, and that order
+        # is the whole check. The build script writes control.so.sha256 itself, so
+        # reading it afterwards compares the object against a digest the same run
+        # just produced: two lines that look redundant, one of which makes the
+        # check unable to fail. Do not tidy the `git show` away.
         run: |
           set -euo pipefail
+          committed="$(git show HEAD:scripts/control-lib/control.so.sha256 | cut -d' ' -f1)"
           bash scripts/control-lib/build-control-lib.sh | tee /tmp/control-build.log
           # A comment is not a guard. The script prints what it checked; if a
           # refactor ever turns it into a build-only script, this grep fails the
           # job instead of a reader noticing.
           grep -F 'build-control-lib: checks passed: 4 of 4' /tmp/control-build.log
-          committed="$(cut -d' ' -f1 scripts/control-lib/control.so.sha256)"
           rebuilt="$(cd scripts/control-lib && sha256sum control.so | cut -d' ' -f1)"
           if [ "$committed" != "$rebuilt" ]; then
             echo "the control object no longer rebuilds to its committed digest" >&2
