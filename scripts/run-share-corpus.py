@@ -668,7 +668,12 @@ def main():
         for _section, count, reason in sorted(row["oracle_reasons"], reverse=True):
             print(f"    {count:6}  {reason}")
         if row["oracle_names"]:
-            print(f"    first: {', '.join(row['oracle_names'])}")
+            # The entries are dicts since the name and the reason were paired, and this
+            # line was the one consumer still joining them as strings. It prints the
+            # address with the name because the address is what an image is rebuilt
+            # from, and the reason is already on the line above.
+            print("    first: " + ", ".join(
+                f"{entry['name']} at {entry['address']}" for entry in row["oracle_names"]))
     print()
     for row in rows:
         print(f"  {row['library']}: {row['digest'] or 'no digest'} ({row['package']})")
