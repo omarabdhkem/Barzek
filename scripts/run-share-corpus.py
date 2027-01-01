@@ -177,6 +177,10 @@ def classify(section, reason):
     text = reason.lower()
     if section.startswith("refused"):
         return "engine"
+    # A reason printed under the not-addressable bucket is the oracle refusing to
+    # answer, which is the harness and never the engine or the input set.
+    if section.startswith("not addressable"):
+        return "harness"
     # A call or branch to an address no region of the code map covers is not an
     # instruction the engine cannot translate and it is not the input set: the
     # body was never offered to it. It gets its own class because the lever it
