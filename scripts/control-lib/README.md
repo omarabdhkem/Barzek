@@ -43,13 +43,11 @@ It writes `control.so` and `control.so.sha256` beside itself.
 
 ## Why this path
 
-`docs/ROADMAP.md` names the source as
-`crates/translation-core/tests/fixtures/control-lib/control.c`. That path is
-inside `crates/`, which the slice's authorisation leaves to the writer, so the
-control lives here under `scripts/` instead. The object is the same object and
-the assertions are the same assertions; only the directory differs, and the
-roadmap's line should be updated to point here when someone with `crates/` write
-access touches it next.
+The control lives under `scripts/` rather than in `crates/translation-core/tests/fixtures/`,
+because the slice's authorisation leaves `crates/` to the writer. `docs/ROADMAP.md` names this
+path now - the source at `scripts/control-lib/control.c` and the build at
+`scripts/control-lib/build-control-lib.sh` - so there is nothing left pointing at the other
+directory.
 
 ## Running it under qemu, and proving the comparison can fail
 

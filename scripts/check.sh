@@ -135,6 +135,12 @@ python3 scripts/check-claims.py
 step "cache version: a change to what the cache key describes bumps it, and nothing else does"
 python3 scripts/check-cache-version.py
 
+step "programs lock: every pinned corpus program names a url, a size and its checksums"
+# This ran nowhere before: it was written with the corpus lock and no workflow
+# or gate step called it, so a program pin could rot without anything going
+# red. It reads a small table, so it costs nothing to keep here.
+python3 scripts/check-programs-lock.py
+
 step "the engine names no consumer"
 scripts/check-core-seam.sh
 
