@@ -85,22 +85,22 @@ def main():
         if result.returncode != 0:
             failures.append("the owner's commit exited %d, not 0: %r" % (result.returncode, result.stderr))
 
-        # An empty range passes. What it prints is "0 commit(s) ... all authored
-        # by an accepted address", which reads as a pass rather than as a check
-        # that read nothing - that is why the caller has to pass a base, and why
-        # this case is asserted here instead of left to be discovered.
+        # A base that resolves to HEAD is refused rather than passed. That is the
+        # shape a hand-run on the default branch has - origin/main is HEAD after
+        # a checkout - and it used to print "0 commit(s) ... all authored by an
+        # accepted address" and exit 0, which reads as a check that looked.
         repo, base = repository(os.path.join(root, "empty"), OWNER)
         result = run([sys.executable, CHECK, "--repo", repo, "--base", "HEAD"], repo)
-        if result.returncode != 0:
-            failures.append("an empty range exited %d, not 0" % result.returncode)
-        elif "0 commit(s)" not in (result.stdout + result.stderr):
-            failures.append("an empty range did not report zero commits, so its silence is not even recorded")
+        if result.returncode != 1:
+            failures.append("a base resolving to HEAD exited %d, not 1" % result.returncode)
+        elif "resolves to HEAD itself" not in (result.stderr + result.stdout):
+            failures.append("a base resolving to HEAD was refused without saying why: %r" % result.stderr)
 
     if failures:
         for failure in failures:
             print("check-commit-identity: FAILED: " + failure, file=sys.stderr)
         return 1
-    print("check-commit-identity: the check refuses a stranger, accepts the owner, and reports zero commits on an empty range")
+    print("check-commit-identity: the check refuses a stranger, accepts the owner, and refuses a base that resolves to HEAD")
     return 0
 
 

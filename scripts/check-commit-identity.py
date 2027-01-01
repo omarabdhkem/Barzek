@@ -225,6 +225,28 @@ def main() -> int:
         return 1
 
     commits = [line.split("\x1f") for line in log.stdout.splitlines() if line]
+
+    if not commits:
+        # An empty range is not a pass. It is what a caller gets when the base
+        # resolves to HEAD itself - which is what `origin/main` is after a
+        # checkout on the default branch - and the message used to read
+        # "0 commit(s) ... all authored by an accepted address", which looks like
+        # a check that looked and found nothing wrong. A check that cannot
+        # determine what is being pushed has not determined that it is fine.
+        head_sha = git(repo, "rev-parse", head).stdout.strip()
+        base_sha = git(repo, "rev-parse", base).stdout.strip()
+        if head_sha and head_sha == base_sha:
+            print(
+                f"commit identity: the base {base} resolves to HEAD itself ({head_sha[:12]}), "
+                "so the range is empty and nothing was checked.",
+                file=sys.stderr,
+            )
+            print(
+                "commit identity: pass --base REF or set COMMIT_IDENTITY_BASE to the commit "
+                "the push started from. On the default branch there is no sensible default.",
+                file=sys.stderr,
+            )
+            return 1
     bad: list[tuple[str, str, str]] = []
     second: list[tuple[str, str, str]] = []
     for sha, email, name in commits:
