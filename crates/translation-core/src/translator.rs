@@ -25,7 +25,7 @@ use crate::memory::GuestMemory;
 /// code map hands a unit change shape, because the key names the entry and not
 /// the bytes: a body that now ends earlier, or a fragment that is now a body of
 /// its own, emits different code for the same entry offset and the same version.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 106;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 107;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -1044,7 +1044,7 @@ fn discover_unit_blocks(
             | Arm64Instruction::NarrowShift { .. }
             | Arm64Instruction::VectorCompareZero { .. }
             | Arm64Instruction::VectorExtract { .. }
-            | Arm64Instruction::VectorLoadPreIndex { .. }
+            | Arm64Instruction::VectorWriteback { .. }
             | Arm64Instruction::VectorLoadStructure { .. }
             | Arm64Instruction::VectorLoadStructurePair { .. }
             | Arm64Instruction::VectorLoadStore { .. }
@@ -1652,7 +1652,7 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::VectorLoadStructure { .. }
             | Arm64Instruction::VectorLoadStructurePair { .. }
             | Arm64Instruction::NarrowShift { .. }
-            | Arm64Instruction::VectorLoadPreIndex { .. }
+            | Arm64Instruction::VectorWriteback { .. }
             | Arm64Instruction::VectorCompareZero { .. }
             | Arm64Instruction::VectorExtract { .. }
             // The 128-bit vector pair, offset form only: the image's class is
@@ -1949,7 +1949,7 @@ fn discover_basic_blocks(
             | Arm64Instruction::VectorDuplicateGeneral { .. }
             | Arm64Instruction::NarrowShift { .. }
             | Arm64Instruction::VectorCompareZero { .. }
-            | Arm64Instruction::VectorLoadPreIndex { .. }
+            | Arm64Instruction::VectorWriteback { .. }
             | Arm64Instruction::VectorLoadStructure { .. }
             | Arm64Instruction::VectorLoadStructurePair { .. }
             | Arm64Instruction::VectorLoadStore { .. }
@@ -4080,9 +4080,13 @@ impl Encoder {
             Arm64Instruction::NarrowShift { rd, rn, shift } => {
                 self.lower_vector_narrow_shift(rd, rn, shift)
             }
-            Arm64Instruction::VectorLoadPreIndex { rt, rn, offset } => {
-                self.lower_vector_load_pre_index(rt, rn, offset)
-            }
+            Arm64Instruction::VectorWriteback {
+                rt,
+                rn,
+                offset,
+                store,
+                post,
+            } => self.lower_vector_writeback(rt, rn, offset, store, post),
             Arm64Instruction::VectorCompareZero { rd, rn, q } => {
                 self.lower_vector_compare_zero(rd, rn, q)
             }
@@ -4633,26 +4637,53 @@ impl Encoder {
 
     /// `LDR Qt, [Xn, #imm]!`: the base moves first, then sixteen bytes are read
     /// from the moved base into a vector register.
-    fn lower_vector_load_pre_index(&mut self, rt: u8, rn: u8, offset: i64) {
+    fn lower_vector_writeback(&mut self, rt: u8, rn: u8, offset: i64, store: bool, post: bool) {
         let base_disp = if rn == 31 {
             SP_OFFSET
         } else {
             register_offset(rn as usize)
         };
+        // The accessed address: the base itself for post-index, base + offset for
+        // pre-index. Both are materialised in `R11`, which is where the memory
+        // paths below expect the address.
         self.load_frame(R11, base_disp);
-        if offset != 0 {
+        if !post && offset != 0 {
             self.add_immediate(R11, offset as i32);
         }
-        // Pre-index: the guest's base is written before the access.
-        self.store_stack_or_register(rn, R11);
-        self.store_frame(HELPER_ADDRESS_SLOT, R11);
-        self.record_access_pc();
-        self.call_memory_helper16b(true);
-        self.vector_address_into(R10, rt);
-        for half in 0..2usize {
-            self.load_frame(RAX, SCRATCH_SLOT + half * 8);
-            self.code
-                .extend_from_slice(&[0x49, 0x89, 0x42, (half * 8) as u8]); // mov [r10+half*8], rax
+        if !post {
+            // Pre-index: the guest's base is written before the access, so a fault
+            // leaves it at the address the access tried. The store clobbers `R11`,
+            // so the address is materialised again afterwards rather than trusted
+            // to have survived it.
+            self.store_frame(HELPER_ADDRESS_SLOT, R11);
+            self.store_stack_or_register(rn, R11);
+            // The base write clobbers `R11` and the register it wrote is now the
+            // new base, so the address comes back from the frame slot rather than
+            // from either: re-deriving it from the register would add the offset
+            // twice.
+            self.load_frame(R11, HELPER_ADDRESS_SLOT);
+        }
+        if store {
+            self.vector_load_store_at_r11(rt, false, 16);
+        } else {
+            self.store_frame(HELPER_ADDRESS_SLOT, R11);
+            self.record_access_pc();
+            self.call_memory_helper16b(true);
+            self.vector_address_into(R10, rt);
+            for half in 0..2usize {
+                self.load_frame(RAX, SCRATCH_SLOT + half * 8);
+                self.code
+                    .extend_from_slice(&[0x49, 0x89, 0x42, (half * 8) as u8]); // mov [r10+half*8], rax
+            }
+        }
+        if post {
+            // Post-index: the base moves after the access, computed from the value
+            // it had, so a fault leaves it where it was.
+            self.load_frame(R11, base_disp);
+            if offset != 0 {
+                self.add_immediate(R11, offset as i32);
+            }
+            self.store_stack_or_register(rn, R11);
         }
     }
 

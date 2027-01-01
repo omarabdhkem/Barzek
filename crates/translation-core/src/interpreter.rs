@@ -1087,18 +1087,45 @@ impl ReferenceInterpreter {
                     memory.set_vector_register(rd as usize, out);
                     next_pc
                 }
-                I::VectorLoadPreIndex { rt, rn, offset } => {
+                I::VectorWriteback {
+                    rt,
+                    rn,
+                    offset,
+                    store,
+                    post,
+                } => {
                     let base = read_sp_register(&registers, sp, rn);
-                    let address = add_signed(base, offset)?;
-                    // Pre-index: the base moves before the access, so a fault
-                    // leaves it where the architecture says it is.
-                    write_sp_register(&mut registers, &mut sp, rn, address);
-                    let low = memory.read_width(address, 8)?;
-                    let high = memory.read_width(address + 8, 8)?;
-                    let mut value = [0u8; 16];
-                    value[..8].copy_from_slice(&low.to_le_bytes());
-                    value[8..].copy_from_slice(&high.to_le_bytes());
-                    memory.set_vector_register(rt as usize, value);
+                    // Pre-index accesses at `base + offset` and writes that address
+                    // back; post-index accesses at `base` and writes `base + offset`
+                    // back after. The write happens on the same side of the access as
+                    // the architecture puts it, so a fault leaves the base where a
+                    // kernel would.
+                    let (address, updated) = if post {
+                        (base, add_signed(base, offset)?)
+                    } else {
+                        let address = add_signed(base, offset)?;
+                        (address, address)
+                    };
+                    if !post {
+                        write_sp_register(&mut registers, &mut sp, rn, updated);
+                    }
+                    if store {
+                        let value = memory.vector_register(rt as usize);
+                        let low = u64::from_le_bytes(value[..8].try_into().unwrap());
+                        let high = u64::from_le_bytes(value[8..].try_into().unwrap());
+                        memory.write_width(address, 8, low)?;
+                        memory.write_width(address + 8, 8, high)?;
+                    } else {
+                        let low = memory.read_width(address, 8)?;
+                        let high = memory.read_width(address + 8, 8)?;
+                        let mut value = [0u8; 16];
+                        value[..8].copy_from_slice(&low.to_le_bytes());
+                        value[8..].copy_from_slice(&high.to_le_bytes());
+                        memory.set_vector_register(rt as usize, value);
+                    }
+                    if post {
+                        write_sp_register(&mut registers, &mut sp, rn, updated);
+                    }
                     next_pc
                 }
                 I::NarrowShift { rd, rn, shift } => {

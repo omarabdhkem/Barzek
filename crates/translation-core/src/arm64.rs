@@ -1367,21 +1367,24 @@ pub enum Arm64Instruction {
         /// `true` for the 128-bit form, `false` for the 64-bit one.
         q: bool,
     },
-    /// `LDR Qt, [Xn, #imm]!`: a 128-bit load whose base moves **before** the
-    /// access.
+    /// A 128-bit vector load or store whose base register moves.
     ///
     /// Pre-index is the order that matters: the base is written with the
     /// accessed address first and the load reads from it second, which is the
     /// opposite of `LD1`'s post-index. A lowering that swapped them would load
     /// from the old address and leave the base at the new one, and every later
     /// access in the body would be a whole vector out.
-    VectorLoadPreIndex {
-        /// The vector register the sixteen bytes land in.
+    VectorWriteback {
+        /// The vector register the sixteen bytes move through.
         rt: u8,
         /// Base address register (`Xn` or `SP`).
         rn: u8,
         /// Signed byte offset from the base.
         offset: i64,
+        /// True for the store, false for the load.
+        store: bool,
+        /// True for post-index, where the base moves after the access.
+        post: bool,
     },
     /// `SHRN Vd.8B, Vn.8H, #shift`: shift each 16-bit lane right and keep the
     /// low eight bits, then clear the upper half of the destination.
@@ -3453,7 +3456,20 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
     // and the pre-index bits 11:10, and leaves `imm9`, `Rn` and `Rt` free. The
     // post-index and unsigned-offset forms of the same group have different
     // bits there and refuse until each has its own test.
-    if word & 0xffc0_0c00 == 0x3cc0_0c00 {
+    if word & 0xff00_0000 == 0x3c00_0000 && matches!((word >> 10) & 0x3, 0b01 | 0b11) {
+        // `size` 00 with `opc` 10 is the 128-bit store and `opc` 11 the 128-bit
+        // load; `idx` 11 is pre-index and 01 post-index. The byte rows (`opc` 00
+        // and 01) and the unsigned-offset and unscaled forms (`idx` 00 and 10)
+        // are not this row: the offset form is `VectorLoadStore`'s, and the rest
+        // are rows this decoder has not measured, so they refuse rather than
+        // being answered as the row beside them.
+        let (store, post) = match ((word >> 22) & 0x3, (word >> 10) & 0x3) {
+            (0b10, 0b11) => (true, false),
+            (0b11, 0b11) => (false, false),
+            (0b10, 0b01) => (true, true),
+            (0b11, 0b01) => (false, true),
+            _ => return Err(TranslationError::UnsupportedInstruction { word, offset }),
+        };
         let imm9 = ((word >> 12) & 0x1ff) as i64;
         // Sign-extend the nine bits: the field is signed, so an offset above
         // 0xff is negative.
@@ -3461,7 +3477,13 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         let rn = ((word >> 5) & 0x1f) as u8;
         let rt = (word & 0x1f) as u8;
         check_gpr_or_sp(rn, offset as usize)?;
-        return Ok(Arm64Instruction::VectorLoadPreIndex { rt, rn, offset });
+        return Ok(Arm64Instruction::VectorWriteback {
+            rt,
+            rn,
+            offset,
+            store,
+            post,
+        });
     }
 
     // `SHRN Vd.8B, Vn.8H, #shift`, the narrowing shift glibc's string routines
@@ -5223,10 +5245,12 @@ mod tests {
         assert!(
             matches!(
                 decode(0x3cc4_0c04, 0),
-                Ok(Arm64Instruction::VectorLoadPreIndex {
+                Ok(Arm64Instruction::VectorWriteback {
                     rt: 4,
                     rn: 0,
-                    offset: 0x40
+                    offset: 0x40,
+                    store: false,
+                    post: false,
                 })
             ),
             "ldr q4, [x0, #0x40]! is a 128-bit pre-index load, not an integer access"

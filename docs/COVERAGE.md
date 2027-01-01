@@ -217,7 +217,7 @@ stays as written when a later run supersedes it; a superseded figure is still th
 about the tree it names. The summary table at the top of this page is the one place that
 says which of them is current, and it names the commit for each.
 
-## The refusal census over the pinned busybox, measured 2027-01-01 at `d667231`
+## The refusal census over the pinned busybox, measured 2027-01-01 at `0aec1cd`
 
 The five-library corpus pinned in `scripts/corpus.lock` measures what the engine
 lowers. This is the other question a real program asks: how many of the words in a
@@ -231,7 +231,7 @@ cargo run -p translation-core --release --example refused_words -- busybox-arm64
 
 | measurement | figure |
 | --- | --- |
-| `REFUSED 436 of 356715` (the tool's own line) | 436 of 356,715 executable words (0.12%); class 243 (scalar double precision) 0 of 160, class 1267 (the `sf` 1 rows of the same conversion group) 0 of 113, class 241 (scalar single precision) 0 of 50 |
+| `REFUSED 425 of 356715` (the tool's own line) | 425 of 356,715 executable words (0.12%); class 243 (scalar double precision) 0 of 160, class 1267 (the `sf` 1 rows of the same conversion group) 0 of 113, class 241 (scalar single precision) 0 of 50, class 484 and class 486 (the writeback vector load and store) 0 |
 
 The count has moved through the day as the class was lowered: 600 refused and
 130 in class 243 at the start, 567 and 97 after the scalar double arithmetic,
@@ -251,6 +251,22 @@ to 438. The second took `fcvt` between the two formats, 2 words, and the count
 went to 436. Those 2 are why the class reads 23 here and 22 in the
 function-body census: one of the two `fcvt` words sits in an executable section
 outside any function body, so a count scoped to bodies does not see it.
+
+The writeback rows of the 128-bit vector load and store then took the count from
+436 to 425, and this one is worth reading by class rather than by total: **11
+words moved, in two classes, and three of the four classes the row spans never
+appear in the table at all.** The class is bits 31..21, and both `opc` (bits
+23..22) and the top two bits of `imm9` (bits 21..20) sit inside it, so one
+encoding row - the store with a writeback, say - lands in up to four classes
+depending on the sign and size of the offset. Class 484 held the nine store
+words, class 486 the two post-index loads, and a class one word deep ranks below
+the printed window, so a table that shows the top classes can undercount a row
+without anything in it being wrong. That is the same lesson as the 31 Dec misread
+of 243 for 241, one level down.
+
+The body census in the Maabar repository sees 10 of those 11: `0x532568`,
+`ldr q0, [x19], #0x10`, lies outside any function body, which is the same
+difference the `fcvt` word showed above.
 
 The split is by encoding row and not by width, which is what the counts say.
 `fcvt` is not `fadd` with `type` 00: `type` names its source precision and the
