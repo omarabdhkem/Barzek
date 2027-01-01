@@ -309,6 +309,12 @@ fn main() {
                             }
                             OracleOutcome::NoAnswer(reason) => {
                                 tally.not_addressable += 1;
+                                if tally.not_addressable_names.len() < 40 {
+                                    tally.not_addressable_names.push(format!(
+                                        "{} at {:#x}: {reason}",
+                                        function.name, function.address
+                                    ));
+                                }
                                 *tally
                                     .not_addressable_reasons
                                     .entry(reason.chars().take(160).collect())
@@ -316,6 +322,12 @@ fn main() {
                             }
                             OracleOutcome::Unavailable => {
                                 tally.not_addressable += 1;
+                                if tally.not_addressable_names.len() < 40 {
+                                    tally.not_addressable_names.push(format!(
+                                        "{} at {:#x}: the oracle did not run",
+                                        function.name, function.address
+                                    ));
+                                }
                                 *tally
                                     .not_addressable_reasons
                                     .entry("the oracle did not run".to_owned())
@@ -376,6 +388,9 @@ fn main() {
             for (reason, count) in &tally.not_addressable_reasons {
                 println!("    {count:5}  {reason}");
             }
+            if !tally.not_addressable_names.is_empty() {
+                println!("    first: {}", tally.not_addressable_names.join(", "));
+            }
         }
         println!(
             "  killed the process (a guest write outside its own space): {}",
@@ -423,6 +438,10 @@ struct Tally {
     /// instead of guessed at: a timeout at the margin and a qemu that refused
     /// the image look identical when only the count is kept.
     not_addressable_reasons: BTreeMap<String, usize>,
+    /// The first few functions the oracle would not answer for, by name, so two
+    /// runs at one head can be diffed per function rather than by total. A
+    /// count that moves between runs cannot say which functions moved.
+    not_addressable_names: Vec<String>,
     mismatch_names: Vec<String>,
     refused: BTreeMap<String, usize>,
     faulted_reasons: BTreeMap<String, usize>,
