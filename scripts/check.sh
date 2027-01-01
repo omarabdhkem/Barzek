@@ -126,9 +126,6 @@ fi
 step "docs index: every page under docs/ is linked from the index"
 python3 scripts/check-docs-index.py
 
-step "docs index: the check itself refuses a dead link in each link form it reads"
-python3 scripts/test-check-docs-index.py
-
 step "refusal tests: every check in the harness refuses a defect and passes the truth"
 python3 scripts/refusal-tests.py
 
