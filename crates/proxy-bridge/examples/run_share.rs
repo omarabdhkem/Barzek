@@ -365,7 +365,10 @@ fn main() {
         if !tally.crash_names.is_empty() {
             println!("    first: {}", tally.crash_names.join(", "));
         }
-        for (reason, count) in tally.faulted_reasons.iter().take(5) {
+        // Print every fault class, not the top five: the corpus report has to
+        // attribute all of the losses, and a truncated list leaves a residual it
+        // can only call unclassified. Ordering is the map's, so it is stable.
+        for (reason, count) in tally.faulted_reasons.iter() {
             println!("    {count:5}  {reason}");
         }
         println!(
