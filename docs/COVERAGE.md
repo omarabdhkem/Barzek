@@ -217,7 +217,7 @@ stays as written when a later run supersedes it; a superseded figure is still th
 about the tree it names. The summary table at the top of this page is the one place that
 says which of them is current, and it names the commit for each.
 
-## The refusal census over the pinned busybox, measured 2026-12-31 at `1103683`
+## The refusal census over the pinned busybox, measured 2027-01-01 at `d667231`
 
 The five-library corpus pinned in `scripts/corpus.lock` measures what the engine
 lowers. This is the other question a real program asks: how many of the words in a
@@ -231,7 +231,7 @@ cargo run -p translation-core --release --example refused_words -- busybox-arm64
 
 | measurement | figure |
 | --- | --- |
-| `REFUSED 459 of 356715` (the tool's own line) | 459 of 356,715 executable words (0.13%); class 243 (scalar double precision) 0 of 160, class 1267 (the `sf` 1 rows of the same conversion group) 0 of 113, class 241 (scalar single precision) 23 of 50 |
+| `REFUSED 436 of 356715` (the tool's own line) | 436 of 356,715 executable words (0.12%); class 243 (scalar double precision) 0 of 160, class 1267 (the `sf` 1 rows of the same conversion group) 0 of 113, class 241 (scalar single precision) 0 of 50 |
 
 The count has moved through the day as the class was lowered: 600 refused and
 130 in class 243 at the start, 567 and 97 after the scalar double arithmetic,
@@ -241,9 +241,24 @@ conversions (`scvtf`, `ucvtf`, `fcvtzs`, `fcvtzu` at both integer widths) then
 took the double-precision family from 35 refused to **none**. The 46 words that
 moved are two classes and the table has to be read by class number, not by size:
 class 243 lost 35 of 160 and class 1267 lost 11 of 113, and those two are the
-`sf` 0 and `sf` 1 halves of the same conversion group. Class 241, the
-single-precision half of the same families, has not moved: 23 of its 50 words
-are still refused, which is the next slice and not part of this one.
+`sf` 0 and `sf` 1 halves of the same conversion group.
+
+Class 241, the single-precision half of the same families, then went from 23 of
+its 50 words refused to **none**, in two slices and 23 words. The first took the
+four scalar families at `type` 00 - `fcsel` 7, `fmul` 5, `fmov` immediate 3,
+`fadd` 2, `fdiv` 2, `fneg` 1 and `fsub` 1, 21 words - and the count went from 459
+to 438. The second took `fcvt` between the two formats, 2 words, and the count
+went to 436. Those 2 are why the class reads 23 here and 22 in the
+function-body census: one of the two `fcvt` words sits in an executable section
+outside any function body, so a count scoped to bodies does not see it.
+
+The split is by encoding row and not by width, which is what the counts say.
+`fcvt` is not `fadd` with `type` 00: `type` names its source precision and the
+opcode names its destination, it has one operand, and its two valid
+combinations are one direction each - opcode 4 with `type` 01 narrows, opcode 5
+with `type` 00 widens - while the other two are unallocated. The four families
+share their layouts with the double rows and differ only in `type`, which is the
+difference a lowering can ignore and still run.
 
 The before and after tables were diffed row by row, not read off the top of the
 list. That matters: a class that sits below the printed window in one table and

@@ -1461,21 +1461,26 @@ pub enum Arm64Instruction {
         /// Byte offset into the concatenation of the two sources.
         imm4: u8,
     },
-    /// A scalar floating-point arithmetic operation on `D` registers:
-    /// `fadd`, `fsub`, `fmul` or `fdiv`.
+    /// A scalar floating-point arithmetic operation: `fadd`, `fsub`, `fmul` or
+    /// `fdiv`, at either precision.
     ///
-    /// Only the double-precision rows are modelled, because that is what the
-    /// image refuses on. The single-precision rows share the layout and would
-    /// need their own measurement before they are answered.
+    /// The single and the double rows share a layout and differ only in `type`,
+    /// so the precision travels in the variant instead of being inferred from a
+    /// bit downstream: a lowering that took a single row for a double would read
+    /// eight bytes of a register whose top four are zero and compute from the
+    /// wrong number, with no fault to say so.
     FpArithmetic {
-        /// Destination `D` register.
+        /// Destination register: an `S` when `double` is false, a `D` when it is
+        /// true.
         rd: u8,
-        /// First source `D` register.
+        /// First source register, of the same width.
         rn: u8,
-        /// Second source `D` register.
+        /// Second source register, of the same width.
         rm: u8,
         /// Which of the four operations.
         op: FpArithmeticOperation,
+        /// True for the `D` row, false for the `S` row.
+        double: bool,
     },
     /// A scalar conversion between an integer and a double: `scvtf`, `ucvtf`,
     /// `fcvtzs` or `fcvtzu`.
@@ -1495,6 +1500,25 @@ pub enum Arm64Instruction {
         /// True for the 64-bit integer row (`sf` 1), false for the 32-bit one.
         wide: bool,
     },
+    /// `fcvt` between the two floating-point formats: a value converted from
+    /// single to double or from double to single.
+    ///
+    /// This is a row of its own and not a width of the rows around it. It sits
+    /// in the one-source group, where `type` names the source precision and the
+    /// opcode names the destination, and each of the two valid combinations is
+    /// one direction: opcode 4 with `type` 01 is a single destination, opcode 5
+    /// with `type` 00 is a double one. The other two combinations are
+    /// unallocated, and the half-precision rows are refused with the rest of
+    /// `type` 11.
+    FpConvertFormat {
+        /// Destination register, an `S` or a `D` by `to_double`.
+        rd: u8,
+        /// Source register, of the other width.
+        rn: u8,
+        /// True when the destination is a `D` register (single to double),
+        /// false when it is an `S` register (double to single).
+        to_double: bool,
+    },
     /// `fmov` with an immediate: the eight-bit encoding expanded to a value.
     ///
     /// This is the one `fmov` row that is not a move between register files: the
@@ -1502,10 +1526,13 @@ pub enum Arm64Instruction {
     /// the architecture's, so the value is computed here and carried in the
     /// variant rather than being expanded twice and possibly twice differently.
     FpMoveImmediate {
-        /// Destination `D` register.
+        /// Destination register, an `S` or a `D` by `double`.
         rd: u8,
-        /// The value the eight-bit encoding expands to, as raw bits.
+        /// The value the eight-bit encoding expands to, as raw bits: the low 32
+        /// bits of a `u64` for the `S` row.
         value: u64,
+        /// True for the `D` row, false for the `S` row.
+        double: bool,
     },
     /// `fcsel`: a conditional select between two `D` registers.
     ///
@@ -1513,7 +1540,7 @@ pub enum Arm64Instruction {
     /// eight bytes of whichever source the condition picks, so `-0.0` and a NaN
     /// payload travel unchanged.
     FpConditionalSelect {
-        /// Destination `D` register.
+        /// Destination register, an `S` or a `D` by `double`.
         rd: u8,
         /// Source taken when the condition holds.
         rn: u8,
@@ -1521,6 +1548,8 @@ pub enum Arm64Instruction {
         rm: u8,
         /// The condition, read from the guest's flags.
         condition: Condition,
+        /// True for the `D` row, false for the `S` row.
+        double: bool,
     },
     /// `fcmp` or `fcmpe` on a `D` register against another `D` register or
     /// against zero: the comparison sets the condition flags, and the two
@@ -1538,13 +1567,16 @@ pub enum Arm64Instruction {
     },
     /// `fneg` or `fabs` on a `D` register: a sign-bit operation, not an
     /// arithmetic one.
+    /// `fneg` or `fabs`: a sign-bit operation, not an arithmetic one.
     FpNegate {
-        /// Destination `D` register.
+        /// Destination register, an `S` or a `D` by `double`.
         rd: u8,
-        /// Source `D` register.
+        /// Source register, of the same width.
         rn: u8,
         /// True for `fabs`, false for `fneg`.
         absolute: bool,
+        /// True for the `D` row, false for the `S` row.
+        double: bool,
     },
     /// `FMOV` between the floating-point register file and a general-purpose
     /// register, or between two floating-point registers.
@@ -3717,49 +3749,80 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
             // `sf=1` half is unallocated, and `type` 10 and 11 are the FP16 and
             // reserved rows.
             let opcode = (word >> 15) & 0x3f;
-            if sf == 0 && fp_type == 0b01 && (opcode == 1 || opcode == 2) {
-                // `fabs` and `fneg` on a `D` register: a sign-bit operation.
-                // The single-precision rows are refused with the rest.
+            // `type` names the precision of every row in this group: 00 is
+            // single, 01 is double, 10 is unallocated and 11 is the FP16 row.
+            // The half-precision rows stay refused: this engine has no
+            // half-precision register file, so a word that names one has no
+            // value it could compute.
+            let double = match fp_type {
+                0b00 => false,
+                0b01 => true,
+                _ => return Err(TranslationError::UnsupportedInstruction { word, offset }),
+            };
+            if sf == 0 && (opcode == 1 || opcode == 2) {
+                // `fabs` and `fneg`: a sign-bit operation at either precision.
                 let absolute = opcode == 1;
-                return Ok(Arm64Instruction::FpNegate { rd, rn, absolute });
+                return Ok(Arm64Instruction::FpNegate {
+                    rd,
+                    rn,
+                    absolute,
+                    double,
+                });
+            }
+            if sf == 0 && ((opcode == 4 && double) || (opcode == 5 && !double)) {
+                // `fcvt` between the two formats: `type` names the source
+                // precision and the opcode names the destination, and each of
+                // the two valid combinations is one direction. opcode 4 with
+                // `type` 01 is a single destination, opcode 5 with `type` 00 a
+                // double one. The other two combinations are unallocated and
+                // fall through to the refusal below, rather than being answered
+                // as the direction next to them.
+                return Ok(Arm64Instruction::FpConvertFormat {
+                    rd,
+                    rn,
+                    to_double: opcode == 5,
+                });
             }
             if sf == 0 && opcode == 0 {
-                match fp_type {
-                    0b00 => Some((FpMoveForm::ScalarToScalar, 4)),
-                    0b01 => Some((FpMoveForm::ScalarToScalar, 8)),
-                    _ => None,
-                }
+                Some((FpMoveForm::ScalarToScalar, if double { 8 } else { 4 }))
             } else {
                 None
             }
         } else if (word >> 10) & 0x7 == 0b100 && (word >> 5) & 0x1f == 0 {
-            // `fmov <Dd>, #imm8`: the immediate is in bits 20..13, `Rn` is zero
-            // and bits 12..10 are 100. `type` 01 is the double row; the single
-            // row shares the layout and is refused until it is measured.
-            if fp_type == 0b01 {
-                let imm8 = ((word >> 13) & 0xff) as u8;
-                return Ok(Arm64Instruction::FpMoveImmediate {
-                    rd,
-                    value: fmov_immediate(imm8, true),
-                });
-            }
-            None
+            // `fmov <Sd|Dd>, #imm8`: the immediate is in bits 20..13, `Rn` is
+            // zero and bits 12..10 are 100. `type` selects the width the
+            // expansion lands in, which is the whole of the difference between
+            // the two rows.
+            let double = match fp_type {
+                0b00 => false,
+                0b01 => true,
+                _ => return Err(TranslationError::UnsupportedInstruction { word, offset }),
+            };
+            let imm8 = ((word >> 13) & 0xff) as u8;
+            return Ok(Arm64Instruction::FpMoveImmediate {
+                rd,
+                value: fmov_immediate(imm8, double),
+                double,
+            });
         } else if (word >> 10) & 0x3 == 0b11 {
             // `fcsel`: the condition is the four bits above the group, and both
-            // sources and the destination are `D` registers.
-            if fp_type == 0b01 {
-                let Some(condition) = condition_code((word >> 12) & 0xf) else {
-                    return Err(TranslationError::UnsupportedInstruction { word, offset });
-                };
-                let rm = ((word >> 16) & 0x1f) as u8;
-                return Ok(Arm64Instruction::FpConditionalSelect {
-                    rd,
-                    rn,
-                    rm,
-                    condition,
-                });
-            }
-            None
+            // sources and the destination are registers of the row's precision.
+            let double = match fp_type {
+                0b00 => false,
+                0b01 => true,
+                _ => return Err(TranslationError::UnsupportedInstruction { word, offset }),
+            };
+            let Some(condition) = condition_code((word >> 12) & 0xf) else {
+                return Err(TranslationError::UnsupportedInstruction { word, offset });
+            };
+            let rm = ((word >> 16) & 0x1f) as u8;
+            return Ok(Arm64Instruction::FpConditionalSelect {
+                rd,
+                rn,
+                rm,
+                condition,
+                double,
+            });
         } else if (word >> 10) & 0x3f == 0b001000 {
             // Floating-point compare. Bit 3 selects the `#0.0` form, which names
             // no register in `Rm`; bit 4 selects the signaling `fcmpe`.
@@ -3785,25 +3848,33 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         } else if (word >> 10) & 0x3 == 0b10 {
             // Two-source group: the low two bits of `group` are the group, and
             // the four above them are the opcode, so the group is asked of its
-            // own two bits rather than of the whole field. `type` 01 is the double-precision row; the
-            // single-precision row (00) shares the layout and is refused until
-            // it is measured, and the FP16 and reserved rows are refused as
+            // own two bits rather than of the whole field. `type` selects the
+            // precision at 00 and 01; the FP16 and reserved rows are refused as
             // they are everywhere else.
-            if fp_type == 0b01 {
-                let opcode = (word >> 12) & 0xf;
-                let op = match opcode {
-                    0b0000 => Some(FpArithmeticOperation::Mul),
-                    0b0001 => Some(FpArithmeticOperation::Div),
-                    0b0010 => Some(FpArithmeticOperation::Add),
-                    0b0011 => Some(FpArithmeticOperation::Sub),
-                    // 1000 is `fnmul`, a negated product; it is a different
-                    // operation and is refused rather than answered as a product.
-                    _ => None,
-                };
-                if let Some(op) = op {
-                    let rm = ((word >> 16) & 0x1f) as u8;
-                    return Ok(Arm64Instruction::FpArithmetic { rd, rn, rm, op });
-                }
+            let double = match fp_type {
+                0b00 => false,
+                0b01 => true,
+                _ => return Err(TranslationError::UnsupportedInstruction { word, offset }),
+            };
+            let opcode = (word >> 12) & 0xf;
+            let op = match opcode {
+                0b0000 => Some(FpArithmeticOperation::Mul),
+                0b0001 => Some(FpArithmeticOperation::Div),
+                0b0010 => Some(FpArithmeticOperation::Add),
+                0b0011 => Some(FpArithmeticOperation::Sub),
+                // 1000 is `fnmul`, a negated product; it is a different
+                // operation and is refused rather than answered as a product.
+                _ => None,
+            };
+            if let Some(op) = op {
+                let rm = ((word >> 16) & 0x1f) as u8;
+                return Ok(Arm64Instruction::FpArithmetic {
+                    rd,
+                    rn,
+                    rm,
+                    op,
+                    double,
+                });
             }
             None
         } else if group == 0 {

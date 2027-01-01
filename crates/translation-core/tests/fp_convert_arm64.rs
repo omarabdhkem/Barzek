@@ -231,7 +231,6 @@ fn the_neighbouring_conversions_are_refused_by_name() {
         (0x9e64_0020u32, "fcvtas x0, d1 (rmode 10)"),
         (0x9e70_0020, "fcvtms x0, d1 (rmode 01)"),
         (0x9e68_0020, "fcvtps x0, d1 (rmode 00, opcode 101)"),
-        (0x1e22_c020, "fcvt d0, s1 (type 00)"),
         (0x9e20_0020, "scvtf x0, x1 into an integer register"),
     ] {
         let error = decode(word, 0).expect_err("the word is not one of the four modelled rows");

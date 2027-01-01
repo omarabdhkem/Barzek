@@ -519,25 +519,47 @@ impl ReferenceInterpreter {
                     }
                     next_pc
                 }
-                // `fadd`, `fsub`, `fmul` and `fdiv` on `D` registers: the
-                // reference computes the same operation with `f64`, and writes
-                // a whole sixteen-byte register with the upper half zeroed,
-                // because a write to a `D` register clears the upper half.
-                I::FpArithmetic { rd, rn, rm, op } => {
-                    let a = f64::from_le_bytes(
-                        memory.vector_register(rn as usize)[..8].try_into().unwrap(),
-                    );
-                    let b = f64::from_le_bytes(
-                        memory.vector_register(rm as usize)[..8].try_into().unwrap(),
-                    );
-                    let value = match op {
-                        FpArithmeticOperation::Add => a + b,
-                        FpArithmeticOperation::Sub => a - b,
-                        FpArithmeticOperation::Mul => a * b,
-                        FpArithmeticOperation::Div => a / b,
-                    };
+                // `fadd`, `fsub`, `fmul` and `fdiv` at either precision: the
+                // reference computes the same operation on `f32` or `f64`, and
+                // writes a whole sixteen-byte register with the bytes above the
+                // value's width zeroed, because a scalar write clears them.
+                I::FpArithmetic {
+                    rd,
+                    rn,
+                    rm,
+                    op,
+                    double,
+                } => {
                     let mut bytes = [0u8; 16];
-                    bytes[..8].copy_from_slice(&value.to_le_bytes());
+                    if double {
+                        let a = f64::from_le_bytes(
+                            memory.vector_register(rn as usize)[..8].try_into().unwrap(),
+                        );
+                        let b = f64::from_le_bytes(
+                            memory.vector_register(rm as usize)[..8].try_into().unwrap(),
+                        );
+                        let value = match op {
+                            FpArithmeticOperation::Add => a + b,
+                            FpArithmeticOperation::Sub => a - b,
+                            FpArithmeticOperation::Mul => a * b,
+                            FpArithmeticOperation::Div => a / b,
+                        };
+                        bytes[..8].copy_from_slice(&value.to_le_bytes());
+                    } else {
+                        let a = f32::from_le_bytes(
+                            memory.vector_register(rn as usize)[..4].try_into().unwrap(),
+                        );
+                        let b = f32::from_le_bytes(
+                            memory.vector_register(rm as usize)[..4].try_into().unwrap(),
+                        );
+                        let value = match op {
+                            FpArithmeticOperation::Add => a + b,
+                            FpArithmeticOperation::Sub => a - b,
+                            FpArithmeticOperation::Mul => a * b,
+                            FpArithmeticOperation::Div => a / b,
+                        };
+                        bytes[..4].copy_from_slice(&value.to_le_bytes());
+                    }
                     memory.set_vector_register(rd as usize, bytes);
                     next_pc
                 }
@@ -575,9 +597,30 @@ impl ReferenceInterpreter {
                     }
                     next_pc
                 }
-                I::FpMoveImmediate { rd, value } => {
+                I::FpMoveImmediate { rd, value, double } => {
                     let mut register = [0u8; 16];
-                    register[..8].copy_from_slice(&value.to_le_bytes());
+                    if double {
+                        register[..8].copy_from_slice(&value.to_le_bytes());
+                    } else {
+                        register[..4].copy_from_slice(&value.to_le_bytes()[..4]);
+                    }
+                    memory.set_vector_register(rd as usize, register);
+                    next_pc
+                }
+                // `fcvt` between the two formats: the value is rounded to the
+                // destination's precision, which is the architecture's current
+                // rounding mode - nearest, ties to even - the same one a Rust
+                // cast uses.
+                I::FpConvertFormat { rd, rn, to_double } => {
+                    let source = memory.vector_register(rn as usize);
+                    let mut register = [0u8; 16];
+                    if to_double {
+                        let value = f32::from_le_bytes(source[..4].try_into().unwrap()) as f64;
+                        register[..8].copy_from_slice(&value.to_le_bytes());
+                    } else {
+                        let value = f64::from_le_bytes(source[..8].try_into().unwrap()) as f32;
+                        register[..4].copy_from_slice(&value.to_le_bytes());
+                    }
                     memory.set_vector_register(rd as usize, register);
                     next_pc
                 }
@@ -586,6 +629,7 @@ impl ReferenceInterpreter {
                     rn,
                     rm,
                     condition,
+                    double,
                 } => {
                     let source = if condition_holds(nzcv, condition) {
                         rn
@@ -593,8 +637,9 @@ impl ReferenceInterpreter {
                         rm
                     };
                     let value = memory.vector_register(source as usize);
+                    let width = if double { 8 } else { 4 };
                     let mut destination = [0u8; 16];
-                    destination[..8].copy_from_slice(&value[..8]);
+                    destination[..width].copy_from_slice(&value[..width]);
                     memory.set_vector_register(rd as usize, destination);
                     next_pc
                 }
@@ -633,14 +678,24 @@ impl ReferenceInterpreter {
                 }
                 // `fneg` and `fabs`: the sign bit, not the value, so `-0.0`
                 // and a NaN payload come through unchanged.
-                I::FpNegate { rd, rn, absolute } => {
+                I::FpNegate {
+                    rd,
+                    rn,
+                    absolute,
+                    double,
+                } => {
                     let mut value = memory.vector_register(rn as usize);
+                    // The sign bit is the top bit of the value's own width: bit
+                    // 31 of the low word for an `S` register, bit 63 for a `D`.
+                    // Reaching for bit 63 on a single would read a byte the
+                    // value does not have.
+                    let sign = if double { 7 } else { 3 };
                     if absolute {
-                        value[7] &= 0x7f;
+                        value[sign] &= 0x7f;
                     } else {
-                        value[7] ^= 0x80;
+                        value[sign] ^= 0x80;
                     }
-                    value[8..].fill(0);
+                    value[if double { 8 } else { 4 }..].fill(0);
                     memory.set_vector_register(rd as usize, value);
                     next_pc
                 }
