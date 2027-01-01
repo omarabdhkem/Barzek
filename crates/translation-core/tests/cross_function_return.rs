@@ -5,7 +5,9 @@
 //! - `BL` writes `X30`.
 //! - `RET` returns to `X30`, from any function, including one in a different
 //!   translated body.
-//! - `X30 == 0` is the outermost return: leave to the host, no fault.
+//! - `X30 == HOST_FRAME` (`u64::MAX`) is the outermost return: leave to the
+//!   host, no fault. A return to zero is a return to an address no body starts
+//!   at, and faults.
 //! - An unknown return address is a refusal, never a fallthrough, a silent exit
 //!   to the host, or a jump to zero.
 //!
@@ -37,7 +39,7 @@ const RETURN_ADDRESS: u64 = 0x1008;
 /// 0x1004  bl  +0xfc              ; -> 0x1100, the callee's body
 /// 0x1008  add x0, x0, #1         ; runs only if the return landed here
 /// 0x100c  ldp x29, x30, [sp], #16
-/// 0x1010  ret                    ; -> X30 == 0, the outermost return
+/// 0x1010  ret                    ; -> X30 as entered, the outermost return
 /// ```
 const CALLER: &[u32] = &[
     0xa9bf_7bfd, // stp x29, x30, [sp, #-16]!
@@ -115,8 +117,17 @@ fn the_callee_returns_to_the_instruction_after_the_call() {
         .execution_plan()
         .expect("the interpreter returns a plan");
     let mut interpreter_memory = GuestMemory::new().expect("guest memory");
+    // Both sides start from the same state, X30 included: a host entry hands
+    // the body the host frame, and the reference model has to be given it here
+    // because its own entry point zeroes X30.
+    let mut entry_state = translation_core::interpreter::GuestState {
+        registers: [0u64; 31],
+        sp: interpreter_memory.stack_pointer(),
+        flags: Default::default(),
+    };
+    entry_state.registers[30] = translation_core::HOST_FRAME;
     let interpreter_state = plan
-        .execute_with_state([0; 6], &mut interpreter_memory, 1_000_000)
+        .execute_from_state(&entry_state, &mut interpreter_memory, 1_000_000)
         .expect("the interpreter must run the two-body unit");
 
     assert_eq!(
@@ -136,6 +147,9 @@ fn the_callee_returns_to_the_instruction_after_the_call() {
     let mut memory = GuestMemory::new().expect("guest memory");
     let mut context = GuestContext::entered_at(CALLER_ADDRESS);
     context.registers = [0u64; 31];
+    // A direct entry is a host entry: X30 carries the host frame, which is the
+    // address the caller's own `ret` names to end the unit.
+    context.registers[30] = translation_core::HOST_FRAME;
     context.sp = memory.stack_pointer();
     context.flags = 0;
     context.thread_pointer = 0;
@@ -163,12 +177,14 @@ fn the_callee_returns_to_the_instruction_after_the_call() {
          got {result}"
     );
     assert_eq!(
-        context.registers[30], 0,
-        "the caller's own `ret` must be the outermost return, leaving X30 at 0; got {:#x}",
+        context.registers[30],
+        translation_core::HOST_FRAME,
+        "the block was entered directly, not through a chain root, so the caller's own `ret` \
+         hands back the host frame it was entered with; got {:#x}",
         context.registers[30]
     );
 
-    // The whole final state must match the interpreter, not only the result.
+    // The final state must match the interpreter, not only the result.
     assert_eq!(
         context.registers, interpreter_state.registers,
         "the translated unit must leave the same register file as the interpreter"
@@ -223,6 +239,9 @@ fn a_self_call_terminates_through_the_budget_or_the_stack_guard() {
     let mut memory = GuestMemory::new().expect("guest memory");
     let mut context = GuestContext::entered_at(CALLER_ADDRESS);
     context.registers = [0u64; 31];
+    // A direct entry is a host entry: X30 carries the host frame, which is the
+    // address the caller's own `ret` names to end the unit.
+    context.registers[30] = translation_core::HOST_FRAME;
     context.sp = memory.stack_pointer();
     context.flags = 0;
     context.thread_pointer = 0;
@@ -313,6 +332,9 @@ fn a_return_to_the_end_of_a_body_is_refused_by_both_backends() {
     let mut memory = GuestMemory::new().expect("guest memory");
     let mut context = GuestContext::entered_at(CALLER_ADDRESS);
     context.registers = [0u64; 31];
+    // A direct entry is a host entry: X30 carries the host frame, which is the
+    // address the caller's own `ret` names to end the unit.
+    context.registers[30] = translation_core::HOST_FRAME;
     context.sp = memory.stack_pointer();
     context.flags = 0;
     context.thread_pointer = 0;
@@ -383,6 +405,9 @@ fn a_return_to_a_mid_body_address_is_refused_by_both_backends() {
     let mut memory = GuestMemory::new().expect("guest memory");
     let mut context = GuestContext::entered_at(CALLER_ADDRESS);
     context.registers = [0u64; 31];
+    // A direct entry is a host entry: X30 carries the host frame, which is the
+    // address the caller's own `ret` names to end the unit.
+    context.registers[30] = translation_core::HOST_FRAME;
     context.sp = memory.stack_pointer();
     context.flags = 0;
     context.thread_pointer = 0;
@@ -447,6 +472,9 @@ fn bodies_may_be_given_in_descending_address_order() {
     let mut memory = GuestMemory::new().expect("guest memory");
     let mut context = GuestContext::entered_at(CALLER_ADDRESS);
     context.registers = [0u64; 31];
+    // A direct entry is a host entry: X30 carries the host frame, which is the
+    // address the caller's own `ret` names to end the unit.
+    context.registers[30] = translation_core::HOST_FRAME;
     context.sp = memory.stack_pointer();
     context.flags = 0;
     context.thread_pointer = 0;
@@ -490,6 +518,9 @@ fn a_body_falling_off_the_end_faults_the_same_on_both_paths() {
         let mut memory = GuestMemory::new().expect("guest memory");
         let mut context = GuestContext::entered_at(CALLER_ADDRESS);
         context.registers = [0u64; 31];
+        // A direct entry is a host entry: X30 carries the host frame, which is the
+        // address the caller's own `ret` names to end the unit.
+        context.registers[30] = translation_core::HOST_FRAME;
         context.sp = memory.stack_pointer();
         context.flags = 0;
         context.thread_pointer = 0;
@@ -525,6 +556,9 @@ fn a_body_falling_off_the_end_faults_the_same_on_both_paths() {
     let mut memory = GuestMemory::new().expect("guest memory");
     let mut context = GuestContext::entered_at(CALLER_ADDRESS);
     context.registers = [0u64; 31];
+    // A direct entry is a host entry: X30 carries the host frame, which is the
+    // address the caller's own `ret` names to end the unit.
+    context.registers[30] = translation_core::HOST_FRAME;
     context.sp = memory.stack_pointer();
     context.flags = 0;
     context.thread_pointer = 0;

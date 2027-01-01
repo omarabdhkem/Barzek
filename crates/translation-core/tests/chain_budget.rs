@@ -342,7 +342,7 @@ fn a_return_to_an_address_no_body_starts_at_faults() {
 /// the chain's result is the value the chain start gave it. Between them the two
 /// values say that a nested call does not disturb the caller's link register.
 #[test]
-fn a_chain_start_clears_x30_and_a_nested_call_does_not_disturb_it() {
+fn a_chain_start_hands_x30_the_host_frame_and_a_nested_call_does_not_disturb_it() {
     let mut map = CodeMap::new();
     // 0x1000: stp x29, x30, [sp, #-16]!; bl 0x2000
     map.insert(
@@ -389,8 +389,9 @@ fn a_chain_start_clears_x30_and_a_nested_call_does_not_disturb_it() {
 
     assert_eq!(fault, 0, "no fault");
     assert_eq!(
-        result, 0,
-        "the caller's X30 is the value the chain start gave it"
+        result,
+        translation_core::HOST_FRAME,
+        "the caller's X30 is the host frame the chain start gave it"
     );
     assert_eq!(
         callee_saw, 0x1008,

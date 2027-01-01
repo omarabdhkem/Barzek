@@ -134,9 +134,9 @@ pub enum TranslationError {
     },
     /// A return whose `X30` names no instruction any call in the unit returns to.
     ///
-    /// `X30 == 0` is the outermost return and is not this case. Anything else
-    /// that resolves to no call site is a named refusal rather than a
-    /// fallthrough, a silent exit to the host or a jump to zero.
+    /// `X30 == HOST_FRAME` is the outermost return and is not this case.
+    /// Anything else that resolves to no call site is a named refusal rather
+    /// than a fallthrough, a silent exit to the host or a jump to zero.
     #[error("return to {target:#x}, which is not the instruction after any call in the unit")]
     UnresolvedReturnTarget {
         /// The address `X30` held.

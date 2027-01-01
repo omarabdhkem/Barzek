@@ -31,7 +31,7 @@ pub use interpreter::{
     ExecutionPlan, ExecutionState, MAX_EXECUTION_STEPS, Nzcv, ReferenceInterpreter,
 };
 pub use memory::GuestMemory;
-pub use runtime::{CALL_TARGET_FAULT, EngineError, Outcome, TranslationRuntime};
+pub use runtime::{CALL_TARGET_FAULT, EngineError, HOST_FRAME, Outcome, TranslationRuntime};
 /// The commit this engine was built from, stamped at build time.
 ///
 /// A run that cannot name its engine cannot be attributed: a binary newer than
