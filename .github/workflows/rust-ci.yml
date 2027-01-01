@@ -93,6 +93,11 @@ jobs:
         # rather than inherited from whatever the image happens to carry.
         env:
           OEM_REQUIRE_CROSS_TOOLCHAIN: "1"
+          # The range the identity check reads. Without it the script falls back
+          # to origin/main, which is HEAD after checkout on a push, so the range
+          # is empty and the check reports "nothing to check" and passes. The
+          # other three repositories pass this and this one did not.
+          COMMIT_IDENTITY_BASE: ${{ github.event.before || github.event.pull_request.base.sha }}
         run: ./scripts/check.sh
 
   differential:

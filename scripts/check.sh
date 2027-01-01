@@ -102,6 +102,13 @@ step "commit identity: every commit in the range being pushed is authored by the
 # it refuses to pass when it cannot see them rather than skipping.
 python3 scripts/check-commit-identity.py
 
+step "commit identity: the check itself refuses a stranger and reports an empty range"
+# The check passes on an empty range, and an empty range is what a caller gets
+# by accident: the fallback is origin/main, which is HEAD after checkout on a
+# push. So the check is tested rather than trusted - three throwaway
+# repositories, one stranger's commit, one of the owner's, one empty.
+python3 scripts/test-check-commit-identity.py
+
 step "format"
 cargo fmt --all -- --check
 
