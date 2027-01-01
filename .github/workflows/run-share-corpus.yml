@@ -132,21 +132,22 @@ jobs:
         run: cargo build --release --example run_share --locked
 
       - name: Download the pinned corpus and write its manifests
-        # blocker-report.py is a report: it exits non-zero when its own claims do
-        # not reconcile, which is a fact about the blocker table and not about the
-        # manifests this job needs. So its status is reported and not obeyed, and
-        # what this step requires is the five manifests themselves - missing one
-        # fails here with its name rather than as an empty table later.
+        # blocker-report.py exits non-zero when its own claims do not reconcile, and
+        # this step obeys that status: the reconciliation is a gate, not a note. It
+        # used to be run with its status discarded, which made it the one check in the
+        # set that could not fail the build - a reader saw a check in the job and a
+        # comment saying it was only a report, and "documented" read as
+        # "load-bearing". Now a report whose three buckets do not reconcile the total
+        # fails the job, with the residual and its sign in the message.
+        #
+        # The manifests are written by the same run, so a failure here still leaves
+        # them on disk for a reader who needs to see what the table was built from.
         run: |
           set -euo pipefail
-          status=0
           python3 scripts/blocker-report.py \
             --library libc6 --library zlib1g --library libsqlite3-0 \
             --library libssl3t64 --library libstdc++6 \
-            --json-out /tmp/blocker-report.json || status=$?
-          if [ "$status" -ne 0 ]; then
-            echo "blocker-report.py exited $status; its report is not this job's result, the manifests are" >&2
-          fi
+            --json-out /tmp/blocker-report.json
           for library in libc6 zlib1g libsqlite3-0 libssl3t64 libstdc++6; do
             manifest="/tmp/barzek-blocker-corpus/$library.manifest"
             if [ ! -s "$manifest" ]; then
