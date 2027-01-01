@@ -244,19 +244,30 @@ def main(argv):
             detail = subprocess.run(
                 [QEMU, "-strace", "-d", "guest_errors", out],
                 capture_output=True, timeout=120)
-            lines = [line.strip() for line in
-                     detail.stderr.decode("utf-8", "replace").splitlines() if line.strip()]
+            err_lines = [line.strip() for line in
+                         detail.stderr.decode("utf-8", "replace").splitlines() if line.strip()]
+            out_lines = [line.strip() for line in
+                         detail.stdout.decode("utf-8", "replace").splitlines() if line.strip()]
             signal_line = "qemu died on signal %d" % (-run.returncode)
-            if lines:
-                signal_line += ": last " + " | ".join(lines[-4:])[:400]
-            else:
-                signal_line += ": and the guest made no syscall it could print"
+            # Both streams, counted before they are read: an empty trace is only
+            # meaningful if it is known which stream was empty, and qemu has
+            # changed where it writes this between builds.
+            signal_line += " (strace: %d stderr lines, %d stdout lines)" % (
+                len(err_lines), len(out_lines))
+            if err_lines:
+                signal_line += ": last " + " | ".join(err_lines[-4:])[:400]
+            elif out_lines:
+                signal_line += ": stdout last " + " | ".join(out_lines[-4:])[:400]
             # An empty guest trace is ambiguous on its own - either the guest made
             # no syscall or qemu died before it could print one - so the host side
             # is traced too. The pair separates the three states that matter: the
             # guest reached the call and died in it, the guest died before the
             # call, or qemu died in its own setup before the guest ran at all.
             host_strace = shutil.which("strace")
+            if not host_strace:
+                # Said out loud rather than skipped: an absent tool and an empty
+                # trace look identical in a report that only prints the trace.
+                signal_line += "; no host strace on this runner"
             if host_strace:
                 trace_path = os.path.join(directory, "host.trace")
                 subprocess.run(
