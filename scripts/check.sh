@@ -140,6 +140,9 @@ if [ "$fast" -eq 0 ]; then
   step "build release"
   cargo build --workspace --release --locked
 
+  # The release profile carries overflow-checks = true on purpose, set in the
+  # workspace Cargo.toml. Do not turn it off for speed: a release run that cannot
+  # panic the way debug does is a green run that measured less than it claims.
   step "tests (release): build, then every test binary must be newer than the tree"
   build_tests "--release" "$(mktemp)"
 
