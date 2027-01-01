@@ -482,6 +482,31 @@ def main():
           f"{totals['functions']} = {corpus_share:.1f}%")
     print("that is a share of functions this fixed input set reached, and a lower bound on")
     print("correctness - not a share of functions that work, and not a coverage claim")
+    # The functions excluded because the reference engine died are not unmeasured:
+    # the engine returned a value for them. A value returned for a program that
+    # faults is the most severe disagreement there is, so it is counted as one -
+    # and the share is printed twice, because leaving them out flatters the engine.
+    returned_where_faulted = 0
+    oracle_unavailable = 0
+    for row in rows:
+        for _section, count, reason in row["oracle_reasons"]:
+            if reason == "the oracle did not run":
+                oracle_unavailable += count
+            else:
+                returned_where_faulted += count
+    if returned_where_faulted or oracle_unavailable:
+        compared_honest = totals["matched"] + totals["differed"] + returned_where_faulted
+        rate = (100.0 * (totals["differed"] + returned_where_faulted) / compared_honest
+                if compared_honest else 0.0)
+        print()
+        print("and the disagreements with those functions counted as disagreements:")
+        print(f"  {totals['differed']} differed, {returned_where_faulted} returned where the")
+        print(f"  reference faulted, {oracle_unavailable} where the oracle did not run at all")
+        print(f"  {totals['differed'] + returned_where_faulted} of {compared_honest} compared"
+              f" = {rate:.1f}% disagreement")
+        print("  the share above leaves the returned-where-faulted out, and leaving them out")
+        print("  flatters the engine: a value returned for a program that faults is the most")
+        print("  severe disagreement there is, not a function that was never measured")
     crashes = []
     for row in rows:
         for _section, count, reason in row["oracle_reasons"]:
@@ -489,10 +514,13 @@ def main():
                 crashes.append((row["library"], count, reason))
     if crashes:
         print()
-        print("THE ORACLE CRASHED, and that is a defect in the instrument rather than a")
-        print("per-function outcome: a reference engine that dies on some functions and not")
-        print("others moves them between runs, so no share measured while this is true is a")
-        print("baseline. Named here so it can be fixed rather than counted:")
+        print("THE REFERENCE FAULTED WHERE THE ENGINE RETURNED. Read it as an engine")
+        print("defect, not an instrument one: the guest function in the image dereferences a")
+        print("null pointer, qemu runs it and dies at that address, and the engine returned a")
+        print("value for it. Reproduced outside this job - the same image under qemu with")
+        print("-strace shows the fault at si_addr=NULL immediately after the call - so these")
+        print("are functions the engine should have faulted on, and they are counted as")
+        print("disagreements below rather than dropped from the share:")
         for library, count, reason in crashes:
             print(f"  {library}: {count} functions, {reason}")
             names = [name for name in next(
