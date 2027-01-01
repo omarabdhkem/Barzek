@@ -149,6 +149,12 @@ def build(bodies, entry):
     return header + phdr + padding + bytes(segment)
 
 QEMU = os.environ.get("QEMU_AARCH64", "qemu-aarch64-static")
+# A second qemu build, used only to answer one question: does this build die where
+# the first one does? Everything else about the run is held constant - the same
+# image, the same flags, this same script - because a comparison that changes two
+# things answers a question nobody asked. When it is unset the oracle behaves
+# exactly as before.
+QEMU_ALT = os.environ.get("QEMU_ALT")
 # Argument registers the caller overrides, for localizing a disagreement.
 OVERRIDES = {}
 
@@ -236,6 +242,18 @@ def main(argv):
             signal_line = "qemu died on signal %d" % (-run.returncode)
             if lines:
                 signal_line += ": " + " | ".join(lines[:2])
+            if QEMU_ALT:
+                # The same image, the same flags, a different build. A death here
+                # is a death under both builds and means the image is the suspect;
+                # an answer here means the first build is.
+                alt = subprocess.run([QEMU_ALT, out], capture_output=True, timeout=120)
+                if alt.returncode == 0 and len(alt.stdout) >= 8:
+                    returned = struct.unpack("<Q", alt.stdout[:8])[0]
+                    region = alt.stdout[8:8 + INPUT_SIZE]
+                    signal_line += "; the second build answered x0=%#x region=%#x" % (
+                        returned, digest(region))
+                else:
+                    signal_line += "; the second build died too (return %d)" % alt.returncode
             print("no-answer %s" % signal_line)
             return 0
         print("no-answer %s" % (reason[0] if reason else "qemu exited %d" % run.returncode))
