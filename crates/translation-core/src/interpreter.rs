@@ -1141,6 +1141,57 @@ impl ReferenceInterpreter {
                     memory.set_vector_register(rd as usize, out);
                     next_pc
                 }
+                I::NarrowArithmetic {
+                    rd,
+                    rn,
+                    rm,
+                    q,
+                    size,
+                    subtract,
+                    round,
+                } => {
+                    // The manual's loop, lane by lane: add or subtract the two
+                    // source elements at their own width, add the rounding
+                    // constant when the form asks for it, shift the sum right
+                    // by one destination element and keep that many bits. The
+                    // sources are whole 128-bit registers either way; `q` picks
+                    // which half of the destination receives the result, and
+                    // the lower half is cleared when it is the upper one being
+                    // written.
+                    let first = memory.vector_register(rn as usize);
+                    let second = memory.vector_register(rm as usize);
+                    let element = usize::from(size);
+                    let source_element = element * 2;
+                    let shift = (element * 8) as u32;
+                    let mask = (1u64 << shift) - 1;
+                    let rounding = if round { 1u64 << (shift - 1) } else { 0 };
+                    let mut out = if q {
+                        memory.vector_register(rd as usize)
+                    } else {
+                        [0u8; 16]
+                    };
+                    let base = if q { 8 } else { 0 };
+                    for lane in 0..(8 / element) {
+                        let at = lane * source_element;
+                        let mut left = 0u64;
+                        let mut right = 0u64;
+                        for byte in 0..source_element {
+                            left |= u64::from(first[at + byte]) << (byte * 8);
+                            right |= u64::from(second[at + byte]) << (byte * 8);
+                        }
+                        let sum = if subtract {
+                            left.wrapping_sub(right)
+                        } else {
+                            left.wrapping_add(right)
+                        };
+                        let narrowed = sum.wrapping_add(rounding) >> shift & mask;
+                        let bytes = narrowed.to_le_bytes();
+                        let into = base + lane * element;
+                        out[into..into + element].copy_from_slice(&bytes[..element]);
+                    }
+                    memory.set_vector_register(rd as usize, out);
+                    next_pc
+                }
                 I::VectorLoadStructure {
                     rt,
                     rn,

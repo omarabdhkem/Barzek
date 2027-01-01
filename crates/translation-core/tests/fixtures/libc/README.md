@@ -219,3 +219,16 @@ Two caller details cost a run each and are worth repeating: the name buffer has
 to be writable, because the body writes a NUL through the pointer `strchr`
 returns for the `@`; and the region has to be longer than the string, because
 `strchr` and `strnlen` load a whole vector from the aligned address.
+
+## `strlen-narrow.aarch64.bin`, the fifth body
+
+168 bytes (42 words) cut from the same object, the FDE range
+`0xa44c0..0xa4568`: an unnamed strlen variant that `envz_merge` reaches with a
+`bl` from `0x9bd08`. It is the body that refused word `0x0e214022` at `+0x68`
+and again at `+0x7c`, which capstone reads as `addhn v2.8b, v1.8h, v1.8h`.
+
+- Extraction: `dd if=libc.so.6 of=strlen-narrow.aarch64.bin bs=1 skip=$((0xa44c0)) count=168`
+- Digest, asserted by `tests/strlen_narrow_arm64.rs`:
+  `9e2736c4a924ccd9875fae2babdba035768fd091703eec6da1a72dcba2988d8f`
+- The test calls it as a `strlen` and holds both backends to the input's own
+  length, at four offsets that reach its four paths.

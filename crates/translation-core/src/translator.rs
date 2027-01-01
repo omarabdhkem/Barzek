@@ -25,7 +25,7 @@ use crate::memory::GuestMemory;
 /// code map hands a unit change shape, because the key names the entry and not
 /// the bytes: a body that now ends earlier, or a fragment that is now a body of
 /// its own, emits different code for the same entry offset and the same version.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 107;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 108;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -1042,6 +1042,7 @@ fn discover_unit_blocks(
             | Arm64Instruction::VectorDuplicate { .. }
             | Arm64Instruction::VectorDuplicateGeneral { .. }
             | Arm64Instruction::NarrowShift { .. }
+            | Arm64Instruction::NarrowArithmetic { .. }
             | Arm64Instruction::VectorCompareZero { .. }
             | Arm64Instruction::VectorExtract { .. }
             | Arm64Instruction::VectorWriteback { .. }
@@ -1653,6 +1654,7 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::VectorLoadStructurePair { .. }
             | Arm64Instruction::NarrowShift { .. }
             | Arm64Instruction::VectorWriteback { .. }
+            | Arm64Instruction::NarrowArithmetic { .. }
             | Arm64Instruction::VectorCompareZero { .. }
             | Arm64Instruction::VectorExtract { .. }
             // The 128-bit vector pair, offset form only: the image's class is
@@ -1948,6 +1950,7 @@ fn discover_basic_blocks(
             | Arm64Instruction::VectorDuplicate { .. }
             | Arm64Instruction::VectorDuplicateGeneral { .. }
             | Arm64Instruction::NarrowShift { .. }
+            | Arm64Instruction::NarrowArithmetic { .. }
             | Arm64Instruction::VectorCompareZero { .. }
             | Arm64Instruction::VectorWriteback { .. }
             | Arm64Instruction::VectorLoadStructure { .. }
@@ -4087,6 +4090,15 @@ impl Encoder {
                 store,
                 post,
             } => self.lower_vector_writeback(rt, rn, offset, store, post),
+            Arm64Instruction::NarrowArithmetic {
+                rd,
+                rn,
+                rm,
+                q,
+                size,
+                subtract,
+                round,
+            } => self.lower_narrow_arithmetic(rd, rn, rm, q, size, subtract, round),
             Arm64Instruction::VectorCompareZero { rd, rn, q } => {
                 self.lower_vector_compare_zero(rd, rn, q)
             }
@@ -4633,6 +4645,102 @@ impl Encoder {
         // mov qword [r9 + 8], 0: SHRN writes the lower half and clears the rest.
         self.code
             .extend_from_slice(&[0x49, 0xc7, 0x41, 0x08, 0, 0, 0, 0]);
+    }
+
+    /// `ADDHN`/`SUBHN`/`RADDHN`/`RSUBHN`: two source elements added or
+    /// subtracted at their own width, the sum shifted right by one destination
+    /// element, and the low bits of that kept.
+    ///
+    /// Lane by lane over the three vector registers, for the reason the whole
+    /// milestone gives: the host has no instruction that narrows across a lane
+    /// boundary the way these do, and a lane-by-lane lowering can be checked
+    /// against the manual's loop. The sources are whole registers and `size` is
+    /// the destination element width, so a lane reads `2 * size` bytes and
+    /// writes `size`.
+    ///
+    /// The arithmetic is done at 64 bits whatever the element width, and the
+    /// bits above one element are allowed to be garbage: the shift and the
+    /// store keep exactly the destination element's bits, which is the high
+    /// half of the source-wide sum. A subtraction that borrows is the same
+    /// question - `a - b` in two's complement shifted right by the element
+    /// width carries the borrow through every bit above it, so the bits that
+    /// survive the store are the ones the architecture defines.
+    #[allow(clippy::too_many_arguments)] // one parameter per decoded field
+    fn lower_narrow_arithmetic(
+        &mut self,
+        rd: u8,
+        rn: u8,
+        rm: u8,
+        q: bool,
+        size: u8,
+        subtract: bool,
+        round: bool,
+    ) {
+        debug_assert!(
+            matches!(size, 1 | 2 | 4),
+            "the element sizes the decoder accepts"
+        );
+        self.vector_address_into(R9, rn);
+        self.vector_address_into(R10, rm);
+        self.vector_address_into(R8, rd);
+        let source_element = size * 2;
+        let shift = size * 8;
+        let base: u8 = if q { 8 } else { 0 };
+        for lane in 0..8 / size {
+            let from = lane * source_element;
+            // Load one source element of each operand, zero-extended to 64 bits.
+            match size {
+                1 => {
+                    // movzx eax, word [r9 + from] / movzx edx, word [r10 + from]
+                    self.code.extend_from_slice(&[0x41, 0x0f, 0xb7, 0x41, from]);
+                    self.code.extend_from_slice(&[0x41, 0x0f, 0xb7, 0x52, from]);
+                }
+                2 => {
+                    // mov eax, [r9 + from] / mov edx, [r10 + from], both zero-extending
+                    self.code.extend_from_slice(&[0x41, 0x8b, 0x41, from]);
+                    self.code.extend_from_slice(&[0x41, 0x8b, 0x52, from]);
+                }
+                _ => {
+                    // mov rax, [r9 + from] / mov rdx, [r10 + from]
+                    self.code.extend_from_slice(&[0x49, 0x8b, 0x41, from]);
+                    self.code.extend_from_slice(&[0x49, 0x8b, 0x52, from]);
+                }
+            }
+            // add rax, rdx / sub rax, rdx
+            if subtract {
+                self.code.extend_from_slice(&[0x48, 0x29, 0xd0]);
+            } else {
+                self.code.extend_from_slice(&[0x48, 0x01, 0xd0]);
+            }
+            if round {
+                let constant = 1u32 << (shift - 1);
+                if size == 4 {
+                    // `add rax, imm32` sign-extends, and 0x8000_0000 sign-extends
+                    // to a negative number, so the constant goes through a
+                    // register instead of an immediate.
+                    self.code.extend_from_slice(&[0xba]);
+                    self.code.extend_from_slice(&constant.to_le_bytes());
+                    self.code.extend_from_slice(&[0x48, 0x01, 0xd0]);
+                } else {
+                    self.code.extend_from_slice(&[0x48, 0x05]);
+                    self.code.extend_from_slice(&constant.to_le_bytes());
+                }
+            }
+            // shr rax, shift
+            self.code.extend_from_slice(&[0x48, 0xc1, 0xe8, shift]);
+            // Store the low `size` bytes into the destination half.
+            let into = base + lane * size;
+            match size {
+                1 => self.code.extend_from_slice(&[0x41, 0x88, 0x40, into]),
+                2 => self.code.extend_from_slice(&[0x66, 0x41, 0x89, 0x40, into]),
+                _ => self.code.extend_from_slice(&[0x41, 0x89, 0x40, into]),
+            }
+        }
+        if !q {
+            // The non-`2` form writes the lower half and clears the upper one.
+            self.code
+                .extend_from_slice(&[0x49, 0xc7, 0x40, 0x08, 0, 0, 0, 0]);
+        }
     }
 
     /// `LDR Qt, [Xn, #imm]!`: the base moves first, then sixteen bytes are read
