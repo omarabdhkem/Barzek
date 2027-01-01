@@ -32,6 +32,7 @@ the other validation steps on every pull request.
 - [The corpus runs](./MILESTONE-CORPUS-RUNS.md): the milestone after the repair - libc loads, glibc's own `jrand48_r` runs through the engine, and the answer is compared with `qemu-aarch64` - with the funnel that chose the specimen, the measured count of bodies at addresses no symbol names, the six steps and the test each one names, and what is deliberately out of it.
 - [Advanced SIMD](./MILESTONE-ADVANCED-SIMD.md): the next milestone - the four string bodies glibc's vector code hides in, `strchr`, `strnlen` and `strncpy`'s two unnamed callees - each with the word it refuses on, the six steps and the test that decides each, the lane-by-lane lowering and the speed claim it does not make, and what is deliberately not in it.
 - [Slice: the run-share harness](./SLICE-M6B-CORPUS-SHARE.md): the acceptance criteria for completing M6b - the control library, the oracle half and the corpus share - written before the code, with what it deliberately leaves out and the refusal-cost decision recorded.
+- [The next milestone](./MILESTONE-NEXT.md): what the corpus says the engine is short of - the class table and the four versions of it that were the instrument rather than the engine, the 1.2% disagreement rate and the 17.4% share that is not a coverage claim, the 0.08 percentage point floor as the resolution of the instrument, four separable slices each with its acceptance sentence, and the beta scope question as one question with both branches and a recommendation.
 
 ## The problem statements and the methods
 
