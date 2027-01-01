@@ -139,7 +139,7 @@ fn main() {
             println!("refused code map");
             return;
         };
-        let runtime = TranslationRuntime::new(map);
+        let mut runtime = TranslationRuntime::new(map);
         if let Some(error) = runtime.translates(address).err() {
             let alone = code_map_from_bodies(&[(address, code.to_vec())], &library.slots);
             let alone_ok =
@@ -149,7 +149,7 @@ fn main() {
                 return;
             }
         }
-        match enter(&runtime, address, arguments_for_entry, &[]) {
+        match enter(&mut runtime, address, arguments_for_entry, &[]) {
             Ok((returned, digest, region)) => println!(
                 "returned x0={returned:#x} region={digest:#x} bytes={}",
                 region
@@ -641,7 +641,7 @@ fn loaded_map_counts(
         .map_err(|error| format!("ifuncs: {error}"))?;
     let loaded = set.root();
     let map = code_map_for(loaded).map_err(|error| format!("{error}"))?;
-    let runtime = TranslationRuntime::new(map);
+    let mut runtime = TranslationRuntime::new(map);
     let mut memory = GuestMemory::new().map_err(|error| format!("guest memory: {error}"))?;
     // The guest has to be able to read its own library: a function that loads a
     // constant through its own address, or reads a global, finds the bytes only
@@ -713,7 +713,7 @@ fn loaded_map_counts(
         }
         let objects: Vec<&translation_core::guest::elf::LoadedLibrary> =
             set.objects().iter().collect();
-        match enter(&runtime, symbol.address, input_set, &objects) {
+        match enter(&mut runtime, symbol.address, input_set, &objects) {
             Ok((answer, region, _bytes)) => {
                 returned += 1;
                 if let Some(script) = oracle.as_deref()
@@ -817,6 +817,10 @@ fn loaded_map_counts(
 /// class of address a memory fault touched, or the refusal it carried. A list of
 /// function names is not a breakdown.
 fn classify_fault(reason: &str) -> String {
+    // The producer line is a diagnosis, not a class: it carries an address and a
+    // register name, and left in the key it would split one fault class into one
+    // row per function.
+    let reason = reason.split(" |producer: ").next().unwrap_or(reason);
     let Some(rest) = reason.strip_prefix("fault on a guest memory access at ") else {
         if reason.contains("raised an exception") {
             return "the guest raised an exception (an svc, which the engine surfaces rather than issues)".to_owned();
@@ -887,6 +891,174 @@ fn where_the_address_falls(address: u64, spans: &[(u64, u64)]) -> String {
         return "inside a region the guest was given".to_owned();
     }
     "in none of the regions the guest was given".to_owned()
+}
+
+/// The reason line, with the producer appended after a separator the fault
+/// classifier ignores, so a diagnosis never becomes a fault class of its own.
+fn fault_reason(
+    address: Option<u64>,
+    pc: Option<u64>,
+    class: Option<String>,
+    diagnosis: &Producer,
+) -> String {
+    let kind = diagnosis.kind;
+    let detail = &diagnosis.detail;
+    match (address, pc, class) {
+        (Some(address), Some(pc), Some(class)) => format!(
+            "fault on a guest memory access at {address:#x}, at {pc:#x} [{class}; {kind}] |producer: {detail}"
+        ),
+        (Some(address), None, Some(class)) => format!(
+            "fault on a guest memory access at {address:#x} [{class}; {kind}] |producer: {detail}"
+        ),
+        _ => format!("fault on a guest memory access [{kind}] |producer: {detail}"),
+    }
+}
+
+/// What the report can say about who produced the address a fault used.
+struct Producer {
+    /// The base register this run's ring could not speak about, when the
+    /// register that faulted was not the watched one.
+    unwatched: Option<u8>,
+    /// A coarse kind for the class the fault belongs to, so a fault inside a
+    /// region and one outside are counted in the same terms.
+    kind: &'static str,
+    /// The sentence a reader follows: which register, what it held, and which
+    /// instruction last wrote it.
+    detail: String,
+}
+
+/// Name the register that held the faulting address, what it held, and the most
+/// recent recorded write to it - or say plainly that nothing was recorded.
+fn producer_of(
+    runtime: &TranslationRuntime,
+    memory: &GuestMemory,
+    context: &GuestContext,
+    pc: Option<u64>,
+) -> Producer {
+    let Some(pc) = pc else {
+        return Producer {
+            unwatched: None,
+            kind: "the fault recorded no instruction address",
+            detail: "the fault recorded no instruction address, so no base register can be named"
+                .to_owned(),
+        };
+    };
+    let Ok(word) = memory.read_width(pc, 4) else {
+        return Producer {
+            unwatched: None,
+            kind: "the faulting instruction could not be read",
+            detail: format!(
+                "the word at {pc:#x} could not be read, so the base register is unknown"
+            ),
+        };
+    };
+    let word = word as u32;
+    let Some(register) = base_register_of(word) else {
+        return Producer {
+            unwatched: None,
+            kind: "the faulting instruction names no base register",
+            detail: format!(
+                "the instruction at {pc:#x} is {word:#010x}, not a load or store register form, so it names no base register"
+            ),
+        };
+    };
+    let (name, held) = if register == 31 {
+        ("sp".to_owned(), context.sp)
+    } else {
+        (
+            format!("x{register}"),
+            context.registers[usize::from(register)],
+        )
+    };
+    let head = format!("the instruction at {pc:#x} is {word:#010x}, base {name} = {held:#x}");
+    let watched = runtime.watched_register();
+    if watched != Some(register) {
+        let watching = match watched {
+            Some(other) => format!("x{other}"),
+            None => "no register".to_owned(),
+        };
+        return Producer {
+            unwatched: Some(register),
+            kind: "the ring was watching another register",
+            detail: format!("{head}; the ring was watching {watching}, not {name}"),
+        };
+    }
+    let history = memory.register_history();
+    let Some((writer_pc, value)) = history.last().copied() else {
+        // A finding, not silence: the ring was watching this register and holds
+        // no write to it, so nothing the engine translated is known to have put
+        // the address in it.
+        return Producer {
+            unwatched: None,
+            kind: "no write to the base register was recorded",
+            detail: format!(
+                "{head}; the ring watched {name} and recorded no write to it before the fault, so no instruction in the translated path is known to have produced {held:#x}"
+            ),
+        };
+    };
+    let (kind, what) = match memory.read_width(writer_pc, 4) {
+        Ok(word) => describe_writer(word as u32),
+        Err(_) => (
+            "the base register's writer could not be read",
+            format!("the instruction at {writer_pc:#x} could not be read"),
+        ),
+    };
+    Producer {
+        unwatched: None,
+        kind,
+        detail: format!(
+            "{head}; the newest write to {name} left {value:#x}, from the instruction at {writer_pc:#x}, which is {what}"
+        ),
+    }
+}
+
+/// The base register of a load or store register form, or `None` when the word
+/// is not one. Every form in that group takes `Rn` from bits 9..5.
+fn base_register_of(word: u32) -> Option<u8> {
+    if (word >> 27) & 0b111 != 0b111 {
+        return None;
+    }
+    Some(((word >> 5) & 0x1f) as u8)
+}
+
+/// What a writing instruction did, in the coarse terms the report counts.
+fn describe_writer(word: u32) -> (&'static str, String) {
+    if let Some(register) = base_register_of(word) {
+        let load = (word >> 22) & 1 == 1;
+        return (
+            if load {
+                "the base register's writer loaded the value"
+            } else {
+                "the base register's writer stored, so the value it left is not the address"
+            },
+            format!(
+                "a {} through x{register} ({word:#010x})",
+                if load { "load" } else { "store" }
+            ),
+        );
+    }
+    if word & 0x9f00_0000 == 0x9000_0000 {
+        return (
+            "the base register's writer computed the value",
+            format!("an adrp, which computes a page address ({word:#010x})"),
+        );
+    }
+    if matches!(word & 0x1f00_0000, 0x1100_0000 | 0x5100_0000) {
+        return (
+            "the base register's writer computed the value",
+            format!("an add or subtract immediate ({word:#010x})"),
+        );
+    }
+    if matches!(word & 0x7f80_0000, 0x5280_0000 | 0x7280_0000) {
+        return (
+            "the base register's writer computed the value",
+            format!("a move-wide immediate ({word:#010x})"),
+        );
+    }
+    (
+        "the base register's writer could not be classified",
+        format!("{word:#010x}, which this instrument does not classify"),
+    )
 }
 
 /// What one child process reported.
@@ -1092,11 +1264,31 @@ fn cause_of(error: &translation_core::TranslationError) -> String {
 /// Enter `address` with the fixed input set and return a digest of what came
 /// back: the return value and the input region's bytes after the call.
 fn enter(
-    runtime: &TranslationRuntime,
+    runtime: &mut TranslationRuntime,
     address: u64,
     arguments_for_entry: [u64; 8],
     objects: &[&translation_core::guest::elf::LoadedLibrary],
 ) -> Result<(u64, u64, Vec<u8>), String> {
+    enter_with_watch(runtime, address, arguments_for_entry, objects, true)
+}
+
+/// `enter`, with the second pass the producer report needs.
+///
+/// The register ring watches one register, and only from the point the watch was
+/// set: a fault whose base register is some other one has no writer recorded in
+/// that run, which says nothing about the producer. `may_retry` is what lets the
+/// same call run a second time with the watch moved onto the register that
+/// faulted. The guest is deterministic here, so the same access faults again and
+/// the ring holds its writer. Two passes at most: the second cannot ask for a
+/// third.
+fn enter_with_watch(
+    runtime: &mut TranslationRuntime,
+    address: u64,
+    arguments_for_entry: [u64; 8],
+    objects: &[&translation_core::guest::elf::LoadedLibrary],
+    may_retry: bool,
+) -> Result<(u64, u64, Vec<u8>), String> {
+    let entry_address = address;
     let mut memory = GuestMemory::new().map_err(|error| format!("guest memory: {error}"))?;
     // A guest that cannot read its own library faults on every global and every
     // constant loaded through the image. Map the objects the caller loaded into
@@ -1137,15 +1329,31 @@ fn enter(
         Ok(value) => value,
         Err(EngineError::GuestMemory { address, pc }) => {
             let class = address.map(|address| where_the_address_falls(address, &spans));
-            return Err(match (address, pc, class) {
-                (Some(address), Some(pc), Some(class)) => {
-                    format!("fault on a guest memory access at {address:#x}, at {pc:#x} [{class}]")
-                }
-                (Some(address), None, Some(class)) => {
-                    format!("fault on a guest memory access at {address:#x} [{class}]")
-                }
-                _ => "fault on a guest memory access".to_owned(),
-            });
+            // The same three facts for every fault, whichever side of a region
+            // boundary the address fell on: the difference between the two
+            // populations is the question, and a report that only describes one
+            // of them cannot answer it.
+            let diagnosis = producer_of(runtime, &memory, &context, pc);
+            let first = fault_reason(address, pc, class, &diagnosis);
+            if may_retry && let Some(register) = diagnosis.unwatched {
+                // This run's ring was not watching the register that faulted,
+                // so it says nothing about the producer. Move the watch and run
+                // the same call again; the second pass reports on its own fault.
+                runtime.watch_register(Some(register));
+                return match enter_with_watch(
+                    runtime,
+                    entry_address,
+                    arguments_for_entry,
+                    objects,
+                    false,
+                ) {
+                    Err(second) => Err(second),
+                    Ok(_) => Err(format!(
+                        "{first} |producer: the watch was moved to x{register} and the same call did not fault again"
+                    )),
+                };
+            }
+            return Err(first);
         }
         Err(error) => return Err(format!("fault: {error}")),
     };

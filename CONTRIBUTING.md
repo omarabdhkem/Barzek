@@ -263,6 +263,12 @@ this paragraph is the list of what is owed.
    pass `--base REF` naming the commit the work started from, before you read a
    PASS from any diff-based check. The same trap caught a real slice: the check
    was run, printed nothing to read, and the tree went out without the bump.
+   The same shape costs a run before it reaches the gate: `cargo --version` in a
+   non-interactive shell says `command not found` while a full toolchain sits in
+   `~/.cargo/bin`, because that directory is on the path only for an interactive
+   login. Put `export PATH="$HOME/.cargo/bin:$PATH"` at the top of any script or
+   agent step that runs the gate, and read `command not found` as "not on the
+   path" rather than "not installed" before concluding there is no toolchain.
 
 ## Versions, releases and commit messages
 

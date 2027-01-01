@@ -141,7 +141,15 @@ def parse_harness(text, depth):
             # the class is read as a bucket name and dropped.
             count, _, reason = stripped.partition("  ")
             if count.strip().isdigit():
-                entry = (section, int(count.strip()), reason.strip())
+                # The harness appends a producer line to a fault reason so a
+                # reader can follow it back to the instruction that wrote the
+                # address. It is a diagnosis, not part of the class: it carries a
+                # writer's address and an instruction word, so left in it turns
+                # one mechanism into one line per function. The coarse kind of
+                # producer is inside the class brackets already, and that is the
+                # axis the report compares.
+                reason = reason.split(" |producer: ")[0].strip()
+                entry = (section, int(count.strip()), reason)
                 if section.startswith("not addressable"):
                     oracle_reasons.append(entry)
                 else:

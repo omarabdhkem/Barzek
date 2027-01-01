@@ -12,11 +12,30 @@ name: Run-share corpus
 # reason and no table - a table with a hole in it gets screenshotted and quoted
 # without the hole.
 
+# A change that touches only prose does not re-measure the corpus. The filter is
+# the whole trigger condition, so it skips a run only when every changed file is
+# markdown under docs/ or at the root.
+#
+# That is safe only because the numbers a docs edit can move are checked by
+# something else on every change: check-claims, the docs index and the
+# attribution checks read the figures against the tree and go red when one
+# contradicts it. The split is deliberate - the corpus verifies the code, the
+# docs checks verify the figures, and a docs-only change is covered by the
+# second. A filter that skipped a run whose number nothing else checked would be
+# a hole, not a saving.
 on:
   pull_request:
+    paths-ignore:
+      - '*.md'
+      - 'docs/*.md'
+      - 'docs/**/*.md'
   push:
     branches:
       - main
+    paths-ignore:
+      - '*.md'
+      - 'docs/*.md'
+      - 'docs/**/*.md'
   workflow_dispatch:
 
 permissions:
