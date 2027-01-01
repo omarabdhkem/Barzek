@@ -1655,7 +1655,6 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::NarrowShift { .. }
             | Arm64Instruction::VectorWriteback { .. }
             | Arm64Instruction::NarrowArithmetic { .. }
-            | Arm64Instruction::VectorLoadPreIndex { .. }
             | Arm64Instruction::VectorCompareZero { .. }
             | Arm64Instruction::VectorExtract { .. }
             // The 128-bit vector pair, offset form only: the image's class is
@@ -4100,9 +4099,6 @@ impl Encoder {
                 subtract,
                 round,
             } => self.lower_narrow_arithmetic(rd, rn, rm, q, size, subtract, round),
-            Arm64Instruction::VectorLoadPreIndex { rt, rn, offset } => {
-                self.lower_vector_load_pre_index(rt, rn, offset)
-            }
             Arm64Instruction::VectorCompareZero { rd, rn, q } => {
                 self.lower_vector_compare_zero(rd, rn, q)
             }
