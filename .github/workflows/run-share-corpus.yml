@@ -189,6 +189,7 @@ jobs:
             --manifest /tmp/barzek-blocker-corpus/libssl3t64.manifest \
             --manifest /tmp/barzek-blocker-corpus/libstdc++6.manifest \
             --lock scripts/fault-parity.lock \
+            --classes-out /tmp/share-classes.tsv \
             --census docs/COVERAGE.md --floor 17.0 | tee /tmp/share.txt
           {
             echo "## Corpus share at $GITHUB_SHA"
@@ -207,5 +208,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: corpus-share-output
-          path: /tmp/share.txt
+          path: |
+            /tmp/share.txt
+            /tmp/share-classes.tsv
           if-no-files-found: warn
