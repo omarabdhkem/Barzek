@@ -7,6 +7,7 @@ COVERAGE line it prints, and compares the decoded count with
 scripts/coverage-baseline.txt.
 """
 
+import argparse
 import hashlib
 import pathlib
 import subprocess
@@ -17,9 +18,9 @@ FIXTURE = ROOT / "crates/translation-core/tests/fixtures/coverage/coverage_fixtu
 BASELINE = ROOT / "scripts/coverage-baseline.txt"
 
 
-def read_baseline():
+def read_baseline(path):
     values = {}
-    for line in BASELINE.read_text().splitlines():
+    for line in path.read_text().splitlines():
         line = line.strip()
         if not line or line.startswith("#"):
             continue
@@ -29,11 +30,19 @@ def read_baseline():
 
 
 def main():
-    baseline = read_baseline()
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--baseline", default=str(BASELINE),
+                        help="the baseline to compare against; the committed one by default")
+    parser.add_argument("--fixture", default=str(FIXTURE),
+                        help="the fixture binary to measure; the committed one by default")
+    args = parser.parse_args()
+    baseline_path = pathlib.Path(args.baseline)
+    fixture = pathlib.Path(args.fixture)
+    baseline = read_baseline(baseline_path)
     run = subprocess.run(
         [
             "cargo", "run", "-q", "-p", "translation-core", "--example", "coverage",
-            "--", str(FIXTURE), "--all",
+            "--", str(fixture), "--all",
         ],
         cwd=ROOT, capture_output=True, text=True,
     )
@@ -51,13 +60,13 @@ def main():
     excluded = int(fields["excluded"])
     baseline_decoded = int(baseline["decoded"])
     baseline_total = int(baseline["total"])
-    digest = hashlib.sha256(FIXTURE.read_bytes()).hexdigest()
+    digest = hashlib.sha256(fixture.read_bytes()).hexdigest()
     percent = decoded * 100.0 / total if total else 0.0
     print(
         f"coverage: decoded {decoded} of {total} words, {percent:.1f}%, "
         f"baseline {baseline_decoded} of {baseline_total} - "
         f"counted: every 4-byte word in the executable sections of "
-        f"{FIXTURE.name} (sha256 {digest[:16]}...); "
+        f"{fixture.name} (sha256 {digest[:16]}...); "
         f"excluded: {excluded} all-zero words, which are padding rather than instructions; "
         f"denominator: the {total} words in those sections"
     )
