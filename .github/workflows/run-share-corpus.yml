@@ -158,6 +158,20 @@ jobs:
           done
 
       - name: Publish the corpus share
+        # --floor, and its derivation, because a floor with a number and no working is a
+        # guess that gets quietly changed. The ten recorded runs of this job span 17.3%
+        # to 17.4% - run 53144290549 at 1615 of 9325 is the bottom, every other run is
+        # 1621 or 1622 of 9325 - which is a band of about nine functions, and the job has
+        # been seen at both ends of it inside one afternoon, in both directions. A floor
+        # inside that band would fire on the instrument rather than on the engine: the
+        # next flicker turns main red, somebody lowers the number in a hurry, and it
+        # stops meaning anything.
+        #
+        # So the floor is 17.0%, roughly thirty functions below the bottom of the band.
+        # It catches a real fall - a slice that breaks translation, a corpus that stops
+        # entering - and tolerates everything the instrument has already demonstrated it
+        # does. Lowering it is a change to this workflow, in a pull request that says
+        # what fell and why the band moved.
         run: |
           set -euo pipefail
           PATH="$HOME/.local/bin:$PATH" python3 scripts/run-share-corpus.py \
@@ -167,7 +181,7 @@ jobs:
             --manifest /tmp/barzek-blocker-corpus/libsqlite3-0.manifest \
             --manifest /tmp/barzek-blocker-corpus/libssl3t64.manifest \
             --manifest /tmp/barzek-blocker-corpus/libstdc++6.manifest \
-            --census docs/COVERAGE.md | tee /tmp/share.txt
+            --census docs/COVERAGE.md --floor 17.0 | tee /tmp/share.txt
           {
             echo "## Corpus share at $GITHUB_SHA"
             echo
