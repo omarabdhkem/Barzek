@@ -821,6 +821,21 @@ def main():
         if len(ordered) > CLASS_LINES_SHOWN:
             print(f"           ... {len(ordered) - CLASS_LINES_SHOWN} more mechanisms,"
                   " in the harness output and not in this summary")
+        # The grouped lines name a mechanism; they do not name an address, and an
+        # address is what a person needs to go and look at one case. A few concrete
+        # lines under the heaviest ambiguous mechanism turn "42% ambiguous" into
+        # something that can be opened, which is the difference between a class and
+        # a lead.
+        for (name, text), entry in ordered:
+            if name != "ambiguous":
+                continue
+            same = [(c, r) for c, _n, r in sorted(row["reasons"], reverse=True)
+                    if mechanism(r) == text]
+            print(f"    the heaviest ambiguous mechanism in {row['library']}, in its own"
+                  f" words - {entry['count']} functions over {entry['addresses']} addresses:")
+            for count, reason in same[:3]:
+                print(f"      {count:6}  {reason}")
+            break
         if row["unclassified"]:
             print(f"    {row['unclassified']:6}  {'-':>5}  {'-':>8}  {'unplaced':<18}"
                   "  no class line accounted for these")
