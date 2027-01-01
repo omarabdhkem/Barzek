@@ -38,6 +38,7 @@ SCRIPTS = ROOT / "scripts"
 # without a case fails this harness: the list is the contract, so a new check cannot be
 # added to the gate without someone showing what it refuses.
 REQUIRED = [
+    "check-artifact-figures.py",
     "check-cache-version.py",
     "check-claims.py",
     "check-coverage.py",
@@ -374,7 +375,62 @@ def coverage_case() -> list[tuple[str, bool | None, str]]:
     return results
 
 
+def artifact_figures_case() -> list[tuple[str, bool, str]]:
+    """A page that states a size or digest the committed object does not have.
+
+    The defect this check exists for was real: an object was rebuilt smaller, the page
+    describing it was not touched, and nothing linked the two. So the cases are a stale
+    size, a stale digest, a sidecar that disagrees with its object, and the truth - the
+    right figures, plus a line marked historical that must be left alone rather than
+    compared.
+    """
+    import hashlib as _hashlib
+
+    body = b"\x7fELF not really, but a fixed number of bytes\n" * 8
+    digest = _hashlib.sha256(body).hexdigest()
+    size = len(body)
+    header = "# A page\n\n"
+
+    def tree(root: Path, page_line: str, sidecar_text: str | None = None) -> Path:
+        (root / "docs").mkdir(parents=True)
+        (root / "artifacts").mkdir()
+        (root / "artifacts" / "thing.so").write_bytes(body)
+        (root / "artifacts" / "thing.so.sha256").write_text(
+            sidecar_text if sidecar_text is not None else f"{digest}  thing.so\n",
+            encoding="utf-8")
+        (root / "docs" / "PAGE.md").write_text(header + page_line + "\n", encoding="utf-8")
+        return root
+
+    cases = [
+        ("a page that states the size the object used to have",
+         f"`thing.so` is {size + 344:,} bytes, SHA-256 `{digest}`.", None,
+         "bytes for thing.so, which is", True),
+        ("a page that states a digest the object no longer has",
+         f"`thing.so` is {size:,} bytes, SHA-256 `{'0' * 64}`.", None,
+         "for thing.so, which is", True),
+        ("a sidecar that disagrees with its object",
+         f"`thing.so` is {size:,} bytes, SHA-256 `{digest}`.", f"{'1' * 64}  thing.so\n",
+         "the sidecar says", True),
+        ("the truth: the right figures",
+         f"`thing.so` is {size:,} bytes, SHA-256 `{digest}`.", None, "", False),
+        ("a line marked historical is not compared",
+         f"`thing.so` was 9,999 bytes, SHA-256 `{'2' * 64}` - historical figures.", None,
+         "marked historical", False),
+    ]
+    results: list[tuple[str, bool, str]] = []
+    for name, line, sidecar_text, wanted, should_fail in cases:
+        with tempfile.TemporaryDirectory() as work:
+            root = tree(Path(work), line, sidecar_text)
+            done = subprocess.run([sys.executable, str(SCRIPTS / "check-artifact-figures.py"),
+                                   "--root", str(root)], capture_output=True, text=True)
+            output = (done.stdout + done.stderr).strip()
+            agreed = (done.returncode != 0) == should_fail and wanted in output
+            results.append((name, agreed, output))
+    return results
+
+
 CASES = {"check-cache-version.py": cache_version_case,
+         "check-artifact-figures.py": artifact_figures_case,
          "check-claims.py": claims_case,
          "check-coverage.py": coverage_case,
          "check-docs-index.py": docs_index_case,
