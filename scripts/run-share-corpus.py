@@ -243,6 +243,29 @@ def control_manifest(object_path, workdir):
     return path
 
 
+def control_rows(manifest):
+    """The control manifest's function rows, as (name, address, offset, size)."""
+    rows = []
+    for line in Path(manifest).read_text(encoding="utf-8").splitlines():
+        fields = line.split("\t")
+        if len(fields) == 5 and fields[0] == "function":
+            rows.append((fields[1], int(fields[2], 16), int(fields[3], 16), int(fields[4], 16)))
+    return rows
+
+
+def run_one(harness, manifest, address, depth):
+    """One export through the harness's own single-function path."""
+    try:
+        done = subprocess.run(
+            [harness, "--manifest", str(manifest), "--one", f"0x{address:x}", "--depth", str(depth)],
+            capture_output=True, text=True,
+        )
+    except OSError as error:
+        return f"could not run the harness: {error}"
+    line = (done.stdout or done.stderr).strip().splitlines()
+    return line[0] if line else f"no output, exit {done.returncode}"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--manifest", action="append", default=[],
@@ -282,9 +305,16 @@ def main():
         run_harness(args.harness, manifest, args.oracle, args.depths), args.depths)
     matched = buckets.get("matched qemu", 0)
     if matched != len(CONTROL_EXPORTS):
+        # Name the export that did not match rather than only the count: the
+        # aggregate says four of five and leaves the reader to guess which.
+        per_export = []
+        for name, address, _offset, _size in control_rows(manifest):
+            line = run_one(args.harness, manifest, address, args.depths)
+            per_export.append(f"{name} at 0x{address:x}: {line}")
         fail(5, "the control library did not come back matched through this path", [
             f"matched {matched} of {len(CONTROL_EXPORTS)} control exports",
             f"library {header.get('library')!r}, oracle {args.oracle}",
+            *per_export,
             "a corpus share measured without a working control is a share of nothing",
         ])
 
