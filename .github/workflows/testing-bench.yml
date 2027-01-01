@@ -40,6 +40,13 @@ jobs:
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
+      - name: Install the decode oracle
+        # capstone checks the faulting-PC form table. Pinned in a file rather than
+        # inline, because an unpinned oracle floats: a label that agrees today can
+        # disagree after a wheel update with no commit to explain it, and then the
+        # check's meaning has changed without the table changing.
+        run: python3 -m pip install -r scripts/requirements-decode.txt
+
       - name: The gate, from its one definition
         # Format, clippy and the tests used to be written out here as three
         # steps, which made this workflow a second copy of scripts/check.sh that
