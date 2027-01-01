@@ -248,7 +248,17 @@ def main(argv):
                          detail.stderr.decode("utf-8", "replace").splitlines() if line.strip()]
             out_lines = [line.strip() for line in
                          detail.stdout.decode("utf-8", "replace").splitlines() if line.strip()]
-            signal_line = "qemu died on signal %d" % (-run.returncode)
+            # How often it dies, not only that it did. The exclusion set moves
+            # between runs, and a function that dies once in three is a different
+            # finding from one that dies every time: the first is a nondeterministic
+            # path, the second is a property of the function under this oracle.
+            repeats = 0
+            for _ in range(2):
+                again = subprocess.run([QEMU, out], capture_output=True, timeout=120)
+                if again.returncode != 0 or len(again.stdout) < 8:
+                    repeats += 1
+            signal_line = "qemu died on signal %d, and %d of 3 runs of the same image died" % (
+                -run.returncode, 1 + repeats)
             # Both streams, counted before they are read: an empty trace is only
             # meaningful if it is known which stream was empty, and qemu has
             # changed where it writes this between builds.
