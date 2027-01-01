@@ -45,6 +45,12 @@ jobs:
         # steps, which made this workflow a second copy of scripts/check.sh that
         # agreed with it by luck. --fast is the same list minus the slow steps;
         # the benchmark below is this workflow's own work and stays here.
+        #
+        # --fast is kept here and not in release-artifacts.yml, and the difference is
+        # what each job is for. A release publishes code, so it runs the whole gate on
+        # the tree it is about to publish. This job measures a merged tree: the slow
+        # steps already ran on the pull request, and what it adds is the benchmark, not
+        # a second opinion on the gate.
         env:
           # The cross-compiled AArch64 fixture is mandatory in CI: a missing
           # clang/rust-lld must fail instead of silently skipping the test.
