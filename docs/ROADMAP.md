@@ -676,22 +676,23 @@ shape `scripts/oracle-harness.py` already enters, so a harness with only a body
 path would pass them before any loaded-object work existed. The control has to be
 the same shape as the thing measured: an object, loaded, entered by symbol.
 
-- One C source, `crates/translation-core/tests/fixtures/control-lib/control.c`,
-exporting five functions with the same shapes the differential fixtures cover:
+- One C source, `scripts/control-lib/control.c`, exporting five functions with the
+same shapes the differential fixtures cover:
 `control_sum_six`, `control_nested_call`, `control_memory_copy`,
 `control_bit_branches`, `control_condition_matrix`.
 - Built `-nostdlib -shared` for aarch64: no libc dependency, no TLS, no ifunc. Its
 only relocations are relative ones, so it can load before `IRELATIVE` exists. If
 the control needed a relocation the engine cannot apply, it would inherit the
 blocker it exists to detect.
-- Built by `scripts/build-control-lib.sh` with the toolchain the corpus harness
-pins. The script asserts the property instead of this page claiming it: it fails if
-`readelf -d` shows any `DT_NEEDED`, if any relocation is a TLS model, or if any
-relocation type is outside `RELATIVE`, `ABS64`, `GLOB_DAT` and `JUMP_SLOT`. A
+- Built by `scripts/control-lib/build-control-lib.sh` with the toolchain the corpus
+harness pins. The script asserts the property instead of this page claiming it: it
+fails if `readelf -d` shows any `DT_NEEDED`, if any relocation is a TLS model, or if
+any relocation type is outside `RELATIVE`, `ABS64`, `GLOB_DAT` and `JUMP_SLOT`. A
 reviewer without an aarch64 toolchain cannot check that by reading, so the build
-checks it. Neither the source nor the script exists yet: both are named here as
-what M6b builds, so until M6b lands this is a specification rather than enforcement,
-and the milestone's own pass criterion is what makes it true.
+checks it.
+- The control lives under `scripts/` rather than beside the engine's fixtures,
+because the control library is a tool that a script builds and a job runs, and
+`crates/` is the engine.
 - The `.so` and its SHA-256 are checked in, so the harness needs no compiler at run
 time.
 
