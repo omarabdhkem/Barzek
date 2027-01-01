@@ -1,0 +1,12 @@
+# The toolchain the gate runs on, pinned to the version Cargo.toml already
+# requires (`rust-version = "1.90"`).
+#
+# It is a file rather than a number in the workflow because the workflow asked
+# for `stable` through the action, which floats: a clippy that gains a lint
+# between two runs turns a green tree red without a commit, and the gate's
+# answer then depends on the calendar rather than on the tree. The four lints
+# this pin was written after were exactly that - reported by 1.90, invisible to
+# whatever stable was when main was last merged.
+[toolchain]
+channel = "1.90.0"
+components = ["rustfmt", "clippy"]

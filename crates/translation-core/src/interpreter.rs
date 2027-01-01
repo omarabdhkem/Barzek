@@ -240,7 +240,7 @@ impl ReferenceInterpreter {
         for (start, base) in bodies {
             if address >= *base {
                 let offset = address - base;
-                if offset % 4 == 0 {
+                if offset.is_multiple_of(4) {
                     let pc = *start + (offset / 4) as usize;
                     if pc < self.instructions.len() && self.address_of(pc) == Some(address) {
                         return Some(pc);
@@ -282,7 +282,7 @@ impl ReferenceInterpreter {
         mnemonic: &'static str,
         register: u8,
     ) -> Result<usize, TranslationError> {
-        if target % 4 != 0 {
+        if !target.is_multiple_of(4) {
             return Err(TranslationError::IndirectCallOutsideBody {
                 mnemonic,
                 register,

@@ -3626,12 +3626,12 @@ mod tests {
         assert_eq!(context.registers[5], 8, "mov x5, #8 wrote x5");
         assert_eq!(context.registers[4], 0, "mov x4, #0 wrote x4");
         assert_eq!(context.registers[0], 73, "mov x0, #73 wrote x0");
-        for index in 0..30 {
+        for (index, was) in before.iter().enumerate().take(30) {
             if matches!(index, 0 | 4 | 5 | 6) {
                 continue;
             }
             assert_eq!(
-                context.registers[index], before[index],
+                context.registers[index], *was,
                 "x{index} was not a destination and must be untouched"
             );
         }
@@ -3697,12 +3697,12 @@ mod tests {
                 context.registers[destination as usize], 8,
                 "mov x{destination}, #8 wrote x{destination}"
             );
-            for index in 0..30 {
+            for (index, was) in before.iter().enumerate().take(30) {
                 if index == destination as usize {
                     continue;
                 }
                 assert_eq!(
-                    context.registers[index], before[index],
+                    context.registers[index], *was,
                     "and wrote no other register: x{index}"
                 );
             }
@@ -3742,12 +3742,12 @@ mod tests {
         assert_eq!(context.registers[5], sp + 72, "add x5, sp, #72 wrote x5");
         assert_eq!(context.registers[0], sp + 72, "mov x0, x5 copied it");
         assert_eq!(context.sp, sp, "and SP did not move");
-        for index in 0..30 {
+        for (index, was) in before.iter().enumerate().take(30) {
             if index == 0 || index == 5 {
                 continue;
             }
             assert_eq!(
-                context.registers[index], before[index],
+                context.registers[index], *was,
                 "x{index} was not a destination and must be untouched"
             );
         }
@@ -3843,12 +3843,12 @@ mod tests {
         assert_eq!(context.registers[5], sp + 72, "add x5, sp, #72 wrote x5");
         assert_eq!(context.registers[19], sp + 8, "add x19, sp, #8 wrote x19");
         assert_eq!(context.sp, sp, "and neither moved SP");
-        for index in 0..30 {
+        for (index, was) in before.iter().enumerate().take(30) {
             if index == 5 || index == 19 {
                 continue;
             }
             assert_eq!(
-                context.registers[index], before[index],
+                context.registers[index], *was,
                 "x{index} was not the destination and must be untouched"
             );
         }
@@ -3913,12 +3913,12 @@ mod tests {
             context.sp, sp,
             "and the same-register form took the frame and gave it back"
         );
-        for index in 0..30 {
+        for (index, was) in before.iter().enumerate().take(30) {
             if index == 5 {
                 continue;
             }
             assert_eq!(
-                context.registers[index], before[index],
+                context.registers[index], *was,
                 "x{index} was not the destination and must be untouched"
             );
         }

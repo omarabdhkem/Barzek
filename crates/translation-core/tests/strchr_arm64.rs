@@ -56,7 +56,7 @@ const CASES: [(&[u8], u8, Option<u64>); 6] = [
 /// first zero anyway, so it cannot change an answer.
 fn sandbox(text: &[u8]) -> GuestMemory {
     let mut bytes = text.to_vec();
-    while bytes.len() % 16 != 0 {
+    while !bytes.len().is_multiple_of(16) {
         bytes.push(0);
     }
     let mut memory = GuestMemory::new().expect("guest memory");
