@@ -25,7 +25,7 @@ use crate::memory::GuestMemory;
 /// code map hands a unit change shape, because the key names the entry and not
 /// the bytes: a body that now ends earlier, or a fragment that is now a body of
 /// its own, emits different code for the same entry offset and the same version.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 106;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 107;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
