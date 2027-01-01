@@ -45,6 +45,11 @@ jobs:
           # The cross-compiled AArch64 fixture is mandatory in CI: a missing
           # clang/rust-lld must fail instead of silently skipping the test.
           OEM_REQUIRE_CROSS_TOOLCHAIN: "1"
+          # The gate's first step refuses when it cannot see the range being
+          # pushed, and on a push to main the default base resolves to HEAD.
+          # Without this the job failed 25 seconds in, before it benchmarked
+          # anything, and stayed red on main.
+          COMMIT_IDENTITY_BASE: ${{ github.event.before || github.event.pull_request.base.sha }}
         run: ./scripts/check.sh --fast
 
       - name: Run benchmarks

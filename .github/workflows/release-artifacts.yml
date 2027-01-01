@@ -44,6 +44,21 @@ jobs:
           targets: x86_64-unknown-linux-gnu
           components: rustfmt, clippy
 
+      # A tag push reports an all-zero `before`, and the identity step refuses
+      # on a base it cannot resolve - correctly, because a release should not
+      # skip the check. The range a release is judged over is since the previous
+      # tag, so that is the base it is given; a first release with no previous
+      # tag has no range and the gate refuses.
+      - name: The range this tag releases
+        run: |
+          base=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || true)
+          if [ -n "$base" ]; then
+            echo "COMMIT_IDENTITY_BASE=$base" >> "$GITHUB_ENV"
+          else
+            echo "no previous tag: the identity step will refuse, which is the"
+            echo "correct answer for a release with no range behind it"
+          fi
+
       # A tag must never publish code that has not passed the same gate as a
       # pull request.
       - name: The gate, from its one definition
