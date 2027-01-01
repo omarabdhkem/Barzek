@@ -143,7 +143,7 @@ def parse_harness(text, depth):
             # few only - which is why the report carries an unclassified
             # remainder rather than pretending the listed ones are all of them.
             count, _, reason = stripped.partition("  ")
-            if section in ("refused", "entered and faulted") and count.strip().isdigit():
+            if count.strip().isdigit():
                 reasons.append((section, int(count.strip()), reason.strip()))
     return header, buckets, reasons
 
@@ -170,7 +170,7 @@ CLASSES = ("input set", "engine", "harness", "ambiguous")
 
 def classify(section, reason):
     text = reason.lower()
-    if section == "refused":
+    if section.startswith("refused"):
         return "engine"
     if "raised an exception" in text or "a callee was refused" in text:
         return "engine"
