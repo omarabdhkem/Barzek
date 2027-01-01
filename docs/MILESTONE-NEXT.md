@@ -8,6 +8,10 @@
 
 The corpus share is 17.4% at that head - 17.4%, 17.3% and 17.4% at the three runs before it, which is the noise described below rather than a trend - and it is not a coverage claim, not a correctness claim about the functions that ran, and not comparable with a run at a different head until every function the reference dies on also faults in the engine. It measures how rarely the harness gets a function far enough to compare; the 1.2% measures how the engine does once it does.
 
+**And the share cannot tell two mechanisms apart, which is why a second number sits beside it.** The same 17.4% was printed by a run that excluded twelve functions because the reference died on them and by a run that excluded none, 1621 of 9325 against 1622 of 9325, **one function and 0.01 percentage points apart**. In the first the engine had returned a value for those twelve and the reference faulted; in the second the engine faulted on eleven of them itself and the reference was never consulted. Two different answers to the question "does this program fault", one share, indistinguishable. A metric that cannot separate those is not the one to judge the milestone by on its own, so the fault-parity count is carried beside it: the number of functions the reference kills in every one of ten re-runs, which is the set the engine has to fault on before the share can be called a share of functions that work.
+
+The twelve were the same twelve throughout - it was the oracle that came and went. The engine's fault on them was a defect in our code and was fixed; the reference's death on them was the runner's address randomization and was fixed by turning it off. Two causes, found one at a time, and only one of them was ours.
+
 ## The measurement, and the four times it was the instrument
 
 The fault classes in run 53148064326, identical to the two runs before it and to every run since - the class table does not move between runs, only the exclusions do. That run is cited for the classes and a later one for the share, because the classes are a property of the corpus and the share is a property of a run:
