@@ -2,13 +2,13 @@
 
 **What this page is judged by.** One number: the share of functions the harness enters, runs and compares with `qemu-aarch64` and finds the same. Never the translate share. The functions this milestone is about already lower - the harness lowers 9,283 of the 9,325 it offers, 99.5%, before it tries to run any of them - so the translate number will barely move whatever is built next, and a milestone measured by it would look like progress while the share stood still.
 
-**And the number that leads.** Of the 1,642 functions the harness got to run and compare at `a8c7429`, 20 disagree with qemu. **1.2%.** When the engine is tried, it is nearly always right. Everything else on this page is about getting it tried: 7,630 of 9,325 functions fault before a comparison happens.
+**And the number that leads.** Of the 1,642 functions the harness got to run and compare in run 53148064326, 20 disagree with qemu. **1.2%.** When the engine is tried, it is nearly always right. Everything else on this page is about getting it tried: 7,630 of 9,325 functions fault before a comparison happens.
 
 The corpus share is 17.4% at that head - 17.4%, 17.3% and 17.4% at the three runs before it, which is the noise described below rather than a trend - and it is not a coverage claim, not a correctness claim about the functions that ran, and not comparable with a run at a different head until the reference engine stops dying on some of them. It measures how rarely the harness gets a function far enough to compare; the 1.2% measures how the engine does once it does.
 
 ## The measurement, and the four times it was the instrument
 
-The fault classes at `a8c7429`, identical to `f13da03` and to the run before it - the class table does not move between runs, only the exclusions do:
+The fault classes in run 53148064326, identical to the two runs before it - the class table does not move between runs, only the exclusions do:
 
 ```
 library                input set        engine  no body in the map       harness     ambiguous  unclassified     of losses
@@ -44,20 +44,25 @@ The engine figure is now 282 of 7,672 losses, and it is better evidenced than th
 
 Two things stand between this table and a baseline.
 
-**The reference engine dies on some functions.** `qemu-aarch64` exits with a segfault - `qemu exited -11` - on a handful of functions per run, and those functions are excluded from the comparison rather than measured. It is not simply a broken tool: the oracle is consulted only after the engine has returned, so every excluded function is one where **the engine returned a value and the reference engine died on the same bytes**. That is a behavioural difference, and whether it is the engine being more permissive than the machine or the oracle's driver failing is not yet established - it is the first question slice 3 answers. The count moves between runs at the same input set:
+**The reference engine dies on some functions.** `qemu-aarch64` dies on signal 11 on a handful of functions per run, and those functions are excluded from the comparison rather than measured. It is not simply a broken tool: the oracle is consulted only after the engine has returned, so every excluded function is one where **the engine returned a value and the reference engine died on the same bytes**. The count moves between runs at the same input set:
 
-| head | matched | not compared | libc | libz | sqlite3 | libssl | libstdc++ |
+| run | matched | not compared | libc | libz | sqlite3 | libssl | libstdc++ |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `81f96f1` | 1622 | 11 | 1 | 0 | 10 | 0 | 0 |
-| `f13da03` | 1615 | 18 | 2 | 1 | 11 | 3 | 1 |
-| `027cec9` | 1620 | 13 | 1 | 0 | 10 | 0 | 2 |
-| `a8c7429` | 1622 | 11 | 1 | 0 | 10 | 0 | 0 |
+| 53142757531 | 1622 | 11 | 1 | 0 | 10 | 0 | 0 |
+| 53144290549 | 1615 | 18 | 2 | 1 | 11 | 3 | 1 |
+| 53146687440 | 1620 | 13 | 1 | 0 | 10 | 0 | 2 |
+| 53148064326 | 1622 | 11 | 1 | 0 | 10 | 0 | 0 |
+| 53150581386 | 1621 | 12 | 2 | 0 | 10 | 0 | 0 |
 
-The printed share across those four runs is 17.4%, 17.3%, 17.4%, 17.4%. The ten libsqlite3 functions are excluded in every run; libc contributes one or two, libstdc++ nought to two, libssl nought to three. So the floor is about eleven functions and the drift above it is up to seven.
+Runs are named by their id rather than by the head they ran on, because a pull request's merge ref disappears when the pull request merges and a reader could not check it afterwards. The printed share across the five is 17.4%, 17.3%, 17.4%, 17.4%, 17.4%.
 
-So the share varies by about seven functions, 0.08 percentage points, and the exclusions are not a fixed list. A baseline quoted while this is true is a baseline with a moving floor, and the report now says so at the top when it happens rather than burying the count in a column.
+The ten libsqlite3 functions are excluded in every run; libc contributes one or two, libstdc++ nought to two, libssl nought to three. So the floor is about eleven functions and the drift above it is up to seven - 0.08 percentage points. A baseline quoted while this is true is a baseline with a moving floor, and the report says so at the top of every run rather than burying the count in a column.
 
-**That 0.08 percentage points is the resolution of the instrument, and it is worth stating as a fact rather than a caveat.** A change that moves the share by more than 0.08pp is measurable here; a change that moves it by less is inside the noise and must not be claimed as progress. The unit-construction work is 43.9% of the losses, hundreds of times the floor, so its effect will be visible when it lands. What removes the floor is the oracle fix, and it is in hand rather than hypothetical: the crash block prints the reason and the functions at the top of every run, so the next two runs at one head establish whether the excluded set is fixed or moving.
+**That 0.08 percentage points is the resolution of the instrument, and it is worth stating as a fact rather than a caveat.** A change that moves the share by more than 0.08pp is measurable here; a change that moves it by less is inside the noise and must not be claimed as progress. The unit-construction work is 43.9% of the losses, hundreds of times the floor, so its effect will be visible when it lands.
+
+**And the reference dies without a guest fault.** When qemu dies on a signal the oracle re-runs that one function with `-d guest_errors`, and the log is empty every time - which a guest store outside the mapped regions would not leave. Among the twelve exclusions in run 53150581386 is `__isnan`, which takes its argument in a register and touches no memory: a function that cannot fault on memory cannot be dying on a guest access. So the reference dies before the guest gets there, in qemu itself or in the driver, and the address a store check would look for does not exist.
+
+**Which makes the next instrument a version rather than a probe.** Run the same images under a second qemu build. If a newer build answers the functions this one dies on, the exclusion list is an artifact of the pinned 7.2.0 rather than a property of the corpus, the fix is a pin, and slice 3 shrinks to a day's work. If a newer build dies in the same places, the image the oracle builds is at fault and the fix is in `run-share-oracle.py`.
 
 **The ambiguous mass.** 42.2% of the losses cannot be attributed by this instrument at all. Until they can, any claim about where the engine is short is a claim about the other 58%.
 
@@ -69,7 +74,7 @@ Each slice is separable: it has its own acceptance sentence, it can land alone, 
 
 **2. A second input set.** Hand functions real pointers in a second set and re-run the same corpus. *Accepted when the ambiguous class falls by the amount that moves into input-set and engine, and the totals reconcile without a clamp.* This is the slice that converts the largest unknown into two measurable numbers, and it is the only one that can price the rest.
 
-**3. Where the engine and the reference disagree about whether the program runs.** Eleven functions are excluded because the reference engine died on them and the engine returned a value - the engine's child did not die, or the function would never have reached the oracle. Either the engine accepts a store the guest would fault on, or the oracle's driver dies for its own reason; nothing yet says which. The first step is to make the child report whether a store landed outside the mapped regions before it returned, which turns "the engine returned" into "the engine returned having written at X". *Accepted when, for every function the reference dies on, the engine either dies the same way or the store that killed the reference is shown to be one the engine accepts* - and, separately, when two consecutive runs at one head produce identical per-function outcomes, which the names print added for this purpose makes checkable.
+**3. Where the engine and the reference disagree about whether the program runs.** A dozen functions are excluded because the reference engine died on them and the engine returned a value - the engine's child did not die, or the function would never have reached the oracle. The reference leaves no guest fault behind and one of the functions cannot fault at all, so the death is upstream of the guest; whether it is the pinned qemu or the image the oracle builds is what a second qemu build decides. *Accepted when every function the reference dies on either answers or dies identically under a second qemu build, and two consecutive runs at one head produce identical per-function outcomes* - which the names print added for this purpose makes checkable.
 
 **4. The syscall surface.** Give the engine a supervisor-call path: the trap, the resume, and a host that answers. The resume loop belongs in `barzek-cli` and `native_bridge`, where a process actually runs a function and continues after a trap, and its tests belong there rather than in `runtime.rs` - a resume proved in a unit test of the runtime is a resume proved where nobody uses it. *Accepted when the engine-class losses that are supervisor calls fall, and the share rises by that amount.*
 
