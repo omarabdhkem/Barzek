@@ -589,6 +589,15 @@ pub enum Arm64Instruction {
         /// Second multiplicand (`Xm`).
         rm: u8,
     },
+    /// `SMULH Xd, Xn, Xm`: the high 64 bits of the signed 128-bit product.
+    MultiplyHighSigned {
+        /// Destination register (`Xd`).
+        rd: u8,
+        /// First multiplicand (`Xn`).
+        rn: u8,
+        /// Second multiplicand (`Xm`).
+        rm: u8,
+    },
     /// `EXTR Xd, Xn, Xm, #lsb`: a funnel shift across the register pair,
     /// which is the `ROR Xd, Xm, #lsb` alias when `Xn` and `Xm` are equal.
     Extract {
@@ -1233,6 +1242,21 @@ pub enum Arm64Instruction {
         /// Access width in bytes for each register: 4 or 8. A 32-bit load
         /// writes the 64-bit register zero-extended, as every 32-bit load does.
         width: u8,
+    },
+    /// `LDPSW Xt, Xt2, [Xn, #offset]`: a pair of 32-bit loads, each
+    /// **sign-extended** into its 64-bit destination. The pair family's `opc`
+    /// 0b01, which is a load and has no store form.
+    LoadStorePairSigned {
+        /// First destination register (`Rt`).
+        rt: u8,
+        /// Second destination register (`Rt2`).
+        rt2: u8,
+        /// Base address register (`Xn`).
+        rn: u8,
+        /// Signed byte offset from the base register.
+        offset: i64,
+        /// Addressing mode (offset, pre-index, or post-index).
+        mode: AddressMode,
     },
     /// `RET X30`.
     Return,
@@ -2311,6 +2335,24 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         return Ok(Arm64Instruction::MultiplyHighUnsigned { rd, rn, rm });
     }
 
+    // SMULH Xd, Xn, Xm: the signed sibling, the same row of the table with
+    // `op31` 0b010. It was left out with the widening multiplies, and the
+    // difference from UMULH is the sign of the multiply and nothing else - which
+    // is why a decoder that ignored `op31` would answer the unsigned product for
+    // a negative pair and every case with two positive operands would pass.
+    if sf == 1
+        && op54 == 0
+        && multiply_group == 0b1_1011
+        && op31 == 0b010
+        && multiply_subtract == 0
+        && ra == 31
+    {
+        check_gpr_or_zero(rd, offset)?;
+        check_gpr_or_zero(rn, offset)?;
+        check_gpr_or_zero(rm, offset)?;
+        return Ok(Arm64Instruction::MultiplyHighSigned { rd, rn, rm });
+    }
+
     let logical_group = (word >> 24) & 0x1f;
     // Data-processing (2 source), the variable shifts: `sf 0 0 11010110 Rm
     // opcode Rn Rd`, with opcode 8..11 naming LSL, LSR, ASR and ROR. Both
@@ -3243,6 +3285,10 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         let width = match opc {
             0b00 => 4u8,
             0b10 => 8,
+            // `LDPSW`: the signed-word form of the same row. It is its own
+            // instruction rather than a flag, because a flag every construction
+            // site has to remember is how a zero-extending path goes unnoticed.
+            0b01 => 4u8,
             _ => return Err(TranslationError::UnsupportedInstruction { word, offset }),
         };
         let mode = match (word >> 23) & 0x3 {
@@ -3256,6 +3302,15 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         check_gpr_or_zero(rt2, offset)?;
         check_gpr_or_sp(rn, offset)?;
         let pair_offset = sign_extend(u64::from((word >> 15) & 0x7f), 7) * i64::from(width);
+        if opc == 0b01 {
+            return Ok(Arm64Instruction::LoadStorePairSigned {
+                rt: rd,
+                rt2,
+                rn,
+                offset: pair_offset,
+                mode,
+            });
+        }
         return Ok(Arm64Instruction::LoadStorePair {
             rt: rd,
             rt2,
@@ -5759,7 +5814,7 @@ mod tests {
     }
 
     #[test]
-    fn decodes_unsigned_multiply_high_and_rejects_the_signed_form() {
+    fn decodes_both_high_multiplies() {
         // umulh x8, x8, x9
         assert_eq!(
             decode(0x9bc97d08, 0),
@@ -5769,11 +5824,17 @@ mod tests {
                 rm: 9,
             })
         );
-        // smulh x8, x8, x9 is the signed form, which stays unsupported.
-        assert!(matches!(
+        // smulh x8, x8, x9: the same row of the table with `op31` 0b010. It was
+        // refused until a real program needed it - `busybox ls -l` reaches it at
+        // 0x488460 - and the sign is the whole difference from the form above.
+        assert_eq!(
             decode(0x9b497d08, 0),
-            Err(TranslationError::UnsupportedInstruction { .. })
-        ));
+            Ok(Arm64Instruction::MultiplyHighSigned {
+                rd: 8,
+                rn: 8,
+                rm: 9,
+            })
+        );
     }
 
     #[test]

@@ -139,13 +139,18 @@ const ORACLE: &[TestVector] = &[
             ra: 31,
         }),
     },
-    // SMULH X0, X0, X1 (signed high multiply) - unsupported
+    // SMULH X0, X0, X1, the signed high multiply. This vector used to require a
+    // refusal; `busybox ls -l` reaches the form at 0x488460, so the decoder now
+    // carries it. The three operands are the ones `UMULH` names in the same row of
+    // the table, and the sign comes from the interpreter's `i128` product - not
+    // from this table agreeing with the decoder, which would prove nothing.
     TestVector {
         word: 0x9b41_7c00,
         offset: 0,
-        expected: Err(TranslationError::UnsupportedInstruction {
-            word: 0x9b41_7c00,
-            offset: 0,
+        expected: Ok(Arm64Instruction::MultiplyHighSigned {
+            rd: 0,
+            rn: 0,
+            rm: 1,
         }),
     },
     // ADD X0, X0, X1, LSL #1
@@ -307,7 +312,8 @@ fn decoded_registers_are_within_supported_range() {
                     assert!(*rn < SUPPORTED_REGISTER_COUNT);
                     assert!(*rm < SUPPORTED_REGISTER_COUNT);
                 }
-                Arm64Instruction::MultiplyHighUnsigned { rd, rn, rm } => {
+                Arm64Instruction::MultiplyHighUnsigned { rd, rn, rm }
+                | Arm64Instruction::MultiplyHighSigned { rd, rn, rm } => {
                     assert!(*rd < SUPPORTED_REGISTER_COUNT);
                     assert!(*rn < SUPPORTED_REGISTER_COUNT);
                     assert!(*rm < SUPPORTED_REGISTER_COUNT);

@@ -1839,6 +1839,16 @@ impl ReferenceInterpreter {
                     write_register(&mut registers, rd, (product >> 64) as u64);
                     next_pc
                 }
+                I::MultiplyHighSigned { rd, rn, rm } => {
+                    // The signed product, in a 128-bit container so the shift
+                    // takes the high half with the sign extended: a negative
+                    // pair answers a high half of all ones, which the unsigned
+                    // form would answer as a large positive number.
+                    let product = i128::from(read_register(&registers, rn) as i64)
+                        * i128::from(read_register(&registers, rm) as i64);
+                    write_register(&mut registers, rd, (product >> 64) as u64);
+                    next_pc
+                }
                 I::Extract { rd, rn, rm, lsb } => {
                     // Xn is the high half and Xm the low half: the result is
                     // (Xm >> lsb) | (Xn << (64 - lsb)). These two were the other
@@ -2418,6 +2428,34 @@ impl ReferenceInterpreter {
                     if mode == AddressMode::PostIndex {
                         write_sp_register(&mut registers, &mut sp, rn, indexed);
                     }
+                    next_pc
+                }
+                I::LoadStorePairSigned {
+                    rt,
+                    rt2,
+                    rn,
+                    offset,
+                    mode,
+                } => {
+                    let original_base = read_sp_register(&registers, sp, rn);
+                    let indexed = add_signed(original_base, offset)?;
+                    let address = match mode {
+                        AddressMode::Offset => indexed,
+                        AddressMode::PreIndex => {
+                            write_sp_register(&mut registers, &mut sp, rn, indexed);
+                            indexed
+                        }
+                        AddressMode::PostIndex => original_base,
+                    };
+                    let second_address = address
+                        .checked_add(4)
+                        .ok_or(TranslationError::MemoryOutOfBounds { address, width: 8 })?;
+                    // Four bytes each, sign-extended: `-1` loaded as a word is all
+                    // ones in the 64-bit register, not `0x0000_0000_ffff_ffff`.
+                    let first = memory.read_width(address, 4)? as u32 as i32 as i64 as u64;
+                    let second = memory.read_width(second_address, 4)? as u32 as i32 as i64 as u64;
+                    write_register(&mut registers, rt, first);
+                    write_register(&mut registers, rt2, second);
                     next_pc
                 }
                 I::LoadStorePair {

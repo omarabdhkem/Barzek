@@ -1158,6 +1158,106 @@ mod tests {
     }
 
     #[test]
+    fn a_signed_high_multiply_answers_the_high_half_of_a_signed_product() {
+        // `smulh x7, x0, x4; ret`. A decoder that ignored `op31` would treat the
+        // word as `madd` and answer the low half in x7; a lowering that used the
+        // unsigned multiply would answer the high half of a huge positive number.
+        // Both are wrong here and neither is zero, which is why the operands are
+        // chosen negative rather than merely unequal.
+        //
+        // The operands are `-1` and `1`, which is the pair that separates the two
+        // instructions completely: the signed product is -1 and its high half is
+        // all ones, while the unsigned product is 2^64-1 and its high half is
+        // zero. With `-1` and `2` the unsigned answer would be 1 rather than 0,
+        // which is a difference but not the cleanest one.
+        const SMULH: [u32; 2] = [0x9b44_7c07, 0xd65f_03c0];
+        const UMULH: [u32; 2] = [0x9bc4_7c07, 0xd65f_03c0];
+        let signed_runtime = TranslationRuntime::new(map_of(0x1000, &SMULH));
+        let unsigned_runtime = TranslationRuntime::new(map_of(0x1000, &UMULH));
+        let mut signed_memory = GuestMemory::new().expect("guest memory");
+        let mut signed_context = context(&mut signed_memory);
+        signed_context.registers[0] = u64::MAX; // -1
+        signed_context.registers[4] = 1;
+        signed_runtime
+            .call(0x1000, &mut signed_context)
+            .expect("the block runs to its return");
+        assert_eq!(
+            signed_context.registers[7],
+            u64::MAX,
+            "(-1 * 1) >> 64 is all ones: the high half of a signed product"
+        );
+        // The same operands through the other row: a lowering that routed both
+        // opcodes to one encoder would answer all ones here too.
+        let mut unsigned_memory = GuestMemory::new().expect("guest memory");
+        let mut unsigned_context = context(&mut unsigned_memory);
+        unsigned_context.registers[0] = u64::MAX; // -1, read unsigned as 2^64-1
+        unsigned_context.registers[4] = 1;
+        unsigned_runtime
+            .call(0x1000, &mut unsigned_context)
+            .expect("the block runs to its return");
+        assert_eq!(
+            unsigned_context.registers[7], 0,
+            "((2^64-1) * 1) >> 64 is zero: the unsigned row still answers unsigned"
+        );
+    }
+
+    #[test]
+    fn ldpsw_sign_extends_both_words_and_the_plain_pair_does_not() {
+        // `ldpsw x3, x2, [x0, #0x14]` and `ldp w3, w2, [x0, #0x14]`: the same row
+        // of the pair family with `opc` 0b01 and 0b00. Both load the two words at
+        // 0x8000, and the words are `-1` and `-2`, so the two instructions must
+        // answer different 64-bit values for the same bytes. A lowering that routed
+        // `opc` 0b01 to the zero-extending path answers 0x0000_0000_ffff_ffff and
+        // passes any case written with a positive word.
+        const LDPSW: [u32; 2] = [0x6942_8803, 0xd65f_03c0];
+        const LDP: [u32; 2] = [0x2942_8803, 0xd65f_03c0];
+
+        let signed_runtime = TranslationRuntime::new(map_of(0x1000, &LDPSW));
+        let mut memory = GuestMemory::new().expect("guest memory");
+        let base = memory.stack_pointer() - 0x40;
+        memory
+            .write_width(base + 0x14, 4, 0xffff_ffff)
+            .expect("the first word");
+        memory
+            .write_width(base + 0x18, 4, 0xffff_fffe)
+            .expect("the second word");
+        let mut signed_context = context(&mut memory);
+        signed_context.registers[0] = base;
+        signed_runtime
+            .call(0x1000, &mut signed_context)
+            .expect("the block runs to its return");
+        assert_eq!(
+            signed_context.registers[3],
+            u64::MAX,
+            "ldpsw sign-extends the word -1 into all sixty-four bits"
+        );
+        assert_eq!(
+            signed_context.registers[2],
+            u64::MAX - 1,
+            "and the second word -2 into all ones but the lowest bit"
+        );
+
+        let unsigned_runtime = TranslationRuntime::new(map_of(0x1000, &LDP));
+        let mut memory = GuestMemory::new().expect("guest memory");
+        let base = memory.stack_pointer() - 0x40;
+        memory
+            .write_width(base + 0x14, 4, 0xffff_ffff)
+            .expect("the first word");
+        memory
+            .write_width(base + 0x18, 4, 0xffff_fffe)
+            .expect("the second word");
+        let mut unsigned_context = context(&mut memory);
+        unsigned_context.registers[0] = base;
+        unsigned_runtime
+            .call(0x1000, &mut unsigned_context)
+            .expect("the block runs to its return");
+        assert_eq!(
+            unsigned_context.registers[3], 0xffff_ffff,
+            "the plain pair zero-extends the same word, so the two opcodes are not one lowering"
+        );
+    }
+
+    #[test]
     fn the_exception_immediate_travels_with_the_fault() {
         // `svc #64; ret`: the immediate is not always zero, and a code path that
         // hardcodes zero would pass the test above.

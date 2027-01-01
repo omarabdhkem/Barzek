@@ -25,7 +25,7 @@ use crate::memory::GuestMemory;
 /// code map hands a unit change shape, because the key names the entry and not
 /// the bytes: a body that now ends earlier, or a fragment that is now a body of
 /// its own, emits different code for the same entry offset and the same version.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 112;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 114;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -1591,6 +1591,7 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::MultiplySub { .. }
             | Arm64Instruction::MultiplySub32 { .. }
             | Arm64Instruction::MultiplyHighUnsigned { .. }
+            | Arm64Instruction::MultiplyHighSigned { .. }
             | Arm64Instruction::Extract { .. }
             | Arm64Instruction::Extract32 { .. }
             | Arm64Instruction::AndImmediate { .. }
@@ -1631,6 +1632,7 @@ const fn is_supported(instruction: Arm64Instruction) -> bool {
             | Arm64Instruction::TestBitBranch { .. }
             | Arm64Instruction::BranchLink { .. }
             | Arm64Instruction::LoadStorePair { .. }
+            | Arm64Instruction::LoadStorePairSigned { .. }
             | Arm64Instruction::ReadSystemRegister { .. }
             | Arm64Instruction::WriteSystemRegister { .. }
             | Arm64Instruction::CompareAndSwap { .. }
@@ -2721,6 +2723,8 @@ struct PairAccess {
     load: bool,
     mode: arm64::AddressMode,
     width: u8,
+    /// Sign-extend each loaded word into its 64-bit register (`LDPSW`).
+    signed: bool,
 }
 
 impl Encoder {
@@ -3228,6 +3232,16 @@ impl Encoder {
                 self.load_operand(RAX, rn);
                 self.load_operand(R11, rm);
                 self.mul_register(R11);
+                self.store_register_or_discard(rd, RDX);
+            }
+            Arm64Instruction::MultiplyHighSigned { rd, rn, rm } => {
+                // The signed `imul r/m64` is the one-operand form with the same
+                // ModRM shape as `mul` and a reg field of 5 instead of 4: it
+                // leaves the high half of the signed product in RDX, which is
+                // what SMULH wants.
+                self.load_operand(RAX, rn);
+                self.load_operand(R11, rm);
+                self.imul_one_operand(R11);
                 self.store_register_or_discard(rd, RDX);
             }
             Arm64Instruction::Extract { rd, rn, rm, lsb } => {
@@ -3949,6 +3963,23 @@ impl Encoder {
                 load,
                 mode,
                 width,
+                signed: false,
+            }),
+            Arm64Instruction::LoadStorePairSigned {
+                rt,
+                rt2,
+                rn,
+                offset: displacement,
+                mode,
+            } => self.lower_load_store_pair(PairAccess {
+                rt,
+                rt2,
+                rn,
+                offset: displacement,
+                load: true,
+                mode,
+                width: 4,
+                signed: true,
             }),
             Arm64Instruction::LoadSized {
                 rt,
@@ -6395,6 +6426,7 @@ impl Encoder {
             load,
             mode,
             width,
+            signed,
         } = access;
         let base_disp = if rn == 31 {
             SP_OFFSET
@@ -6417,11 +6449,11 @@ impl Encoder {
         self.add_immediate(R11, i32::from(width));
         self.store_frame(TEMP2_SLOT, R11);
 
-        self.lower_pair_access(load, rt, width);
+        self.lower_pair_access(load, rt, width, signed);
         self.load_frame(R11, TEMP2_SLOT);
         self.store_frame(HELPER_ADDRESS_SLOT, R11);
         self.record_access_pc();
-        self.lower_pair_access(load, rt2, width);
+        self.lower_pair_access(load, rt2, width, signed);
 
         if mode == arm64::AddressMode::PostIndex {
             self.load_frame(R11, TEMP_SLOT);
@@ -6439,9 +6471,15 @@ impl Encoder {
     /// zero-extended into the 64-bit guest register, which is what every
     /// 32-bit load does and what the width-specific helper already produces;
     /// a 32-bit store writes the register's low four bytes.
-    fn lower_pair_access(&mut self, load: bool, rt: u8, width: u8) {
+    fn lower_pair_access(&mut self, load: bool, rt: u8, width: u8, signed: bool) {
         if load {
             self.call_memory_helper(true, u64::from(width));
+            if signed {
+                // The helper zero-extends into RAX, so the sign goes back on from
+                // the loaded word's own top bit: `LDPSW` loads four bytes and the
+                // answer is 64 bits wide, so the extension is always `movsxd`.
+                self.code.extend_from_slice(&[0x48, 0x63, 0xc0]);
+            }
             if rt != 31 {
                 self.store_register_or_discard(rt, RAX);
             }
@@ -7144,6 +7182,14 @@ impl Encoder {
 
     /// `shrd dst, src, imm8`: `dst = dst >> imm | src << (width - imm)`, the
     /// funnel shift `EXTR` performs across the register pair.
+    /// `imul r/m64`: the one-operand signed multiply, `F7 /5`, which leaves the
+    /// high half of the product in RDX and is the signed twin of `mul_register`.
+    fn imul_one_operand(&mut self, source: u8) {
+        self.rex(0, 0, source);
+        self.code.push(0xf7);
+        self.code.push(0xc0 | (5 << 3) | (source & 7));
+    }
+
     fn shrd_immediate(&mut self, wide: bool, destination: u8, source: u8, amount: u8) {
         // SHRD with an immediate is `0F AC /r ib`; `0F AD` is the CL form and
         // leaves the amount byte to be decoded as the next instruction. The
