@@ -6,4 +6,4 @@
 # the check's meaning has moved without the table moving. The pin is resolved by
 # scripts/check.sh's callers and by anyone running the check locally, so the decoder is
 # the same object in both places.
-capstone==5.0.7
+capstone==5.0.9
