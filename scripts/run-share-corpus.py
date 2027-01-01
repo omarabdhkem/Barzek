@@ -164,14 +164,27 @@ def parse_harness(text, depth):
 #       the guest had, so a fault there is not the input set withholding memory.
 #   an svc exception / a callee was refused / a translation refusal -> ENGINE.
 #   the oracle gave no answer -> HARNESS.
-CLASSES = ("input set", "engine", "harness", "ambiguous")
+# How many class lines the summary shows per library. The step summary truncates
+# around 320 lines and the full list is in the harness output, so this is a
+# display limit rather than a counting one: the table above is built from every
+# line that was parsed.
+CLASS_LINES_SHOWN = 10
+
+CLASSES = ("input set", "engine", "no body in the map", "harness", "ambiguous")
 
 
 def classify(section, reason):
     text = reason.lower()
     if section.startswith("refused"):
         return "engine"
-    if "raised an exception" in text or "a callee was refused" in text:
+    # A call or branch to an address no region of the code map covers is not an
+    # instruction the engine cannot translate and it is not the input set: the
+    # body was never offered to it. It gets its own class because the lever it
+    # points at is how a unit is built, not what the translator knows, and
+    # folding it into engine would price the wrong milestone.
+    if "call target" in text or "a callee was refused" in text:
+        return "no body in the map"
+    if "raised an exception" in text:
         return "engine"
     if "at address 0x0" in text or "below the first page" in text:
         return "input set"
@@ -450,28 +463,29 @@ def main():
     print("that is a share of functions this fixed input set reached, and a lower bound on")
     print("correctness - not a share of functions that work, and not a coverage claim")
     print()
-    print("why the losses fall where they do, in the four classes the milestone is written in:")
+    print("why the losses fall where they do, in the classes the milestone is written in:")
     print("every class line the report could read is listed below the table, so unclassified")
     print("is not a guess: it is the part of the losses that no class line reached")
     print()
     head2 = ("library",) + CLASSES + ("unclassified", "of losses")
-    print("  ".join(f"{name:>12}" if name != "library" else f"{name:<20}" for name in head2))
+    widths = [max(12, len(name)) for name in CLASSES] + [12, 12]
+    print(f"{head2[0]:<20}" + "  ".join(
+        f"{name:>{width}}" for name, width in zip(head2[1:], widths)))
     for row in rows:
+        values = [row["classes"][name] for name in CLASSES] + [row["unclassified"], row["losses"]]
         print(f"{row['library']:<20}" + "  ".join(
-            f"{value:>12}" for value in (
-                row["classes"]["input set"], row["classes"]["engine"],
-                row["classes"]["harness"], row["classes"]["ambiguous"],
-                row["unclassified"], row["losses"])))
+            f"{value:>{width}}" for value, width in zip(values, widths)))
+    totals_values = ([class_totals[name] for name in CLASSES]
+                     + [totals["unclassified"], totals["losses"]])
     print(f"{'corpus':<20}" + "  ".join(
-        f"{value:>12}" for value in (
-            class_totals["input set"], class_totals["engine"],
-            class_totals["harness"], class_totals["ambiguous"],
-            totals["unclassified"], totals["losses"])))
+        f"{value:>{width}}" for value, width in zip(totals_values, widths)))
     print()
     print("an input-set loss is a function that dereferenced a pointer the fixed input never")
-    print("gave it; an engine loss is an instruction or a mechanism the engine lacks; a harness")
-    print("loss is the oracle answering nothing; ambiguous is where the output does not say")
-    print("which, and it is left visible rather than resolved toward the cheap answer")
+    print("gave it; an engine loss is an instruction or a mechanism the engine lacks; a loss")
+    print("with no body in the map is a call or branch to an address the code map does not")
+    print("cover, so the body was never offered - a unit-construction gap, not a translator")
+    print("gap and not the input set; a harness loss is the oracle answering nothing; ambiguous")
+    print("is where the output does not say which, and it is left visible rather than resolved")
     print()
     print("every class line that reached the report, with the count the harness printed:")
     print("the arithmetic is shown per library so a reader can check the table against it,")
@@ -487,8 +501,12 @@ def main():
         print(f"  {row['library']}: {row['losses']} losses = {row['faulted']} faulted"
               f" + {row['refused']} refused; {placed} placed by a printed class,"
               f" {row['unclassified']} unplaced{note}")
-        for count, name, reason in sorted(row["reasons"], reverse=True):
-            print(f"    {count:6}  {name:<10}  {reason}")
+        ordered = sorted(row["reasons"], reverse=True)
+        for count, name, reason in ordered[:CLASS_LINES_SHOWN]:
+            print(f"    {count:6}  {name:<18}  {reason}")
+        if len(ordered) > CLASS_LINES_SHOWN:
+            print(f"           ... {len(ordered) - CLASS_LINES_SHOWN} more classes,"
+                  " in the harness output and not in this summary")
         if row["unclassified"]:
             print(f"    {row['unclassified']:6}  {'unplaced':<10}"
                   "  no class line accounted for these")
