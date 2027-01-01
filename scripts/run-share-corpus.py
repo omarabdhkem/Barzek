@@ -191,13 +191,23 @@ def parse_harness(text, depth):
 #       the guest had, so a fault there is not the input set withholding memory.
 #   an svc exception / a callee was refused / a translation refusal -> ENGINE.
 #   the oracle gave no answer -> HARNESS.
+#
+# UNRECOGNISED is the default arm, and it exists because the default arm used to be
+# AMBIGUOUS. A bucket that is a judgement and a bucket that is a shrug wore one name,
+# and a reason this table has never seen landed in the one that sounds like a decision:
+# the report said "ambiguous" about something nobody had looked at. The two are now
+# separate classes, and unrecognised carries no judgement at all - it is the table
+# saying it does not know the shape of this line, which is a finding about the table
+# rather than about the corpus.
+
 # How many class lines the summary shows per library. The step summary truncates
 # around 320 lines and the full list is in the harness output, so this is a
 # display limit rather than a counting one: the table above is built from every
 # line that was parsed.
 CLASS_LINES_SHOWN = 10
 
-CLASSES = ("input set", "engine", "no body in the map", "harness", "ambiguous")
+CLASSES = ("input set", "engine", "no body in the map", "harness", "ambiguous",
+           "unrecognised")
 
 
 def classify(section, reason):
@@ -223,7 +233,70 @@ def classify(section, reason):
         return "ambiguous"
     if "no answer" in text or "cannot find itself" in text or "child did not start" in text:
         return "harness"
-    return "ambiguous"
+    # Not "ambiguous": the default arm is the table admitting it does not recognise
+    # this reason, which is a different fact from a reason it reads and cannot
+    # resolve. Folding the two together is how a hole in the table hid under a word
+    # that sounded like a decision.
+    return "unrecognised"
+
+
+ADDRESS = re.compile(r"\b(at|target|to|address)\s+0x[0-9a-fA-F]+")
+OFFSET = re.compile(r"\boffset \d+")
+REGISTER = re.compile(r"\b[xw]\d+\b")
+
+
+def mechanism(reason):
+    """The reason with the parts that vary per function taken out.
+
+    A class line carries the address it faulted at, so one mechanism becomes one
+    distinct line per address: the corpus printed 4,934 distinct class lines for a
+    handful of causes, and a summary that ranks by count shows the same sentence
+    ten times with ten addresses. The address is what the line is about and it
+    belongs in the record, but it is not what the line means.
+
+    The instruction word is left alone on purpose. "unsupported ARM64 instruction
+    0x9b437c43" names an encoding, not a location, and two encodings are two
+    findings.
+    """
+    text = ADDRESS.sub(lambda m: f"{m.group(1)} 0xADDR", reason)
+    text = OFFSET.sub("offset N", text)
+    text = REGISTER.sub("REG", text)
+    return text
+
+
+def grouped_reasons(row):
+    """A library's class lines, grouped by mechanism, heaviest first.
+
+    Returns ((class, mechanism), {"count", "addresses", "example"}) pairs. The
+    address count is what tells a reader whether a mechanism is one cause seen in
+    many places or many causes that happen to share a sentence.
+    """
+    groups = {}
+    for count, name, reason in row["reasons"]:
+        key = (name, mechanism(reason))
+        entry = groups.setdefault(key, {"count": 0, "addresses": 0, "example": reason})
+        entry["count"] += count
+        entry["addresses"] += 1
+    return sorted(groups.items(), key=lambda item: (-item[1]["count"], item[0]))
+
+
+def write_classes(path, rows):
+    """Write every class line the harness printed, so the summary is not the record.
+
+    The summary shows CLASS_LINES_SHOWN lines per library and the rest exist only in
+    the harness output, which the job does not keep. A run whose evidence exists only
+    in the part of it that was displayed cannot be examined afterwards: the largest
+    bucket in the corpus is 4,934 distinct lines, and fifty of them reach the page.
+    This file is that evidence, one line per class line, tab separated.
+    """
+    lines = ["library\tclass\tcount\tmechanism\treason"]
+    for row in rows:
+        for count, name, reason in row["reasons"]:
+            lines.append("\t".join((row["library"], name, str(count),
+                                    mechanism(reason).replace("\t", " "),
+                                    reason.replace("\t", " "))))
+    Path(path).write_text("\n".join(lines) + "\n")
+    return len(lines) - 1
 
 
 BUCKET_NAMES = {
@@ -431,6 +504,9 @@ def main():
     parser.add_argument("--floor", type=float, default=None,
                         help="fail when the corpus share falls below this percentage; the value "
                              "is committed in the workflow, so lowering it is a reviewed change")
+    parser.add_argument("--classes-out", default=None,
+                        help="write every class line the harness printed to this file, so "
+                             "the evidence is kept rather than summarised away")
     parser.add_argument("--lock", default=None,
                         help="the committed fault-parity set; a run fails when the live set "
                              "differs from it, and the fix is to commit the new set")
@@ -718,26 +794,35 @@ def main():
     print("with no body in the map is a call or branch to an address the code map does not")
     print("cover, so the body was never offered - a unit-construction gap, not a translator")
     print("gap and not the input set; a harness loss is the oracle answering nothing; ambiguous")
-    print("is where the output does not say which, and it is left visible rather than resolved")
+    print("is where the output does not say which, and it is left visible rather than resolved;")
+    print("unrecognised is the table saying it does not know the shape of the line at all - a")
+    print("hole in the table, not a judgement, and it is kept apart from ambiguous so the two")
+    print("cannot hide behind one word")
     print()
-    print("every class line that reached the report, with the count the harness printed:")
-    print("the arithmetic is shown per library so a reader can check the table against it,")
-    print("and an unplaced loss is one no class line accounted for - the harness not naming")
-    print("it and the report not reading it look the same here, and both are visible")
+    print("every mechanism the harness named, with the count it printed:")
+    print("a class line carries the address it faulted at, so one cause becomes one line")
+    print("per address - the corpus prints thousands of lines for a handful of causes. The")
+    print("lines are grouped by mechanism here, with the address count beside the function")
+    print("count, because one cause seen in 1,100 places and 1,100 causes want different")
+    print("work. The arithmetic is shown per library so a reader can check the table")
+    print("against it, and an unplaced loss is one no class line accounted for - the")
+    print("harness not naming it and the report not reading it look the same here")
     for row in rows:
         placed = sum(count for count, _name, _reason in row["reasons"])
         print()
         print(f"  {row['library']}: {row['losses']} losses = {row['faulted']} faulted"
               f" + {row['refused']} refused; {placed} placed by a printed class,"
               f" {row['unclassified']} unplaced")
-        ordered = sorted(row["reasons"], reverse=True)
-        for count, name, reason in ordered[:CLASS_LINES_SHOWN]:
-            print(f"    {count:6}  {name:<18}  {reason}")
+        ordered = grouped_reasons(row)
+        for (name, text), entry in ordered[:CLASS_LINES_SHOWN]:
+            share = 100.0 * entry["count"] / row["losses"] if row["losses"] else 0.0
+            print(f"    {entry['count']:6}  {share:5.1f}%  {entry['addresses']:5} addr"
+                  f"  {name:<18}  {text}")
         if len(ordered) > CLASS_LINES_SHOWN:
-            print(f"           ... {len(ordered) - CLASS_LINES_SHOWN} more classes,"
+            print(f"           ... {len(ordered) - CLASS_LINES_SHOWN} more mechanisms,"
                   " in the harness output and not in this summary")
         if row["unclassified"]:
-            print(f"    {row['unclassified']:6}  {'unplaced':<10}"
+            print(f"    {row['unclassified']:6}  {'-':>5}  {'-':>8}  {'unplaced':<18}"
                   "  no class line accounted for these")
     unanswered = [row for row in rows if row["oracle_reasons"] or row["oracle_names"]]
     if unanswered:
@@ -764,6 +849,11 @@ def main():
     print()
     for row in rows:
         print(f"  {row['library']}: {row['digest'] or 'no digest'} ({row['package']})")
+
+    if args.classes_out:
+        written = write_classes(args.classes_out, rows)
+        print(f"\n{written} class lines written to {args.classes_out}, which the summary")
+        print("shows only the heaviest few of - the file is the record, not this table")
 
     if args.lock:
         fault_parity_lock(args.lock, every_time_members,
