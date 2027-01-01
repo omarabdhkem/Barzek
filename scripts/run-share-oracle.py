@@ -331,9 +331,14 @@ def main(argv):
                               if alt_lines else "and said nothing")
                     signal_line += "; the second build died too (return %d): %s" % (
                         alt.returncode, detail)
-            print("no-answer %s" % signal_line)
+            # The name, so the exclusion is a case and not a count. A set of
+            # functions the reference kills every time is the acceptance set for
+            # fault parity, and a set that cannot be named cannot be watched for
+            # the change that matters: which function joined or left it.
+            print("no-answer %s: %s" % (entry_row[1], signal_line))
             return 0
-        print("no-answer %s" % (reason[0] if reason else "qemu exited %d" % run.returncode))
+        print("no-answer %s: %s" % (entry_row[1],
+                                     reason[0] if reason else "qemu exited %d" % run.returncode))
         return 0
     returned = struct.unpack("<Q", run.stdout[:8])[0]
     region = run.stdout[8:8 + INPUT_SIZE]
