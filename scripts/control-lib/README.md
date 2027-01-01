@@ -50,3 +50,26 @@ control lives here under `scripts/` instead. The object is the same object and
 the assertions are the same assertions; only the directory differs, and the
 roadmap's line should be updated to point here when someone with `crates/` write
 access touches it next.
+
+## Running it under qemu, and proving the comparison can fail
+
+The control is not only built; it is entered and its results are compared, so that the harness that will load it is not the first thing to do so.
+
+```
+# qemu, pinned by hash and not by URL
+curl -LO http://ftp.debian.org/debian/pool/main/q/qemu/qemu-user-static_7.2+dfsg-7+deb12u18+b3_amd64.deb
+# sha256 c3e3ba2bd87f8c5b9a5da5ef21b5a3b82d7c63b89dd448d9ddaa4eabc5b6e402
+dpkg -x qemu-user-static_7.2+dfsg-7+deb12u18+b3_amd64.deb /tmp/qemu
+/tmp/qemu/usr/bin/qemu-aarch64-static --version   # 7.2.22
+```
+
+A static aarch64 image with a `_start` that calls all five exports and exits with `(a ^ b ^ c ^ d ^ e) & 0xff` is run under that qemu, and the same five functions are computed on the host from the C. What is held fixed is the image bytes, the arguments, and the compared value, which is the exit status; nothing is set up before entry, because the functions are pure in their arguments.
+
+| run | arguments | qemu exit | host |
+| --- | --- | --- | --- |
+| control_sum_six(1,2,3,4,5,6) | the five exports, fixed | 246 | 246 |
+| control_sum_six(1,2,3,4,5,9) | one argument moved | 242 | 242 |
+
+The second row is the negative control, and the first attempt at it is worth keeping. Changing the last argument from 6 to 7 left both sides at 246, because `control_sum_six(1,2,3,4,5,7)` is 28 exactly as `(1,2,3,4,5,6)` is - the `(a ^ f) & 7` term gives back what the sum gains. A mutation that cannot move the observed value is not a control, however green it looks. With 9 the sides separate, so the comparison is observed both agreeing and disagreeing.
+
+This settles the oracle's half of the milestone criterion and not the criterion: the harness with `--oracle` against the engine's run path is what settles it.
