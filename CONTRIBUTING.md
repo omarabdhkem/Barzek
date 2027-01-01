@@ -254,6 +254,15 @@ this paragraph is the list of what is owed.
    the exit status of `grep`, not of `cargo`, so a failing test can still be
    followed by a commit. Capture the test exit status explicitly, or run the
    pipeline under `set -o pipefail`.
+8. **A diff-based check can pass on an empty diff.** Rule 6 is enforced by
+   `scripts/check-cache-version.py`, which reads a diff, and a clone with no
+   `origin/main` - or one whose base resolves to `HEAD` itself, which is what a
+   local `main` pointing at your own branch looks like - gives it nothing to
+   read. It refuses the first case and passes the second, so a green run from
+   such a clone has not checked the cache version at all. Fetch the base, or
+   pass `--base REF` naming the commit the work started from, before you read a
+   PASS from any diff-based check. The same trap caught a real slice: the check
+   was run, printed nothing to read, and the tree went out without the bump.
 
 ## Versions, releases and commit messages
 
