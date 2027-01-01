@@ -66,6 +66,18 @@ jobs:
         # These three steps were a second copy of scripts/check.sh with --locked
         # added by hand. A release is cut from a tree the one gate has passed, so
         # it calls the gate rather than repeating it.
+        #
+        # --fast skips build-release, the release-profile tests, the bench build and
+        # the differential suite - the four steps rust-ci.yml runs in full on a pull
+        # request. That is deliberate and it is the assumption to check first if a
+        # release ever ships something a pull request would have caught: the tag is
+        # cut from a merged commit, and the merge means a full run passed on the head
+        # that produced it. The fast list here re-checks the tagged tree itself -
+        # formatting, clippy, the debug tests, the docs and the scripts - which is
+        # what catches a merge that went wrong rather than a change that was never
+        # tested. If a tag is ever cut from a commit that did not pass a full pull
+        # request run, this line has to lose --fast: the minutes are cheaper than the
+        # assumption being wrong.
         run: ./scripts/check.sh --fast
 
       - name: Build workspace
