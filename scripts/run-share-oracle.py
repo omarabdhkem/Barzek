@@ -252,12 +252,18 @@ def main(argv):
             # between runs, and a function that dies once in three is a different
             # finding from one that dies every time: the first is a nondeterministic
             # path, the second is a property of the function under this oracle.
+            # Ten runs, not three. Three cannot separate a function that always
+            # dies from one with a 20% death rate: after a death, three tries give
+            # zero further deaths about half the time for such a function (0.8^3),
+            # so "died 1 of 3" and "died 3 of 3" are both ordinary. Ten brings that
+            # to about one run in nine, which is enough to say "dies every time"
+            # about the stable core and to leave a flickering function as a count.
             repeats = 0
-            for _ in range(2):
+            for _ in range(9):
                 again = subprocess.run([QEMU, out], capture_output=True, timeout=120)
                 if again.returncode != 0 or len(again.stdout) < 8:
                     repeats += 1
-            signal_line = "qemu died on signal %d, and %d of 3 runs of the same image died" % (
+            signal_line = "qemu died on signal %d, and %d of 10 runs of the same image died" % (
                 -run.returncode, 1 + repeats)
             # Both streams, counted before they are read: an empty trace is only
             # meaningful if it is known which stream was empty, and qemu has
