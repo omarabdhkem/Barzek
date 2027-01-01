@@ -1,0 +1,153 @@
+name: Run-share corpus
+
+# The milestone's measurement, run where the toolchain and the oracle actually
+# are: the control object is rebuilt and checked against its committed digest,
+# `run_share` is built, qemu comes from the same pinned release the other oracle
+# jobs use, and `scripts/run-share-corpus.py` publishes one share over the five
+# pinned libraries.
+#
+# This job fails rather than printing a partial number. If the control does not
+# come back matched, if the oracle answers nothing for a library, or if the share
+# exceeds the translate share in docs/COVERAGE.md, the job goes red with the
+# reason and no table - a table with a hole in it gets screenshotted and quoted
+# without the hole.
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  share:
+    name: Corpus share against qemu
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          # The version the workspace pins, so this job builds the same code the
+          # gate does rather than whatever stable is on the day.
+          toolchain: 1.90.0
+
+      - name: Install the aarch64 oracle toolchain
+        run: |
+          # The same pinned qemu the other oracle jobs use, and the same digest.
+          QEMU_ARCHIVE_SHA256=b5dd968d522fd5d615d27c77fb1ca0847455d0b8badd7492647e7ab674339247
+          curl -fsSL -o /tmp/qemu-aarch64-static.tar.gz \
+            https://github.com/multiarch/qemu-user-static/releases/download/v7.2.0-1/qemu-aarch64-static.tar.gz
+          echo "${QEMU_ARCHIVE_SHA256}  /tmp/qemu-aarch64-static.tar.gz" | sha256sum --check --strict
+          mkdir -p "$HOME/.local/bin"
+          tar xzf /tmp/qemu-aarch64-static.tar.gz -C "$HOME/.local/bin"
+          chmod +x "$HOME/.local/bin/qemu-aarch64-static"
+          "$HOME/.local/bin/qemu-aarch64-static" --version
+          echo "QEMU_AARCH64=$HOME/.local/bin/qemu-aarch64-static" >> "$GITHUB_ENV"
+
+      - name: Rebuild the control object in the environment that produced its digest
+        # Two things here are load-bearing and look tidier than they are.
+        #
+        # 1. The build runs in ubuntu:22.04, because the committed digest was
+        #    produced there with clang 18.1.8 from apt.llvm.org. The jammy clang
+        #    links against jammy libraries; on a newer runner it dies with a
+        #    missing libxml2 or libLLVM, which reads like a broken package rather
+        #    than a mismatched userland. This container IS the pin.
+        # 2. The control is built with -fno-vectorize -fno-slp-vectorize and the
+        #    corpus is not. That difference is deliberate and it is not the
+        #    control being made easy: the control must be code the engine can
+        #    translate, so that a share of zero means the harness is broken; the
+        #    corpus is left to measure the engine, vectorised bodies and all.
+        #    Tidying the flags so the two match puts the control back to measuring
+        #    instruction coverage, and the instrument stops working quietly.
+        # 3. The committed digest is read out of git BEFORE the build. The build
+        #    script writes control.so.sha256 itself, so reading it afterwards
+        #    compares the object against a digest the same run just produced:
+        #    two lines that look redundant, one of which makes the check unable
+        #    to fail. Do not tidy the `git show` away.
+        run: |
+          set -euo pipefail
+          committed="$(git show HEAD:scripts/control-lib/control.so.sha256 | cut -d' ' -f1)"
+          docker run --rm -v "$PWD:/w" -w /w -e COMMITTED="$committed" ubuntu:22.04 bash -c '
+            set -euo pipefail
+            # Install the pinned LLVM through apt inside jammy rather than by
+            # extracting .debs: clang links against libedit, libxml2 and zlib from
+            # the userland it was built for, and unpacking packages by hand leaves
+            # those to be discovered one failed run at a time.
+            apt-get update -qq
+            apt-get install -y -qq --no-install-recommends curl ca-certificates gnupg >/dev/null
+            curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key \
+              | gpg --dearmor -o /usr/share/keyrings/llvm.gpg
+            echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/jammy/ llvm-toolchain-jammy-18 main" \
+              > /etc/apt/sources.list.d/llvm.list
+            apt-get update -qq
+            apt-get install -y -qq clang-18 lld-18 binutils
+            clang-18 --version
+            CLANG=clang-18 \
+            LD_LLD=ld.lld-18 \
+              bash scripts/control-lib/build-control-lib.sh | tee /tmp/control-build.log
+            # A comment is not a guard. The script prints what it checked; if a
+            # refactor turns it into a build-only script, this grep fails the job
+            # instead of a reader noticing.
+            grep -F "build-control-lib: checks passed: 4 of 4" /tmp/control-build.log
+            rebuilt="$(cd scripts/control-lib && sha256sum control.so | cut -d" " -f1)"
+            if [ "$COMMITTED" != "$rebuilt" ]; then
+              echo "the control object no longer rebuilds to its committed digest" >&2
+              echo "committed: $COMMITTED" >&2
+              echo "rebuilt:   $rebuilt" >&2
+              exit 1
+            fi
+            echo "control object rebuilds to $rebuilt"
+          '
+
+      - name: Build the harness
+        run: cargo build --release --example run_share --locked
+
+      - name: Download the pinned corpus and write its manifests
+        # blocker-report.py is a report: it exits non-zero when its own claims do
+        # not reconcile, which is a fact about the blocker table and not about the
+        # manifests this job needs. So its status is reported and not obeyed, and
+        # what this step requires is the five manifests themselves - missing one
+        # fails here with its name rather than as an empty table later.
+        run: |
+          set -euo pipefail
+          status=0
+          python3 scripts/blocker-report.py \
+            --library libc6 --library zlib1g --library libsqlite3-0 \
+            --library libssl3t64 --library libstdc++6 \
+            --json-out /tmp/blocker-report.json || status=$?
+          if [ "$status" -ne 0 ]; then
+            echo "blocker-report.py exited $status; its report is not this job's result, the manifests are" >&2
+          fi
+          for library in libc6 zlib1g libsqlite3-0 libssl3t64 libstdc++6; do
+            manifest="/tmp/barzek-blocker-corpus/$library.manifest"
+            if [ ! -s "$manifest" ]; then
+              echo "the corpus manifest $manifest is missing or empty" >&2
+              exit 1
+            fi
+            echo "$manifest: $(grep -c '^function' "$manifest") functions"
+          done
+
+      - name: Publish the corpus share
+        run: |
+          set -euo pipefail
+          PATH="$HOME/.local/bin:$PATH" python3 scripts/run-share-corpus.py \
+            --harness target/release/examples/run_share \
+            --manifest /tmp/barzek-blocker-corpus/libc6.manifest \
+            --manifest /tmp/barzek-blocker-corpus/zlib1g.manifest \
+            --manifest /tmp/barzek-blocker-corpus/libsqlite3-0.manifest \
+            --manifest /tmp/barzek-blocker-corpus/libssl3t64.manifest \
+            --manifest /tmp/barzek-blocker-corpus/libstdc++6.manifest \
+            --census docs/COVERAGE.md | tee /tmp/share.txt
+          {
+            echo "## Corpus share at $GITHUB_SHA"
+            echo
+            echo '```'
+            cat /tmp/share.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

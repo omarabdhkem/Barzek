@@ -164,26 +164,68 @@ def run_harness(harness, manifest, oracle, depth, limit=None):
     return done.stdout
 
 
+def load_segments(object_path):
+    """(file offset, virtual address, file size) for each PT_LOAD, in file order.
+
+    The harness and the oracle both read a function's bytes out of the image at
+    the manifest's third field, which is a FILE OFFSET. For an executable whose
+    segments are laid out flat, that equals the symbol's address; for a shared
+    object it does not, and a manifest written with the address there reads the
+    wrong bytes and reports a control that never ran.
+    """
+    try:
+        listing = subprocess.run(
+            ["readelf", "-lW", str(object_path)],
+            capture_output=True, text=True, check=True,
+        ).stdout
+    except (OSError, subprocess.CalledProcessError) as error:
+        fail(5, f"cannot read the control object's program headers at {object_path}: {error}")
+    segments = []
+    for line in listing.splitlines():
+        fields = line.split()
+        if len(fields) >= 6 and fields[0] == "LOAD":
+            offset = int(fields[1], 16)
+            address = int(fields[2], 16)
+            file_size = int(fields[4], 16)
+            segments.append((offset, address, file_size))
+    if not segments:
+        fail(5, f"{object_path} has no PT_LOAD segment, so no function body can be read from it")
+    return segments
+
+
+def file_offset_for(segments, address):
+    for offset, start, size in segments:
+        if start <= address < start + size:
+            return offset + (address - start)
+    return None
+
+
 def control_manifest(object_path, workdir):
     """A manifest for the control object, from its own dynamic symbols."""
     try:
         symbols = subprocess.run(
-            ["nm", "-D", "--defined-only", str(object_path)],
+            ["nm", "-D", "--defined-only", "-S", str(object_path)],
             capture_output=True, text=True, check=True,
         ).stdout
     except (OSError, subprocess.CalledProcessError) as error:
         fail(5, f"cannot read the control object's symbols at {object_path}: {error}")
+    segments = load_segments(object_path)
     rows = []
     for line in symbols.splitlines():
         fields = line.split()
-        if len(fields) != 3:
+        if len(fields) != 4:
             continue
-        address, kind, name = fields
-        if kind not in ("T", "t"):
+        address, size, kind, name = fields
+        if kind not in ("T", "t") or name not in CONTROL_EXPORTS:
             continue
-        if name not in CONTROL_EXPORTS:
-            continue
-        rows.append((name, int(address, 16)))
+        address = int(address, 16)
+        size = int(size, 16)
+        offset = file_offset_for(segments, address)
+        if offset is None:
+            fail(5, f"the control export {name} at 0x{address:x} is in no PT_LOAD segment")
+        if size == 0 or size % 4:
+            fail(5, f"the control export {name} has size {size}, which is not a whole number of instructions")
+        rows.append((name, address, offset, size))
     missing = [name for name in CONTROL_EXPORTS if name not in {row[0] for row in rows}]
     if missing:
         fail(5, f"the control object does not export {', '.join(missing)}")
@@ -193,9 +235,35 @@ def control_manifest(object_path, workdir):
         "package\tbuilt by scripts/control-lib/build-control-lib.sh",
         f"image\t{Path(object_path).resolve()}",
     ]
-    body += [f"function\t{name}\t0x{address:x}\t0x{address:x}\t0x40" for name, address in rows]
+    body += [
+        f"function\t{name}\t0x{address:x}\t0x{offset:x}\t0x{size:x}"
+        for name, address, offset, size in rows
+    ]
     path.write_text("\n".join(body) + "\n", encoding="utf-8")
     return path
+
+
+def control_rows(manifest):
+    """The control manifest's function rows, as (name, address, offset, size)."""
+    rows = []
+    for line in Path(manifest).read_text(encoding="utf-8").splitlines():
+        fields = line.split("\t")
+        if len(fields) == 5 and fields[0] == "function":
+            rows.append((fields[1], int(fields[2], 16), int(fields[3], 16), int(fields[4], 16)))
+    return rows
+
+
+def run_one(harness, manifest, address, depth):
+    """One export through the harness's own single-function path."""
+    try:
+        done = subprocess.run(
+            [harness, "--manifest", str(manifest), "--one", f"0x{address:x}", "--depth", str(depth)],
+            capture_output=True, text=True,
+        )
+    except OSError as error:
+        return f"could not run the harness: {error}"
+    line = (done.stdout or done.stderr).strip().splitlines()
+    return line[0] if line else f"no output, exit {done.returncode}"
 
 
 def main():
@@ -237,9 +305,16 @@ def main():
         run_harness(args.harness, manifest, args.oracle, args.depths), args.depths)
     matched = buckets.get("matched qemu", 0)
     if matched != len(CONTROL_EXPORTS):
+        # Name the export that did not match rather than only the count: the
+        # aggregate says four of five and leaves the reader to guess which.
+        per_export = []
+        for name, address, _offset, _size in control_rows(manifest):
+            line = run_one(args.harness, manifest, address, args.depths)
+            per_export.append(f"{name} at 0x{address:x}: {line}")
         fail(5, "the control library did not come back matched through this path", [
             f"matched {matched} of {len(CONTROL_EXPORTS)} control exports",
             f"library {header.get('library')!r}, oracle {args.oracle}",
+            *per_export,
             "a corpus share measured without a working control is a share of nothing",
         ])
 
