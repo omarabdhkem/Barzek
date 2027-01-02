@@ -635,7 +635,7 @@ def refuse_incomplete_discovery(text, manifest):
         ])
 
 
-def run_harness(harness, manifest, oracle, depth, limit=None, keep=None):
+def run_harness(harness, manifest, oracle, depth, limit=None, keep=None, library_dir=None):
     """Run the harness once and return its stdout.
 
     `keep`, when given, is a path the output is written to before anything is
@@ -646,6 +646,8 @@ def run_harness(harness, manifest, oracle, depth, limit=None, keep=None):
     the reason it failed was gone with it.
     """
     command = [harness, "--manifest", str(manifest), "--depths", str(depth)]
+    if library_dir:
+        command += ["--library-dir", str(library_dir)]
     if oracle:
         command += ["--oracle", str(oracle)]
     if limit:
@@ -758,13 +760,14 @@ def control_rows(manifest):
     return rows
 
 
-def run_one(harness, manifest, address, depth):
+def run_one(harness, manifest, address, depth, library_dir=None):
     """One export through the harness's own single-function path."""
     try:
-        done = subprocess.run(
-            [harness, "--manifest", str(manifest), "--one", f"0x{address:x}", "--depth", str(depth)],
-            capture_output=True, text=True,
-        )
+        command = [harness, "--manifest", str(manifest), "--one", f"0x{address:x}",
+                   "--depth", str(depth)]
+        if library_dir:
+            command += ["--library-dir", str(library_dir)]
+        done = subprocess.run(command, capture_output=True, text=True)
     except OSError as error:
         return f"could not run the harness: {error}"
     line = (done.stdout or done.stderr).strip().splitlines()
@@ -834,6 +837,16 @@ def main():
     parser.add_argument("--manifest", action="append", default=[],
                         help="one manifest per library, as the harness takes it")
     parser.add_argument("--harness", required=True, help="the built run_share example")
+    parser.add_argument("--library-dir", default=None,
+                        help="a directory of sonames the child resolves DT_NEEDED against; "
+                             "each corpus package extracts to its own root, so without this a "
+                             "library cannot find its siblings and the loader refuses the set "
+                             "before a single body is offered. It applies to the corpus "
+                             "manifests only: the control object is tracked in this repository "
+                             "and has no siblings, so it is run against its own directory, and "
+                             "passing this to it made the control fail at load before any "
+                             "measurement - 'matched 0 of 5 control exports', which is a share "
+                             "of nothing")
     parser.add_argument("--oracle", default="scripts/run-share-oracle.py",
                         help="the qemu half; absent means no comparison happens")
     parser.add_argument("--depths", type=int, default=0,
@@ -905,7 +918,8 @@ def main():
     class_totals = {name: 0 for name in CLASSES}
     for path in args.manifest:
         kept = harness_output_path(args, path)
-        text = run_harness(args.harness, path, args.oracle, args.depths, keep=kept)
+        text = run_harness(args.harness, path, args.oracle, args.depths, keep=kept,
+                           library_dir=args.library_dir)
         header, buckets, reasons, oracle_reasons, oracle_names = parse_harness(text, args.depths)
         if header.get("functions in manifest") is None:
             fail(4, f"the harness printed no manifest size for {path}")

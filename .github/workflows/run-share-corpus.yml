@@ -176,6 +176,29 @@ jobs:
             echo "$manifest: $(grep -c '^function' "$manifest") functions"
           done
 
+      - name: Collect the sibling libraries the loader asks for
+        # Every package extracts to its own digest-keyed root, and DT_NEEDED resolves
+        # from the library's own directory. The corpus runs five packages whose
+        # siblings live in each other's roots, so zlib alone in its root cannot find
+        # libc at all: the loader refuses the set with nineteen fixups and the harness
+        # reports "entered and faulted" for every function, which reads like a
+        # translation failure and is a loading one. One directory of sonames is what
+        # makes the set loadable; `--library-dir` is how the child is told about it.
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/barzek-libs
+          # Only the library directories. A package also ships gconv and iconv
+          # modules, and the difference is measured: this corpus has 21 libraries
+          # and thousands of charset modules, so an unfiltered find makes the
+          # directory unreadable in the log and slow to build. If this find is ever
+          # widened, that is the number it goes back to.
+          find /tmp/barzek-blocker-corpus/root -type f \
+            \( -name '*.so' -o -name '*.so.*' -o -name 'ld-linux-*.so.*' \) \
+            -not -path '*/gconv/*' -not -path '*/iconv/*' -not -path '*/audit/*' \
+            -exec ln -sf {} /tmp/barzek-libs/ \;
+          echo "sibling libraries offered to the child:"
+          ls -l /tmp/barzek-libs
+
       - name: Publish the corpus share
         # --floor, and its derivation, because a floor with a number and no working is a
         # guess that gets quietly changed. The ten recorded runs of this job span 17.3%
@@ -202,6 +225,7 @@ jobs:
           set -euo pipefail
           PATH="$HOME/.local/bin:$PATH" python3 scripts/run-share-corpus.py \
             --harness target/release/examples/run_share \
+            --library-dir /tmp/barzek-libs \
             --manifest /tmp/barzek-blocker-corpus/libc6.manifest \
             --manifest /tmp/barzek-blocker-corpus/zlib1g.manifest \
             --manifest /tmp/barzek-blocker-corpus/libsqlite3-0.manifest \

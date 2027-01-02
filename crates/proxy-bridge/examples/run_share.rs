@@ -163,15 +163,29 @@ fn main() {
         // So the child loads the object the way that path does, runs the loaded
         // address against the mapped image, and reports the base it ran at, so
         // the comparison against qemu can hold both sides to offsets.
-        let directory = library.image_path.parent().unwrap_or(Path::new("."));
+        // Where DT_NEEDED sonames are looked for. The corpus extracts each
+        // package into its own root, so the object's own directory holds the
+        // object and nothing it imports, and the whole set is refused before a
+        // single function runs. `--library-dir` names a directory that holds
+        // every object in the run, linked by the soname its importers ask for.
+        let directory = match flag_value(&arguments, "--library-dir") {
+            Some(path) => PathBuf::from(path),
+            None => library
+                .image_path
+                .parent()
+                .unwrap_or(Path::new("."))
+                .to_path_buf(),
+        };
         let mut set =
-            match translation_core::guest::elf::LibrarySet::load(&library.image_path, directory) {
+            match translation_core::guest::elf::LibrarySet::load(&library.image_path, &directory) {
                 Ok(set) => set,
                 Err(error) => {
                     println!("faulted the library could not be loaded: {error}");
+                    println!("needed {}", needed_report(&library, &directory, None));
                     return;
                 }
             };
+        println!("needed {}", needed_report(&library, &directory, Some(&set)));
         if let Err(error) = set.resolve_ifuncs() {
             println!("faulted the library's ifuncs could not be resolved: {error}");
             return;
@@ -181,7 +195,10 @@ fn main() {
             println!("no-body");
             return;
         };
-        let Ok(loaded_map) = translation_core::guest::code_map::code_map_for(loaded) else {
+        // Every object in the set, not just the root: a library runs with its
+        // imports bound, and a map holding only the root refuses every call into
+        // a dependency with "no region of the code map covers".
+        let Ok(loaded_map) = translation_core::guest::code_map::code_map_for_set(&set) else {
             println!("refused code map");
             return;
         };
@@ -200,7 +217,7 @@ fn main() {
         let mut added = 0usize;
         let mut stopped = "at the fixed point";
         let outcome = loop {
-            match enter(&runtime, symbol.address, arguments_for_entry, &objects) {
+            match enter(&mut runtime, symbol.address, arguments_for_entry, &objects) {
                 Ok(answer) => break Ok(answer),
                 Err(reason) => {
                     let Some(target) = uncovered_call_target(&reason) else {
@@ -214,7 +231,7 @@ fn main() {
                         break Err(reason);
                     }
                     for (address, code) in bodies {
-                        if runtime.insert_body(address, code).is_ok() {
+                        if runtime.insert_body(address, code.to_vec()).is_ok() {
                             added += 1;
                         }
                     }
@@ -722,7 +739,7 @@ fn loaded_map_counts(
         .map_err(|error| format!("ifuncs: {error}"))?;
     let loaded = set.root();
     let map = code_map_for(loaded).map_err(|error| format!("{error}"))?;
-    let runtime = TranslationRuntime::new(map);
+    let mut runtime = TranslationRuntime::new(map);
     let mut memory = GuestMemory::new().map_err(|error| format!("guest memory: {error}"))?;
     // The guest has to be able to read its own library: a function that loads a
     // constant through its own address, or reads a global, finds the bytes only
@@ -794,7 +811,7 @@ fn loaded_map_counts(
         }
         let objects: Vec<&translation_core::guest::elf::LoadedLibrary> =
             set.objects().iter().collect();
-        match enter(&runtime, symbol.address, input_set, &objects) {
+        match enter(&mut runtime, symbol.address, input_set, &objects) {
             Ok((answer, region, _bytes)) => {
                 returned += 1;
                 if let Some(script) = oracle.as_deref()
@@ -971,20 +988,71 @@ fn where_the_address_falls(address: u64, spans: &[(u64, u64)]) -> String {
     "in none of the regions the guest was given".to_owned()
 }
 
+/// What this library's DT_NEEDED entries were, and which of them the loader
+/// found.
+///
+/// The child is the only thing that knows what was resolved: a table built from
+/// the manifests would be a second copy of the fact, computed by different code,
+/// and the two would disagree silently the day the loader changed. `set` is
+/// `None` when the set could not be loaded at all, which is itself the finding -
+/// a library that failed to load and one that loaded with nothing to report must
+/// not read the same.
+fn needed_report(
+    library: &LibraryImage,
+    directory: &Path,
+    set: Option<&translation_core::guest::elf::LibrarySet>,
+) -> String {
+    let root = match set {
+        Some(set) => set.root(),
+        None => {
+            // Without a set there is nothing parsed to ask, so the sonames come
+            // from the file itself. An object that cannot be read reports that.
+            let needed: Vec<String> = std::process::Command::new("readelf")
+                .arg("-dW")
+                .arg(&library.image_path)
+                .output()
+                .ok()
+                .map(|done| String::from_utf8_lossy(&done.stdout).into_owned())
+                .map(|text| {
+                    text.lines()
+                        .filter_map(|line| line.split("Shared library: [").nth(1))
+                        .map(|tail| tail.split(']').next().unwrap_or("").to_owned())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let entries: Vec<String> = needed
+                .into_iter()
+                .map(|soname| {
+                    let found = directory.join(&soname).is_file();
+                    format!("{soname}={}", if found { "present" } else { "absent" })
+                })
+                .collect();
+            return format!("{} {}", library.name, entries.join(","));
+        }
+    };
+    let entries: Vec<String> = root
+        .needed()
+        .iter()
+        .map(|soname| {
+            let resolved = set.is_some_and(|set| {
+                set.objects()
+                    .iter()
+                    .any(|object| object.soname() == Some(soname.as_str()))
+            });
+            format!(
+                "{soname}={}",
+                if resolved { "resolved" } else { "unresolved" }
+            )
+        })
+        .collect();
+    format!("{} {}", library.name, entries.join(","))
+}
+
 /// How many discovery passes a child may run before it stops and says so.
 ///
 /// A walk that keeps adding bodies while the guest does nothing is a hang from
 /// outside, and the bound is what makes it a number instead of a silence.
 const DISCOVERY_PASS_LIMIT: usize = 32;
-
-/// How many bytes a discovery walk takes from the target before splitting them.
-///
-/// A PLT stub is sixteen bytes and a veneer is eight, so this is four times the
-/// largest thing being discovered. It is not the body's length: the translator
-/// stops at a terminator, and `insert_body` trims to the next start the map
-/// already holds, so this bounds the work a walk does before it asks again. Raise
-/// it only for a stub longer than this, and say so where it changes.
-const DISCOVERY_BODY_CAP: u64 = 64;
 
 /// The call target a refusal names, when the refusal is "no region of the code
 /// map covers".
@@ -1007,6 +1075,7 @@ fn discover_body(
     set: &translation_core::guest::elf::LibrarySet,
     target: u64,
 ) -> Option<Vec<(u64, Vec<u8>)>> {
+    const CAP: u64 = 64;
     for object in set.objects() {
         let base = object.base();
         let image = object.image();
@@ -1016,7 +1085,7 @@ fn discover_body(
         if offset >= image.len() {
             continue;
         }
-        let end = (offset + DISCOVERY_BODY_CAP as usize).min(image.len());
+        let end = (offset + CAP as usize).min(image.len());
         let code = &image[offset..end];
         if code.len() < 4 {
             continue;
@@ -1244,7 +1313,7 @@ fn cause_of(error: &translation_core::TranslationError) -> String {
 /// Enter `address` with the fixed input set and return a digest of what came
 /// back: the return value and the input region's bytes after the call.
 fn enter(
-    runtime: &TranslationRuntime,
+    runtime: &mut TranslationRuntime,
     address: u64,
     arguments_for_entry: [u64; 8],
     objects: &[&translation_core::guest::elf::LoadedLibrary],
