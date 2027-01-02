@@ -2443,6 +2443,7 @@ pub(crate) extern "C" fn write_memory_helper16b(
             watched.registers,
             watched.sp,
             watched.pc,
+            watched.fault_pc,
         );
     }
     // SAFETY: the translated block passes its own live context, sandbox and frame
@@ -2500,6 +2501,7 @@ extern "C" fn write_memory_helper8(
         watched.registers,
         watched.sp,
         watched.pc,
+        watched.fault_pc,
     );
     // SAFETY: the translated block receives these pointers from its live context.
     if unsafe { &mut *memory }
@@ -2617,6 +2619,7 @@ extern "C" fn write_memory_helper16(
         watched.registers,
         watched.sp,
         watched.pc,
+        watched.fault_pc,
     );
     // SAFETY: the translated block receives these pointers from its live context.
     if unsafe { &mut *memory }
@@ -2667,6 +2670,7 @@ extern "C" fn write_memory_helper32(
         watched.registers,
         watched.sp,
         watched.pc,
+        watched.fault_pc,
     );
     // SAFETY: the translated block receives these pointers from its live context.
     if unsafe { &mut *memory }
@@ -2717,6 +2721,7 @@ extern "C" fn write_memory_helper(
         watched.registers,
         watched.sp,
         watched.pc,
+        watched.fault_pc,
     );
     // SAFETY: the translated block receives these pointers from its live context.
     if unsafe { &mut *memory }.write_u64(address, value).is_err() {
