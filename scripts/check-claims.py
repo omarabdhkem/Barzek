@@ -142,6 +142,33 @@ def git_show(repo: str, commit: str, path: str) -> str | None:
     return result.stdout if result.returncode == 0 else None
 
 
+def is_shallow(repo: str) -> bool:
+    result = subprocess.run(
+        ["git", "-C", repo, "rev-parse", "--is-shallow-repository"],
+        capture_output=True,
+        text=True,
+    )
+    return result.stdout.strip() == "true"
+
+
+def commit_resolves(repo: str, commit: str) -> bool:
+    """Whether the commit is in this clone at all.
+
+    A `git show <commit>:<path>` that fails says one of two very different things:
+    the path is not in that commit, or the commit is not here to ask. The first is
+    a claim about the document; the second is a claim about this clone, and
+    reporting it as the first sends the reader to a file that may well be there.
+    A shallow clone is the usual cause - CI checks out shallow, and a row that
+    cites a commit older than the clone's base then reads as a missing document.
+    """
+    result = subprocess.run(
+        ["git", "-C", repo, "cat-file", "-e", f"{commit}^{{commit}}"],
+        capture_output=True,
+        text=True,
+    )
+    return result.returncode == 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--register", default="docs/CLAIMS.md")
@@ -174,7 +201,21 @@ def main() -> int:
         body = git_show(args.repo, commit, path)
         if body is None:
             failures += 1
-            print(f"FAIL {row_id}: {path} does not exist at {commit}")
+            if not commit_resolves(args.repo, commit):
+                # Not the document's fault: this clone cannot see the commit, so the
+                # row is unverified rather than wrong. Say which, and say why, because
+                # "does not exist at <sha>" is a true-looking sentence about a file
+                # nobody looked at.
+                if is_shallow(args.repo):
+                    why = ("this clone is shallow (git rev-parse --is-shallow-repository says "
+                           "true), so a commit older than its base is not here; fetch the "
+                           "history with git fetch --unshallow")
+                else:
+                    why = "the commit is not in this clone; fetch it, or cite one that is"
+                print(f"FAIL {row_id}: {commit} cannot be resolved in this clone, so {path} at "
+                      f"that commit cannot be checked: {why}")
+            else:
+                print(f"FAIL {row_id}: {path} does not exist at {commit}")
             continue
         section = row.get("section", "").strip().strip('"')
         if section:
