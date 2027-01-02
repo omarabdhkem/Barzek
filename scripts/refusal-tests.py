@@ -282,6 +282,30 @@ def claims_case() -> list[tuple[str, bool, str]]:
                 results.append((name, done.returncode == 0, output))
                 continue
             results.append((name, done.returncode != 0 and wanted in output, output))
+
+        # A row citing a commit this clone cannot see. A shallow clone is the usual
+        # cause in CI, and the check must say the commit is unresolvable rather than
+        # that the document does not exist at it: the second sentence is a true-looking
+        # claim about a file nobody looked at, and it sent a reader hunting a missing
+        # document that was there all along.
+        (repo / "docs" / "LATER.md").write_text("a later commit\n", encoding="utf-8")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", "later")
+        shallow = Path(work) / "shallow"
+        subprocess.run(["git", "clone", "-q", "--depth", "1", "file://" + str(repo), str(shallow)],
+                       check=True, capture_output=True, text=True)
+        register = shallow / "docs" / "REGISTER.md"
+        register.write_text(header + "\n" + rows[0][1].replace("COMMIT", commit) + "\n",
+                            encoding="utf-8")
+        done = subprocess.run([sys.executable, str(SCRIPTS / "check-claims.py"),
+                               "--register", str(register), "--repo", str(shallow)],
+                              capture_output=True, text=True)
+        output = (done.stdout + done.stderr).strip()
+        results.append((
+            "a row citing a commit this shallow clone cannot see",
+            done.returncode != 0 and "cannot be resolved in this clone" in output and "shallow" in output,
+            output,
+        ))
     return results
 
 
