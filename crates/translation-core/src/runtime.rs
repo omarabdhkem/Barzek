@@ -400,6 +400,14 @@ pub struct TranslationRuntime {
     /// that produced it. Nothing is captured until [`Self::arm_snapshots`].
     snapshot: Mutex<Option<BodySnapshot>>,
     snapshot_armed: std::sync::atomic::AtomicBool,
+    /// The entry range snapshots are taken in, when a host narrowed them.
+    ///
+    /// A snapshot copies the address space, so arming it for a whole run is a copy per body.
+    /// A host that knows which body it wants narrows it here and pays for the entries in that
+    /// range only.
+    snapshot_range: Mutex<Option<(u64, u64)>>,
+    /// How many snapshots were taken, so a narrowed range can say whether it matched anything.
+    snapshots_taken: std::sync::atomic::AtomicUsize,
     /// Every body entry's state, newest last, when a host asked for them.
     ///
     /// The cheap half of [`BodySnapshot`]: the same entry state without the memory clone, so
@@ -420,6 +428,8 @@ impl TranslationRuntime {
             trace: Mutex::new(None),
             snapshot: Mutex::new(None),
             snapshot_armed: std::sync::atomic::AtomicBool::new(false),
+            snapshot_range: Mutex::new(None),
+            snapshots_taken: std::sync::atomic::AtomicUsize::new(0),
             entry_states: Mutex::new(None),
         }
     }
@@ -1302,8 +1312,34 @@ impl TranslationRuntime {
     /// Start keeping the guest state at each body entry, so a fault can be
     /// replayed from the body that produced it.
     pub fn arm_snapshots(&self) {
+        // Arming a capture clears what the last one kept: a caller that arms, runs and reads
+        // must get this run's entry, not the previous run's.
+        *self.snapshot.lock().expect("snapshot lock") = None;
         self.snapshot_armed
             .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Arm snapshots for entries in `start..end` only.
+    ///
+    /// A snapshot copies the address space, so arming it for a whole run is one copy per
+    /// body. A host that wants one body - a routine it suspects, a formatting loop it has
+    /// located by step count - narrows the range and pays for the entries in it alone.
+    ///
+    /// [`Self::snapshots_taken`] is how a caller tells a range that matched nothing from a
+    /// range whose body simply agreed: both are silent otherwise, and that silence is the
+    /// shape of a check that proves nothing.
+    pub fn arm_snapshots_in(&self, start: u64, end: u64) {
+        *self.snapshot_range.lock().expect("snapshot range lock") = Some((start, end));
+        self.snapshots_taken
+            .store(0, std::sync::atomic::Ordering::Relaxed);
+        self.arm_snapshots();
+        debug_assert!(self.snapshot().is_none(), "arming starts from nothing");
+    }
+
+    /// How many entry snapshots have been taken since arming.
+    pub fn snapshots_taken(&self) -> usize {
+        self.snapshots_taken
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// The most recent body entry's state, if snapshots are armed.
@@ -1354,6 +1390,13 @@ impl TranslationRuntime {
         {
             return;
         }
+        if let Some((start, end)) = *self.snapshot_range.lock().expect("snapshot range lock")
+            && !(start..end).contains(&target)
+        {
+            return;
+        }
+        self.snapshots_taken
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         // SAFETY: the context owns the memory pointer for the whole call, and
         // the snapshot is taken while no block is running.
         let memory = unsafe { &*context.memory }.clone();
@@ -3608,6 +3651,50 @@ mod tests {
             (3, 5),
             "with both states side by side"
         );
+    }
+
+    #[test]
+    fn a_narrowed_snapshot_range_keeps_only_the_entries_inside_it_and_counts_them() {
+        // The instrument a located body needs: a snapshot copies the address space, so arming
+        // it for a run is a copy per body. Narrowed to one address, it keeps that entry and
+        // nothing else - and counts what it kept, because a range that matched nothing and a
+        // range whose body agreed are otherwise the same silence.
+        let words = [
+            0xd280_0020u32, // mov x0, #1
+            0xd61f_0020,    // br x1
+        ];
+        let mut map = CodeMap::new();
+        map.insert(
+            0x8700,
+            words.iter().flat_map(|word| word.to_le_bytes()).collect(),
+        )
+        .expect("the caller");
+        map.insert(
+            0x8710,
+            [0xd280_00e0u32, 0xd65f_03c0]
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("the callee");
+        let runtime = TranslationRuntime::new(map);
+        let mut memory = GuestMemory::new().expect("memory");
+        let mut guest = context(&mut memory);
+        guest.registers[1] = 0x8710;
+        guest.registers[30] = crate::HOST_FRAME;
+
+        runtime.arm_snapshots_in(0x8710, 0x8720);
+        runtime.call(0x8700, &mut guest).expect("the chain runs");
+        let snapshot = runtime.snapshot().expect("the in-range entry was kept");
+        assert_eq!(snapshot.pc, 0x8710, "and it is the entry inside the range");
+        assert_eq!(runtime.snapshots_taken(), 1, "one entry matched");
+
+        // A range that no entry falls in keeps nothing, and says so with a zero rather than
+        // with a silence that reads like agreement.
+        runtime.arm_snapshots_in(0x9000, 0x9010);
+        runtime.call(0x8700, &mut guest).expect("the chain runs");
+        assert!(runtime.snapshot().is_none(), "nothing was in range");
+        assert_eq!(runtime.snapshots_taken(), 0, "and the count says so");
     }
 
     #[test]
