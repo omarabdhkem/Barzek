@@ -212,68 +212,22 @@ fn main() {
         // is printed rather than left in the code: a discovery that stopped at
         // the fixed point and one that stopped at the limit are different facts,
         // and a silent walk is how a hang looks from outside.
-        let mut passes = 0usize;
-        let mut added = 0usize;
-        let mut stopped = "at the fixed point";
-        // One record per pass, kept only until the walk ends, and printed only if it
-        // stopped at the limit. A walk that adds one body per pass for thirty-two
-        // passes has not converged, and the two ways that happens need different
-        // fixes: the same target coming back means the map's key does not match what
-        // the coverage test asks (the body is there and is not seen), while a new
-        // target every pass means the walk is following a real chain. A theory cannot
-        // tell them apart; the addresses can, so the addresses are what is recorded.
-        let mut pass_records: Vec<String> = Vec::new();
-        let mut targets_seen: std::collections::HashMap<u64, usize> =
-            std::collections::HashMap::new();
-        let outcome = loop {
-            match enter(&mut runtime, symbol.address, arguments_for_entry, &objects) {
-                Ok(answer) => break Ok(answer),
-                Err(reason) => {
-                    let Some(target) = uncovered_call_target(&reason) else {
-                        break Err(reason);
-                    };
-                    let Some(bodies) = discover_body(&set, target) else {
-                        break Err(reason);
-                    };
-                    if passes >= DISCOVERY_PASS_LIMIT {
-                        stopped = "at the pass limit";
-                        break Err(reason);
-                    }
-                    let occurrences = targets_seen.entry(target).or_insert(0);
-                    *occurrences += 1;
-                    let addresses: Vec<u64> = bodies.iter().map(|(address, _)| *address).collect();
-                    let mut inserted = 0usize;
-                    let mut first_error = String::new();
-                    for (address, code) in bodies {
-                        match runtime.insert_body(address, code.to_vec()) {
-                            Ok(()) => {
-                                inserted += 1;
-                                added += 1;
-                            }
-                            Err(error) => {
-                                if first_error.is_empty() {
-                                    first_error = format!("{error}");
-                                }
-                            }
-                        }
-                    }
-                    pass_records.push(format!(
-                        "discovery-pass {}: target {target:#x} seen {}x, discovered [{}], inserted {inserted}/{}, map at the target: {}, first error {}",
-                        passes + 1,
-                        occurrences,
-                        addresses
-                            .iter()
-                            .map(|address| format!("{address:#x}"))
-                            .collect::<Vec<_>>()
-                            .join(" "),
-                        addresses.len(),
-                        runtime.describe_address(target),
-                        if first_error.is_empty() { "none".to_string() } else { first_error },
-                    ));
-                    passes += 1;
-                }
-            }
-        };
+        let walked = walk(
+            &mut runtime,
+            symbol.address,
+            arguments_for_entry,
+            &objects,
+            enter,
+            |target| discover_body(&set, target),
+        );
+        let WalkOutcome {
+            outcome,
+            passes,
+            added,
+            stopped,
+            records: pass_records,
+            targets: targets_seen,
+        } = walked;
         match outcome {
             Ok((returned, digest, region)) => println!(
                 "returned x0={returned:#x} region={digest:#x} base={base:#x} bytes={}",
@@ -297,7 +251,7 @@ fn main() {
         // kept coming back to. "inside a body" means the walk is chasing something it
         // has; "the next region starts N bytes on" means the trim destroyed a real
         // body; "nothing" means discovery and the map disagree about the address.
-        if stopped == "at the pass limit"
+        if stopped != "at the fixed point"
             && let Some((target, count)) = targets_seen.iter().max_by_key(|(_, count)| **count)
         {
             println!(
@@ -309,7 +263,7 @@ fn main() {
         // noise for nine thousand functions, and the record exists to answer a
         // question that only the limit raises. stderr, because the parent reads
         // stdout as the answer and a diagnostic printed there is read as one.
-        if stopped == "at the pass limit" {
+        if stopped != "at the fixed point" {
             for record in &pass_records {
                 eprintln!("{record}");
             }
@@ -1126,14 +1080,449 @@ fn needed_report(
 /// outside, and the bound is what makes it a number instead of a silence.
 const DISCOVERY_PASS_LIMIT: usize = 32;
 
-/// The call target a refusal names, when the refusal is "no region of the code
-/// map covers".
+/// What a walk did on the way to its answer.
+struct WalkOutcome {
+    /// The guest's answer, or the reason it stopped.
+    outcome: Result<(u64, u64, Vec<u8>), String>,
+    passes: usize,
+    added: usize,
+    /// "at the fixed point" or "at the pass limit" - two different facts.
+    stopped: &'static str,
+    /// One line per pass, kept for the limit case only.
+    records: Vec<String>,
+    /// Every target the walk tried, and how many times.
+    targets: std::collections::HashMap<u64, usize>,
+}
+
+/// Run the guest, and when it faults on a target no body covers, discover that body
+/// and run again - to a fixed point, or to a bound.
+///
+/// This is a function rather than a loop inside `run` because it is the part that has
+/// been wrong: a walk that stops at its bound, or that keeps finding the same target,
+/// can only be exercised through a ten-minute corpus run while it lives inline. Here
+/// the two things it does - run the guest, discover a body - are closures, so a test
+/// can drive it with a map it builds and a discovery it writes, and assert what the
+/// walk does instead of inferring it from a corpus.
+fn walk<E, D>(
+    runtime: &mut TranslationRuntime,
+    address: u64,
+    arguments: [u64; 8],
+    objects: &[&translation_core::guest::elf::LoadedLibrary],
+    mut run_guest: E,
+    mut discover: D,
+) -> WalkOutcome
+where
+    E: FnMut(
+        &mut TranslationRuntime,
+        u64,
+        [u64; 8],
+        &[&translation_core::guest::elf::LoadedLibrary],
+    ) -> Result<(u64, u64, Vec<u8>), String>,
+    D: FnMut(u64) -> Option<Vec<(u64, Vec<u8>)>>,
+{
+    let mut passes = 0usize;
+    let mut added = 0usize;
+    let mut stopped = "at the fixed point";
+    let mut records: Vec<String> = Vec::new();
+    let mut targets: std::collections::HashMap<u64, usize> = std::collections::HashMap::new();
+    let outcome = loop {
+        match run_guest(runtime, address, arguments, objects) {
+            Ok(answer) => break Ok(answer),
+            Err(reason) => {
+                let Some(target) = uncovered_call_target(&reason) else {
+                    break Err(reason);
+                };
+                // The bound is checked before the discovery, not after it: a pass
+                // that will not be inserted is work the walk should not do, and the
+                // fixture caught exactly one wasted discovery per walk when the
+                // check sat below this call.
+                if passes >= DISCOVERY_PASS_LIMIT {
+                    stopped = "at the pass limit";
+                    break Err(reason);
+                }
+                // A target the map already covers is not a hole in the map. Discovery
+                // would hand back bytes the map holds, the insert would be trimmed or
+                // refused, and the walk would spend its whole bound asking the same
+                // question - which is the corpus: 32 passes, one target, no progress.
+                // The two things it can mean are a coverage test that disagrees with
+                // the map, and a body the trim cut shorter than the call site. Both are
+                // facts to report, not a walk to finish.
+                let described = runtime.describe_address(target);
+                if described.starts_with("inside a body") {
+                    let count = {
+                        let occurrences = targets.entry(target).or_insert(0);
+                        *occurrences += 1;
+                        *occurrences
+                    };
+                    if count > 1 {
+                        stopped = "covered but still uncovered";
+                        break Err(format!(
+                            "{reason}; the map says `{described}` at {target:#x}, and the runtime still reports it uncovered"
+                        ));
+                    }
+                    records.push(format!(
+                        "discovery-pass {}: target {target:#x} seen {count}x, covered already: {described}",
+                        passes + 1
+                    ));
+                    passes += 1;
+                    continue;
+                }
+                let Some(bodies) = discover(target) else {
+                    break Err(reason);
+                };
+                let occurrences = targets.entry(target).or_insert(0);
+                *occurrences += 1;
+                let addresses: Vec<u64> = bodies.iter().map(|(address, _)| *address).collect();
+                let mut inserted = 0usize;
+                let mut first_error = String::new();
+                for (at, code) in bodies {
+                    match runtime.insert_body(at, code) {
+                        Ok(()) => {
+                            inserted += 1;
+                            added += 1;
+                        }
+                        Err(error) => {
+                            if first_error.is_empty() {
+                                first_error = format!("{error}");
+                            }
+                        }
+                    }
+                }
+                records.push(format!(
+                    "discovery-pass {}: target {target:#x} seen {}x, discovered [{}], inserted {inserted}/{}, map at the target: {}, first error {}",
+                    passes + 1,
+                    occurrences,
+                    addresses
+                        .iter()
+                        .map(|address| format!("{address:#x}"))
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                    addresses.len(),
+                    runtime.describe_address(target),
+                    if first_error.is_empty() { "none".to_string() } else { first_error },
+                ));
+                passes += 1;
+            }
+        }
+    };
+    WalkOutcome {
+        outcome,
+        passes,
+        added,
+        stopped,
+        records,
+        targets,
+    }
+}
+
+#[cfg(test)]
+mod walk_tests {
+    use super::*;
+    use translation_core::CodeMap;
+
+    fn runtime() -> TranslationRuntime {
+        TranslationRuntime::new(CodeMap::new())
+    }
+
+    fn objects() -> Vec<&'static translation_core::guest::elf::LoadedLibrary> {
+        Vec::new()
+    }
+
+    #[test]
+    fn a_walk_that_answers_first_time_does_no_passes() {
+        let mut runtime = runtime();
+        let walked = walk(
+            &mut runtime,
+            0x1000,
+            [0; 8],
+            &objects(),
+            |_, _, _, _| Ok((7, 0xaa, vec![1, 2, 3])),
+            |_| None,
+        );
+        assert_eq!(walked.outcome, Ok((7, 0xaa, vec![1, 2, 3])));
+        assert_eq!(walked.passes, 0);
+        assert_eq!(walked.added, 0);
+        assert_eq!(walked.stopped, "at the fixed point");
+        assert!(walked.records.is_empty(), "no pass, no record");
+    }
+
+    #[test]
+    fn a_fault_that_names_no_target_stops_where_it_is() {
+        // Nothing to discover: the fault is the answer, and the walk must not invent
+        // a pass for it. This is the case that a bound can hide - a walk that counted
+        // a pass per attempt would report the limit on a fault that never asked for a
+        // body.
+        let mut runtime = runtime();
+        let walked = walk(
+            &mut runtime,
+            0x1000,
+            [0; 8],
+            &objects(),
+            |_, _, _, _| Err("faulted guest raised Exception #0".to_owned()),
+            |_| None,
+        );
+        assert!(walked.outcome.is_err());
+        assert_eq!(walked.passes, 0);
+        assert_eq!(walked.stopped, "at the fixed point");
+    }
+
+    #[test]
+    fn a_walk_that_keeps_faulting_on_one_target_reports_the_bound_with_its_count() {
+        // The corpus case, in a fixture: every pass discovers the same target, the
+        // insert is refused because the address is already there, and nothing changes.
+        // The walk must reach the bound, say so, and carry the target and its count -
+        // the two facts the record exists to print.
+        let mut runtime = runtime();
+        let target = 0x4000u64;
+        let mut discovered = 0usize;
+        let walked = walk(
+            &mut runtime,
+            0x1000,
+            [0; 8],
+            &objects(),
+            |_, _, _, _| {
+                Err(format!(
+                    "faulted no region of the code map covers call target {target:#x}"
+                ))
+            },
+            |asked| {
+                discovered += 1;
+                assert_eq!(asked, target, "the walk asks for the target it was given");
+                // Nothing to add: the map never comes to cover the target, so this is
+                // the one shape that still reaches the bound. A discovery that inserts
+                // anything covers the target, and the walk then reports the
+                // contradiction after one pass instead - which is the case below.
+                Some(Vec::new())
+            },
+        );
+        assert!(walked.outcome.is_err());
+        assert_eq!(walked.stopped, "at the pass limit");
+        assert_eq!(walked.passes, DISCOVERY_PASS_LIMIT);
+        assert_eq!(walked.records.len(), DISCOVERY_PASS_LIMIT);
+        assert_eq!(walked.targets.get(&target), Some(&DISCOVERY_PASS_LIMIT));
+        assert_eq!(
+            discovered, DISCOVERY_PASS_LIMIT,
+            "one discovery per pass, no more"
+        );
+        assert!(
+            walked.records[0].contains("seen 1x")
+                && walked.records[0].contains("map at the target:"),
+            "the record names the count and what the map holds, got `{}`",
+            walked.records[0]
+        );
+    }
+
+    #[test]
+    fn a_target_the_trim_cuts_short_is_reported_instead_of_walking_the_bound() {
+        // The corpus, without the corpus. The map holds a body whose start is two bytes
+        // after the target, so the body discovery hands up is trimmed to two bytes and
+        // the guest faults on the same target again. That is the shape of the run that
+        // printed 32 passes: one target, no progress. The assertion is that the walk
+        // terminates and says what the map holds rather than spending its bound.
+        let mut runtime = runtime();
+        let target = 0x5000u64;
+        runtime
+            .insert_body(target + 2, vec![0x1f, 0x20, 0x03, 0xd5])
+            .expect("a body after the target, so the trim has an end to bite");
+        let mut discovered = 0usize;
+        let walked = walk(
+            &mut runtime,
+            0x1000,
+            [0; 8],
+            &objects(),
+            |_, _, _, _| {
+                Err(format!(
+                    "faulted no region of the code map covers call target {target:#x}"
+                ))
+            },
+            |asked| {
+                discovered += 1;
+                assert_eq!(asked, target, "the walk asks for the target it was given");
+                Some(vec![(target, vec![0xd5, 0x03, 0x20, 0x1f])])
+            },
+        );
+        assert!(walked.outcome.is_err());
+        assert_eq!(
+            walked.stopped, "covered but still uncovered",
+            "the walk must report the contradiction, not the bound"
+        );
+        assert!(
+            walked.passes < DISCOVERY_PASS_LIMIT,
+            "passes {} is the bound, not a report",
+            walked.passes
+        );
+        assert_eq!(walked.added, 1, "the trimmed piece went in once");
+        assert_eq!(discovered, 1, "and it was discovered once");
+        let reason = walked.outcome.unwrap_err();
+        assert!(
+            reason.contains(&format!("{target:#x}")) && reason.contains("inside a body"),
+            "the report names the target and what the map holds, got `{reason}`"
+        );
+        assert_eq!(
+            walked.records.len(),
+            1,
+            "one record: the pass that inserted the trimmed piece, then the stop"
+        );
+        assert!(
+            walked.records[0].contains("inserted 1/1")
+                && walked.records[0].contains("inside a body at 0x5000 of 2 bytes"),
+            "the record says the trim cut the piece to two bytes, got `{}`",
+            walked.records[0]
+        );
+    }
+
+    #[test]
+    fn a_target_the_map_already_covers_is_a_contradiction_not_a_discovery() {
+        // Fix A's own case: the map covers the target from the first byte, so discovery
+        // has nothing to add and must not be called at all. One pass, no insert, and a
+        // stop that says which address contradicts which.
+        let mut runtime = runtime();
+        let target = 0x6000u64;
+        runtime
+            .insert_body(target, vec![0xd5, 0x03, 0x20, 0x1f])
+            .expect("a body over the target");
+        let walked = walk(
+            &mut runtime,
+            0x1000,
+            [0; 8],
+            &objects(),
+            |_, _, _, _| {
+                Err(format!(
+                    "faulted no region of the code map covers call target {target:#x}"
+                ))
+            },
+            |_| panic!("a target the map covers has nothing to discover"),
+        );
+        assert!(walked.outcome.is_err());
+        assert_eq!(walked.stopped, "covered but still uncovered");
+        assert_eq!(walked.passes, 1, "one pass, then the contradiction");
+        assert_eq!(walked.added, 0);
+        assert_eq!(walked.targets.get(&target), Some(&2));
+    }
+
+    #[test]
+    fn a_branch_inside_a_covered_body_discovers_the_address_the_refusal_names() {
+        // The corpus, read properly. The runtime is entering a body the map holds,
+        // and the translator refuses a branch inside it to an address the map has no
+        // body for. The address to discover is the branch's, not the body's: reading
+        // the outer one sends discovery to a target the map already covers, which is
+        // refused as an overlap and walked thirty-two times.
+        let mut runtime = runtime();
+        let entered = 0x6000u64;
+        let uncovered = 0x9000u64;
+        runtime
+            .insert_body(entered, vec![0xd5, 0x03, 0x20, 0x1f])
+            .expect("the body the runtime is entering");
+        let mut asked: Vec<u64> = Vec::new();
+        let mut answers = 0usize;
+        let walked = walk(
+            &mut runtime,
+            0x1000,
+            [0; 8],
+            &objects(),
+            |_, _, _, _| {
+                answers += 1;
+                if answers == 1 {
+                    Err(format!(
+                        "faulted call target {entered:#x} was refused: call or branch to {uncovered:#x}, which no region of the code map covers"
+                    ))
+                } else {
+                    Ok((3, 0xbb, Vec::new()))
+                }
+            },
+            |target| {
+                asked.push(target);
+                Some(vec![(target, vec![0xd5, 0x03, 0x20, 0x1f])])
+            },
+        );
+        assert_eq!(
+            asked,
+            vec![uncovered],
+            "discovery goes to the address the refusal names, not the body it was entering"
+        );
+        assert_eq!(walked.outcome, Ok((3, 0xbb, Vec::new())));
+        assert_eq!(walked.passes, 1);
+        assert_eq!(walked.added, 1);
+        assert_eq!(walked.stopped, "at the fixed point");
+    }
+
+    #[test]
+    fn a_refusal_about_a_bodys_contents_is_the_answer_not_a_discovery() {
+        // The other half of the same mistake: a call-target fault whose refusal is
+        // about the code inside a body the map holds is the translator's answer, and
+        // discovering a body for it is asking a question that was already answered.
+        let mut runtime = runtime();
+        let target = 0x7000u64;
+        runtime
+            .insert_body(target, vec![0xd5, 0x03, 0x20, 0x1f])
+            .expect("a body over the target");
+        let walked = walk(
+            &mut runtime,
+            0x1000,
+            [0; 8],
+            &objects(),
+            |_, _, _, _| {
+                Err(format!(
+                    "faulted call target {target:#x} was refused: unsupported instruction 0x7e61dbff"
+                ))
+            },
+            |_| panic!("a refusal about a body's contents is not a hole in the map"),
+        );
+        assert_eq!(walked.passes, 0, "no discovery, no pass");
+        assert_eq!(walked.added, 0);
+        assert_eq!(walked.stopped, "at the fixed point");
+        let reason = walked.outcome.unwrap_err();
+        assert!(
+            reason.contains("unsupported instruction 0x7e61dbff"),
+            "the translator's own refusal is the answer, got `{reason}`"
+        );
+    }
+}
+
+/// The address a refusal says is uncovered, when the refusal is about coverage.
 ///
 /// Only that refusal is a discovery: a wild branch, a refusal the translator
 /// made, and a guest fault are answers rather than holes in the map.
+///
+/// Two things a call-target refusal can mean, and the wording has to be read
+/// rather than pattern-matched on "call target". The runtime reports the target it
+/// was entering, and when the refusal is the translator's own, the address that is
+/// actually uncovered follows it:
+///
+///     call target 0x6000 was refused: call or branch to 0x9000, which no region
+///     of the code map covers
+///
+/// The address to discover there is 0x9000. Reading the outer address instead sends
+/// discovery to a body the map already holds - refused as an overlap, then walked
+/// again, which is the run that printed "32 passes, 0/1 bodies added" against a
+/// target sitting at the first byte of a known 108-byte body. And a call-target
+/// refusal that is not about coverage at all - an instruction the engine cannot
+/// lower, a slot it cannot resolve - is the translator's answer about the contents
+/// of a body, not a hole in the map, so it must not be parsed as one.
+///
+/// Debt, written down rather than fixed here: this reads a machine fact out of an
+/// English sentence. The uncovered address exists as a field on the runtime's fault
+/// and the only place it becomes text is `EngineError`'s `Display`, so a change of
+/// wording there silently changes what this discovers - and the walk would then stop
+/// on a contradiction that looks like a map bug when the cause is a reworded
+/// refusal. The durable fix is for the fault to carry the uncovered address as its
+/// own field so the harness reads a value; until then, this comment and that
+/// `Display` move together, and a refusal that gains or loses a clause is a change
+/// to the corpus's behaviour.
 fn uncovered_call_target(reason: &str) -> Option<u64> {
-    let tail = reason.split("call target 0x").nth(1)?;
-    let digits: String = tail.chars().take_while(|c| c.is_ascii_hexdigit()).collect();
+    if !reason.contains("no region of the code map covers") {
+        return None;
+    }
+    // The inner address when the refusal names one, because that is the one the
+    // map has no body for; the outer call target only when it does not.
+    let named = reason
+        .split("call or branch to 0x")
+        .nth(1)
+        .or_else(|| reason.split("call target 0x").nth(1))?;
+    let digits: String = named
+        .chars()
+        .take_while(|c| c.is_ascii_hexdigit())
+        .collect();
     u64::from_str_radix(&digits, 16).ok()
 }
 
