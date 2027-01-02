@@ -215,6 +215,16 @@ fn main() {
         let mut passes = 0usize;
         let mut added = 0usize;
         let mut stopped = "at the fixed point";
+        // One record per pass, kept only until the walk ends, and printed only if it
+        // stopped at the limit. A walk that adds one body per pass for thirty-two
+        // passes has not converged, and the two ways that happens need different
+        // fixes: the same target coming back means the map's key does not match what
+        // the coverage test asks (the body is there and is not seen), while a new
+        // target every pass means the walk is following a real chain. A theory cannot
+        // tell them apart; the addresses can, so the addresses are what is recorded.
+        let mut pass_records: Vec<String> = Vec::new();
+        let mut targets_seen: std::collections::HashMap<u64, usize> =
+            std::collections::HashMap::new();
         let outcome = loop {
             match enter(&mut runtime, symbol.address, arguments_for_entry, &objects) {
                 Ok(answer) => break Ok(answer),
@@ -229,11 +239,36 @@ fn main() {
                         stopped = "at the pass limit";
                         break Err(reason);
                     }
+                    let occurrences = targets_seen.entry(target).or_insert(0);
+                    *occurrences += 1;
+                    let addresses: Vec<u64> = bodies.iter().map(|(address, _)| *address).collect();
+                    let mut inserted = 0usize;
+                    let mut first_error = String::new();
                     for (address, code) in bodies {
-                        if runtime.insert_body(address, code.to_vec()).is_ok() {
-                            added += 1;
+                        match runtime.insert_body(address, code.to_vec()) {
+                            Ok(()) => {
+                                inserted += 1;
+                                added += 1;
+                            }
+                            Err(error) => {
+                                if first_error.is_empty() {
+                                    first_error = format!("{error}");
+                                }
+                            }
                         }
                     }
+                    pass_records.push(format!(
+                        "discovery-pass {}: target {target:#x} seen {}x, discovered [{}], inserted {inserted}/{}, first error {}",
+                        passes + 1,
+                        occurrences,
+                        addresses
+                            .iter()
+                            .map(|address| format!("{address:#x}"))
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                        addresses.len(),
+                        if first_error.is_empty() { "none".to_string() } else { first_error },
+                    ));
                     passes += 1;
                 }
             }
@@ -253,6 +288,20 @@ fn main() {
         // and every control export came back as "needed control.so" instead of
         // "returned ..." - which is a failure that looks like a result.
         println!("discovery {stopped}: {passes} passes, {added} bodies added");
+        // Only when the walk did not converge: on the fixed point these lines would be
+        // noise for nine thousand functions, and the record exists to answer a
+        // question that only the limit raises. stderr, because the parent reads
+        // stdout as the answer and a diagnostic printed there is read as one.
+        if stopped == "at the pass limit" {
+            for record in &pass_records {
+                eprintln!("{record}");
+            }
+            let repeated = targets_seen.values().filter(|count| **count > 1).count();
+            eprintln!(
+                "discovery-pass summary: {} distinct targets over {passes} passes, {repeated} of them repeated, {added} bodies inserted",
+                targets_seen.len()
+            );
+        }
         println!("needed {}", needed_report(&library, &directory, Some(&set)));
         return;
     }
@@ -1163,20 +1212,8 @@ fn run_in_a_child(
             base,
         };
     }
-    if line.starts_with("faulted ") {
-        // The whole paragraph, not its first line. A refused fixup set is a header
-        // and then one line per fixup, and the header is the count: keeping the
-        // first line told a reader "the loader refuses 142 fixups in this set:" and
-        // threw away the hundred and forty-two lines that name the soname and the
-        // symbol. The child prints them; the parent was the reader that kept one
-        // line. Nothing else in this branch is multi-line today, so the paragraph
-        // is the whole of stdout after the prefix.
-        let whole = text
-            .trim_end()
-            .strip_prefix("faulted ")
-            .unwrap_or(line.strip_prefix("faulted ").unwrap_or(""))
-            .trim_end();
-        return ChildOutcome::Faulted(whole.to_owned());
+    if let Some(rest) = line.strip_prefix("faulted ") {
+        return ChildOutcome::Faulted(rest.to_owned());
     }
     if let Some(rest) = line.strip_prefix("refused ") {
         return ChildOutcome::Faulted(format!("refused {rest}"));
