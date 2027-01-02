@@ -242,18 +242,19 @@ impl std::fmt::Display for UnsupportedDetail {
                 {
                     return formatter.write_str(&only.message);
                 }
-                writeln!(
-                    formatter,
-                    "the loader refuses {} fixups in this set:",
-                    refusals.len()
-                )?;
-                for fixup in refusals {
-                    writeln!(formatter, "  {}", fixup.message)?;
-                }
+                // The missing objects come first because they are the answer and the
+                // refusals are the symptom: a file that is absent explains every
+                // symbol that could not be bound, and nothing in the refusal list
+                // explains the absent file. They also have to survive a reader that
+                // keeps one line - a CI log that truncates a message after its first
+                // line showed the refusal count and hid the soname, which cost two
+                // runs spent looking for a translation bug. Whatever is truncated,
+                // the sentence that names the missing file is now the one kept.
+                let mut said_something = false;
                 if !missing.is_empty() {
                     writeln!(
                         formatter,
-                        "and {} object(s) the set asked for were not in the directory:",
+                        "{} object(s) the set asked for were not in the directory:",
                         missing.len()
                     )?;
                     for object in missing {
@@ -262,6 +263,25 @@ impl std::fmt::Display for UnsupportedDetail {
                             "  {}, wanted by {}",
                             object.soname, object.wanted_by
                         )?;
+                    }
+                    said_something = true;
+                }
+                if !refusals.is_empty() {
+                    if said_something {
+                        writeln!(
+                            formatter,
+                            "and the loader refuses {} fixups in this set:",
+                            refusals.len()
+                        )?;
+                    } else {
+                        writeln!(
+                            formatter,
+                            "the loader refuses {} fixups in this set:",
+                            refusals.len()
+                        )?;
+                    }
+                    for fixup in refusals {
+                        writeln!(formatter, "  {}", fixup.message)?;
                     }
                 }
                 Ok(())
@@ -1765,17 +1785,18 @@ fn relocation_symbol_address(
         )));
     }
     let value = u64_at(image, entry + 8)?;
-    // Rule 1 is not exempt: an object that defines a `STB_GNU_UNIQUE` symbol
-    // and relocates against it would bind its own copy, and two objects doing
-    // that would each keep private state the real loader unifies. Refusing it
-    // here as well keeps the refusal a property of the binding, not of which
-    // path reached it.
     let info = u8::try_from(u16_at(image, entry + 4)? & 0xff).unwrap_or(0);
     if info >> 4 == STB_GNU_UNIQUE {
-        return Err(ElfError::unsupported(format!(
-            "symbol `{}` has STB_GNU_UNIQUE binding ({STB_GNU_UNIQUE}); unique binding is not supported, at relocation offset 0x{offset:x}",
-            String::from_utf8_lossy(name)
-        )));
+        // The object defines a unique symbol and relocates against it. Binding its
+        // own copy without consulting the dynamic lookup is how two objects each
+        // keep private state the real loader unifies, so the scope is asked first
+        // and the object's own definition is the fallback - not the default.
+        if let Some(address) = resolve_import(name, scope)? {
+            return Ok(address);
+        }
+        return base.checked_add(value).ok_or_else(|| {
+            ElfError::Malformed("symbol address overflows the address space".into())
+        });
     }
     base.checked_add(value)
         .ok_or_else(|| ElfError::Malformed("symbol address overflows the address space".into()))
@@ -1785,8 +1806,8 @@ fn relocation_symbol_address(
 ///
 /// Visibility must be default or protected: a local or hidden entry is not
 /// visible outside its own object, so it cannot satisfy another object's
-/// import. Binding is returned rather than judged, because `STB_GNU_UNIQUE` is
-/// visible and is still not something this loader will bind.
+/// import. Binding is returned rather than judged: `STB_GNU_UNIQUE` is visible
+/// and this loader binds it, to the first definition in load order.
 fn exported_binding(image: &[u8], entry: usize) -> Result<Option<u8>, ElfError> {
     let info = u8::try_from(u16_at(image, entry + 4)? & 0xff).unwrap_or(0);
     let other = u8::try_from(u16_at(image, entry + 4)? >> 8).unwrap_or(0);
@@ -1808,16 +1829,17 @@ fn exported_binding(image: &[u8], entry: usize) -> Result<Option<u8>, ElfError> 
 /// object would point at that object's zero-filled slot.
 fn resolve_import(name: &[u8], scope: &[&RawObject]) -> Result<Option<u64>, ElfError> {
     for object in scope {
-        let Some((value, binding)) = object.exported_symbol(name)? else {
+        let Some((value, _binding)) = object.exported_symbol(name)? else {
             continue;
         };
-        if binding == STB_GNU_UNIQUE {
-            return Err(ElfError::unsupported(format!(
-                "symbol `{}` in {} has STB_GNU_UNIQUE binding ({STB_GNU_UNIQUE}); unique binding is not supported",
-                String::from_utf8_lossy(name),
-                object.soname.as_deref().unwrap_or("<no soname>")
-            )));
-        }
+        // `STB_GNU_UNIQUE` is not a special case here, and that is the whole of
+        // the rule: a unique symbol has one instance per process, so the first
+        // definition in load order is the definition, and every object that names
+        // it gets that address. Refusing the binding refused every C++ program
+        // that touches a locale facet - libstdc++ alone asks for 82 of them -
+        // while a loader that binds each object to its own copy would give those
+        // facets one instance per object, which is the bug the binding exists to
+        // prevent.
         let address = object.base.checked_add(value).ok_or_else(|| {
             ElfError::Malformed("symbol address overflows the address space".into())
         })?;
@@ -2142,14 +2164,13 @@ impl LibrarySet {
             let mut resolved_in = None;
             let mut address = None;
             for other in &self.objects {
-                let Ok(Some((value, binding))) = other.exported_symbol(&name) else {
+                // `STB_GNU_UNIQUE` counts as a definition here for the same
+                // reason the loader binds it: the first one in load order is the
+                // instance, and a report that called it unresolved would describe
+                // a load the loader does not perform.
+                let Ok(Some((value, _binding))) = other.exported_symbol(&name) else {
                     continue;
                 };
-                if binding == STB_GNU_UNIQUE {
-                    // Visible, but not a definition this loader binds, so the
-                    // report must not count it as resolved.
-                    break;
-                }
                 resolved_in = Some(other.soname().unwrap_or("<no soname>").to_owned());
                 address = other.base.checked_add(value);
                 break;
@@ -2348,6 +2369,23 @@ mod tests {
         assert!(
             message.contains("libc.so.6, wanted by"),
             "the missing object must name the soname and who asked for it, got `{message}`"
+        );
+        // Order, not only presence: a reader that keeps one line, and a CI log that
+        // truncates after it, must keep the sentence that names the absent file
+        // rather than the count of refusals it caused.
+        let missing_at = message.find("were not in the directory").unwrap();
+        let refusals_at = message.find("fixups in this set").unwrap();
+        assert!(
+            missing_at < refusals_at,
+            "the missing objects must come before the refusals, got `{message}`"
+        );
+        assert!(
+            message
+                .lines()
+                .next()
+                .unwrap()
+                .contains("were not in the directory"),
+            "the first line must be the missing-object block, got `{message}`"
         );
     }
 
@@ -3502,15 +3540,19 @@ mod binding_tests {
     }
 
     #[test]
-    fn refuses_a_gnu_unique_definition_by_name() {
+    fn a_unique_symbol_binds_one_definition_for_every_object() {
+        // `STB_GNU_UNIQUE` means one instance per process. The distinguishing case
+        // is not that the set loads - a loader that treated the binding as an
+        // ordinary strong global would load too, and give each object its own copy,
+        // which is the bug the binding exists to prevent. So this asserts identity:
+        // the second definition, relocating against its own symbol, must end up
+        // pointing at the *first* definition's address, and the consumer must land
+        // on the same one.
         let directory = tempfile::tempdir().unwrap();
-        // `unique_data` is STB_GNU_UNIQUE (binding 10) and OBJECT (type 1), so
-        // st_info is 0xA1. glibc unifies such a symbol across the process;
-        // this loader refuses it rather than approximating that rule.
         std::fs::write(
-            directory.path().join("libunique.so.1"),
+            directory.path().join("libfirst.so.1"),
             build_object(&ObjectSpec {
-                soname: Some("libunique.so.1"),
+                soname: Some("libfirst.so.1"),
                 needed: &[],
                 symbols: &[("", 0, 0, 0, 0), ("unique_data", 0xA1, 1, 0x200, 8)],
                 rela: &[],
@@ -3520,10 +3562,22 @@ mod binding_tests {
         )
         .unwrap();
         std::fs::write(
+            directory.path().join("libsecond.so.1"),
+            build_object(&ObjectSpec {
+                soname: Some("libsecond.so.1"),
+                needed: &["libfirst.so.1"],
+                symbols: &[("", 0, 0, 0, 0), ("unique_data", 0xA1, 1, 0x300, 8)],
+                rela: &[(DATA, R_AARCH64_GLOB_DAT, 1, 0)],
+                version: None,
+                hidden: &[],
+            }),
+        )
+        .unwrap();
+        std::fs::write(
             directory.path().join("libconsumer.so"),
             build_object(&ObjectSpec {
                 soname: None,
-                needed: &["libunique.so.1"],
+                needed: &["libfirst.so.1", "libsecond.so.1"],
                 symbols: &[("", 0, 0, 0, 0), ("unique_data", 0x10, 0, 0, 0)],
                 rela: &[(DATA, R_AARCH64_GLOB_DAT, 1, 0)],
                 version: None,
@@ -3532,30 +3586,41 @@ mod binding_tests {
         )
         .unwrap();
 
-        let message = LibrarySet::load(&directory.path().join("libconsumer.so"), directory.path())
-            .unwrap_err()
-            .to_string();
-        assert!(
-            message.contains("`unique_data`"),
-            "the refusal must name the symbol, got `{message}`"
+        let set = LibrarySet::load(&directory.path().join("libconsumer.so"), directory.path())
+            .expect("a unique symbol is a definition this loader binds");
+        let first = set
+            .objects()
+            .iter()
+            .find(|object| object.soname() == Some("libfirst.so.1"))
+            .expect("the first definition is loaded");
+        let second = set
+            .objects()
+            .iter()
+            .find(|object| object.soname() == Some("libsecond.so.1"))
+            .expect("the second definition is loaded");
+        let instance = first.base() + 0x200;
+        assert_ne!(
+            instance,
+            second.base() + 0x300,
+            "the two definitions are at different addresses, so the test can tell them apart"
         );
-        assert!(
-            message.contains("STB_GNU_UNIQUE")
-                && message.contains("unique binding is not supported"),
-            "the refusal must say what it refuses and why, got `{message}`"
+        assert_eq!(
+            word_at(second, DATA),
+            instance,
+            "the second object's own relocation must bind the first definition, not its own copy"
         );
-        assert!(
-            message.contains("libunique.so.1"),
-            "the refusal must name the object that defines it, got `{message}`"
+        assert_eq!(
+            word_at(set.root(), DATA),
+            instance,
+            "the consumer must bind the same instance the second object did"
         );
     }
 
     #[test]
-    fn refuses_a_unique_definition_the_object_makes_itself() {
-        // One object, defining `unique_data` as STB_GNU_UNIQUE and relocating
-        // against it through its own GOT slot. Rule 1 would bind this to the
-        // object's own copy without consulting the dynamic lookup, and two
-        // such objects would each keep a copy the real loader unifies.
+    fn a_unique_symbol_with_no_other_definition_binds_its_own() {
+        // The truth case for the fallback: nothing else in the set defines the
+        // symbol, so the object's own definition is the process-wide instance and
+        // the relocation binds it rather than refusing the load.
         let directory = tempfile::tempdir().unwrap();
         std::fs::write(
             directory.path().join("libself.so.1"),
@@ -3570,16 +3635,12 @@ mod binding_tests {
         )
         .unwrap();
 
-        let message = LibrarySet::load(&directory.path().join("libself.so.1"), directory.path())
-            .unwrap_err()
-            .to_string();
-        assert!(
-            message.contains("`unique_data`"),
-            "the refusal must name the symbol, got `{message}`"
-        );
-        assert!(
-            message.contains("unique binding is not supported"),
-            "the refusal must say what it refuses, got `{message}`"
+        let set = LibrarySet::load(&directory.path().join("libself.so.1"), directory.path())
+            .expect("a lone unique definition is its own instance");
+        assert_eq!(
+            word_at(set.root(), DATA),
+            set.root().base() + 0x200,
+            "the object's own definition is the instance when nothing else defines it"
         );
     }
 }
