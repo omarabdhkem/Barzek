@@ -1201,6 +1201,14 @@ fn run_in_a_child(
         Err(error) => return ChildOutcome::Faulted(format!("child did not start: {error}")),
     };
     let text = String::from_utf8_lossy(&output.stdout);
+    // The first line says which outcome this is; the rest of the paragraph is the
+    // answer whenever the outcome is a fault. `returned` and `refused` are one
+    // line by construction; a fault is not - a refused fixup set prints a header
+    // and then one line per fixup, and a reader that keeps one line keeps the
+    // header and loses every name in it. That is what happened on 2 January: the
+    // run printed "the loader refuses 142 fixups in this set:" and no names, and
+    // the list was already gone here, upstream of the report that was blamed for
+    // it.
     let line = text.lines().next().unwrap_or("").trim().to_owned();
     if let Some(rest) = line.strip_prefix("returned ")
         && let Some((returned, region, bytes, base)) = parse_answer(rest)
@@ -1212,8 +1220,8 @@ fn run_in_a_child(
             base,
         };
     }
-    if let Some(rest) = line.strip_prefix("faulted ") {
-        return ChildOutcome::Faulted(rest.to_owned());
+    if let Some(reason) = faulted_reason(&text) {
+        return ChildOutcome::Faulted(reason);
     }
     if let Some(rest) = line.strip_prefix("refused ") {
         return ChildOutcome::Faulted(format!("refused {rest}"));
@@ -1223,6 +1231,22 @@ fn run_in_a_child(
         None => "a signal with no exit status".to_owned(),
     };
     ChildOutcome::Crashed(signal)
+}
+
+/// The reason a child faulted, read from its whole stdout.
+///
+/// The first line says which outcome this is and the rest of the paragraph is the
+/// answer whenever the outcome is a fault. `returned` and `refused` are one line
+/// by construction; a fault is not - a refused fixup set prints a header and then
+/// one line per fixup, and a reader that keeps one line keeps the header and loses
+/// every name in it. That is what happened on 2 January: the run printed "the
+/// loader refuses 142 fixups in this set:" and no names, and the list was already
+/// gone here, upstream of the corpus report that was blamed for it.
+fn faulted_reason(stdout: &str) -> Option<String> {
+    stdout
+        .trim_start()
+        .strip_prefix("faulted ")
+        .map(|rest| rest.trim().to_owned())
 }
 
 /// Where the qemu leg places the code, which the script fixes. A return value
@@ -1456,4 +1480,47 @@ fn digest(region: &[u8]) -> u64 {
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
     hash
+}
+
+#[cfg(test)]
+mod faulted_reason_tests {
+    use super::faulted_reason;
+
+    /// The case that cost run 228: a header that says how many, and every name
+    /// on the lines below it. A reader that keeps the first line keeps the count
+    /// and loses the names, which is the whole defect.
+    #[test]
+    fn a_refused_fixup_set_keeps_its_list() {
+        let stdout = "faulted the library could not be loaded: unsupported ELF image: \
+                      the loader refuses 2 fixups in this set:\n  \
+                      unsupported relocation type 4660 for symbol `add` at offset 0x400\n  \
+                      unsupported relocation type 22136 for symbol `sub` at offset 0x408\n";
+        let reason = faulted_reason(stdout).expect("this stdout is a fault");
+        assert!(
+            reason.contains("add") && reason.contains("sub"),
+            "both refused symbols have to survive, got `{reason}`"
+        );
+        assert_eq!(
+            reason.lines().count(),
+            3,
+            "one line for the header and one per fixup, got `{reason}`"
+        );
+        assert!(
+            reason.starts_with("the library could not be loaded:"),
+            "the paragraph keeps the message it always printed, minus the outcome word, got `{reason}`"
+        );
+    }
+
+    #[test]
+    fn a_one_line_outcome_is_not_a_fault() {
+        assert_eq!(
+            faulted_reason("returned 0x0 region 1 bytes 0 base 0x0\n"),
+            None
+        );
+        assert_eq!(faulted_reason("no-body\n"), None);
+        assert_eq!(
+            faulted_reason("faulted no body to offer: 0\n").as_deref(),
+            Some("no body to offer: 0")
+        );
+    }
 }
