@@ -5924,6 +5924,40 @@ mod tests {
     }
 
     #[test]
+    fn the_thread_local_resolver_answers_with_its_own_descriptor() {
+        // Two descriptors with two different arguments, both called through the same
+        // resolver. The answer must be the argument of the descriptor the caller
+        // handed over - so a stub that returned a constant passes the first call and
+        // fails the second, which is what makes this a test of the computation rather
+        // than of the call.
+        let mut map = CodeMap::new();
+        map.insert(
+            crate::guest::elf::TLSDESC_RESOLVER,
+            crate::guest::elf::tlsdesc_resolver_body(),
+        )
+        .expect("the resolver's own body");
+        let runtime = TranslationRuntime::new(map);
+        let mut memory = GuestMemory::new().expect("memory");
+        let mut page = vec![0u8; 32];
+        page[0..8].copy_from_slice(&crate::guest::elf::TLSDESC_RESOLVER.to_le_bytes());
+        page[8..16].copy_from_slice(&0x28u64.to_le_bytes());
+        page[16..24].copy_from_slice(&crate::guest::elf::TLSDESC_RESOLVER.to_le_bytes());
+        page[24..32].copy_from_slice(&0x30u64.to_le_bytes());
+        memory.map_region(0x5000, page).expect("the descriptors");
+        for (descriptor, expected) in [(0x5000u64, 0x28u64), (0x5010, 0x30)] {
+            let mut guest = context(&mut memory);
+            guest.registers[0] = descriptor;
+            let returned = runtime
+                .call(crate::guest::elf::TLSDESC_RESOLVER, &mut guest)
+                .expect("the resolver runs");
+            assert_eq!(
+                returned, expected,
+                "the resolver returns the argument of the descriptor at {descriptor:#x}"
+            );
+        }
+    }
+
+    #[test]
     fn the_trace_carries_the_stack_pointer_each_body_was_entered_at() {
         // The caller pushes a frame, enters the callee on it, and comes back to
         // its continuation. The callee is reached through a register, so the

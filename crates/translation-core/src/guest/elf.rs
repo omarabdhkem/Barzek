@@ -114,6 +114,7 @@ pub(crate) const R_AARCH64_RELATIVE: u32 = 1027;
 /// Refused: needs a thread pointer, which is v1.1 M5.
 pub(crate) const R_AARCH64_TLS_TPREL64: u32 = 1030;
 /// Refused: the addend is a guest resolver function.
+pub(crate) const R_AARCH64_TLSDESC: u32 = 1031;
 pub(crate) const R_AARCH64_IRELATIVE: u32 = 1032;
 
 /// Upper bound for a mapped guest image. Loaded libraries are untrusted input.
@@ -169,6 +170,65 @@ pub enum UnsupportedDetail {
         /// The objects the set asked for that the directory did not hold.
         missing: Vec<MissingObject>,
     },
+}
+
+/// Where a `R_AARCH64_TLSDESC` descriptor's resolver word points.
+///
+/// The ABI says the guest calls the resolver the descriptor names, with the
+/// descriptor's address in `x0`, and adds the thread pointer to what comes back.
+/// This engine knows the answer before the guest asks: every thread-local block is
+/// placed before any fixup is planned, so the offset is `tls_offset + symbol + addend`
+/// and a resolver would be arithmetic the loader can already do. What it cannot do is
+/// make the guest's `blr` land somewhere that is not guest code, so the resolver is
+/// guest code: three instructions in a page the loader maps, answering from the
+/// descriptor's own second word.
+///
+/// This address is not part of any library. It is not a body a library offers, it
+/// appears in no manifest, and the corpus share is counted from the manifests rather
+/// than from the map - so the stub must stay out of any count of bodies the libraries
+/// offer, or every run's number moves by the same amount and stops meaning anything.
+///
+/// Nothing reserves this page: no list of forbidden addresses exists, and a guest
+/// cannot map it because a guest cannot map anything - the only mappings are the ones
+/// the caller makes. What stands between an image and this page is the engine's own
+/// overlap refusal in [`crate::GuestMemory::map_region`], which is why the page is
+/// mapped *after* every object: an image that covered this address would be refused
+/// with [`TranslationError::OverlappingMemoryRegion`] naming it, rather than being
+/// overwritten by a page of three instructions. A caller that maps this page first
+/// would move that failure to the image instead, so the order is the check.
+pub const TLSDESC_RESOLVER: u64 = 0x0fff_ffff_f000;
+
+/// The resolver's code, at [`TLSDESC_RESOLVER`].
+///
+/// `ldr x1, [x0, #8]` reads the argument, `mov x0, x1` is the answer, and `ret`
+/// returns it. A resolver that reads its own descriptor cannot disagree with the
+/// loader about the offset, which is the failure a hand-built constant would hide.
+pub const TLSDESC_RESOLVER_CODE: [u32; 3] = [0xf940_0401, 0xaa01_03e0, 0xd65f_03c0];
+
+/// The resolver's body, for a caller that has to put it in a code map.
+///
+/// It goes in by the same route every other body takes - the map is what tells the
+/// translator where a body starts - and it is not a body any library offers: it is in
+/// no manifest, so a share counted from the manifests cannot see it.
+pub fn tlsdesc_resolver_body() -> Vec<u8> {
+    TLSDESC_RESOLVER_CODE
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect()
+}
+
+/// Map the page that holds the thread-local descriptor resolver.
+///
+/// A descriptor the loader wrote names [`TLSDESC_RESOLVER`], so the guest will call
+/// it, and the page has to exist before the first call.
+///
+/// # Errors
+///
+/// Returns the mapping error when the address is already taken in this guest.
+pub fn map_tlsdesc_resolver(memory: &mut GuestMemory) -> Result<(), TranslationError> {
+    let mut page = vec![0u8; 4096];
+    page[..tlsdesc_resolver_body().len()].copy_from_slice(&tlsdesc_resolver_body());
+    memory.map_region(TLSDESC_RESOLVER, page)
 }
 
 /// One `R_AARCH64_IRELATIVE` fixup whose slot has to be filled by running the
@@ -1502,6 +1562,29 @@ fn plan_rela_table(
         let symbol_index = (info >> 32) as u32;
         let place = relocation_place(image, offset, kind)?;
 
+        // A thread-local descriptor is the one fixup that is not one word: it writes
+        // the resolver the guest calls and the argument that resolver reads. Both
+        // words go through the plan, so a refused descriptor cannot leave half of one
+        // in the image.
+        if kind == R_AARCH64_TLSDESC {
+            if place + 16 > image.len() {
+                return Err(ElfError::Malformed(format!(
+                    "a thread-local descriptor at offset 0x{offset:x} writes outside the loaded image"
+                )));
+            }
+            let within_block = relocation_symbol_value(image, tables, symbol_index, offset)?;
+            let argument = tls_offset
+                .checked_add(within_block)
+                .and_then(|value| value.checked_add(addend))
+                .ok_or_else(|| {
+                    ElfError::Malformed(
+                        "thread-local descriptor offset overflows the address space".into(),
+                    )
+                })?;
+            plan.push((place, TLSDESC_RESOLVER, false));
+            plan.push((place + 8, argument, false));
+            continue;
+        }
         let value = match relocation_value(
             image,
             base,
@@ -1751,6 +1834,30 @@ fn relocation_symbol_name(
 /// `S = base_of_defining_object + st_value`. An undefined weak symbol binds to
 /// zero, which is what the ABI says it means; a strong one is refused with the
 /// symbol, the soname it was expected from and the offset, never bound to zero.
+/// A symbol's value as the relocation table records it.
+///
+/// For a thread-local symbol `st_value` is not an address: it is the symbol's offset
+/// within its object's thread-local block, which is why a descriptor's argument adds
+/// it to the block's offset rather than to the image base. Index zero means the
+/// relocation names no symbol, and the answer is zero.
+fn relocation_symbol_value(
+    image: &[u8],
+    tables: RelocationTables,
+    symbol_index: u32,
+    offset: u64,
+) -> Result<u64, ElfError> {
+    if symbol_index == 0 {
+        return Ok(0);
+    }
+    let index = symbol_index as usize;
+    if index >= tables.symbol_count {
+        return Err(ElfError::Malformed(format!(
+            "relocation at offset 0x{offset:x} names symbol {index}, outside the dynamic symbol table"
+        )));
+    }
+    u64_at(image, tables.symbol_table + index * SYMBOL_ENTRY_LEN + 8)
+}
+
 fn relocation_symbol_address(
     image: &[u8],
     base: u64,
@@ -2659,6 +2766,72 @@ mod tests {
             word_at_offset(&library, DATA as usize + 24),
             base + 0x200,
             "JUMP_SLOT writes the symbol address"
+        );
+    }
+
+    #[test]
+    fn a_thread_local_descriptor_writes_the_resolver_and_its_argument() {
+        // Two descriptors, two different arguments. A resolver that returned a
+        // constant - or a loader that wrote one argument twice - passes the first
+        // assertion and fails the second, which is the only way to tell "the stub is
+        // called" from "the stub computes the right thing".
+        const DATA: u64 = 0x400;
+        let bytes = build_elf(
+            &[
+                (DATA, R_AARCH64_TLSDESC, 0, 0x28),
+                (DATA + 16, R_AARCH64_TLSDESC, 0, 0x30),
+            ],
+            &[],
+        );
+        let library =
+            LoadedLibrary::from_bytes(&bytes).expect("a descriptor is a fixup this loader applies");
+        assert_eq!(
+            word_at_offset(&library, DATA as usize),
+            TLSDESC_RESOLVER,
+            "the first word is the resolver the guest calls"
+        );
+        assert_eq!(
+            word_at_offset(&library, DATA as usize + 8),
+            0x28,
+            "the second word is the argument that resolver returns"
+        );
+        assert_eq!(
+            word_at_offset(&library, DATA as usize + 24),
+            0x30,
+            "the second descriptor carries its own argument, not the first one's"
+        );
+    }
+
+    #[test]
+    fn an_image_that_covers_the_resolver_page_is_refused_rather_than_overwritten() {
+        // The resolver's page is the one address the loader claims in guest space, and
+        // nothing lists it as forbidden. What protects it is the engine's overlap
+        // refusal, and only because the page is mapped after the objects: an image
+        // covering it fails here instead of having three instructions written over it,
+        // which would surface later as a thread-local answer nobody could explain.
+        let mut memory = GuestMemory::new().expect("memory");
+        memory
+            .map_region(TLSDESC_RESOLVER - 0x800, vec![0u8; 0x2000])
+            .expect("an image that covers the resolver's page");
+        let error = map_tlsdesc_resolver(&mut memory).unwrap_err();
+        assert!(
+            matches!(error, TranslationError::OverlappingMemoryRegion { address }
+                if address == TLSDESC_RESOLVER),
+            "the refusal names the resolver's address, got `{error}`"
+        );
+    }
+
+    #[test]
+    fn a_descriptor_that_writes_past_the_image_is_refused() {
+        // The descriptor is the only fixup that writes two words, so it is the only
+        // one that can have its second word outside the image while the first is
+        // inside it. A refusal here is better than a half-written descriptor.
+        const EDGE: u64 = 0x5f8;
+        let bytes = build_elf(&[(EDGE, R_AARCH64_TLSDESC, 0, 0x28)], &[]);
+        let error = LoadedLibrary::from_bytes(&bytes).unwrap_err();
+        assert!(
+            format!("{error}").contains("writes outside the loaded image"),
+            "the refusal names the reason, got `{error}`"
         );
     }
 

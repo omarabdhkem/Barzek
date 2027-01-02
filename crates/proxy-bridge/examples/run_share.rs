@@ -204,6 +204,19 @@ fn main() {
         let objects: Vec<&translation_core::guest::elf::LoadedLibrary> =
             set.objects().iter().collect();
         let mut runtime = TranslationRuntime::new(loaded_map);
+        // The thread-local descriptor resolver is the one body this map holds that no
+        // library contains: the loader writes its address into every descriptor it
+        // applies, so the guest will call it. It goes in by the same route every other
+        // body takes - the map is what tells the translator where a body starts - and
+        // it is not counted as a body a library offers, because the share is counted
+        // from the manifests and this body is in none of them.
+        if let Err(error) = runtime.insert_body(
+            translation_core::guest::elf::TLSDESC_RESOLVER,
+            translation_core::guest::elf::tlsdesc_resolver_body(),
+        ) {
+            println!("faulted the thread-local resolver could not be added: {error}");
+            return;
+        }
         let base = loaded.base();
         // A branch into a mapped region that no body covers is a body the map has
         // not been told about: a PLT stub, a veneer, a thunk. Walking from the
@@ -1918,6 +1931,18 @@ fn enter(
             .map_into(&mut memory)
             .map_err(|error| format!("mapping the library: {error}"))?;
     }
+    // The page the descriptor resolver's address points into. A descriptor the loader
+    // applied names it, so a guest that reaches its thread-local variable calls it and
+    // the bytes have to be where the call lands.
+    translation_core::guest::elf::map_tlsdesc_resolver(&mut memory).map_err(|error| {
+        // The page is mapped after every object, so an overlap here is an image that
+        // covers the resolver's address - not a thread-local fault. Say which, because
+        // the two read the same in an error string and want different fixes.
+        format!(
+            "the thread-local resolver's page at {:#x} could not be mapped, so a library image already covers that address: {error}",
+            translation_core::guest::elf::TLSDESC_RESOLVER
+        )
+    })?;
     for index in 0..INPUT_REGIONS as u64 {
         memory
             .map_zeroed(INPUT_BASE + index * INPUT_STRIDE, INPUT_SIZE)
