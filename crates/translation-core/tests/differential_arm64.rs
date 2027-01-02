@@ -294,6 +294,81 @@ fn decoder_never_panics_on_oracle_words() {
 }
 
 #[test]
+fn every_ret_row_states_the_register_its_word_encodes() {
+    // A vector is a claim about an encoding, and the claim has to agree with the
+    // word it carries. `RET Xn` is 0xd65f0000 | (n << 5), bits 4..0 zero, and X30
+    // is the plain `ret`; a word with those upper bits and a nonzero bit below the
+    // register is unallocated and must be refused. A row written from the register
+    // it wanted rather than from the word is a test of the comment above it - one
+    // such row cost a gate run to find. This is that check.
+    //
+    // The upper bits are the family, bits 9..5 are the register, and bits 4..0
+    // decide whether the word is the instruction or the hole next to it.
+    const UPPER: u32 = 0xffff_fc00;
+    const BASE: u32 = 0xd65f_0000;
+    let mut decoded = 0;
+    let mut refused = 0;
+    for vector in ORACLE {
+        if vector.word & UPPER != BASE {
+            continue;
+        }
+        let rn = ((vector.word >> 5) & 0x1f) as u8;
+        if vector.word & 0x1f != 0 {
+            assert!(
+                matches!(vector.expected, Err(_)),
+                "the row at 0x{:08x} is in the RET family with bits 4..0 = {:#07b}, which is \
+                 unallocated, so the decoder must refuse it",
+                vector.word,
+                vector.word & 0x1f
+            );
+            refused += 1;
+            continue;
+        }
+        match &vector.expected {
+            Ok(Arm64Instruction::Return) => {
+                assert_eq!(
+                    rn, 30,
+                    "the row at 0x{:08x} expects Return, but its bits 9..5 encode rn = {rn}; \
+                     only RET X30 is the plain return",
+                    vector.word
+                );
+            }
+            Ok(Arm64Instruction::BranchRegister { rn: claimed }) => {
+                assert_ne!(
+                    rn, 30,
+                    "the row at 0x{:08x} expects a branch through X30, but RET X30 is Return",
+                    vector.word
+                );
+                assert_eq!(
+                    *claimed, rn,
+                    "the row at 0x{:08x} claims rn = {claimed}, but its bits 9..5 encode {rn}",
+                    vector.word
+                );
+            }
+            Ok(other) => panic!(
+                "the row at 0x{:08x} is in the RET family and expects {other:?}; a RET word \
+                 decodes as Return or BranchRegister",
+                vector.word
+            ),
+            Err(_) => panic!(
+                "the row at 0x{:08x} expects a refusal, but its bits 4..0 are zero, so the \
+                 word is a legal RET Xn and the decoder must carry it",
+                vector.word
+            ),
+        }
+        decoded += 1;
+    }
+    assert!(
+        decoded > 0,
+        "no RET row in the table expects a decode, so this check would pass by finding nothing"
+    );
+    assert!(
+        refused > 0,
+        "no RET-family row expects a refusal, so the unallocated-encoding case is not covered"
+    );
+}
+
+#[test]
 fn decoded_registers_are_within_supported_range() {
     for vector in ORACLE {
         if let Ok(instr) = decode(vector.word, vector.offset) {
