@@ -1220,8 +1220,8 @@ fn run_in_a_child(
             base,
         };
     }
+    let first = FIRST_FAULT_DIAGNOSTICS.swap(false, std::sync::atomic::Ordering::Relaxed);
     if let Some(reason) = faulted_reason(&text) {
-        let first = FIRST_FAULT_DIAGNOSTICS.swap(false, std::sync::atomic::Ordering::Relaxed);
         return ChildOutcome::Faulted(with_child_stderr(reason, &output.stderr, first));
     }
     if let Some(rest) = line.strip_prefix("refused ") {
@@ -1231,7 +1231,13 @@ fn run_in_a_child(
         Some(code) => format!("exit status {code}"),
         None => "a signal with no exit status".to_owned(),
     };
-    ChildOutcome::Crashed(signal)
+    // A child that stopped at the discovery pass limit prints "discovery ..." as
+    // its first line and exits zero, so it lands here rather than in the fault
+    // branch - and it is exactly the child whose stderr carries the per-pass
+    // record. Carrying the stderr here is what makes that record reach the log:
+    // run 241 failed with the bound message and no record, because the fix before
+    // this one only covered a child that printed "faulted".
+    ChildOutcome::Crashed(with_child_stderr(signal, &output.stderr, first))
 }
 
 /// Whether the first faulting child has already contributed its stderr.
@@ -1601,6 +1607,30 @@ mod child_stderr_tests {
         assert_eq!(
             with_child_stderr("no body to offer: 0".to_owned(), b"", true),
             "no body to offer: 0"
+        );
+    }
+}
+
+#[cfg(test)]
+mod discovery_record_tests {
+    use super::with_child_stderr;
+
+    /// The case run 241 lost: a child that stops at the discovery pass limit prints
+    /// "discovery ..." and exits zero, so it is a crash by this harness's reading
+    /// and its stderr has to be carried there too - not only for a child that
+    /// printed "faulted".
+    #[test]
+    fn a_stopped_walk_carries_its_record_under_the_signal() {
+        let stderr = b"pass 12: seen 4x target 0x55a0, added 0\n\
+                       discovery-pass summary: 9 distinct targets over 32 passes, 3 of them repeated, 2 bodies inserted\n";
+        let reason = with_child_stderr("exit status 0".to_owned(), stderr, true);
+        assert!(
+            reason.contains("3 of them repeated"),
+            "the repeated count is what decides loop against expansion, got `{reason}`"
+        );
+        assert!(
+            reason.starts_with("exit status 0"),
+            "the outcome still leads, got `{reason}`"
         );
     }
 }
