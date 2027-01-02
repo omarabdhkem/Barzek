@@ -255,6 +255,25 @@ pub struct BodySnapshot {
     pub memory: GuestMemory,
 }
 
+/// The guest state at one body's entry, without the memory.
+///
+/// [`BodySnapshot`] carries a clone of guest memory, which is what a replay needs when it may
+/// read or write anywhere - and what makes capturing *every* entry cost more than the defect
+/// it would find: `busybox stat /` enters 81 bodies, so a snapshot per entry is 81 copies of
+/// the address space. This is the same entry state minus the memory, which is enough to start
+/// a replay that runs against the live memory and stops at its first store.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EntryState {
+    /// The body's entry address.
+    pub pc: u64,
+    /// Guest `X0..=X30` at the entry.
+    pub registers: [u64; 31],
+    /// The guest stack pointer at the entry.
+    pub sp: u64,
+    /// The guest flags at the entry, in the low byte.
+    pub flags: u64,
+}
+
 /// Where the translated path and the reference interpreter first disagree.
 #[derive(Clone, Debug)]
 pub struct Divergence {
@@ -302,6 +321,12 @@ pub struct TranslationRuntime {
     /// that produced it. Nothing is captured until [`Self::arm_snapshots`].
     snapshot: Mutex<Option<BodySnapshot>>,
     snapshot_armed: std::sync::atomic::AtomicBool,
+    /// Every body entry's state, newest last, when a host asked for them.
+    ///
+    /// The cheap half of [`BodySnapshot`]: the same entry state without the memory clone, so
+    /// a run can keep one per entry rather than one in total. Nothing is recorded until
+    /// [`Self::arm_entry_states`].
+    entry_states: Mutex<Option<std::collections::VecDeque<EntryState>>>,
 }
 
 impl TranslationRuntime {
@@ -316,6 +341,7 @@ impl TranslationRuntime {
             trace: Mutex::new(None),
             snapshot: Mutex::new(None),
             snapshot_armed: std::sync::atomic::AtomicBool::new(false),
+            entry_states: Mutex::new(None),
         }
     }
 
@@ -827,7 +853,43 @@ impl TranslationRuntime {
         self.snapshot.lock().expect("snapshot lock").clone()
     }
 
+    /// Record every body entry's state, keeping the last `capacity`.
+    ///
+    /// The memory is not copied, so this is affordable per entry where [`Self::arm_snapshots`]
+    /// is not. Calling it again replaces what was recorded.
+    pub fn arm_entry_states(&self, capacity: usize) {
+        let mut states = self.entry_states.lock().expect("entry states lock");
+        *states = Some(std::collections::VecDeque::with_capacity(capacity));
+        if let Some(states) = states.as_mut() {
+            states.reserve(capacity);
+        }
+    }
+
+    /// The body entries recorded since [`Self::arm_entry_states`], oldest first.
+    pub fn entry_states(&self) -> Vec<EntryState> {
+        self.entry_states
+            .lock()
+            .expect("entry states lock")
+            .as_ref()
+            .map(|states| states.iter().copied().collect())
+            .unwrap_or_default()
+    }
+
     fn record_snapshot(&self, target: u64, context: &GuestContext) {
+        {
+            let mut states = self.entry_states.lock().expect("entry states lock");
+            if let Some(states) = states.as_mut() {
+                if states.len() == states.capacity() {
+                    states.pop_front();
+                }
+                states.push_back(EntryState {
+                    pc: target,
+                    registers: context.registers,
+                    sp: context.sp,
+                    flags: context.flags,
+                });
+            }
+        }
         if !self
             .snapshot_armed
             .load(std::sync::atomic::Ordering::Relaxed)
@@ -1043,6 +1105,74 @@ mod tests {
             3,
             "the stale block was evicted rather than reused"
         );
+    }
+
+    #[test]
+    fn every_entry_state_is_recorded_without_its_memory() {
+        // A body that branches into another through a register, which is the case the dispatcher
+        // has to enter separately: two entries, and the second one's state is what a replay from
+        // it needs to start - registers, sp and flags. The type carries no memory, which
+        // is the whole point: an entry state per body has to be cheap enough to keep for every
+        // entry, where `BodySnapshot` copies the address space and is kept one at a time.
+        let mut map = CodeMap::new();
+        map.insert(
+            0x1000,
+            [0xd61f_0020u32]
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("the caller");
+        map.insert(
+            0x1008,
+            [0xd280_00e0u32, 0xd65f_03c0]
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+        .expect("the callee");
+        let runtime = TranslationRuntime::new(map);
+        let mut memory = GuestMemory::new().expect("memory");
+        let mut guest = context(&mut memory);
+        guest.registers[1] = 0x1008;
+        guest.registers[30] = crate::HOST_FRAME;
+
+        runtime.arm_entry_states(4);
+        runtime.call(0x1000, &mut guest).expect("the chain runs");
+        let states = runtime.entry_states();
+        assert_eq!(states.len(), 2, "both entries are recorded");
+        assert_eq!(states[0].pc, 0x1000, "oldest first");
+        assert_eq!(
+            states[1].pc, 0x1008,
+            "the branch target is the second entry"
+        );
+        assert_eq!(
+            states[0].sp, states[1].sp,
+            "a branch does not move the stack pointer"
+        );
+        assert_eq!(
+            states[0].registers[1], 0x1008,
+            "the caller was entered with the target it branched through"
+        );
+        assert_eq!(
+            states[1].registers[1], 0x1008,
+            "and the callee inherited the register the branch left it"
+        );
+
+        // The capacity bounds what is kept, and it keeps the newest: a host that asks for one
+        // entry is asking about the body the run stopped in, not the one it started at.
+        runtime.arm_entry_states(1);
+        runtime
+            .call(0x1000, &mut guest)
+            .expect("the chain runs again");
+        let last = runtime.entry_states();
+        assert_eq!(last.len(), 1, "one is the capacity");
+        assert_eq!(last[0].pc, 0x1008, "and it is the newest");
+
+        // Nothing is recorded until a host asks: an entry state per body is only free because
+        // it is off by default.
+        let quiet = TranslationRuntime::new(CodeMap::new());
+        assert!(quiet.entry_states().is_empty(), "nothing was armed");
     }
 
     #[test]
