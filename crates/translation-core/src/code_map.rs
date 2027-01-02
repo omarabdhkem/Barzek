@@ -148,6 +148,15 @@ impl CodeMap {
         }
     }
 
+    /// Take the region that starts at `address` out of the map.
+    ///
+    /// Used by a split: a discovered body inside a region the map already holds
+    /// cuts that region into the part before the body and the part after it, and
+    /// the original cannot stay once either piece is inserted.
+    pub(crate) fn remove_region(&mut self, address: u64) -> Option<Vec<u8>> {
+        self.regions.remove(&address)
+    }
+
     /// Whether two regions would overlap.
     fn overlaps(&self, start: u64, end: u64) -> bool {
         let before = self
