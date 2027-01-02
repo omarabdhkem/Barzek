@@ -185,7 +185,6 @@ fn main() {
                     return;
                 }
             };
-        println!("needed {}", needed_report(&library, &directory, Some(&set)));
         if let Err(error) = set.resolve_ifuncs() {
             println!("faulted the library's ifuncs could not be resolved: {error}");
             return;
@@ -249,8 +248,12 @@ fn main() {
             ),
             Err(reason) => println!("faulted {reason}"),
         }
-        // The parent reads the first line as the answer, so this one follows it.
+        // The parent reads the first line as the answer, so these follow it. The
+        // needed report is a diagnostic: printed first, it was read as the answer,
+        // and every control export came back as "needed control.so" instead of
+        // "returned ..." - which is a failure that looks like a result.
         println!("discovery {stopped}: {passes} passes, {added} bodies added");
+        println!("needed {}", needed_report(&library, &directory, Some(&set)));
         return;
     }
 
