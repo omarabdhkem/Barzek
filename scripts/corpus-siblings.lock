@@ -1,0 +1,24 @@
+# Sibling packages for the corpus run, pinned.
+#
+# These are not subjects. Nothing here is measured: no manifest is written from
+# them, no function of theirs enters a denominator, and the census in
+# docs/COVERAGE.md does not know they exist. They are in the directory for one
+# reason - an object in the corpus asks the loader for their soname, and a set
+# that cannot answer is a set that does not load. libc has always been here on
+# those terms; this file is where the others are listed instead of being
+# discovered fifteen minutes at a time by a corpus run.
+#
+# The measurement they change is none. The number they change is the loader's:
+# before libzstd1 was here, libcrypto.so.3's sixteen refusals were unnamed and
+# read as a translation failure. docs/CORPUS-DEPENDENCIES.md is the enumeration
+# that keeps this list honest, and scripts/corpus-siblings.py fails the job when
+# an object in the directory asks for a soname nothing declares.
+#
+# Read by scripts/corpus-siblings.py, which verifies every download against the
+# size and SHA-256 here before extracting it. Pinned 2026-12-26 from the same
+# Debian trixie arm64 index as scripts/corpus.lock, at the versions that index
+# held that day; libgcc-s1's version is libstdc++6's own.
+#
+# package	version	filename	size	sha256	library
+libzstd1	1.5.7+dfsg-1	pool/main/libz/libzstd/libzstd1_1.5.7+dfsg-1_arm64.deb	266052	924540bd59fdbfa77a0604360efdaca54411a43daf11c7e002a3c64791b67448	libzstd.so.1
+libgcc-s1	14.2.0-19	pool/main/g/gcc-14/libgcc-s1_14.2.0-19_arm64.deb	54104	1108bc87879833d6d9a145f22a4a15cddb34e065b4b5f4b97bee586adbac2851	libgcc_s.so.1

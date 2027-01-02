@@ -184,18 +184,35 @@ jobs:
         # reports "entered and faulted" for every function, which reads like a
         # translation failure and is a loading one. One directory of sonames is what
         # makes the set loadable; `--library-dir` is how the child is told about it.
+        #
+        # The directory is built by scripts/corpus-siblings.py rather than by a find,
+        # because two of the edges nothing here provided were not siblings of the five
+        # at all: libcrypto.so.3 asks for libzstd.so.1 and libstdc++.so.6 asks for
+        # libgcc_s.so.1, and neither package was in the set. They are pinned in
+        # scripts/corpus-siblings.lock - downloaded, size- and SHA-256-checked, and
+        # extracted the same way the corpus packages are - and they are not subjects:
+        # no manifest is written from them and no function of theirs enters a
+        # denominator. That distinction is the whole reason this is a separate file
+        # from scripts/corpus.lock.
+        #
+        # The script also reads every object's DT_NEEDED and fails when the directory
+        # cannot answer one, naming the soname, the object that wanted it and whether
+        # anything in the set declares it. A missing file now costs seconds and says
+        # its name, instead of a fifteen-minute run whose refusal count reads like a
+        # translation bug. The same command runs locally.
+        #
+        # If this step ever stops a corpus run because a NEEDED edge no longer
+        # resolves, that is the step working, not the corpus breaking: a set that
+        # does not load is not a measurement. The fix is one row in
+        # scripts/corpus-siblings.lock - never a lower --floor, and never a sixth
+        # --manifest. A Debian bump that adds a NEEDED to one of the five subjects
+        # lands here first, and it should.
         run: |
           set -euo pipefail
-          mkdir -p /tmp/barzek-libs
-          # Only the library directories. A package also ships gconv and iconv
-          # modules, and the difference is measured: this corpus has 21 libraries
-          # and thousands of charset modules, so an unfiltered find makes the
-          # directory unreadable in the log and slow to build. If this find is ever
-          # widened, that is the number it goes back to.
-          find /tmp/barzek-blocker-corpus/root -type f \
-            \( -name '*.so' -o -name '*.so.*' -o -name 'ld-linux-*.so.*' \) \
-            -not -path '*/gconv/*' -not -path '*/iconv/*' -not -path '*/audit/*' \
-            -exec ln -sf {} /tmp/barzek-libs/ \;
+          python3 scripts/corpus-siblings.py \
+            --root /tmp/barzek-blocker-corpus/root \
+            --library-dir /tmp/barzek-libs \
+            --siblings-dir /tmp/barzek-siblings
           echo "sibling libraries offered to the child:"
           ls -l /tmp/barzek-libs
 
