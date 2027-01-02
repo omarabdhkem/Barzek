@@ -239,7 +239,12 @@ jobs:
         # pull request whose message says which member moved and whether the cause was
         # found. Until the file exists the run prints it and passes, once.
         run: |
-          set -euo pipefail
+          # Not `set -e`: the summary below is written after the run, and `-e` returns
+          # from the step the moment the script fails - which is the one run whose
+          # summary anyone needs. The status is carried to the end and exits with the
+          # step, so a red run stays red.
+          set -uo pipefail
+          status=0
           PATH="$HOME/.local/bin:$PATH" python3 scripts/run-share-corpus.py \
             --harness target/release/examples/run_share \
             --library-dir /tmp/barzek-libs \
@@ -251,7 +256,7 @@ jobs:
             --lock scripts/fault-parity.lock \
             --classes-out /tmp/share-classes.tsv \
             --census docs/COVERAGE.md --floor 17.0 \
-            --harness-out /tmp/harness-output 2>&1 | tee /tmp/share.txt
+            --harness-out /tmp/harness-output 2>&1 | tee /tmp/share.txt || status=$?
           {
             echo "## Corpus share at $GITHUB_SHA"
             echo
@@ -259,6 +264,7 @@ jobs:
             cat /tmp/share.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
 
       # The step summary shows CLASS_LINES_SHOWN class lines per library and truncates
       # around 320 lines; the rest exist only in the harness output. Keeping both files
