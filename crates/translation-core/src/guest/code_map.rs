@@ -18,7 +18,7 @@
 use crate::{CodeMap, CodeMapError};
 
 use crate::arm64::decode;
-use crate::guest::elf::{ElfError, LoadedLibrary};
+use crate::guest::elf::{ElfError, LibrarySet, LoadedLibrary};
 
 /// Build a code map covering every function `library` defines.
 ///
@@ -75,6 +75,32 @@ pub fn code_map_for(library: &LoadedLibrary) -> Result<CodeMap, ElfError> {
     // What the loader wrote into a GOT slot is the only thing that tells the
     // translator where an indirect call goes, so it travels with the map.
     let slots: Vec<(u64, u64)> = library.got_slots().to_vec();
+    code_map_from_bodies(&bodies, &slots).map_err(|error| ElfError::Malformed(error.to_string()))
+}
+
+/// Build one code map covering every object in a loaded set.
+///
+/// A library runs with its imports bound: a function in it calls `memcpy` and the
+/// call lands in another object's body. A map holding only the root object
+/// refuses every such call with "no region of the code map covers", which is a
+/// statement about the map rather than about the engine.
+///
+/// The bodies come from [`code_map_for`] one object at a time and are assembled
+/// by [`code_map_from_bodies`], so there is still one builder that decides what a
+/// body is. Two objects sit at different window bases and their bodies abut at
+/// boundaries rather than overlapping, which is why a plain insert is enough here.
+pub fn code_map_for_set(set: &LibrarySet) -> Result<CodeMap, ElfError> {
+    let mut bodies: Vec<(u64, Vec<u8>)> = Vec::new();
+    let mut slots: Vec<(u64, u64)> = Vec::new();
+    for object in set.objects() {
+        let one = code_map_for(object)?;
+        for address in one.addresses() {
+            if let Some(body) = one.body_at(address) {
+                bodies.push((address, body.to_vec()));
+            }
+        }
+        slots.extend_from_slice(object.got_slots());
+    }
     code_map_from_bodies(&bodies, &slots).map_err(|error| ElfError::Malformed(error.to_string()))
 }
 
