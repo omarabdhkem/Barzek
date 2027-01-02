@@ -252,18 +252,28 @@ impl std::fmt::Display for UnsupportedDetail {
                 // the sentence that names the missing file is now the one kept.
                 let mut said_something = false;
                 if !missing.is_empty() {
-                    writeln!(
+                    // The first line carries the whole answer: which file, who asked
+                    // for it, how many files are missing and how many fixups they
+                    // cost. A reader that keeps one line - and a CI log that keeps
+                    // one line is the case this was written for - then has the name
+                    // and both counts rather than a count without a name.
+                    let first = &missing[0];
+                    write!(
                         formatter,
-                        "{} object(s) the set asked for were not in the directory:",
-                        missing.len()
+                        "{}, wanted by {}: {} object(s) were not in the directory, {} fixups refused",
+                        first.soname,
+                        first.wanted_by,
+                        missing.len(),
+                        refusals.len()
                     )?;
-                    for object in missing {
-                        writeln!(
+                    for object in missing.iter().skip(1) {
+                        write!(
                             formatter,
-                            "  {}, wanted by {}",
+                            "\n  {}, wanted by {}",
                             object.soname, object.wanted_by
                         )?;
                     }
+                    writeln!(formatter)?;
                     said_something = true;
                 }
                 if !refusals.is_empty() {
