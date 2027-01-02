@@ -287,6 +287,52 @@ pub struct EntryReplay {
     pub divergence: Option<Divergence>,
 }
 
+/// What a whole-body comparison found.
+///
+/// The body is run twice from the same entry state, each path on its own copy of the memory,
+/// so a store is compared rather than ending the walk. `compared` is how many instructions the
+/// two paths agreed on, `memory` is the first byte they wrote differently, and `stopped_at`
+/// says where the walk ended without reaching the body's own end - a branch out of the body, a
+/// word that does not decode, or the instruction budget.
+#[derive(Clone, Debug, Default)]
+pub struct BodyReplay {
+    /// Instructions the two paths agreed on.
+    pub compared: usize,
+    /// The first instruction where the two paths disagreed, if they did.
+    pub divergence: Option<Divergence>,
+    /// The first byte the two paths wrote differently: its address and each side's value.
+    pub memory: Option<(u64, u8, u8)>,
+    /// Where the walk stopped without reaching the body's end, if it did.
+    pub stopped_at: Option<u64>,
+}
+
+/// The first byte two memories disagree on, with each side's value.
+///
+/// Regions are compared in the order the memory reports them, so the answer is deterministic
+/// for a given pair of memories. A region present on one side and not the other is a
+/// difference at its first byte, which is what a store into unmapped memory would look like.
+fn first_differing_byte(left: &GuestMemory, right: &GuestMemory) -> Option<(u64, u8, u8)> {
+    let left: Vec<(u64, &[u8])> = left.regions().collect();
+    let right: Vec<(u64, &[u8])> = right.regions().collect();
+    for ((left_base, left_bytes), (right_base, right_bytes)) in left.iter().zip(right.iter()) {
+        if left_base != right_base || left_bytes.len() != right_bytes.len() {
+            return Some((*left_base, 0, 0));
+        }
+        if let Some(index) = left_bytes
+            .iter()
+            .zip(right_bytes.iter())
+            .position(|(a, b)| a != b)
+        {
+            return Some((
+                left_base + index as u64,
+                left_bytes[index],
+                right_bytes[index],
+            ));
+        }
+    }
+    None
+}
+
 /// Whether an instruction writes guest memory.
 ///
 /// A replay that reads the live memory can run until the first store and no further: after a
@@ -554,6 +600,206 @@ impl TranslationRuntime {
             compared: max_instructions,
             store_at: None,
             divergence: None,
+        }
+    }
+
+    /// Run one body twice, each path on its own copy of the memory, and compare everything.
+    ///
+    /// This is the comparison that can see past a store, which
+    /// [`Self::divergence_before_store`] cannot: the memory is copied **once per body** and
+    /// each path keeps its own copy for the whole walk, so a store is executed on both sides
+    /// and the bytes they wrote are compared instead of ending the comparison. One pair of
+    /// copies per body is what makes that affordable - the per-instruction form of
+    /// [`Self::first_divergence_against`] would copy the address space twice per instruction.
+    ///
+    /// The report carries both sides' bytes for the first difference rather than a count: a
+    /// count says there is a problem and the byte says what it is. `stopped_at` is where the
+    /// walk ended without reaching the body's end, so a caller can say how much of the body
+    /// was compared instead of implying all of it was.
+    pub fn compare_body(
+        &self,
+        entry: &EntryState,
+        against: &[u8],
+        memory: &GuestMemory,
+        max_instructions: usize,
+    ) -> BodyReplay {
+        let mut registers = entry.registers;
+        let mut sp = entry.sp;
+        let mut flags_byte = entry.flags;
+        let mut flags = Nzcv {
+            n: entry.flags & 0x8 != 0,
+            z: entry.flags & 0x4 != 0,
+            c: entry.flags & 0x2 != 0,
+            v: entry.flags & 0x1 != 0,
+        };
+        // One copy per path, kept for the whole body.
+        let mut translated_memory = memory.clone();
+        let mut interpreted_memory = memory.clone();
+        let mut pc = entry.pc;
+        let mut compared = 0usize;
+        for index in 0..max_instructions {
+            let Some(offset) = pc.checked_sub(entry.pc).map(|value| value as usize) else {
+                // The walk stopped before the body's end, and the bytes written up to here
+                // are still part of what this body did: a store before a branch out is a
+                // difference worth reporting even though the walk did not finish.
+                return BodyReplay {
+                    compared,
+                    memory: first_differing_byte(&translated_memory, &interpreted_memory),
+                    stopped_at: Some(pc),
+                    ..BodyReplay::default()
+                };
+            };
+            let Some((body_start, body_offset)) = self.map.region_of(pc) else {
+                // The walk stopped before the body's end, and the bytes written up to here
+                // are still part of what this body did: a store before a branch out is a
+                // difference worth reporting even though the walk did not finish.
+                return BodyReplay {
+                    compared,
+                    memory: first_differing_byte(&translated_memory, &interpreted_memory),
+                    stopped_at: Some(pc),
+                    ..BodyReplay::default()
+                };
+            };
+            let Some(body) = self.map.body_at(body_start) else {
+                // The walk stopped before the body's end, and the bytes written up to here
+                // are still part of what this body did: a store before a branch out is a
+                // difference worth reporting even though the walk did not finish.
+                return BodyReplay {
+                    compared,
+                    memory: first_differing_byte(&translated_memory, &interpreted_memory),
+                    stopped_at: Some(pc),
+                    ..BodyReplay::default()
+                };
+            };
+            let Some(word) = body
+                .get(body_offset..body_offset + 4)
+                .map(|bytes| u32::from_le_bytes(bytes.try_into().expect("four bytes")))
+            else {
+                // The walk stopped before the body's end, and the bytes written up to here
+                // are still part of what this body did: a store before a branch out is a
+                // difference worth reporting even though the walk did not finish.
+                return BodyReplay {
+                    compared,
+                    memory: first_differing_byte(&translated_memory, &interpreted_memory),
+                    stopped_at: Some(pc),
+                    ..BodyReplay::default()
+                };
+            };
+            let interpreted_word = against
+                .get(offset..offset + 4)
+                .map(|bytes| u32::from_le_bytes(bytes.try_into().expect("four bytes")))
+                .unwrap_or(word);
+
+            let mut map = CodeMap::new();
+            if map.insert(pc, word.to_le_bytes().to_vec()).is_err() {
+                // The walk stopped before the body's end, and the bytes written up to here
+                // are still part of what this body did: a store before a branch out is a
+                // difference worth reporting even though the walk did not finish.
+                return BodyReplay {
+                    compared,
+                    memory: first_differing_byte(&translated_memory, &interpreted_memory),
+                    stopped_at: Some(pc),
+                    ..BodyReplay::default()
+                };
+            }
+            let step = TranslationRuntime::new(map);
+            let mut context = GuestContext {
+                registers,
+                sp,
+                flags: flags_byte,
+                fault: 0,
+                memory: &mut translated_memory,
+                steps: crate::MAX_EXECUTION_STEPS as u64,
+                thread_pointer: 0,
+                exception: 0,
+                exception_pc: 0,
+                fault_address: 0,
+                fault_pc: 0,
+                fault_address_valid: 0,
+                returned: 0,
+                pc,
+            };
+            let next = step.call(pc, &mut context);
+
+            let Ok(interpreter) =
+                ReferenceInterpreter::compile_at(&interpreted_word.to_le_bytes(), pc)
+            else {
+                // The walk stopped before the body's end, and the bytes written up to here
+                // are still part of what this body did: a store before a branch out is a
+                // difference worth reporting even though the walk did not finish.
+                return BodyReplay {
+                    compared,
+                    memory: first_differing_byte(&translated_memory, &interpreted_memory),
+                    stopped_at: Some(pc),
+                    ..BodyReplay::default()
+                };
+            };
+            let Ok(interpreted) = interpreter.execute_stepwise(
+                &GuestState {
+                    registers,
+                    sp,
+                    flags,
+                },
+                &mut interpreted_memory,
+                1,
+            ) else {
+                // The walk stopped before the body's end, and the bytes written up to here
+                // are still part of what this body did: a store before a branch out is a
+                // difference worth reporting even though the walk did not finish.
+                return BodyReplay {
+                    compared,
+                    memory: first_differing_byte(&translated_memory, &interpreted_memory),
+                    stopped_at: Some(pc),
+                    ..BodyReplay::default()
+                };
+            };
+            let interpreted = match interpreted {
+                ExecutionStop::Returned(state) | ExecutionStop::BudgetExhausted(state) => state,
+            };
+
+            let translated_flags = context.flags & 0xff;
+            let interpreted_flags = u64::from(interpreted.flags.n) << 3
+                | u64::from(interpreted.flags.z) << 2
+                | u64::from(interpreted.flags.c) << 1
+                | u64::from(interpreted.flags.v);
+            // X30 is not compared, for the reason given in `divergence_before_store`: a fresh
+            // runtime per instruction seeds the chain root's frame into it.
+            let registers_differ =
+                (0..30).any(|index| context.registers[index] != interpreted.registers[index]);
+            if registers_differ
+                || context.sp != interpreted.sp
+                || translated_flags != interpreted_flags
+            {
+                return BodyReplay {
+                    compared,
+                    divergence: Some(Divergence {
+                        instruction: index,
+                        pc,
+                        word,
+                        translated: context.registers,
+                        interpreted: interpreted.registers,
+                        translated_sp: context.sp,
+                        interpreted_sp: interpreted.sp,
+                        translated_flags,
+                        interpreted_flags: interpreted.flags,
+                    }),
+                    memory: first_differing_byte(&translated_memory, &interpreted_memory),
+                    stopped_at: None,
+                };
+            }
+            compared += 1;
+            registers = context.registers;
+            sp = context.sp;
+            flags_byte = context.flags;
+            flags = interpreted.flags;
+            let next = next.unwrap_or(0);
+            pc = if next != 0 { next } else { pc + 4 };
+        }
+        BodyReplay {
+            compared,
+            divergence: None,
+            memory: first_differing_byte(&translated_memory, &interpreted_memory),
+            stopped_at: None,
         }
     }
 
@@ -3361,6 +3607,60 @@ mod tests {
             (divergence.translated[1], divergence.interpreted[1]),
             (3, 5),
             "with both states side by side"
+        );
+    }
+
+    #[test]
+    fn the_body_comparison_sees_a_store_and_reports_both_sides_bytes() {
+        // The half `divergence_before_store` cannot reach: a body that writes memory. Both
+        // paths run on their own copy, so the store is compared instead of ending the walk,
+        // and the report carries the byte each side wrote rather than a count.
+        let words = [
+            0xf900_0020u32, // str x0, [x1]
+            0xd65f_03c0,    // ret
+        ];
+        let runtime = TranslationRuntime::new(map_of(0x8600, &words));
+        let mut memory = GuestMemory::new().expect("memory");
+        memory.map_region(0x9000, vec![0u8; 16]).expect("region");
+        let mut guest = context(&mut memory);
+        guest.registers[0] = 0x42;
+        guest.registers[1] = 0x9000;
+        guest.registers[30] = crate::HOST_FRAME;
+        runtime.arm_entry_states(4);
+        runtime.call(0x8600, &mut guest).expect("the chain runs");
+        let entry = runtime
+            .entry_states()
+            .first()
+            .copied()
+            .expect("the entry was recorded");
+
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let agree = runtime.compare_body(&entry, &code, &memory, 8);
+        assert!(
+            agree.divergence.is_none(),
+            "the two paths agree here: {:?}",
+            agree.divergence
+        );
+        assert_eq!(agree.memory, None, "and they wrote the same byte");
+        assert!(agree.compared >= 1, "the store itself was compared");
+
+        // The same body with the store's source register changed: both paths write, and the
+        // bytes they wrote differ. The report names the address and both values.
+        let mut altered: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        // `str x2, [x1]`: Rt is the low five bits and Rn the next five, so the source
+        // register is in the low bits - 0xf900_0040 would be `str x0, [x2]` and would store
+        // through a register holding a value rather than an address.
+        altered[0..4].copy_from_slice(&0xf900_0022u32.to_le_bytes());
+        let mut altered_entry = entry;
+        altered_entry.registers[2] = 0x43;
+        let differed = runtime.compare_body(&altered_entry, &altered, &memory, 8);
+        assert_eq!(
+            differed.memory,
+            Some((0x9000, 0x42, 0x43)),
+            "the first differing byte, with both sides (compared {}, stopped {:?}, divergence {})",
+            differed.compared,
+            differed.stopped_at,
+            differed.divergence.is_some()
         );
     }
 
