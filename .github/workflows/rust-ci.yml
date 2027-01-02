@@ -86,6 +86,21 @@ jobs:
       # newest tag, commit identity, format, debug build, clippy, tests, decoder
       # coverage, release build, release tests, the bench build and the
       # differential suite.
+      - name: Cache what the gate builds
+        # The gate is one script that builds the workspace in both profiles and then
+        # builds and runs every test binary. On a cold runner that build is where its
+        # minutes go, which makes a kill at a fixed window a measurement of the build
+        # rather than of the repository - and a check that finishes in 90 seconds when
+        # warm and dies at 118 when cold is measuring the wrong thing either way.
+        #
+        # This changes nothing the gate checks. A cache miss costs time, not a
+        # failure: the gate still cleans and rebuilds the crate under change, and
+        # everything it asserts it still asserts. `cache-on-failure` is on because the
+        # runs that most need a warm cache are the ones that keep failing.
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          cache-on-failure: "true"
+
       - name: Install the decode oracle
         # capstone checks the faulting-PC form table. Pinned in a file rather than
         # inline, because an unpinned oracle floats: a label that agrees today can
