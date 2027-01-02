@@ -25,7 +25,7 @@ use crate::memory::GuestMemory;
 /// code map hands a unit change shape, because the key names the entry and not
 /// the bytes: a body that now ends earlier, or a fragment that is now a body of
 /// its own, emits different code for the same entry offset and the same version.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 119;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 120;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -2443,6 +2443,7 @@ pub(crate) extern "C" fn write_memory_helper16b(
             watched.registers,
             watched.sp,
             watched.pc,
+            watched.fault_pc,
         );
     }
     // SAFETY: the translated block passes its own live context, sandbox and frame
@@ -2500,6 +2501,7 @@ extern "C" fn write_memory_helper8(
         watched.registers,
         watched.sp,
         watched.pc,
+        watched.fault_pc,
     );
     // SAFETY: the translated block receives these pointers from its live context.
     if unsafe { &mut *memory }
@@ -2617,6 +2619,7 @@ extern "C" fn write_memory_helper16(
         watched.registers,
         watched.sp,
         watched.pc,
+        watched.fault_pc,
     );
     // SAFETY: the translated block receives these pointers from its live context.
     if unsafe { &mut *memory }
@@ -2667,6 +2670,7 @@ extern "C" fn write_memory_helper32(
         watched.registers,
         watched.sp,
         watched.pc,
+        watched.fault_pc,
     );
     // SAFETY: the translated block receives these pointers from its live context.
     if unsafe { &mut *memory }
@@ -2717,6 +2721,7 @@ extern "C" fn write_memory_helper(
         watched.registers,
         watched.sp,
         watched.pc,
+        watched.fault_pc,
     );
     // SAFETY: the translated block receives these pointers from its live context.
     if unsafe { &mut *memory }.write_u64(address, value).is_err() {

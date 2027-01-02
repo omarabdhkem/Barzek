@@ -429,9 +429,11 @@ pub struct StoreHit {
     pub registers: [u64; 31],
     /// The guest stack pointer at the store.
     pub sp: u64,
-    /// The guest `pc` the block was entered at, which is the finest address the store
-    /// helper knows.
+    /// The guest `pc` the block was entered at.
     pub pc: u64,
+    /// The guest address of the instruction that made the store, which the translator
+    /// writes into `fault_pc` before every memory helper call.
+    pub instruction: u64,
 }
 
 struct StoreWatch {
@@ -482,6 +484,7 @@ pub(crate) fn record_store_watch(
     registers: [u64; 31],
     sp: u64,
     pc: u64,
+    instruction: u64,
 ) {
     if !STORE_WATCH_ARMED.load(std::sync::atomic::Ordering::Relaxed) {
         return;
@@ -502,6 +505,7 @@ pub(crate) fn record_store_watch(
         registers,
         sp,
         pc,
+        instruction,
     });
 }
 
