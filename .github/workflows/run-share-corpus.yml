@@ -232,6 +232,42 @@ jobs:
         # does. Lowering it is a change to this workflow, in a pull request that says
         # what fell and why the band moved.
         #
+        # That derivation is a derivation for a job that never loads a library, which is
+        # what this job did until the child was given the library directory. The moment
+        # it loads, the same number guards a different measurement: 17.4% is a share of a
+        # corpus asked without its libraries, and a share of one asked with them is a
+        # different question with its own band. So the floor moves when the job's
+        # question changes, and it moves on this rule rather than on a figure chosen in
+        # advance:
+        #
+        #   1. Two runs on one head, no commit between them. The spread is the
+        #      instrument's own movement, measured rather than assumed - the nine
+        #      functions above were measured on a job that never loaded, and a job that
+        #      loads four thousand objects may move more.
+        #   2. Floor = the lower of the two shares minus a margin, where the margin is
+        #      the larger of the observed spread and those nine functions, rounded up,
+        #      then rounded down to one decimal of a percent. Written here as both a
+        #      count and a percentage, with the two run ids and the commit, so the next
+        #      reader can redo the arithmetic instead of trusting it.
+        #   3. If the two runs disagree by more than about thirty functions, a
+        #      percentage floor is not a guard, it is a coin toss. Then the guard becomes
+        #      libraries-that-load plus a per-library share comparison, which fails when
+        #      a library regresses rather than when the corpus total breathes.
+        #
+        # One green run is not a spread, so one green run on a head that changes this
+        # job's question is not the gate. Two completed runs of this workflow on the same
+        # head are, and a check that refuses to merge on fewer than two is the right way
+        # to enforce it - built after a head can produce a share, because a counter for
+        # measurements nothing can yet take counts nothing. That check must count
+        # completed runs of this workflow on that exact head and must not count its own
+        # run, since a check that counts itself passes at one. Its honest limit belongs
+        # in its comment too: it counts runs, not measurements - two runs that both
+        # failed at the loader satisfy it, and a person still reads the result.
+        #
+        # Until a table prints, the floor is 17.0 and is not stale: it is right about the
+        # question this job asked until now. It becomes stale at the merge that changes
+        # the question, not before.
+        #
         # --lock is the committed acceptance set for fault parity. The set is a property
         # of a run rather than of the corpus - one function has read 12, 11, 12 and 11
         # inside an hour - so the file cannot say what the set is, only what it was. A

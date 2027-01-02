@@ -258,7 +258,7 @@ fn main() {
                         }
                     }
                     pass_records.push(format!(
-                        "discovery-pass {}: target {target:#x} seen {}x, discovered [{}], inserted {inserted}/{}, first error {}",
+                        "discovery-pass {}: target {target:#x} seen {}x, discovered [{}], inserted {inserted}/{}, map at the target: {}, first error {}",
                         passes + 1,
                         occurrences,
                         addresses
@@ -267,6 +267,7 @@ fn main() {
                             .collect::<Vec<_>>()
                             .join(" "),
                         addresses.len(),
+                        runtime.describe_address(target),
                         if first_error.is_empty() { "none".to_string() } else { first_error },
                     ));
                     passes += 1;

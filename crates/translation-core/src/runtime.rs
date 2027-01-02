@@ -1192,6 +1192,28 @@ impl TranslationRuntime {
     /// the whole map for each one costs a full translation pass: about 330 ms at
     /// forty thousand bodies, which is a guest that looks hung.
     ///
+    /// What the map holds at an address, for a diagnostic rather than a decision.
+    ///
+    /// A walk that discovers a body and is refused has three possible situations and
+    /// they need opposite handling: the address is inside a body the map already
+    /// holds (the walk is chasing something it has), a region starts just after it
+    /// (the body it found is real and the trim destroyed it), or nothing is near it
+    /// (the discovery is looking at an address the map knows nothing about). The
+    /// refusal alone cannot tell them apart, so the walk asks.
+    pub fn describe_address(&self, address: u64) -> String {
+        if let Some((start, offset)) = self.map.region_of(address) {
+            let length = self.map.body_at(start).map(<[u8]>::len).unwrap_or(0);
+            return format!("inside a body at {start:#x} of {length} bytes, {offset} bytes in");
+        }
+        match self.map.next_start_after(address) {
+            Some(next) => format!(
+                "no body covers it; the next region starts {:#x} bytes on, at {next:#x}",
+                next.saturating_sub(address)
+            ),
+            None => "no body covers it and no region starts after it".to_owned(),
+        }
+    }
+
     /// Two things make this more than an insert. The body may land inside a region
     /// the map already holds, so that region is split at the address and the part
     /// after the new body is kept. And every cached translation whose range the
