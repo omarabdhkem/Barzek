@@ -317,6 +317,9 @@ fn main() {
         return;
     }
 
+    // Read once: the child has to be told the same directory the parent was, or the
+    // two halves of one run load the library differently.
+    let library_dir = flag_value(&arguments, "--library-dir");
     for depth in depths {
         let mut tally = Tally::default();
         let started = std::time::Instant::now();
@@ -365,7 +368,7 @@ fn main() {
             // Entered in a child process: a guest instruction that kills the
             // process is a bucket here, not the end of the run. The child prints
             // one line and exits; a signal is the crash bucket.
-            match run_in_a_child(&manifest, function.address, depth) {
+            match run_in_a_child(&manifest, function.address, depth, library_dir.as_deref()) {
                 ChildOutcome::Returned {
                     returned,
                     region,
@@ -1118,18 +1121,32 @@ enum ChildOutcome {
 }
 
 /// Run one function in a child of this process and read its one-line answer.
-fn run_in_a_child(manifest: &str, address: u64, depth: usize) -> ChildOutcome {
+fn run_in_a_child(
+    manifest: &str,
+    address: u64,
+    depth: usize,
+    library_dir: Option<&str>,
+) -> ChildOutcome {
     let Ok(executable) = std::env::current_exe() else {
         return ChildOutcome::Faulted("the harness cannot find itself".to_owned());
     };
-    let output = std::process::Command::new(executable)
+    let mut command = std::process::Command::new(executable);
+    command
         .arg("--manifest")
         .arg(manifest)
         .arg("--one")
         .arg(format!("{address:#x}"))
         .arg("--depth")
-        .arg(depth.to_string())
-        .output();
+        .arg(depth.to_string());
+    // The child loads the library itself, so a directory the parent was given has
+    // to be given to it as well: without this the parent's `--library-dir` reached
+    // only the parent, every child resolved DT_NEEDED against the object's own
+    // directory, and a corpus package whose siblings live in another package's root
+    // failed to load in all eighty-eight children while the flag looked present.
+    if let Some(directory) = library_dir {
+        command.arg("--library-dir").arg(directory);
+    }
+    let output = command.output();
     let output = match output {
         Ok(output) => output,
         Err(error) => return ChildOutcome::Faulted(format!("child did not start: {error}")),
