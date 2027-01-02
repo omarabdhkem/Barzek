@@ -154,9 +154,21 @@ pub enum UnsupportedDetail {
     /// One reason that is not a relocation fixup.
     Message(String),
     /// Every fixup in the set this loader refused, in the order the relocation
-    /// tables list them. A set with no refusal is not an error, so this is
-    /// never constructed empty.
-    Fixups(Vec<RefusedFixup>),
+    /// tables list them, and the objects the set asked for that were not in the
+    /// directory. A set with no refusal is not an error, so `refusals` is never
+    /// constructed empty.
+    ///
+    /// The two lists are kept apart on purpose. A refusal says a symbol could not
+    /// be bound, which is what the guest needs to know; it does not say whether
+    /// the object that would have defined it was missing, which is what the
+    /// person reading the log needs. Reporting only the symbols made a missing
+    /// file look like sixteen unrelated unresolved imports.
+    Fixups {
+        /// The fixups that could not be bound, in table order.
+        refusals: Vec<RefusedFixup>,
+        /// The objects the set asked for that the directory did not hold.
+        missing: Vec<MissingObject>,
+    },
 }
 
 /// One `R_AARCH64_IRELATIVE` fixup whose slot has to be filled by running the
@@ -173,6 +185,19 @@ pub struct PendingIfunc {
     pub slot: u64,
     /// The guest address of the resolver that chooses the implementation.
     pub resolver: u64,
+}
+
+/// One object the set asked for that the directory did not hold.
+///
+/// Kept apart from the refusals: a refusal names a symbol that could not be
+/// bound, and this names the file whose absence is one reason for that. A reader
+/// given only the first cannot tell a missing library from a missing symbol.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MissingObject {
+    /// The soname an object in the set asked for and the directory did not hold.
+    pub soname: String,
+    /// The object in the set that asked for it.
+    pub wanted_by: String,
 }
 
 /// One relocation fixup the loader refused.
@@ -208,20 +233,36 @@ impl std::fmt::Display for UnsupportedDetail {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Message(message) => formatter.write_str(message),
-            Self::Fixups(fixups) => {
-                // One refusal reads exactly as it did before this carried a
-                // collection: a reader recognises the message they saw.
-                if let [only] = fixups.as_slice() {
+            Self::Fixups { refusals, missing } => {
+                // One refusal with nothing missing reads exactly as it did before
+                // this carried a collection: a reader recognises the message they
+                // saw.
+                if let [only] = refusals.as_slice()
+                    && missing.is_empty()
+                {
                     return formatter.write_str(&only.message);
                 }
                 writeln!(
                     formatter,
                     "the loader refuses {} fixups in this set:",
-                    fixups.len()
+                    refusals.len()
                 )?;
-                for (index, fixup) in fixups.iter().enumerate() {
-                    let separator = if index + 1 == fixups.len() { "" } else { "\n" };
-                    write!(formatter, "  {}{separator}", fixup.message)?;
+                for fixup in refusals {
+                    writeln!(formatter, "  {}", fixup.message)?;
+                }
+                if !missing.is_empty() {
+                    writeln!(
+                        formatter,
+                        "and {} object(s) the set asked for were not in the directory:",
+                        missing.len()
+                    )?;
+                    for object in missing {
+                        writeln!(
+                            formatter,
+                            "  {}, wanted by {}",
+                            object.soname, object.wanted_by
+                        )?;
+                    }
                 }
                 Ok(())
             }
@@ -378,7 +419,10 @@ impl LoadedLibrary {
         let mut pending = Vec::new();
         let plan = plan_relocations(&object, &[&object], &mut refusals, &mut pending)?;
         if !refusals.is_empty() {
-            return Err(ElfError::Unsupported(UnsupportedDetail::Fixups(refusals)));
+            return Err(ElfError::Unsupported(UnsupportedDetail::Fixups {
+                refusals,
+                missing: Vec::new(),
+            }));
         }
         object.write(plan)?;
         object.write_relr()?;
@@ -1875,6 +1919,7 @@ impl LibrarySet {
         if let Some(soname) = objects[0].soname.clone() {
             loaded.push(soname);
         }
+        let mut missing: Vec<MissingObject> = Vec::new();
         let mut queue = std::collections::VecDeque::from([(0usize, 0usize)]);
         while let Some((index, depth)) = queue.pop_front() {
             if depth >= MAX_DEPENDENCY_DEPTH {
@@ -1888,7 +1933,17 @@ impl LibrarySet {
                 if !candidate.is_file() {
                     // Not a parse error: the imports that wanted this object are
                     // refused by name, one refusal per symbol rather than one per
-                    // missing file.
+                    // missing file. The absence is recorded as well, because a
+                    // refusal names the symbol and never the file: a set missing
+                    // one object reads as a list of unrelated unresolved imports,
+                    // and the two are different problems with different fixes.
+                    missing.push(MissingObject {
+                        soname: soname.clone(),
+                        wanted_by: objects[index]
+                            .soname
+                            .clone()
+                            .unwrap_or_else(|| "the object being loaded".to_owned()),
+                    });
                     continue;
                 }
                 let object = parse_object(&read_object_file(&candidate)?)?;
@@ -1931,7 +1986,10 @@ impl LibrarySet {
                 plans
             };
             if !refusals.is_empty() {
-                return Err(ElfError::Unsupported(UnsupportedDetail::Fixups(refusals)));
+                return Err(ElfError::Unsupported(UnsupportedDetail::Fixups {
+                    refusals,
+                    missing,
+                }));
             }
             for (object, plan) in objects.iter_mut().zip(plans) {
                 object.write(plan)?;
