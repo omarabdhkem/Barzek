@@ -293,13 +293,18 @@ jobs:
             --classes-out /tmp/share-classes.tsv \
             --census docs/COVERAGE.md --floor 17.0 \
             --harness-out /tmp/harness-output 2>&1 | tee /tmp/share.txt || status=$?
-          {
-            echo "## Corpus share at $GITHUB_SHA"
-            echo
-            echo '```'
-            cat /tmp/share.txt
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          # Only on a run that finished. A failing run's summary comes from the
+          # "Report the failure" step below, and writing it here too put the same
+          # block on the page twice - two copies of one failure read as two failures.
+          if [ "$status" -eq 0 ]; then
+            {
+              echo "## Corpus share at $GITHUB_SHA"
+              echo
+              echo '```'
+              cat /tmp/share.txt
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
           exit "$status"
 
       # Reporting on its own step, on the failure path. The publish step writes a summary
