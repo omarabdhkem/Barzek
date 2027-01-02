@@ -25,7 +25,7 @@ use crate::memory::GuestMemory;
 /// code map hands a unit change shape, because the key names the entry and not
 /// the bytes: a body that now ends earlier, or a fragment that is now a body of
 /// its own, emits different code for the same entry offset and the same version.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 114;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 115;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -456,12 +456,15 @@ pub(crate) fn translate_unit_with_options(
 /// bytes it invalidates - and the translator is the only thing that knows them:
 /// reading the map afterwards would be a second copy of the same fact, made later,
 /// and it drifts the moment a body is split.
+/// A translated unit: the code, and the guest ranges it covers.
+pub(crate) type TranslatedUnit = (Vec<u8>, Vec<(u64, u64)>);
+
 pub(crate) fn translate_from_map_on_demand(
     map: &CodeMap,
     entry: u64,
     runtime: u64,
     options: Options,
-) -> Result<(Vec<u8>, Vec<(u64, u64)>), TranslationError> {
+) -> Result<TranslatedUnit, TranslationError> {
     // The entry body alone is the contract: a caller is judged on its own body,
     // so a callee's refusal is never the caller's (`docs/CALLS.md`, contract item
     // 2 and the coverage section's property 3, which is the eager closure's
