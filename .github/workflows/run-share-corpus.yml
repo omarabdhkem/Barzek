@@ -266,6 +266,32 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
 
+      # Reporting on its own step, on the failure path. The publish step writes a summary
+      # for a run that finishes, but the summary anyone needs is the one for a run that
+      # does not: four corpus failures reported nothing but their duration, and the
+      # step that failed was the step that would have said why. `if: failure()` also
+      # means a failure in any earlier step is reported here, not only in publish.
+      - name: Report the failure
+        if: failure()
+        run: |
+          {
+            echo "## Corpus share failed at $GITHUB_SHA"
+            echo
+            echo '```'
+            tail -200 /tmp/share.txt 2>/dev/null || echo "(no /tmp/share.txt)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          for file in /tmp/harness-output/*; do
+            [ -f "$file" ] || continue
+            {
+              echo
+              echo "### $(basename "$file"), last 120 lines"
+              echo '```'
+              tail -120 "$file"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          done
+
       # The step summary shows CLASS_LINES_SHOWN class lines per library and truncates
       # around 320 lines; the rest exist only in the harness output. Keeping both files
       # is what makes the largest bucket in the run examinable after it, rather than
