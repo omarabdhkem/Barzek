@@ -164,6 +164,54 @@ pub fn build_elf(rela: &[(u64, u32, u32, u64)], relr: &[u64]) -> Vec<u8> {
     bytes
 }
 
+/// The image `build_elf` produces, patched into one that names a dependency it
+/// does not carry, and imports a symbol that dependency would have defined.
+///
+/// The point of the image is the difference between the two failures a load can
+/// report: a symbol that could not be bound, and an object the set asked for that
+/// the directory did not hold. `build_elf` leaves `missing` undefined and emits
+/// no `DT_NEEDED`, so this writes the soname into `.dynstr`, grows `DT_STRSZ` to
+/// cover it, and puts a `DT_NEEDED` entry where the `DT_NULL` was.
+pub fn image_needing(soname: &str) -> Vec<u8> {
+    const DYNSTR: usize = 0x0b0;
+    const DYNAMIC: usize = 0x500;
+    const ENTRY: usize = 16;
+    const DT_STRSZ_TAG: i64 = 10;
+    const DT_NEEDED_TAG: i64 = 1;
+    const DT_NULL_TAG: i64 = 0;
+    // `build_elf`'s strings are "\0add\0data\0missing\0libprov.so.1\0", which is
+    // thirty-two bytes, so the new name starts where they end.
+    const STRINGS_END: usize = 32;
+
+    // One absolute fixup on symbol 2, which is the undefined `missing`: without a
+    // fixup the loader never asks for the symbol and the refusal list is empty.
+    let mut bytes = build_elf(&[(0x400, 257, 2, 0)], &[]);
+    let name = format!("{soname}\0");
+    bytes[DYNSTR + STRINGS_END..DYNSTR + STRINGS_END + name.len()].copy_from_slice(name.as_bytes());
+
+    let mut at = DYNAMIC;
+    let mut null_at = None;
+    while at + ENTRY <= bytes.len() {
+        let tag = i64::from_le_bytes(bytes[at..at + 8].try_into().expect("eight bytes"));
+        let value_at = at + 8;
+        if tag == DT_STRSZ_TAG {
+            bytes[value_at..value_at + 8]
+                .copy_from_slice(&((STRINGS_END + name.len()) as u64).to_le_bytes());
+        }
+        if tag == DT_NULL_TAG {
+            null_at = Some(at);
+            break;
+        }
+        at += ENTRY;
+    }
+    let null_at = null_at.expect("build_elf ends its dynamic section with DT_NULL");
+    bytes[null_at..null_at + 8].copy_from_slice(&DT_NEEDED_TAG.to_le_bytes());
+    bytes[null_at + 8..null_at + 16].copy_from_slice(&(STRINGS_END as u64).to_le_bytes());
+    bytes[null_at + ENTRY..null_at + ENTRY + 8].copy_from_slice(&DT_NULL_TAG.to_le_bytes());
+    bytes[null_at + ENTRY + 8..null_at + ENTRY + 16].copy_from_slice(&0u64.to_le_bytes());
+    bytes
+}
+
 /// The image `build_elf` produces, patched into one whose function calls
 /// another and returns.
 ///

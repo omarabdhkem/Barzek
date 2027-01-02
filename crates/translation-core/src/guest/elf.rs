@@ -2327,6 +2327,31 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_dependency_is_named_beside_the_symbols_it_would_have_defined() {
+        // The two halves of one load failure, which used to read as one: the
+        // symbols that could not be bound, and the object the set asked for that
+        // the directory did not hold. A message that carries only the first sends
+        // a reader looking for a translation bug when a file is missing.
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("needs-libc.so");
+        std::fs::write(&path, crate::guest::fixtures::image_needing("libc.so.6")).unwrap();
+        let error = LibrarySet::load(&path, directory.path()).expect_err("the set cannot load");
+        let message = error.to_string();
+        assert!(
+            message.contains("undefined symbol `missing`"),
+            "the refusal list must still name the symbol, got `{message}`"
+        );
+        assert!(
+            message.contains("were not in the directory"),
+            "the message must carry a missing-object list, got `{message}`"
+        );
+        assert!(
+            message.contains("libc.so.6, wanted by"),
+            "the missing object must name the soname and who asked for it, got `{message}`"
+        );
+    }
+
+    #[test]
     fn a_code_map_covers_the_functions_the_image_defines() {
         // `build_elf` defines `add` at 0x200 with 8 bytes and leaves `missing`
         // undefined. The map covers the first and not the second, which is what
@@ -3167,6 +3192,11 @@ mod binding_tests {
         assert!(
             message.contains("`root_fn`") && message.contains("`dep_data`"),
             "each refusal names the symbol it applies to, got `{message}`"
+        );
+        assert!(
+            !message.contains("were not in the directory"),
+            "every object the set asked for was present, so no missing-object block \
+             belongs in `{message}`"
         );
     }
 
