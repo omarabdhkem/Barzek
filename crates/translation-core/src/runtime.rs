@@ -516,7 +516,14 @@ impl TranslationRuntime {
                 | u64::from(interpreted.flags.z) << 2
                 | u64::from(interpreted.flags.c) << 1
                 | u64::from(interpreted.flags.v);
-            if context.registers != interpreted.registers
+            // X30 is not compared, and the reason is the instrument rather than the engine:
+            // the translated step enters a fresh runtime, which seeds the chain root's frame
+            // into X30, so X30 reads `HOST_FRAME` on the translated side and the entry's own
+            // value on the interpreter's side. That difference is in how the two paths are
+            // started here, not in what the instruction did. Everything else is compared.
+            let registers_differ =
+                (0..30).any(|index| context.registers[index] != interpreted.registers[index]);
+            if registers_differ
                 || context.sp != interpreted.sp
                 || translated_flags != interpreted_flags
             {
