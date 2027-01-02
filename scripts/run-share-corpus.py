@@ -44,6 +44,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 CONTROL_LIBRARY = "control.so"
@@ -429,6 +430,38 @@ def instruction_form(word):
         if word & mask == value:
             return name
     return f"unrecognised 0x{word:08x}"
+
+
+def library_directory(workdir, collected, manifests):
+    """One directory holding every soname this run needs, or None.
+
+    The workflow collects the siblings into `collected`, and the run's own
+    manifests name its objects. Merging the two is what makes a package
+    resolvable by its own soname even when the collection missed its root: a run
+    was lost because zlib's root contributed no links, four others contributed
+    twenty-six, and every child then failed to load libz with nineteen refused
+    fixups while the flag looked present.
+    """
+    if not collected:
+        return None
+    merged = Path(tempfile.mkdtemp(prefix="barzek-libs-", dir=str(workdir)))
+    source = Path(collected)
+    if source.is_dir():
+        for entry in source.iterdir():
+            link = merged / entry.name
+            if not link.exists():
+                link.symlink_to(entry.resolve())
+    for manifest in manifests:
+        image, _rows = manifest_functions(manifest)
+        if not image:
+            continue
+        target = Path(image)
+        if not target.exists():
+            continue
+        link = merged / target.name
+        if not link.exists():
+            link.symlink_to(target.resolve())
+    return merged
 
 
 def manifest_functions(path):
@@ -887,6 +920,10 @@ def main():
         ])
     census = read_census(args.census)
     Path(args.workdir).mkdir(parents=True, exist_ok=True)
+    # One directory for the children: what the workflow collected, plus a link for
+    # every manifest image, so a package in the run is resolvable by its own soname
+    # even when the collection missed its root.
+    library_dir = library_directory(args.workdir, args.library_dir, args.manifest)
 
     # 1. The control first. If it does not come back matched, nothing below means
     # anything, so the run stops before measuring the corpus at all.
@@ -919,7 +956,7 @@ def main():
     for path in args.manifest:
         kept = harness_output_path(args, path)
         text = run_harness(args.harness, path, args.oracle, args.depths, keep=kept,
-                           library_dir=args.library_dir)
+                           library_dir=library_dir)
         header, buckets, reasons, oracle_reasons, oracle_names = parse_harness(text, args.depths)
         if header.get("functions in manifest") is None:
             fail(4, f"the harness printed no manifest size for {path}")
