@@ -435,32 +435,45 @@ def instruction_form(word):
 def library_directory(workdir, collected, manifests):
     """One directory holding every soname this run needs, or None.
 
-    The workflow collects the siblings into `collected`, and the run's own
-    manifests name its objects. Merging the two is what makes a package
-    resolvable by its own soname even when the collection missed its root: a run
-    was lost because zlib's root contributed no links, four others contributed
-    twenty-six, and every child then failed to load libz with nineteen refused
-    fixups while the flag looked present.
+    A loader resolves DT_NEEDED from the object's own directory, and a package
+    lays its own siblings there: libssl3t64 ships libssl.so.3 and libcrypto.so.3 in
+    one root, and a directory holding one and not the other is a directory no real
+    system has. So each manifest contributes its own image first, then every
+    `*.so*` beside that image, and the workflow's collected directory fills in what
+    is still missing.
+
+    First writer wins, deliberately. Two packages can ship the same soname, and a
+    directory where libc.so.6 came from whichever root was walked last is worse
+    than one where it is absent: the failure would be a wrong libc rather than a
+    missing one, and a wrong libc reads as a translation bug.
     """
-    if not collected:
+    if not collected and not manifests:
         return None
     merged = Path(tempfile.mkdtemp(prefix="barzek-libs-", dir=str(workdir)))
-    source = Path(collected)
-    if source.is_dir():
-        for entry in source.iterdir():
-            link = merged / entry.name
-            if not link.exists():
-                link.symlink_to(entry.resolve())
+
+    def offer(link: Path, target: Path) -> None:
+        if link.exists() or not target.exists():
+            return
+        link.symlink_to(target.resolve())
+
     for manifest in manifests:
         image, _rows = manifest_functions(manifest)
         if not image:
             continue
         target = Path(image)
-        if not target.exists():
-            continue
-        link = merged / target.name
-        if not link.exists():
-            link.symlink_to(target.resolve())
+        offer(merged / target.name, target)
+        beside = target.parent
+        if beside.is_dir():
+            for sibling in sorted(beside.iterdir()):
+                name = sibling.name
+                if ".so" not in name or not sibling.is_file():
+                    continue
+                offer(merged / name, sibling)
+
+    source = Path(collected) if collected else None
+    if source is not None and source.is_dir():
+        for entry in sorted(source.iterdir()):
+            offer(merged / entry.name, entry)
     return merged
 
 
