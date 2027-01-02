@@ -574,6 +574,67 @@ def harness_output_path(args, manifest):
     return Path(args.harness_out) / (Path(manifest).stem + ".txt")
 
 
+# The phrase run_share.rs prints when a discovery walk stopped at its bound. The
+# refusal below greps for it, and a grep for a phrase the harness no longer prints
+# matches nothing and passes: an incomplete discovery would read as a clean run,
+# silently. So the phrase is checked in the harness source before any output is
+# trusted, and a reword turns into a red rather than a quiet regression.
+DISCOVERY_STOP_PHRASE = "discovery at the pass limit"
+
+# The line is assembled in run_share.rs - `println!("discovery {stopped}: ...")`
+# with `stopped` set to "at the pass limit" - so the phrase the script greps for
+# appears in the output and never appears literally in the source. The check
+# therefore looks for both pieces: the format prefix and the reason it formats.
+DISCOVERY_SOURCE_FRAGMENTS = ('"discovery {stopped}: ', '"at the pass limit"')
+
+
+def assert_discovery_phrase_is_printed():
+    """The harness can still print the phrase this script refuses on."""
+    source = (Path(__file__).resolve().parent.parent
+              / "crates" / "proxy-bridge" / "examples" / "run_share.rs")
+    try:
+        text = source.read_text(encoding="utf-8")
+    except OSError as error:
+        fail(15, f"cannot read the harness source at {source}: {error}", [
+            "this check reads the source to prove the refusal below can still match",
+        ])
+    missing = [fragment for fragment in DISCOVERY_SOURCE_FRAGMENTS if fragment not in text]
+    if missing:
+        fail(15, f"{source} can no longer print {DISCOVERY_STOP_PHRASE!r}", [
+            *(f"missing from the source: {fragment}" for fragment in missing),
+            "this script refuses a library whose discovery walk stopped at its bound, and it "
+            "finds that by that phrase in the harness output",
+            "reworded in one place and not the other, the refusal matches nothing and an "
+            "incomplete discovery passes as a clean run",
+            "update DISCOVERY_SOURCE_FRAGMENTS and DISCOVERY_STOP_PHRASE here, or restore "
+            "the line in run_share.rs",
+        ])
+
+
+def refuse_incomplete_discovery(text, manifest):
+    """Refuse a library whose walk stopped at its bound.
+
+    A discovery line saying "at the pass limit" means the walk added some bodies
+    and then stopped with the map still incomplete. Whatever the harness answered
+    for that function afterwards is an answer from a partial map, and the finding
+    is the bound, not the answer. The fixed-point form passes, and a library that
+    needed no discovery prints no line at all and passes too - so this refuses the
+    one state that means "we did not finish looking", and nothing else.
+    """
+    stuck = [
+        line.strip()
+        for line in text.splitlines()
+        if line.strip().startswith(DISCOVERY_STOP_PHRASE)
+    ]
+    if stuck:
+        fail(14, f"{manifest}: a discovery walk stopped at its bound, so the map is incomplete", [
+            *stuck[:6],
+            "a walk that reached DISCOVERY_PASS_LIMIT found some bodies and not the rest",
+            "raise the bound in crates/proxy-bridge/examples/run_share.rs only with the "
+            "reason it was too small, or fix the walk that keeps finding new targets",
+        ])
+
+
 def run_harness(harness, manifest, oracle, depth, limit=None, keep=None):
     """Run the harness once and return its stdout.
 
@@ -604,6 +665,7 @@ def run_harness(harness, manifest, oracle, depth, limit=None, keep=None):
         fail(4, f"the harness exited {done.returncode} for {manifest}", [
             line for line in done.stderr.strip().splitlines()[:6]
         ])
+    refuse_incomplete_discovery(done.stdout, manifest)
     return done.stdout
 
 
@@ -794,6 +856,8 @@ def main():
                              "anything is parsed, so a refused run keeps the lines it refused over")
     parser.add_argument("--workdir", default="target/run-share-corpus")
     args = parser.parse_args()
+
+    assert_discovery_phrase_is_printed()
 
     if not args.manifest:
         fail(2, "no manifests given", [

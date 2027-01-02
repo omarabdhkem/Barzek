@@ -187,9 +187,42 @@ fn main() {
         };
         let objects: Vec<&translation_core::guest::elf::LoadedLibrary> =
             set.objects().iter().collect();
-        let runtime = TranslationRuntime::new(loaded_map);
+        let mut runtime = TranslationRuntime::new(loaded_map);
         let base = loaded.base();
-        match enter(&runtime, symbol.address, arguments_for_entry, &objects) {
+        // A branch into a mapped region that no body covers is a body the map has
+        // not been told about: a PLT stub, a veneer, a thunk. Walking from the
+        // target is what discovers it, and the walk runs to a fixed point because
+        // a new body can name new targets. It is bounded, and what the bound did
+        // is printed rather than left in the code: a discovery that stopped at
+        // the fixed point and one that stopped at the limit are different facts,
+        // and a silent walk is how a hang looks from outside.
+        let mut passes = 0usize;
+        let mut added = 0usize;
+        let mut stopped = "at the fixed point";
+        let outcome = loop {
+            match enter(&runtime, symbol.address, arguments_for_entry, &objects) {
+                Ok(answer) => break Ok(answer),
+                Err(reason) => {
+                    let Some(target) = uncovered_call_target(&reason) else {
+                        break Err(reason);
+                    };
+                    let Some(bodies) = discover_body(&set, target) else {
+                        break Err(reason);
+                    };
+                    if passes >= DISCOVERY_PASS_LIMIT {
+                        stopped = "at the pass limit";
+                        break Err(reason);
+                    }
+                    for (address, code) in bodies {
+                        if runtime.insert_body(address, code).is_ok() {
+                            added += 1;
+                        }
+                    }
+                    passes += 1;
+                }
+            }
+        };
+        match outcome {
             Ok((returned, digest, region)) => println!(
                 "returned x0={returned:#x} region={digest:#x} base={base:#x} bytes={}",
                 region
@@ -199,6 +232,8 @@ fn main() {
             ),
             Err(reason) => println!("faulted {reason}"),
         }
+        // The parent reads the first line as the answer, so this one follows it.
+        println!("discovery {stopped}: {passes} passes, {added} bodies added");
         return;
     }
 
@@ -934,6 +969,66 @@ fn where_the_address_falls(address: u64, spans: &[(u64, u64)]) -> String {
         return "inside a region the guest was given".to_owned();
     }
     "in none of the regions the guest was given".to_owned()
+}
+
+/// How many discovery passes a child may run before it stops and says so.
+///
+/// A walk that keeps adding bodies while the guest does nothing is a hang from
+/// outside, and the bound is what makes it a number instead of a silence.
+const DISCOVERY_PASS_LIMIT: usize = 32;
+
+/// How many bytes a discovery walk takes from the target before splitting them.
+///
+/// A PLT stub is sixteen bytes and a veneer is eight, so this is four times the
+/// largest thing being discovered. It is not the body's length: the translator
+/// stops at a terminator, and `insert_body` trims to the next start the map
+/// already holds, so this bounds the work a walk does before it asks again. Raise
+/// it only for a stub longer than this, and say so where it changes.
+const DISCOVERY_BODY_CAP: u64 = 64;
+
+/// The call target a refusal names, when the refusal is "no region of the code
+/// map covers".
+///
+/// Only that refusal is a discovery: a wild branch, a refusal the translator
+/// made, and a guest fault are answers rather than holes in the map.
+fn uncovered_call_target(reason: &str) -> Option<u64> {
+    let tail = reason.split("call target 0x").nth(1)?;
+    let digits: String = tail.chars().take_while(|c| c.is_ascii_hexdigit()).collect();
+    u64::from_str_radix(&digits, 16).ok()
+}
+
+/// The bodies to add for a target inside a mapped region, or `None` when no
+/// object's image covers it.
+///
+/// The bytes run from the target to the end of the object's image, capped, and
+/// are split at call sites the way the loader's own map is: the translator stops
+/// at a terminator, so the cap bounds the work rather than the body.
+fn discover_body(
+    set: &translation_core::guest::elf::LibrarySet,
+    target: u64,
+) -> Option<Vec<(u64, Vec<u8>)>> {
+    for object in set.objects() {
+        let base = object.base();
+        let image = object.image();
+        let Ok(offset) = usize::try_from(target.checked_sub(base)?) else {
+            continue;
+        };
+        if offset >= image.len() {
+            continue;
+        }
+        let end = (offset + DISCOVERY_BODY_CAP as usize).min(image.len());
+        let code = &image[offset..end];
+        if code.len() < 4 {
+            continue;
+        }
+        return Some(
+            translation_core::guest::code_map::split_at_call_sites(target, code)
+                .into_iter()
+                .map(|(address, piece)| (address, piece.to_vec()))
+                .collect(),
+        );
+    }
+    None
 }
 
 /// What one child process reported.
