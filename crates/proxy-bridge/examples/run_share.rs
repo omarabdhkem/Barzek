@@ -1163,8 +1163,20 @@ fn run_in_a_child(
             base,
         };
     }
-    if let Some(rest) = line.strip_prefix("faulted ") {
-        return ChildOutcome::Faulted(rest.to_owned());
+    if line.starts_with("faulted ") {
+        // The whole paragraph, not its first line. A refused fixup set is a header
+        // and then one line per fixup, and the header is the count: keeping the
+        // first line told a reader "the loader refuses 142 fixups in this set:" and
+        // threw away the hundred and forty-two lines that name the soname and the
+        // symbol. The child prints them; the parent was the reader that kept one
+        // line. Nothing else in this branch is multi-line today, so the paragraph
+        // is the whole of stdout after the prefix.
+        let whole = text
+            .trim_end()
+            .strip_prefix("faulted ")
+            .unwrap_or(line.strip_prefix("faulted ").unwrap_or(""))
+            .trim_end();
+        return ChildOutcome::Faulted(whole.to_owned());
     }
     if let Some(rest) = line.strip_prefix("refused ") {
         return ChildOutcome::Faulted(format!("refused {rest}"));
