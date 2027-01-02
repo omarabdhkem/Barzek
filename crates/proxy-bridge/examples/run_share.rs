@@ -1221,7 +1221,8 @@ fn run_in_a_child(
         };
     }
     if let Some(reason) = faulted_reason(&text) {
-        return ChildOutcome::Faulted(reason);
+        let first = FIRST_FAULT_DIAGNOSTICS.swap(false, std::sync::atomic::Ordering::Relaxed);
+        return ChildOutcome::Faulted(with_child_stderr(reason, &output.stderr, first));
     }
     if let Some(rest) = line.strip_prefix("refused ") {
         return ChildOutcome::Faulted(format!("refused {rest}"));
@@ -1231,6 +1232,47 @@ fn run_in_a_child(
         None => "a signal with no exit status".to_owned(),
     };
     ChildOutcome::Crashed(signal)
+}
+
+/// Whether the first faulting child has already contributed its stderr.
+///
+/// One child's diagnostics, not every child's: a run where all 4,542 units fault
+/// would otherwise print four thousand copies of the same record, and the corpus
+/// report groups fault reasons - a per-child record folded into the reason would
+/// turn one class of 4,536 into 4,536 classes of one. The first fault is the one
+/// that carries the record; the rest keep the paragraph they had.
+static FIRST_FAULT_DIAGNOSTICS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(true);
+
+/// The fault reason with the faulting child's stderr under it, bounded.
+///
+/// The child writes its per-pass discovery record to stderr on purpose: the parent
+/// reads stdout as the answer, and a diagnostic printed there is read as one. But
+/// `Command::output()` captures stderr into a buffer, and nothing read that buffer,
+/// so the record was written and dropped - three corpus runs lost it before this,
+/// and the failure each time said only "a discovery walk stopped at its bound".
+fn with_child_stderr(reason: String, stderr: &[u8], first_fault: bool) -> String {
+    if !first_fault {
+        return reason;
+    }
+    let text = String::from_utf8_lossy(stderr);
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    if lines.is_empty() {
+        return reason;
+    }
+    let keep = lines.len().saturating_sub(20);
+    let mut said = reason;
+    said.push_str("\n  the child's stderr, last ");
+    said.push_str(&lines[keep..].len().to_string());
+    said.push_str(" line(s):");
+    for line in &lines[keep..] {
+        said.push_str("\n    ");
+        said.push_str(line);
+    }
+    said
 }
 
 /// The reason a child faulted, read from its whole stdout.
@@ -1521,6 +1563,44 @@ mod faulted_reason_tests {
         assert_eq!(
             faulted_reason("faulted no body to offer: 0\n").as_deref(),
             Some("no body to offer: 0")
+        );
+    }
+}
+
+#[cfg(test)]
+mod child_stderr_tests {
+    use super::with_child_stderr;
+
+    /// The record that three runs lost: written to stderr by the child, captured
+    /// by `Command::output()`, and never read.
+    #[test]
+    fn the_faulting_childs_stderr_reaches_the_reason() {
+        let stderr = b"pass 31: seen 3x target 0x4000, added 1\n\
+                       discovery-pass summary: 12 distinct targets over 32 passes, 4 of them repeated, 6 bodies inserted\n";
+        let reason = with_child_stderr(
+            "a discovery walk stopped at its bound".to_owned(),
+            stderr,
+            true,
+        );
+        assert!(
+            reason.contains("12 distinct targets over 32 passes"),
+            "the summary line has to survive, got `{reason}`"
+        );
+        assert!(
+            reason.contains("seen 3x target 0x4000"),
+            "a repeated target is what decides loop against expansion, got `{reason}`"
+        );
+        assert!(
+            reason.starts_with("a discovery walk stopped at its bound"),
+            "the reason still leads, got `{reason}`"
+        );
+    }
+
+    #[test]
+    fn a_child_with_no_stderr_keeps_the_reason_it_had() {
+        assert_eq!(
+            with_child_stderr("no body to offer: 0".to_owned(), b"", true),
+            "no body to offer: 0"
         );
     }
 }
