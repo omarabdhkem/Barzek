@@ -2135,13 +2135,21 @@ pub fn decode(word: u32, offset: usize) -> Result<Arm64Instruction, TranslationE
         });
     }
 
-    // RET X30 only. BL updates X30 and the executor treats a RET to the
-    // in-function link address as a subroutine return.
+    // RET X30 is the subroutine return the executor knows: BL updates X30 and a RET
+    // to the in-function link address ends the body.
     if word & 0xffff_fc1f == 0xd65f_0000 {
         if rn == 30 {
             return Ok(Arm64Instruction::Return);
         }
-        return Err(TranslationError::UnsupportedInstruction { word, offset });
+        // `RET Xn` with any other register is `BR Xn` in the architecture: the
+        // register is read and the PC is set to it. It decodes as the indirect branch
+        // rather than being refused, because refusing it was a gap in this decoder and
+        // not a fact about the instruction - `busybox stat /` reaches one at code
+        // offset 4 of the body it enters, which is what stopped the reference
+        // interpreter from running the image at all. It is not a `Return`: a body that
+        // leaves through it has not gone back to its caller, it has branched somewhere
+        // the code map may or may not hold.
+        return Ok(Arm64Instruction::BranchRegister { rn });
     }
 
     let op = (word >> 30) & 1;
@@ -5474,6 +5482,28 @@ mod tests {
     }
 
     #[test]
+    fn decodes_ret_through_another_register_as_the_branch_it_is() {
+        // `RET Xn` for any register but X30 is `BR Xn` in the architecture, and this
+        // decoder used to refuse it, which stopped the reference interpreter from
+        // running `busybox stat /` at all: the image reaches one at code offset 4 of a
+        // body it enters. X30 keeps the return the executor knows, because that is the
+        // one that ends a body.
+        assert_eq!(
+            decode(0xd65f_01e0, 4),
+            Ok(Arm64Instruction::BranchRegister { rn: 15 })
+        );
+        assert_eq!(
+            decode(0xd65f_0020, 0),
+            Ok(Arm64Instruction::BranchRegister { rn: 1 })
+        );
+        assert_eq!(
+            decode(0xd65f_03c0, 0),
+            Ok(Arm64Instruction::Return),
+            "RET X30 is still the return, not a branch"
+        );
+    }
+
+    #[test]
     fn compare_immediate_decodes_both_flag_setting_encodings() {
         // Real compiler output uses both: CMP as SUBS with the zero register,
         // and CMP as ADDS with the zero register. The operation has to survive
@@ -6014,11 +6044,12 @@ mod tests {
                 offset: 0
             })
         );
-        // RET X1 is an indirect branch, not a function return.
-        assert!(matches!(
-            decode(0xd65f_0020, 0),
-            Err(TranslationError::UnsupportedInstruction { .. })
-        ));
+        // RET X1 used to be listed here as a refusal. It is not one: it is `BR X1` in
+        // the architecture, and refusing it stopped the reference interpreter from
+        // running `busybox stat /` at all. The assertion moved to
+        // `decodes_ret_through_another_register_as_the_branch_it_is`, which is where a
+        // reader looking for how RET Xn decodes will look; deleting it here without
+        // saying where it went would be the quiet kind of removal.
     }
 
     #[test]
