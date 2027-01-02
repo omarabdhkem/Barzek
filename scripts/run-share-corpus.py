@@ -567,7 +567,23 @@ BUCKET_NAMES = {
 }
 
 
-def run_harness(harness, manifest, oracle, depth, limit=None):
+def harness_output_path(args, manifest):
+    """Where this library's raw harness output goes, or None when not keeping it."""
+    if not args.harness_out:
+        return None
+    return Path(args.harness_out) / (Path(manifest).stem + ".txt")
+
+
+def run_harness(harness, manifest, oracle, depth, limit=None, keep=None):
+    """Run the harness once and return its stdout.
+
+    `keep`, when given, is a path the output is written to before anything is
+    parsed. It is written first because the failure that matters most is the one
+    that comes after the run: the report refuses a library whose oracle answered
+    nothing, and until this file existed the harness output it refused over was
+    held in memory and dropped, so a failed run archived an empty artifact and
+    the reason it failed was gone with it.
+    """
     command = [harness, "--manifest", str(manifest), "--depths", str(depth)]
     if oracle:
         command += ["--oracle", str(oracle)]
@@ -577,6 +593,13 @@ def run_harness(harness, manifest, oracle, depth, limit=None):
         done = subprocess.run(command, capture_output=True, text=True)
     except OSError as error:
         fail(4, f"cannot run the harness at {harness}: {error}")
+    if keep is not None:
+        Path(keep).parent.mkdir(parents=True, exist_ok=True)
+        with open(keep, "w", encoding="utf-8") as handle:
+            handle.write(done.stdout)
+            if done.stderr:
+                handle.write("\n--- stderr ---\n")
+                handle.write(done.stderr)
     if done.returncode != 0:
         fail(4, f"the harness exited {done.returncode} for {manifest}", [
             line for line in done.stderr.strip().splitlines()[:6]
@@ -766,6 +789,9 @@ def main():
     parser.add_argument("--lock", default=None,
                         help="the committed fault-parity set; a run fails when the live set "
                              "differs from it, and the fix is to commit the new set")
+    parser.add_argument("--harness-out", default=None,
+                        help="write each library's raw harness output into this directory, before "
+                             "anything is parsed, so a refused run keeps the lines it refused over")
     parser.add_argument("--workdir", default="target/run-share-corpus")
     args = parser.parse_args()
 
@@ -789,7 +815,8 @@ def main():
     # anything, so the run stops before measuring the corpus at all.
     manifest = control_manifest(args.control, args.workdir)
     header, buckets, _control_reasons, _oracle_reasons, _oracle_names = parse_harness(
-        run_harness(args.harness, manifest, args.oracle, args.depths), args.depths)
+        run_harness(args.harness, manifest, args.oracle, args.depths,
+                    keep=harness_output_path(args, manifest)), args.depths)
     matched = buckets.get("matched qemu", 0)
     if matched != len(CONTROL_EXPORTS):
         # Name the export that did not match rather than only the count: the
@@ -813,8 +840,9 @@ def main():
                                    "unclassified")}
     class_totals = {name: 0 for name in CLASSES}
     for path in args.manifest:
-        header, buckets, reasons, oracle_reasons, oracle_names = parse_harness(
-            run_harness(args.harness, path, args.oracle, args.depths), args.depths)
+        kept = harness_output_path(args, path)
+        text = run_harness(args.harness, path, args.oracle, args.depths, keep=kept)
+        header, buckets, reasons, oracle_reasons, oracle_names = parse_harness(text, args.depths)
         if header.get("functions in manifest") is None:
             fail(4, f"the harness printed no manifest size for {path}")
         row = {"library": header.get("library") or Path(path).stem,
@@ -824,8 +852,16 @@ def main():
         for key, name in BUCKET_NAMES.items():
             row[name] = buckets.get(key, 0)
         if row["matched"] + row["differed"] == 0:
+            # The lines the harness printed for this library are the evidence, and
+            # the refusal is the moment they would otherwise be lost: they are
+            # already on disk, and the tail of them goes in the message too, so a
+            # reader of the log does not need the artifact to see why.
             fail(6, f"the oracle answered nothing for {row['library']}", [
                 f"manifest {path}, oracle {args.oracle}",
+                f"the harness output is kept at {kept}" if kept
+                else "the harness output was not kept; pass --harness-out to keep it",
+                "the last lines the harness printed for this library:",
+                *text.strip().splitlines()[-12:],
                 "an oracle that answers nothing and a corpus that agrees look the same in the output",
             ])
         row["share"] = 100.0 * row["matched"] / row["functions"] if row["functions"] else 0.0
