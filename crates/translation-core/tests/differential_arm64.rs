@@ -7,10 +7,11 @@
 //! because it agrees with the bug.
 //!
 //! The table covers the supported subset: `ADD`, `SUB`, shifted `ADD`/`SUB`,
-//! `MOVZ`, `MOV`, `AND`, `ORR`, `EOR`, `RET`, and the two branches through a
-//! register, `BR` and `BLR`, which decode so the interpreter can execute them
-//! and the translator can refuse them by name unless the code map resolves the
-//! GOT slot the register was loaded from. A decoded word names its
+//! `MOVZ`, `MOV`, `AND`, `ORR`, `EOR`, `RET`, and the branches through a
+//! register - `BR`, `BLR`, and `RET Xn` for any register but X30, which is the
+//! same indirect branch rather than a refusal - which decode so the interpreter
+//! can execute them and the translator can refuse them by name unless the code
+//! map resolves the GOT slot the register was loaded from. A decoded word names its
 //! `Arm64Instruction` variant and register fields. An undecodable word names
 //! the error the decoder must return, so a panic fails the test instead of
 //! passing as an error.
@@ -113,14 +114,15 @@ const ORACLE: &[TestVector] = &[
             invert: false,
         }),
     },
-    // RET X1 (indirect branch) - unsupported
+    // RET X1: a branch through X1, not a refusal. This row required an error
+    // until 9747046f ("arm64: RET Xn for any register but X30 is the branch it
+    // is, not a refusal") made the decoder carry it; the premise expired with
+    // that commit and the row moved here rather than being deleted, so the
+    // vector still records what the decoder must do with the word.
     TestVector {
         word: 0xd65f_0020,
         offset: 0,
-        expected: Err(TranslationError::UnsupportedInstruction {
-            word: 0xd65f_0020,
-            offset: 0,
-        }),
+        expected: Ok(Arm64Instruction::BranchRegister { rn: 1 }),
     },
     // MOV X0, XZR (ORR X0, XZR, XZR)
     TestVector {
@@ -165,12 +167,25 @@ const ORACLE: &[TestVector] = &[
             amount: 1,
         }),
     },
-    // RET with Rn != 30 (indirect branch)
+    // RET X2: the same form with a different register, and the reason the row
+    // above is not enough on its own - a decoder that carried RET X1 by name
+    // would pass that row and fail this one. Expired by the same commit,
+    // 9747046f. The register is bits 9..5, so `ret x2` is 0x40 >> 5 = 2.
+    TestVector {
+        word: 0xd65f_0040,
+        offset: 0,
+        expected: Ok(Arm64Instruction::BranchRegister { rn: 2 }),
+    },
+    // 0xd65f0010 looks like `ret` and is not one: the register is bits 9..5 and
+    // bits 4..0 are fixed zero, so 0x10 sets a bit inside the fixed-zero field.
+    // That is rn = 0 with an illegal low bit, an unallocated encoding, and the
+    // decoder refuses it. Kept as its own row because a word that resembles the
+    // family and is not in it is exactly what goes wrong quietly.
     TestVector {
         word: 0xd65f_0010,
         offset: 0,
         expected: Err(TranslationError::UnsupportedInstruction {
-            word: 0xd65f_0010,
+            word: 0xd65f0010,
             offset: 0,
         }),
     },
@@ -276,6 +291,81 @@ fn decoder_never_panics_on_oracle_words() {
     for vector in ORACLE {
         let _ = decode(vector.word, vector.offset);
     }
+}
+
+#[test]
+fn every_ret_row_states_the_register_its_word_encodes() {
+    // A vector is a claim about an encoding, and the claim has to agree with the
+    // word it carries. `RET Xn` is 0xd65f0000 | (n << 5), bits 4..0 zero, and X30
+    // is the plain `ret`; a word with those upper bits and a nonzero bit below the
+    // register is unallocated and must be refused. A row written from the register
+    // it wanted rather than from the word is a test of the comment above it - one
+    // such row cost a gate run to find. This is that check.
+    //
+    // The upper bits are the family, bits 9..5 are the register, and bits 4..0
+    // decide whether the word is the instruction or the hole next to it.
+    const UPPER: u32 = 0xffff_fc00;
+    const BASE: u32 = 0xd65f_0000;
+    let mut decoded = 0;
+    let mut refused = 0;
+    for vector in ORACLE {
+        if vector.word & UPPER != BASE {
+            continue;
+        }
+        let rn = ((vector.word >> 5) & 0x1f) as u8;
+        if vector.word & 0x1f != 0 {
+            assert!(
+                vector.expected.is_err(),
+                "the row at 0x{:08x} is in the RET family with bits 4..0 = {:#07b}, which is \
+                 unallocated, so the decoder must refuse it",
+                vector.word,
+                vector.word & 0x1f
+            );
+            refused += 1;
+            continue;
+        }
+        match &vector.expected {
+            Ok(Arm64Instruction::Return) => {
+                assert_eq!(
+                    rn, 30,
+                    "the row at 0x{:08x} expects Return, but its bits 9..5 encode rn = {rn}; \
+                     only RET X30 is the plain return",
+                    vector.word
+                );
+            }
+            Ok(Arm64Instruction::BranchRegister { rn: claimed }) => {
+                assert_ne!(
+                    rn, 30,
+                    "the row at 0x{:08x} expects a branch through X30, but RET X30 is Return",
+                    vector.word
+                );
+                assert_eq!(
+                    *claimed, rn,
+                    "the row at 0x{:08x} claims rn = {claimed}, but its bits 9..5 encode {rn}",
+                    vector.word
+                );
+            }
+            Ok(other) => panic!(
+                "the row at 0x{:08x} is in the RET family and expects {other:?}; a RET word \
+                 decodes as Return or BranchRegister",
+                vector.word
+            ),
+            Err(_) => panic!(
+                "the row at 0x{:08x} expects a refusal, but its bits 4..0 are zero, so the \
+                 word is a legal RET Xn and the decoder must carry it",
+                vector.word
+            ),
+        }
+        decoded += 1;
+    }
+    assert!(
+        decoded > 0,
+        "no RET row in the table expects a decode, so this check would pass by finding nothing"
+    );
+    assert!(
+        refused > 0,
+        "no RET-family row expects a refusal, so the unallocated-encoding case is not covered"
+    );
 }
 
 #[test]
