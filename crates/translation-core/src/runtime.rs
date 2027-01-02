@@ -1192,6 +1192,28 @@ impl TranslationRuntime {
     /// the whole map for each one costs a full translation pass: about 330 ms at
     /// forty thousand bodies, which is a guest that looks hung.
     ///
+    /// What the map holds at an address, for a diagnostic rather than a decision.
+    ///
+    /// A walk that discovers a body and is refused has three possible situations and
+    /// they need opposite handling: the address is inside a body the map already
+    /// holds (the walk is chasing something it has), a region starts just after it
+    /// (the body it found is real and the trim destroyed it), or nothing is near it
+    /// (the discovery is looking at an address the map knows nothing about). The
+    /// refusal alone cannot tell them apart, so the walk asks.
+    pub fn describe_address(&self, address: u64) -> String {
+        if let Some((start, offset)) = self.map.region_of(address) {
+            let length = self.map.body_at(start).map(<[u8]>::len).unwrap_or(0);
+            return format!("inside a body at {start:#x} of {length} bytes, {offset} bytes in");
+        }
+        match self.map.next_start_after(address) {
+            Some(next) => format!(
+                "no body covers it; the next region starts {:#x} bytes on, at {next:#x}",
+                next.saturating_sub(address)
+            ),
+            None => "no body covers it and no region starts after it".to_owned(),
+        }
+    }
+
     /// Two things make this more than an insert. The body may land inside a region
     /// the map already holds, so that region is split at the address and the part
     /// after the new body is kept. And every cached translation whose range the
@@ -5899,6 +5921,40 @@ mod tests {
             context.registers[30], 0,
             "and the return went to the instruction after the call, which cleared X30"
         );
+    }
+
+    #[test]
+    fn the_thread_local_resolver_answers_with_its_own_descriptor() {
+        // Two descriptors with two different arguments, both called through the same
+        // resolver. The answer must be the argument of the descriptor the caller
+        // handed over - so a stub that returned a constant passes the first call and
+        // fails the second, which is what makes this a test of the computation rather
+        // than of the call.
+        let mut map = CodeMap::new();
+        map.insert(
+            crate::guest::elf::TLSDESC_RESOLVER,
+            crate::guest::elf::tlsdesc_resolver_body(),
+        )
+        .expect("the resolver's own body");
+        let runtime = TranslationRuntime::new(map);
+        let mut memory = GuestMemory::new().expect("memory");
+        let mut page = vec![0u8; 32];
+        page[0..8].copy_from_slice(&crate::guest::elf::TLSDESC_RESOLVER.to_le_bytes());
+        page[8..16].copy_from_slice(&0x28u64.to_le_bytes());
+        page[16..24].copy_from_slice(&crate::guest::elf::TLSDESC_RESOLVER.to_le_bytes());
+        page[24..32].copy_from_slice(&0x30u64.to_le_bytes());
+        memory.map_region(0x5000, page).expect("the descriptors");
+        for (descriptor, expected) in [(0x5000u64, 0x28u64), (0x5010, 0x30)] {
+            let mut guest = context(&mut memory);
+            guest.registers[0] = descriptor;
+            let returned = runtime
+                .call(crate::guest::elf::TLSDESC_RESOLVER, &mut guest)
+                .expect("the resolver runs");
+            assert_eq!(
+                returned, expected,
+                "the resolver returns the argument of the descriptor at {descriptor:#x}"
+            );
+        }
     }
 
     #[test]

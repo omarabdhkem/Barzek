@@ -44,6 +44,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 CONTROL_LIBRARY = "control.so"
@@ -102,6 +103,36 @@ def read_census(path):
         "without it there is nothing for the harness share to be checked against",
     ])
 
+
+def refusal_excerpt(text, limit=10):
+    """The fixups behind a loader refusal, first `limit` of them, with the rest counted.
+
+    A refused fixup set is the one message in the harness output whose first line
+    says how many follow and whose body is the answer: which soname and which
+    symbol could not be bound. The failure report used to keep only the last
+    twelve lines of the harness output, and the count is on the first line of the
+    block while the list runs to a hundred and forty - so the report said "142
+    fixups" and then went quiet. That is the same defect as a soname printed on
+    line two: the output knew the answer and the report did not keep it.
+
+    Returns [] when the output has no refused-fixup block.
+    """
+    lines = text.splitlines()
+    for index, line in enumerate(lines):
+        if "fixups in this set:" not in line:
+            continue
+        following = []
+        for rest in lines[index + 1:]:
+            if not rest.strip() or not rest.startswith("  "):
+                break
+            following.append(rest.strip())
+        if not following:
+            return []
+        shown = following[:limit]
+        if len(following) > limit:
+            shown.append("... and %d more" % (len(following) - limit))
+        return shown
+    return []
 
 def parse_harness(text, depth):
     """Parse one harness run into the buckets the criterion names."""
@@ -431,6 +462,51 @@ def instruction_form(word):
     return f"unrecognised 0x{word:08x}"
 
 
+def library_directory(workdir, collected, manifests):
+    """One directory holding every soname this run needs, or None.
+
+    A loader resolves DT_NEEDED from the object's own directory, and a package
+    lays its own siblings there: libssl3t64 ships libssl.so.3 and libcrypto.so.3 in
+    one root, and a directory holding one and not the other is a directory no real
+    system has. So each manifest contributes its own image first, then every
+    `*.so*` beside that image, and the workflow's collected directory fills in what
+    is still missing.
+
+    First writer wins, deliberately. Two packages can ship the same soname, and a
+    directory where libc.so.6 came from whichever root was walked last is worse
+    than one where it is absent: the failure would be a wrong libc rather than a
+    missing one, and a wrong libc reads as a translation bug.
+    """
+    if not collected and not manifests:
+        return None
+    merged = Path(tempfile.mkdtemp(prefix="barzek-libs-", dir=str(workdir)))
+
+    def offer(link: Path, target: Path) -> None:
+        if link.exists() or not target.exists():
+            return
+        link.symlink_to(target.resolve())
+
+    for manifest in manifests:
+        image, _rows = manifest_functions(manifest)
+        if not image:
+            continue
+        target = Path(image)
+        offer(merged / target.name, target)
+        beside = target.parent
+        if beside.is_dir():
+            for sibling in sorted(beside.iterdir()):
+                name = sibling.name
+                if ".so" not in name or not sibling.is_file():
+                    continue
+                offer(merged / name, sibling)
+
+    source = Path(collected) if collected else None
+    if source is not None and source.is_dir():
+        for entry in sorted(source.iterdir()):
+            offer(merged / entry.name, entry)
+    return merged
+
+
 def manifest_functions(path):
     """(address, size, file offset) for every function row in a manifest."""
     rows = []
@@ -574,7 +650,116 @@ def harness_output_path(args, manifest):
     return Path(args.harness_out) / (Path(manifest).stem + ".txt")
 
 
-def run_harness(harness, manifest, oracle, depth, limit=None, keep=None):
+# The phrase run_share.rs prints when a discovery walk stopped at its bound. The
+# refusal below greps for it, and a grep for a phrase the harness no longer prints
+# matches nothing and passes: an incomplete discovery would read as a clean run,
+# silently. So the phrase is checked in the harness source before any output is
+# trusted, and a reword turns into a red rather than a quiet regression.
+DISCOVERY_STOP_PHRASE = "discovery at the pass limit"
+
+# The line is assembled in run_share.rs - `println!("discovery {stopped}: ...")`
+# with `stopped` set to "at the pass limit" - so the phrase the script greps for
+# appears in the output and never appears literally in the source. The check
+# therefore looks for both pieces: the format prefix and the reason it formats.
+DISCOVERY_SOURCE_FRAGMENTS = ('"discovery {stopped}: ', '"at the pass limit"')
+
+
+def assert_discovery_phrase_is_printed():
+    """The harness can still print the phrase this script refuses on."""
+    source = (Path(__file__).resolve().parent.parent
+              / "crates" / "proxy-bridge" / "examples" / "run_share.rs")
+    try:
+        text = source.read_text(encoding="utf-8")
+    except OSError as error:
+        fail(15, f"cannot read the harness source at {source}: {error}", [
+            "this check reads the source to prove the refusal below can still match",
+        ])
+    missing = [fragment for fragment in DISCOVERY_SOURCE_FRAGMENTS if fragment not in text]
+    if missing:
+        fail(15, f"{source} can no longer print {DISCOVERY_STOP_PHRASE!r}", [
+            *(f"missing from the source: {fragment}" for fragment in missing),
+            "this script refuses a library whose discovery walk stopped at its bound, and it "
+            "finds that by that phrase in the harness output",
+            "reworded in one place and not the other, the refusal matches nothing and an "
+            "incomplete discovery passes as a clean run",
+            "update DISCOVERY_SOURCE_FRAGMENTS and DISCOVERY_STOP_PHRASE here, or restore "
+            "the line in run_share.rs",
+        ])
+
+
+# The harness's stderr from the last run. The per-pass discovery record and the
+# summary that says whether repeated targets mean a loop or an expansion are
+# written to stderr on purpose - the parent reads stdout as the answer, and a
+# diagnostic printed there is read as one. They were captured, written into the
+# artifact, and never printed, so three runs failed with "a discovery walk stopped
+# at its bound" and no record in the log to say why.
+LAST_HARNESS_STDERR = ""
+
+
+def harness_stderr_tail(limit=20):
+    """The last lines the harness wrote to stderr, or a line saying there were none."""
+    lines = [line for line in LAST_HARNESS_STDERR.splitlines() if line.strip()]
+    if not lines:
+        return ["the harness wrote nothing to stderr, so this run has no record to read"]
+    kept = lines[-limit:]
+    return [f"the harness's stderr, last {len(kept)} line(s):", *kept]
+
+
+def refuse_incomplete_discovery(text, manifest):
+    """Refuse a library whose walk stopped at its bound.
+
+    A discovery line saying "at the pass limit" means the walk added some bodies
+    and then stopped with the map still incomplete. Whatever the harness answered
+    for that function afterwards is an answer from a partial map, and the finding
+    is the bound, not the answer. The fixed-point form passes, and a library that
+    needed no discovery prints no line at all and passes too - so this refuses the
+    one state that means "we did not finish looking", and nothing else.
+    """
+    stuck = [
+        line.strip()
+        for line in text.splitlines()
+        if line.strip().startswith(DISCOVERY_STOP_PHRASE)
+    ]
+    if stuck:
+        # The per-pass record is written by the child to its stderr, and the parent
+        # carries that stderr into the fault reason it prints on stdout - so on this
+        # path the record is a stdout line, not a stderr one, and a reader that only
+        # looks at stderr reports "nothing to read" about a record it already has.
+        # Run 253: 2126 stdout lines, 0 bytes of stderr.
+        records = [
+            line.strip()
+            for line in text.splitlines()
+            if line.strip().startswith("discovery-pass")
+        ]
+        fail(14, f"{manifest}: a discovery walk stopped at its bound, so the map is incomplete", [
+            *stuck[:6],
+            f"the harness printed {len(text.splitlines())} line(s) to stdout and "
+            f"{len(LAST_HARNESS_STDERR)} byte(s) to stderr",
+            *(
+                [f"the per-pass record, {len(records)} line(s) carried on stdout:"]
+                + records[:20]
+                if records
+                else ["no discovery-pass line reached stdout either"]
+            ),
+            # Only when the record is not on stdout: saying "wrote nothing to stderr"
+            # beside a record that was found there is a line that contradicts the
+            # paragraph it sits in.
+            *(harness_stderr_tail() if not records else []),
+            "a walk that reached DISCOVERY_PASS_LIMIT found some bodies and not the rest",
+            "raise the bound in crates/proxy-bridge/examples/run_share.rs only with the "
+            "reason it was too small, or fix the walk that keeps finding new targets",
+        ])
+
+
+# A per-library ceiling, so a walk that discovers without converging fails with the
+# library's name rather than letting the job's own timeout kill the whole run with
+# nothing said. The discovery pass bound is per child; this is the only clock between
+# one library and the job clock. Run 266 took 22m48s in total, so 30 minutes is
+# headroom rather than a limit anything is expected to touch.
+LIBRARY_TIMEOUT_SECONDS = int(os.environ.get("RUN_SHARE_LIBRARY_TIMEOUT_SECONDS", "1800"))
+
+
+def run_harness(harness, manifest, oracle, depth, limit=None, keep=None, library_dir=None):
     """Run the harness once and return its stdout.
 
     `keep`, when given, is a path the output is written to before anything is
@@ -585,14 +770,36 @@ def run_harness(harness, manifest, oracle, depth, limit=None, keep=None):
     the reason it failed was gone with it.
     """
     command = [harness, "--manifest", str(manifest), "--depths", str(depth)]
+    if library_dir:
+        command += ["--library-dir", str(library_dir)]
     if oracle:
         command += ["--oracle", str(oracle)]
     if limit:
         command += ["--limit", str(limit)]
     try:
-        done = subprocess.run(command, capture_output=True, text=True)
+        done = subprocess.run(command, capture_output=True, text=True,
+                              timeout=LIBRARY_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired as expired:
+        # Keep what the killed run printed before failing, and fail with the library
+        # named: the job clock would otherwise end the run with no library, no output
+        # and no way to tell a slow library from a stuck one.
+        partial = expired.stdout or ""
+        if isinstance(partial, bytes):
+            partial = partial.decode("utf-8", "replace")
+        if keep is not None:
+            Path(keep).parent.mkdir(parents=True, exist_ok=True)
+            Path(keep).write_text(partial, encoding="utf-8")
+        fail(9, f"{manifest}: the harness did not finish within "
+                f"{LIBRARY_TIMEOUT_SECONDS} seconds", [
+            "the ceiling is per library; RUN_SHARE_LIBRARY_TIMEOUT_SECONDS sets it",
+            f"{len(partial.splitlines())} line(s) of output were kept at {keep}",
+            "a library that discovers for longer than this is not converging, and the "
+            "job's own timeout would have killed the run without naming it",
+        ])
     except OSError as error:
         fail(4, f"cannot run the harness at {harness}: {error}")
+    global LAST_HARNESS_STDERR
+    LAST_HARNESS_STDERR = done.stderr or ""
     if keep is not None:
         Path(keep).parent.mkdir(parents=True, exist_ok=True)
         with open(keep, "w", encoding="utf-8") as handle:
@@ -604,6 +811,7 @@ def run_harness(harness, manifest, oracle, depth, limit=None, keep=None):
         fail(4, f"the harness exited {done.returncode} for {manifest}", [
             line for line in done.stderr.strip().splitlines()[:6]
         ])
+    refuse_incomplete_discovery(done.stdout, manifest)
     return done.stdout
 
 
@@ -696,17 +904,30 @@ def control_rows(manifest):
     return rows
 
 
-def run_one(harness, manifest, address, depth):
+def run_one(harness, manifest, address, depth, library_dir=None):
     """One export through the harness's own single-function path."""
     try:
-        done = subprocess.run(
-            [harness, "--manifest", str(manifest), "--one", f"0x{address:x}", "--depth", str(depth)],
-            capture_output=True, text=True,
-        )
+        command = [harness, "--manifest", str(manifest), "--one", f"0x{address:x}",
+                   "--depth", str(depth)]
+        if library_dir:
+            command += ["--library-dir", str(library_dir)]
+        done = subprocess.run(command, capture_output=True, text=True)
     except OSError as error:
         return f"could not run the harness: {error}"
-    line = (done.stdout or done.stderr).strip().splitlines()
-    return line[0] if line else f"no output, exit {done.returncode}"
+    # The whole answer, not its first line. A loader refusal puts the count on the
+    # header and the names on the lines below it, and the control is the one place a
+    # message that says "failed" and nothing else cannot be afforded: the control is
+    # what says whether the measurement is trustworthy at all. The excerpt keeps the
+    # names and counts the rest; without a refusal block the lines are joined, because
+    # any multi-line reason has the same shape.
+    text = (done.stdout or done.stderr).strip()
+    lines = text.splitlines()
+    if not lines:
+        return f"no output, exit {done.returncode}"
+    excerpt = refusal_excerpt(text, limit=4)
+    if excerpt:
+        return f"{lines[0]} | " + "; ".join(excerpt)
+    return " | ".join(line.strip() for line in lines[:6])
 
 
 def fault_parity_lock(path, live, run_id):
@@ -772,6 +993,16 @@ def main():
     parser.add_argument("--manifest", action="append", default=[],
                         help="one manifest per library, as the harness takes it")
     parser.add_argument("--harness", required=True, help="the built run_share example")
+    parser.add_argument("--library-dir", default=None,
+                        help="a directory of sonames the child resolves DT_NEEDED against; "
+                             "each corpus package extracts to its own root, so without this a "
+                             "library cannot find its siblings and the loader refuses the set "
+                             "before a single body is offered. It applies to the corpus "
+                             "manifests only: the control object is tracked in this repository "
+                             "and has no siblings, so it is run against its own directory, and "
+                             "passing this to it made the control fail at load before any "
+                             "measurement - 'matched 0 of 5 control exports', which is a share "
+                             "of nothing")
     parser.add_argument("--oracle", default="scripts/run-share-oracle.py",
                         help="the qemu half; absent means no comparison happens")
     parser.add_argument("--depths", type=int, default=0,
@@ -795,6 +1026,8 @@ def main():
     parser.add_argument("--workdir", default="target/run-share-corpus")
     args = parser.parse_args()
 
+    assert_discovery_phrase_is_printed()
+
     if not args.manifest:
         fail(2, "no manifests given", [
             "pass --manifest once per library, from scripts/corpus.lock",
@@ -810,6 +1043,10 @@ def main():
         ])
     census = read_census(args.census)
     Path(args.workdir).mkdir(parents=True, exist_ok=True)
+    # One directory for the children: what the workflow collected, plus a link for
+    # every manifest image, so a package in the run is resolvable by its own soname
+    # even when the collection missed its root.
+    library_dir = library_directory(args.workdir, args.library_dir, args.manifest)
 
     # 1. The control first. If it does not come back matched, nothing below means
     # anything, so the run stops before measuring the corpus at all.
@@ -841,7 +1078,8 @@ def main():
     class_totals = {name: 0 for name in CLASSES}
     for path in args.manifest:
         kept = harness_output_path(args, path)
-        text = run_harness(args.harness, path, args.oracle, args.depths, keep=kept)
+        text = run_harness(args.harness, path, args.oracle, args.depths, keep=kept,
+                           library_dir=library_dir)
         header, buckets, reasons, oracle_reasons, oracle_names = parse_harness(text, args.depths)
         if header.get("functions in manifest") is None:
             fail(4, f"the harness printed no manifest size for {path}")
@@ -862,6 +1100,8 @@ def main():
                 else "the harness output was not kept; pass --harness-out to keep it",
                 "the last lines the harness printed for this library:",
                 *text.strip().splitlines()[-12:],
+                *(["the refused fixups, first ten:"] + refusal_excerpt(text)
+                  if refusal_excerpt(text) else []),
                 "an oracle that answers nothing and a corpus that agrees look the same in the output",
             ])
         row["share"] = 100.0 * row["matched"] / row["functions"] if row["functions"] else 0.0

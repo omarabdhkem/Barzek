@@ -45,7 +45,13 @@ jobs:
   share:
     name: Corpus share against qemu
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    # Five manifests times the thirty-minute per-library ceiling the script now
+    # enforces, with room to spare. The two numbers are a relationship, not two
+    # settings: a job ceiling below manifests times the per-library ceiling kills
+    # the run before any library's ceiling can fire, and the death is anonymous -
+    # which is exactly what the per-library ceiling exists to prevent. Run 266
+    # spent 22m48s and got through one library, so 90 was already too small.
+    timeout-minutes: 180
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -176,6 +182,46 @@ jobs:
             echo "$manifest: $(grep -c '^function' "$manifest") functions"
           done
 
+      - name: Collect the sibling libraries the loader asks for
+        # Every package extracts to its own digest-keyed root, and DT_NEEDED resolves
+        # from the library's own directory. The corpus runs five packages whose
+        # siblings live in each other's roots, so zlib alone in its root cannot find
+        # libc at all: the loader refuses the set with nineteen fixups and the harness
+        # reports "entered and faulted" for every function, which reads like a
+        # translation failure and is a loading one. One directory of sonames is what
+        # makes the set loadable; `--library-dir` is how the child is told about it.
+        #
+        # The directory is built by scripts/corpus-siblings.py rather than by a find,
+        # because two of the edges nothing here provided were not siblings of the five
+        # at all: libcrypto.so.3 asks for libzstd.so.1 and libstdc++.so.6 asks for
+        # libgcc_s.so.1, and neither package was in the set. They are pinned in
+        # scripts/corpus-siblings.lock - downloaded, size- and SHA-256-checked, and
+        # extracted the same way the corpus packages are - and they are not subjects:
+        # no manifest is written from them and no function of theirs enters a
+        # denominator. That distinction is the whole reason this is a separate file
+        # from scripts/corpus.lock.
+        #
+        # The script also reads every object's DT_NEEDED and fails when the directory
+        # cannot answer one, naming the soname, the object that wanted it and whether
+        # anything in the set declares it. A missing file now costs seconds and says
+        # its name, instead of a fifteen-minute run whose refusal count reads like a
+        # translation bug. The same command runs locally.
+        #
+        # If this step ever stops a corpus run because a NEEDED edge no longer
+        # resolves, that is the step working, not the corpus breaking: a set that
+        # does not load is not a measurement. The fix is one row in
+        # scripts/corpus-siblings.lock - never a lower --floor, and never a sixth
+        # --manifest. A Debian bump that adds a NEEDED to one of the five subjects
+        # lands here first, and it should.
+        run: |
+          set -euo pipefail
+          python3 scripts/corpus-siblings.py \
+            --root /tmp/barzek-blocker-corpus/root \
+            --library-dir /tmp/barzek-libs \
+            --siblings-dir /tmp/barzek-siblings
+          echo "sibling libraries offered to the child:"
+          ls -l /tmp/barzek-libs
+
       - name: Publish the corpus share
         # --floor, and its derivation, because a floor with a number and no working is a
         # guess that gets quietly changed. The ten recorded runs of this job span 17.3%
@@ -192,6 +238,42 @@ jobs:
         # does. Lowering it is a change to this workflow, in a pull request that says
         # what fell and why the band moved.
         #
+        # That derivation is a derivation for a job that never loads a library, which is
+        # what this job did until the child was given the library directory. The moment
+        # it loads, the same number guards a different measurement: 17.4% is a share of a
+        # corpus asked without its libraries, and a share of one asked with them is a
+        # different question with its own band. So the floor moves when the job's
+        # question changes, and it moves on this rule rather than on a figure chosen in
+        # advance:
+        #
+        #   1. Two runs on one head, no commit between them. The spread is the
+        #      instrument's own movement, measured rather than assumed - the nine
+        #      functions above were measured on a job that never loaded, and a job that
+        #      loads four thousand objects may move more.
+        #   2. Floor = the lower of the two shares minus a margin, where the margin is
+        #      the larger of the observed spread and those nine functions, rounded up,
+        #      then rounded down to one decimal of a percent. Written here as both a
+        #      count and a percentage, with the two run ids and the commit, so the next
+        #      reader can redo the arithmetic instead of trusting it.
+        #   3. If the two runs disagree by more than about thirty functions, a
+        #      percentage floor is not a guard, it is a coin toss. Then the guard becomes
+        #      libraries-that-load plus a per-library share comparison, which fails when
+        #      a library regresses rather than when the corpus total breathes.
+        #
+        # One green run is not a spread, so one green run on a head that changes this
+        # job's question is not the gate. Two completed runs of this workflow on the same
+        # head are, and a check that refuses to merge on fewer than two is the right way
+        # to enforce it - built after a head can produce a share, because a counter for
+        # measurements nothing can yet take counts nothing. That check must count
+        # completed runs of this workflow on that exact head and must not count its own
+        # run, since a check that counts itself passes at one. Its honest limit belongs
+        # in its comment too: it counts runs, not measurements - two runs that both
+        # failed at the loader satisfy it, and a person still reads the result.
+        #
+        # Until a table prints, the floor is 17.0 and is not stale: it is right about the
+        # question this job asked until now. It becomes stale at the merge that changes
+        # the question, not before.
+        #
         # --lock is the committed acceptance set for fault parity. The set is a property
         # of a run rather than of the corpus - one function has read 12, 11, 12 and 11
         # inside an hour - so the file cannot say what the set is, only what it was. A
@@ -199,9 +281,15 @@ jobs:
         # pull request whose message says which member moved and whether the cause was
         # found. Until the file exists the run prints it and passes, once.
         run: |
-          set -euo pipefail
+          # Not `set -e`: the summary below is written after the run, and `-e` returns
+          # from the step the moment the script fails - which is the one run whose
+          # summary anyone needs. The status is carried to the end and exits with the
+          # step, so a red run stays red.
+          set -uo pipefail
+          status=0
           PATH="$HOME/.local/bin:$PATH" python3 scripts/run-share-corpus.py \
             --harness target/release/examples/run_share \
+            --library-dir /tmp/barzek-libs \
             --manifest /tmp/barzek-blocker-corpus/libc6.manifest \
             --manifest /tmp/barzek-blocker-corpus/zlib1g.manifest \
             --manifest /tmp/barzek-blocker-corpus/libsqlite3-0.manifest \
@@ -210,14 +298,55 @@ jobs:
             --lock scripts/fault-parity.lock \
             --classes-out /tmp/share-classes.tsv \
             --census docs/COVERAGE.md --floor 17.0 \
-            --harness-out /tmp/harness-output 2>&1 | tee /tmp/share.txt
+            --harness-out /tmp/harness-output 2>&1 | tee /tmp/share.txt || status=$?
+          # Only on a run that finished. A failing run's summary comes from the
+          # "Report the failure" step below, and writing it here too put the same
+          # block on the page twice - two copies of one failure read as two failures.
+          if [ "$status" -eq 0 ]; then
+            {
+              echo "## Corpus share at $GITHUB_SHA"
+              echo
+              echo '```'
+              cat /tmp/share.txt
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
+
+      # Reporting on its own step, on the failure path. The publish step writes a summary
+      # for a run that finishes, but the summary anyone needs is the one for a run that
+      # does not: four corpus failures reported nothing but their duration, and the
+      # step that failed was the step that would have said why. `if: failure()` also
+      # means a failure in any earlier step is reported here, not only in publish.
+      - name: Report the failure
+        if: failure()
+        run: |
           {
-            echo "## Corpus share at $GITHUB_SHA"
+            echo "## Corpus share failed at $GITHUB_SHA"
             echo
             echo '```'
-            cat /tmp/share.txt
+            tail -200 /tmp/share.txt 2>/dev/null || echo "(no /tmp/share.txt)"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+          for file in /tmp/harness-output/*; do
+            [ -f "$file" ] || continue
+            # Head as well as tail. The report block - functions offered, matched qemu,
+            # bodies offered - is at the head of each file, and a tail-only summary
+            # showed four runs of per-unit lines while the number that mattered sat
+            # above them unread. Both ends are capped and the cap is stated, because a
+            # summary that looks complete and is not has cost this job three runs.
+            {
+              echo
+              echo "### $(basename "$file"), first 60 lines"
+              echo '```'
+              head -60 "$file"
+              echo '```'
+              echo "### $(basename "$file"), last 120 lines"
+              echo '```'
+              tail -120 "$file"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          done
 
       # The step summary shows CLASS_LINES_SHOWN class lines per library and truncates
       # around 320 lines; the rest exist only in the harness output. Keeping both files
