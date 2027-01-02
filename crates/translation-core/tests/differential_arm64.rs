@@ -315,7 +315,7 @@ fn every_ret_row_states_the_register_its_word_encodes() {
         let rn = ((vector.word >> 5) & 0x1f) as u8;
         if vector.word & 0x1f != 0 {
             assert!(
-                matches!(vector.expected, Err(_)),
+                vector.expected.is_err(),
                 "the row at 0x{:08x} is in the RET family with bits 4..0 = {:#07b}, which is \
                  unallocated, so the decoder must refuse it",
                 vector.word,
