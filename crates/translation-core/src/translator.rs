@@ -25,7 +25,7 @@ use crate::memory::GuestMemory;
 /// code map hands a unit change shape, because the key names the entry and not
 /// the bytes: a body that now ends earlier, or a fragment that is now a body of
 /// its own, emits different code for the same entry offset and the same version.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 118;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 119;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -2494,7 +2494,12 @@ extern "C" fn write_memory_helper8(
     // SAFETY: the same context pointer was supplied to the translated block.
     let watched = unsafe { &*context };
     crate::runtime::record_store_watch(
-        address, 1, value, watched.registers, watched.sp, watched.pc,
+        address,
+        1,
+        value,
+        watched.registers,
+        watched.sp,
+        watched.pc,
     );
     // SAFETY: the translated block receives these pointers from its live context.
     if unsafe { &mut *memory }
@@ -2606,7 +2611,12 @@ extern "C" fn write_memory_helper16(
     // SAFETY: the same context pointer was supplied to the translated block.
     let watched = unsafe { &*context };
     crate::runtime::record_store_watch(
-        address, 2, value, watched.registers, watched.sp, watched.pc,
+        address,
+        2,
+        value,
+        watched.registers,
+        watched.sp,
+        watched.pc,
     );
     // SAFETY: the translated block receives these pointers from its live context.
     if unsafe { &mut *memory }
@@ -2651,7 +2661,12 @@ extern "C" fn write_memory_helper32(
     // SAFETY: the same context pointer was supplied to the translated block.
     let watched = unsafe { &*context };
     crate::runtime::record_store_watch(
-        address, 4, value, watched.registers, watched.sp, watched.pc,
+        address,
+        4,
+        value,
+        watched.registers,
+        watched.sp,
+        watched.pc,
     );
     // SAFETY: the translated block receives these pointers from its live context.
     if unsafe { &mut *memory }
@@ -2696,7 +2711,12 @@ extern "C" fn write_memory_helper(
     // SAFETY: the same context pointer was supplied to the translated block.
     let watched = unsafe { &*context };
     crate::runtime::record_store_watch(
-        address, 8, value, watched.registers, watched.sp, watched.pc,
+        address,
+        8,
+        value,
+        watched.registers,
+        watched.sp,
+        watched.pc,
     );
     // SAFETY: the translated block receives these pointers from its live context.
     if unsafe { &mut *memory }.write_u64(address, value).is_err() {
