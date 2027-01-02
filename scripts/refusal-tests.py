@@ -25,6 +25,7 @@ has no case at all.
 from __future__ import annotations
 
 import argparse
+import os
 import shutil
 import subprocess
 import sys
@@ -55,6 +56,11 @@ def git(repo: Path, *arguments: str) -> None:
                    env={"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
                         "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t",
                         "PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": str(repo)})
+
+
+def head_of(repo: Path) -> str:
+    return subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True,
+                          text=True, check=True).stdout.strip()
 
 
 def cache_version_case() -> list[tuple[str, bool, str]]:
@@ -128,6 +134,46 @@ def cache_version_case() -> list[tuple[str, bool, str]]:
         results.append((
             "a lowering file changed and the constant moved with it",
             done.returncode == 0,
+            (done.stdout + done.stderr).strip(),
+        ))
+
+        # 5. A branch whose bump follows its own lowering change, pushed as a branch.
+        #    On a push to a branch the workflow's base is that branch's own previous
+        #    head, so the range it names is only the newest commit: the lowering change
+        #    is one commit back and the bump then reads as a constant moved for no
+        #    reason. The check's claim is about what the merge does, so it has to measure
+        #    from the merge-base with the default branch. Without that, this case fails
+        #    with the rule-2 message and a correct branch goes red.
+        git(repo, "checkout", "-q", "--", ".")
+        git(repo, "branch", "-M", "main")
+        git(repo, "checkout", "-q", "-b", "work")
+        arm.write_text(arm.read_text() + "\n// the lowering change, in its own commit\n")
+        git(repo, "commit", "-q", "-am", "lowering")
+        previous_head = head_of(repo)
+        constant.write_text(bumped)
+        git(repo, "commit", "-q", "-am", "the bump, in the commit after it")
+        done = subprocess.run([sys.executable, str(SCRIPTS / "check-cache-version.py")],
+                              cwd=repo, capture_output=True, text=True,
+                              env={**os.environ, "CACHE_VERSION_BASE": previous_head})
+        results.append((
+            "a branch whose bump follows its own lowering change",
+            done.returncode == 0 and "Measuring from the merge-base" in (done.stdout + done.stderr),
+            (done.stdout + done.stderr).strip(),
+        ))
+
+        # 6. The case that stops the fix from turning the check into a pass: a branch
+        #    whose only change is the bump, with no lowering change anywhere between the
+        #    default branch and it. Reading the merge-base diff must still refuse it.
+        git(repo, "checkout", "-q", "main")
+        git(repo, "checkout", "-q", "-b", "bump-only")
+        constant.write_text(bumped)
+        git(repo, "commit", "-q", "-am", "the bump, and nothing lowering")
+        done = subprocess.run([sys.executable, str(SCRIPTS / "check-cache-version.py")],
+                              cwd=repo, capture_output=True, text=True,
+                              env={**os.environ, "CACHE_VERSION_BASE": base_commit})
+        results.append((
+            "a branch whose only change is the bump",
+            done.returncode != 0 and "moved from" in (done.stdout + done.stderr),
             (done.stdout + done.stderr).strip(),
         ))
     return results
@@ -236,6 +282,30 @@ def claims_case() -> list[tuple[str, bool, str]]:
                 results.append((name, done.returncode == 0, output))
                 continue
             results.append((name, done.returncode != 0 and wanted in output, output))
+
+        # A row citing a commit this clone cannot see. A shallow clone is the usual
+        # cause in CI, and the check must say the commit is unresolvable rather than
+        # that the document does not exist at it: the second sentence is a true-looking
+        # claim about a file nobody looked at, and it sent a reader hunting a missing
+        # document that was there all along.
+        (repo / "docs" / "LATER.md").write_text("a later commit\n", encoding="utf-8")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", "later")
+        shallow = Path(work) / "shallow"
+        subprocess.run(["git", "clone", "-q", "--depth", "1", "file://" + str(repo), str(shallow)],
+                       check=True, capture_output=True, text=True)
+        register = shallow / "docs" / "REGISTER.md"
+        register.write_text(header + "\n" + rows[0][1].replace("COMMIT", commit) + "\n",
+                            encoding="utf-8")
+        done = subprocess.run([sys.executable, str(SCRIPTS / "check-claims.py"),
+                               "--register", str(register), "--repo", str(shallow)],
+                              capture_output=True, text=True)
+        output = (done.stdout + done.stderr).strip()
+        results.append((
+            "a row citing a commit this shallow clone cannot see",
+            done.returncode != 0 and "cannot be resolved in this clone" in output and "shallow" in output,
+            output,
+        ))
     return results
 
 
