@@ -751,6 +751,14 @@ def refuse_incomplete_discovery(text, manifest):
         ])
 
 
+# A per-library ceiling, so a walk that discovers without converging fails with the
+# library's name rather than letting the job's own timeout kill the whole run with
+# nothing said. The discovery pass bound is per child; this is the only clock between
+# one library and the job clock. Run 266 took 22m48s in total, so 30 minutes is
+# headroom rather than a limit anything is expected to touch.
+LIBRARY_TIMEOUT_SECONDS = int(os.environ.get("RUN_SHARE_LIBRARY_TIMEOUT_SECONDS", "1800"))
+
+
 def run_harness(harness, manifest, oracle, depth, limit=None, keep=None, library_dir=None):
     """Run the harness once and return its stdout.
 
@@ -769,7 +777,25 @@ def run_harness(harness, manifest, oracle, depth, limit=None, keep=None, library
     if limit:
         command += ["--limit", str(limit)]
     try:
-        done = subprocess.run(command, capture_output=True, text=True)
+        done = subprocess.run(command, capture_output=True, text=True,
+                              timeout=LIBRARY_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired as expired:
+        # Keep what the killed run printed before failing, and fail with the library
+        # named: the job clock would otherwise end the run with no library, no output
+        # and no way to tell a slow library from a stuck one.
+        partial = expired.stdout or ""
+        if isinstance(partial, bytes):
+            partial = partial.decode("utf-8", "replace")
+        if keep is not None:
+            Path(keep).parent.mkdir(parents=True, exist_ok=True)
+            Path(keep).write_text(partial, encoding="utf-8")
+        fail(9, f"{manifest}: the harness did not finish within "
+                f"{LIBRARY_TIMEOUT_SECONDS} seconds", [
+            "the ceiling is per library; RUN_SHARE_LIBRARY_TIMEOUT_SECONDS sets it",
+            f"{len(partial.splitlines())} line(s) of output were kept at {keep}",
+            "a library that discovers for longer than this is not converging, and the "
+            "job's own timeout would have killed the run without naming it",
+        ])
     except OSError as error:
         fail(4, f"cannot run the harness at {harness}: {error}")
     global LAST_HARNESS_STDERR
@@ -888,8 +914,20 @@ def run_one(harness, manifest, address, depth, library_dir=None):
         done = subprocess.run(command, capture_output=True, text=True)
     except OSError as error:
         return f"could not run the harness: {error}"
-    line = (done.stdout or done.stderr).strip().splitlines()
-    return line[0] if line else f"no output, exit {done.returncode}"
+    # The whole answer, not its first line. A loader refusal puts the count on the
+    # header and the names on the lines below it, and the control is the one place a
+    # message that says "failed" and nothing else cannot be afforded: the control is
+    # what says whether the measurement is trustworthy at all. The excerpt keeps the
+    # names and counts the rest; without a refusal block the lines are joined, because
+    # any multi-line reason has the same shape.
+    text = (done.stdout or done.stderr).strip()
+    lines = text.splitlines()
+    if not lines:
+        return f"no output, exit {done.returncode}"
+    excerpt = refusal_excerpt(text, limit=4)
+    if excerpt:
+        return f"{lines[0]} | " + "; ".join(excerpt)
+    return " | ".join(line.strip() for line in lines[:6])
 
 
 def fault_parity_lock(path, live, run_id):
