@@ -29,7 +29,7 @@ jobs:
       # to the default: nothing goes red when it is removed, which is exactly why
       # it is written here.
       - name: Check out the branch's own commit, not the merge ref
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
