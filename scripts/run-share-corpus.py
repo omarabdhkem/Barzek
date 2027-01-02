@@ -104,6 +104,36 @@ def read_census(path):
     ])
 
 
+def refusal_excerpt(text, limit=10):
+    """The fixups behind a loader refusal, first `limit` of them, with the rest counted.
+
+    A refused fixup set is the one message in the harness output whose first line
+    says how many follow and whose body is the answer: which soname and which
+    symbol could not be bound. The failure report used to keep only the last
+    twelve lines of the harness output, and the count is on the first line of the
+    block while the list runs to a hundred and forty - so the report said "142
+    fixups" and then went quiet. That is the same defect as a soname printed on
+    line two: the output knew the answer and the report did not keep it.
+
+    Returns [] when the output has no refused-fixup block.
+    """
+    lines = text.splitlines()
+    for index, line in enumerate(lines):
+        if "fixups in this set:" not in line:
+            continue
+        following = []
+        for rest in lines[index + 1:]:
+            if not rest.strip() or not rest.startswith("  "):
+                break
+            following.append(rest.strip())
+        if not following:
+            return []
+        shown = following[:limit]
+        if len(following) > limit:
+            shown.append("... and %d more" % (len(following) - limit))
+        return shown
+    return []
+
 def parse_harness(text, depth):
     """Parse one harness run into the buckets the criterion names."""
     header = {}
@@ -990,6 +1020,8 @@ def main():
                 else "the harness output was not kept; pass --harness-out to keep it",
                 "the last lines the harness printed for this library:",
                 *text.strip().splitlines()[-12:],
+                *(["the refused fixups, first ten:"] + refusal_excerpt(text)
+                  if refusal_excerpt(text) else []),
                 "an oracle that answers nothing and a corpus that agrees look the same in the output",
             ])
         row["share"] = 100.0 * row["matched"] / row["functions"] if row["functions"] else 0.0
