@@ -289,6 +289,22 @@ fn main() {
         // and every control export came back as "needed control.so" instead of
         // "returned ..." - which is a failure that looks like a result.
         println!("discovery {stopped}: {passes} passes, {added} bodies added");
+        // The record above goes to stderr and, on this harness, does not reach the
+        // summary: the walk runs in a child whose stderr the parent captures and does
+        // not read. This line is the one that does reach the summary - the same
+        // printer as the "at the pass limit" line beside it - so the one fact that
+        // decides the fix travels with it: what the map holds at the target the walk
+        // kept coming back to. "inside a body" means the walk is chasing something it
+        // has; "the next region starts N bytes on" means the trim destroyed a real
+        // body; "nothing" means discovery and the map disagree about the address.
+        if stopped == "at the pass limit"
+            && let Some((target, count)) = targets_seen.iter().max_by_key(|(_, count)| **count)
+        {
+            println!(
+                "discovery target: {target:#x} seen {count}x, map at the target: {}",
+                runtime.describe_address(*target)
+            );
+        }
         // Only when the walk did not converge: on the fixed point these lines would be
         // noise for nine thousand functions, and the record exists to answer a
         // question that only the limit raises. stderr, because the parent reads
