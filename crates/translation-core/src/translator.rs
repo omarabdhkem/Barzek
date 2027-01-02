@@ -2431,6 +2431,20 @@ pub(crate) extern "C" fn write_memory_helper16b(
     address: u64,
     src: *const u8,
 ) {
+    // SAFETY: the same context pointer was supplied to the translated block, and `src`
+    // names sixteen readable bytes in that frame.
+    let watched = unsafe { &*context };
+    for index in 0..16u64 {
+        let value = unsafe { *src.wrapping_add(index as usize) };
+        crate::runtime::record_store_watch(
+            address.wrapping_add(index),
+            1,
+            u64::from(value),
+            watched.registers,
+            watched.sp,
+            watched.pc,
+        );
+    }
     // SAFETY: the translated block passes its own live context, sandbox and frame
     // scratch, and `src` names sixteen readable bytes in that frame.
     let memory = unsafe { &mut *memory };
@@ -2477,6 +2491,11 @@ extern "C" fn write_memory_helper8(
     address: u64,
     value: u64,
 ) {
+    // SAFETY: the same context pointer was supplied to the translated block.
+    let watched = unsafe { &*context };
+    crate::runtime::record_store_watch(
+        address, 1, value, watched.registers, watched.sp, watched.pc,
+    );
     // SAFETY: the translated block receives these pointers from its live context.
     if unsafe { &mut *memory }
         .write_width(address, 1, value)
@@ -2584,6 +2603,11 @@ extern "C" fn write_memory_helper16(
     address: u64,
     value: u64,
 ) {
+    // SAFETY: the same context pointer was supplied to the translated block.
+    let watched = unsafe { &*context };
+    crate::runtime::record_store_watch(
+        address, 2, value, watched.registers, watched.sp, watched.pc,
+    );
     // SAFETY: the translated block receives these pointers from its live context.
     if unsafe { &mut *memory }
         .write_width(address, 2, value)
@@ -2624,6 +2648,11 @@ extern "C" fn write_memory_helper32(
     address: u64,
     value: u64,
 ) {
+    // SAFETY: the same context pointer was supplied to the translated block.
+    let watched = unsafe { &*context };
+    crate::runtime::record_store_watch(
+        address, 4, value, watched.registers, watched.sp, watched.pc,
+    );
     // SAFETY: the translated block receives these pointers from its live context.
     if unsafe { &mut *memory }
         .write_width(address, 4, value)
@@ -2664,6 +2693,11 @@ extern "C" fn write_memory_helper(
     address: u64,
     value: u64,
 ) {
+    // SAFETY: the same context pointer was supplied to the translated block.
+    let watched = unsafe { &*context };
+    crate::runtime::record_store_watch(
+        address, 8, value, watched.registers, watched.sp, watched.pc,
+    );
     // SAFETY: the translated block receives these pointers from its live context.
     if unsafe { &mut *memory }.write_u64(address, value).is_err() {
         // SAFETY: the same context pointer was supplied to the translated block.

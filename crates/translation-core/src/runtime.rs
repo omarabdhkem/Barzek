@@ -416,6 +416,95 @@ pub struct TranslationRuntime {
     entry_states: Mutex<Option<std::collections::VecDeque<EntryState>>>,
 }
 
+/// One guest store that landed in a watched address range.
+#[derive(Clone, Copy, Debug)]
+pub struct StoreHit {
+    /// Where the store wrote.
+    pub address: u64,
+    /// How many bytes it wrote.
+    pub width: u64,
+    /// The value it wrote, in the low bytes.
+    pub value: u64,
+    /// The guest `X0..=X30` at the store.
+    pub registers: [u64; 31],
+    /// The guest stack pointer at the store.
+    pub sp: u64,
+    /// The guest `pc` the block was entered at, which is the finest address the store
+    /// helper knows.
+    pub pc: u64,
+}
+
+struct StoreWatch {
+    start: u64,
+    end: u64,
+    capacity: usize,
+    hits: std::collections::VecDeque<StoreHit>,
+    total: u64,
+}
+
+static STORE_WATCH_ARMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static STORE_WATCH: std::sync::Mutex<Option<StoreWatch>> = std::sync::Mutex::new(None);
+
+/// Record every store that lands in `start..end`, with the register file at the store.
+///
+/// This is the instrument for a call the dispatcher never sees: the formatter that builds a
+/// line inside one translated block has no entry state of its own, but the stores that fill
+/// its output buffer are made by the block, and the argument is still in a register there.
+pub fn arm_store_watch(start: u64, end: u64, capacity: usize) {
+    let mut watch = STORE_WATCH.lock().expect("store watch lock");
+    *watch = Some(StoreWatch {
+        start,
+        end,
+        capacity,
+        hits: std::collections::VecDeque::with_capacity(capacity.min(1 << 16)),
+        total: 0,
+    });
+    STORE_WATCH_ARMED.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// The stores recorded since [`arm_store_watch`], oldest first, and how many were made in all.
+///
+/// A bounded deque keeps the newest; `total` counts every store in the range, so a caller can
+/// tell "nothing was recorded" from "the range was entered and the oldest records fell out".
+pub fn store_watch_records() -> (Vec<StoreHit>, u64) {
+    let watch = STORE_WATCH.lock().expect("store watch lock");
+    match watch.as_ref() {
+        Some(watch) => (watch.hits.iter().copied().collect(), watch.total),
+        None => (Vec::new(), 0),
+    }
+}
+
+/// Record one store if a watch is armed. Called from the translated store helpers.
+pub(crate) fn record_store_watch(
+    address: u64,
+    width: u64,
+    value: u64,
+    registers: [u64; 31],
+    sp: u64,
+    pc: u64,
+) {
+    if !STORE_WATCH_ARMED.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let mut watch = STORE_WATCH.lock().expect("store watch lock");
+    let Some(watch) = watch.as_mut() else { return };
+    if address < watch.start || address >= watch.end {
+        return;
+    }
+    watch.total += 1;
+    if watch.hits.len() == watch.capacity {
+        watch.hits.pop_front();
+    }
+    watch.hits.push_back(StoreHit {
+        address,
+        width,
+        value,
+        registers,
+        sp,
+        pc,
+    });
+}
+
 impl TranslationRuntime {
     /// Create a runtime over a code map with an empty cache.
     pub fn new(map: CodeMap) -> Self {
