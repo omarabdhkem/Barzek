@@ -723,6 +723,8 @@ def refuse_incomplete_discovery(text, manifest):
     if stuck:
         fail(14, f"{manifest}: a discovery walk stopped at its bound, so the map is incomplete", [
             *stuck[:6],
+            f"the harness printed {len(text.splitlines())} line(s) to stdout and "
+            f"{len(LAST_HARNESS_STDERR)} byte(s) to stderr",
             *harness_stderr_tail(),
             "a walk that reached DISCOVERY_PASS_LIMIT found some bodies and not the rest",
             "raise the bound in crates/proxy-bridge/examples/run_share.rs only with the "
