@@ -24,6 +24,16 @@ that is in neither list fails the check. A new module under the translator that
 nobody classified is exactly the hole this rule would otherwise have: it would
 change emitted code and the diff would look like every other diff.
 
+The diff this reads is the merge's diff, and that is not the same thing as the
+last push's diff. `github.event.before` on a push to a branch is that branch's
+own previous head, so the range it names is only the newest commit; on a branch
+whose lowering change landed in the commit before the bump, the bump then reads
+as "the constant moved and nothing lowering changed" and rule 2 fires on the
+one commit that could not have carried its own cause. That is how a correct
+branch went red. The claim here is about what the merge does, so on a branch
+the base is the merge-base with the default branch, and the previous tip is
+kept only on a push to the default branch itself, where it is the same thing.
+
 Usage: scripts/check-cache-version.py [--base REF]
 """
 
@@ -274,13 +284,67 @@ def git(*arguments):
     return result.stdout
 
 
+def default_branch_ref():
+    """The default branch as this clone names it, or None.
+
+    A local `main` counts: the refusal cases build a repository with a branch and
+    no remote, and the rule they exercise is about the default branch, not about
+    how it is spelled.
+    """
+    for candidate in ("origin/main", "origin/HEAD", "main"):
+        if subprocess.run(
+            ["git", "rev-parse", "--verify", "--quiet", candidate + "^{commit}"],
+            capture_output=True,
+            text=True,
+            check=False,
+        ).returncode == 0:
+            return candidate
+    return None
+
+
+def comparison_base(base, explicit):
+    """The commit to measure the diff from, and why it is not the base itself.
+
+    An explicit `--base` is used as given: a caller who names a commit is asking
+    about that commit, and the refusal cases are written that way. A base the
+    environment supplied is the push's previous tip, which is only the merge's
+    base when the push went to the default branch.
+    """
+    if explicit:
+        return base, ""
+    default = default_branch_ref()
+    if default is None:
+        return base, ""
+    head = git("rev-parse", "HEAD").strip()
+    on_default = subprocess.run(
+        ["git", "merge-base", "--is-ancestor", head, default],
+        capture_output=True,
+        text=True,
+        check=False,
+    ).returncode == 0
+    if on_default:
+        return base, ""
+    merged = git("merge-base", default, "HEAD").strip()
+    if not merged or merged == base:
+        return base, ""
+    return merged, (
+        "cache version: the base " + base[:12] + " is this branch's own previous head, so "
+        "it names only the newest commit. Measuring from the merge-base with " + default
+        + " (" + merged[:12] + ") instead: the claim is about what the merge does, and a "
+        "bump that follows its own lowering change is correct on the branch even though "
+        "the newest commit carries only the bump.\n"
+    )
+
+
 def resolve_base(explicit):
     if explicit:
         return explicit
     # The base the push started from, when a workflow knows it. The same variable
     # check-commit-identity.py reads: on a push to main the branch pointer IS the
     # commit being pushed, so origin/main gives an empty range and this check would
-    # pass on a diff that does not exist.
+    # pass on a diff that does not exist. On a push to any other branch this is the
+    # branch's own previous head, and comparison_base() is what turns it into the
+    # merge's base; it is not used as a comparison revision on its own.
     for variable in ("CACHE_VERSION_BASE", "COMMIT_IDENTITY_BASE"):
         from_environment = os.environ.get(variable)
         if from_environment and subprocess.run(
@@ -368,6 +432,9 @@ def main():
     arguments = parser.parse_args()
 
     base = resolve_base(arguments.base)
+    base, note = comparison_base(base, bool(arguments.base))
+    if note:
+        print(note, end="")
     merge_base = git("merge-base", base, "HEAD").strip()
     if not merge_base:
         sys.exit("cache version check: " + base + " and HEAD have no merge base")
