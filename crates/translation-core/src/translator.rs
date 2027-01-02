@@ -25,7 +25,7 @@ use crate::memory::GuestMemory;
 /// code map hands a unit change shape, because the key names the entry and not
 /// the bytes: a body that now ends earlier, or a fragment that is now a body of
 /// its own, emits different code for the same entry offset and the same version.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 117;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 118;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -6663,12 +6663,17 @@ impl Encoder {
     /// forms that discard the destination.
     ///
     /// The flags are the point of the form, and the carry is the part that goes
-    /// wrong quietly: `LSL #n` carries out bit `bits - n`, `LSR #n` carries out
-    /// bit `n - 1`, `ASR #n` carries out the sign bit, and a shift of zero
+    /// wrong quietly: `LSL #n` carries out bit `bits - n`, and `LSR #n`, `ASR #n`
+    /// and `ROR #n` carry out bit `n - 1` - the last bit shifted out, which is
+    /// what Arm's `ASR_C` returns as `extended_x<shift-1>`. A shift of zero
     /// leaves the carry unchanged rather than clearing it. The host's own shift
     /// instructions leave exactly that bit in CF, so the carry is taken from
-    /// there; a shift of zero emits no host shift at all, so the carry comes
-    /// from the flags the block already holds.
+    /// there for every kind; a shift of zero emits no host shift at all, so the
+    /// carry comes from the flags the block already holds. `ASR` used to take the
+    /// sign bit instead, on the reading that an arithmetic shift carries out its
+    /// sign; the every-body comparison found that on `ands wzr, w1, w5, asr #1`
+    /// in `busybox stat /`, where this and the reference interpreter disagreed
+    /// and both were wrong in the same direction.
     fn lower_ands_shifted(&mut self, rd: u8, rn: u8, rm: u8, source: SecondSource, wide: bool) {
         let SecondSource {
             shift,
@@ -6693,20 +6698,11 @@ impl Encoder {
             self.code
                 .extend_from_slice(&(NZCV_OFFSET as u32).to_le_bytes());
             self.code.extend_from_slice(&[0x83, 0xe2, 0x02]); // and edx, 2
-        } else if shift == arm64::Shift::Asr {
-            // An arithmetic shift carries out the sign bit, not the last bit
-            // shifted out, so the host's CF is not the answer here: the sign is
-            // read from the shifted value, which still holds it.
-            if wide {
-                self.code.extend_from_slice(&[0x49, 0x89, 0xda]); // mov rdx, r11
-                self.code.extend_from_slice(&[0x48, 0xc1, 0xea, 63]); // shr rdx, 63
-            } else {
-                self.code.extend_from_slice(&[0x41, 0x89, 0xda]); // mov edx, r11d
-                self.code.extend_from_slice(&[0xc1, 0xea, 31]); // shr edx, 31
-            }
-            self.code.extend_from_slice(&[0x83, 0xe2, 0x01]); // and edx, 1
-            self.code.extend_from_slice(&[0xc1, 0xe2, 0x01]); // shl edx, 1
         } else {
+            // Every kind of shift, arithmetic included: the host's shift leaves the last
+            // bit shifted out in CF, which is the bit Arm's `ASR_C` names as
+            // `extended_x<shift-1>`. The arithmetic form used to take the sign bit instead
+            // and that was wrong for every amount but one.
             self.code.extend_from_slice(&[0x0f, 0x92, 0xc2]); // setc dl
             self.code.extend_from_slice(&[0x0f, 0xb6, 0xd2]); // movzx edx, dl
             self.code.extend_from_slice(&[0xc1, 0xe2, 0x01]); // shl edx, 1
