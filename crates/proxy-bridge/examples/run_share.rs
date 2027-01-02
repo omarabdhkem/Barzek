@@ -1221,9 +1221,22 @@ fn run_in_a_child(
             base,
         };
     }
+    // A child that stopped at the discovery pass limit breaks out of its walk with
+    // the reason it could not enter, so its first line is "faulted ..." and it lands
+    // here - not in the crash branch below, whose comment used to say otherwise.
+    // That is why the record stayed invisible: this branch carried stderr only for
+    // the first fault, and a refusal earlier in the run had already taken that flag.
+    let discovery_limited = text
+        .lines()
+        .any(|line| line.starts_with("discovery at the pass limit"));
+    let record_available = FIRST_DISCOVERY_RECORD.load(std::sync::atomic::Ordering::Relaxed);
     if let Some(reason) = faulted_reason(&text) {
         let first = FIRST_FAULT_DIAGNOSTICS.swap(false, std::sync::atomic::Ordering::Relaxed);
-        return ChildOutcome::Faulted(with_child_stderr(reason, &output.stderr, first));
+        let carry = carries_stderr(first, discovery_limited, record_available);
+        if discovery_limited && record_available {
+            FIRST_DISCOVERY_RECORD.store(false, std::sync::atomic::Ordering::Relaxed);
+        }
+        return ChildOutcome::Faulted(with_child_stderr(reason, &output.stderr, carry));
     }
     if let Some(rest) = line.strip_prefix("refused ") {
         return ChildOutcome::Faulted(format!("refused {rest}"));
@@ -1232,23 +1245,18 @@ fn run_in_a_child(
         Some(code) => format!("exit status {code}"),
         None => "a signal with no exit status".to_owned(),
     };
-    // A child that stopped at the discovery pass limit prints "discovery ..." as
-    // its first line and exits zero, so it lands here rather than in the fault
-    // branch - and it is exactly the child whose stderr carries the per-pass
-    // record. Carrying the stderr here is what makes that record reach the log:
-    // run 241 failed with the bound message and no record, because the fix before
-    // this one only covered a child that printed "faulted".
+    // A child reaches this branch when its first line is neither an answer nor a
+    // fault. That is not how a walk that stopped at the pass limit arrives: it
+    // breaks out with the reason it could not enter, so its first line is
+    // "faulted ..." and it is classified in the fault branch above. The record flag
+    // is read there for that reason, and this branch keeps the same rule for a
+    // child that really does print "discovery ..." first.
     //
-    // The record has its own flag, and the fault flag is no longer spent by a
-    // child that was refused. One flag for both meant the first child to leave
-    // through either branch took it, and a corpus run whose first refusal came
-    // before the walk reached its bound carried no record at all - which is run
-    // 253 and 254: six discovery lines, 2126 stdout lines, 0 bytes of stderr.
-    let discovery_limited = text
-        .lines()
-        .any(|line| line.starts_with("discovery at the pass limit"));
+    // Getting this backwards is what kept the record invisible for four runs: the
+    // flag was consulted here, where the limited child never arrives, and the fault
+    // branch carried stderr only for the first fault - a flag a refusal had already
+    // spent. Six discovery lines, 2126 stdout lines, 0 bytes of stderr, four times.
     let first_fault = FIRST_FAULT_DIAGNOSTICS.swap(false, std::sync::atomic::Ordering::Relaxed);
-    let record_available = FIRST_DISCOVERY_RECORD.load(std::sync::atomic::Ordering::Relaxed);
     let carry = carries_stderr(first_fault, discovery_limited, record_available);
     if discovery_limited && record_available {
         FIRST_DISCOVERY_RECORD.store(false, std::sync::atomic::Ordering::Relaxed);
