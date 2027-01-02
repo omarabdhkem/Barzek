@@ -1,0 +1,53 @@
+name: Branch is current
+
+# A pull request's checks say the branch agrees with itself. They do not say it
+# agrees with main. A branch cut before a merge is green on a tree that lacks the
+# merge, and GitHub will show a merge button for it: on 2 January a green PR with
+# 13 of 13 checks would have reverted the RET Xn work thirty seconds after it
+# landed, and nothing in the gate said so.
+#
+# The checkout below asks for the branch's own commit. The default on a
+# pull_request event is the merge ref, refs/pull/N/merge, which already contains
+# main - a check against that ref cannot fail, and a check that cannot fail is
+# not a check.
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  current:
+    name: The branch contains the base branch's head
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the branch's own commit, not the merge ref
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+
+      - name: The base branch must be an ancestor of the branch head
+        run: |
+          set -euo pipefail
+          base_ref="${{ github.base_ref }}"
+          git fetch --no-tags origin "+refs/heads/${base_ref}:refs/remotes/origin/${base_ref}"
+          base="refs/remotes/origin/${base_ref}"
+          if git merge-base --is-ancestor "$base" HEAD; then
+            echo "ok: the branch contains ${base_ref} ($(git rev-parse --short "$base"))"
+            exit 0
+          fi
+          {
+            echo "this branch does not contain ${base_ref}'s current head - rebase before merging"
+            echo
+            echo "  ${base_ref}: $(git rev-parse --short "$base")"
+            echo "  branch head: $(git rev-parse --short HEAD)"
+            echo
+            echo "commits on ${base_ref} this branch does not have:"
+            git log --oneline "HEAD..${base}" | head -20
+            echo
+            echo "The pull request's other checks may all be green: they ran on this tree,"
+            echo "which does not contain those commits. Merging it would revert them."
+          } >&2
+          exit 1
