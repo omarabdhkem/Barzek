@@ -721,11 +721,30 @@ def refuse_incomplete_discovery(text, manifest):
         if line.strip().startswith(DISCOVERY_STOP_PHRASE)
     ]
     if stuck:
+        # The per-pass record is written by the child to its stderr, and the parent
+        # carries that stderr into the fault reason it prints on stdout - so on this
+        # path the record is a stdout line, not a stderr one, and a reader that only
+        # looks at stderr reports "nothing to read" about a record it already has.
+        # Run 253: 2126 stdout lines, 0 bytes of stderr.
+        records = [
+            line.strip()
+            for line in text.splitlines()
+            if line.strip().startswith("discovery-pass")
+        ]
         fail(14, f"{manifest}: a discovery walk stopped at its bound, so the map is incomplete", [
             *stuck[:6],
             f"the harness printed {len(text.splitlines())} line(s) to stdout and "
             f"{len(LAST_HARNESS_STDERR)} byte(s) to stderr",
-            *harness_stderr_tail(),
+            *(
+                [f"the per-pass record, {len(records)} line(s) carried on stdout:"]
+                + records[:20]
+                if records
+                else ["no discovery-pass line reached stdout either"]
+            ),
+            # Only when the record is not on stdout: saying "wrote nothing to stderr"
+            # beside a record that was found there is a line that contradicts the
+            # paragraph it sits in.
+            *(harness_stderr_tail() if not records else []),
             "a walk that reached DISCOVERY_PASS_LIMIT found some bodies and not the rest",
             "raise the bound in crates/proxy-bridge/examples/run_share.rs only with the "
             "reason it was too small, or fix the walk that keeps finding new targets",
