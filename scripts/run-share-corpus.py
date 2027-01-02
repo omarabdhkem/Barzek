@@ -687,6 +687,24 @@ def assert_discovery_phrase_is_printed():
         ])
 
 
+# The harness's stderr from the last run. The per-pass discovery record and the
+# summary that says whether repeated targets mean a loop or an expansion are
+# written to stderr on purpose - the parent reads stdout as the answer, and a
+# diagnostic printed there is read as one. They were captured, written into the
+# artifact, and never printed, so three runs failed with "a discovery walk stopped
+# at its bound" and no record in the log to say why.
+LAST_HARNESS_STDERR = ""
+
+
+def harness_stderr_tail(limit=20):
+    """The last lines the harness wrote to stderr, or a line saying there were none."""
+    lines = [line for line in LAST_HARNESS_STDERR.splitlines() if line.strip()]
+    if not lines:
+        return ["the harness wrote nothing to stderr, so this run has no record to read"]
+    kept = lines[-limit:]
+    return [f"the harness's stderr, last {len(kept)} line(s):", *kept]
+
+
 def refuse_incomplete_discovery(text, manifest):
     """Refuse a library whose walk stopped at its bound.
 
@@ -705,6 +723,7 @@ def refuse_incomplete_discovery(text, manifest):
     if stuck:
         fail(14, f"{manifest}: a discovery walk stopped at its bound, so the map is incomplete", [
             *stuck[:6],
+            *harness_stderr_tail(),
             "a walk that reached DISCOVERY_PASS_LIMIT found some bodies and not the rest",
             "raise the bound in crates/proxy-bridge/examples/run_share.rs only with the "
             "reason it was too small, or fix the walk that keeps finding new targets",
@@ -732,6 +751,8 @@ def run_harness(harness, manifest, oracle, depth, limit=None, keep=None, library
         done = subprocess.run(command, capture_output=True, text=True)
     except OSError as error:
         fail(4, f"cannot run the harness at {harness}: {error}")
+    global LAST_HARNESS_STDERR
+    LAST_HARNESS_STDERR = done.stderr or ""
     if keep is not None:
         Path(keep).parent.mkdir(parents=True, exist_ok=True)
         with open(keep, "w", encoding="utf-8") as handle:
