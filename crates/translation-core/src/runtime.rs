@@ -3021,7 +3021,12 @@ mod tests {
                 setup: &[(2, 0xffff_ffff), (1, 0x8000_0000)],
                 check: (2, 0xf800_0000),
                 flags_in: 0,
-                flags_out: 0b1010,
+                // N only. Arm's pseudocode: `ASR_C(x, shift)` returns
+                // `carry_out = extended_x<shift-1>`, so the carry is bit 3 of 0x8000_0000,
+                // which is 0. This row said C=1, the sign bit, and the interpreter said the
+                // same thing - the two agreed on the wrong rule because the row was written
+                // from the interpreter rather than from the architecture.
+                flags_out: 0b1000,
             },
         ];
         for case in cases {

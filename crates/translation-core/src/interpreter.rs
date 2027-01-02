@@ -2821,10 +2821,15 @@ fn shift_with_carry(
         u64::from(u32::MAX)
     };
     let value = value & mask;
+    // The last bit shifted out, which is what the carry takes. Arm's own pseudocode is the
+    // source, not this repository: `ASR_C(x, shift)` sign-extends the value by `shift` bits
+    // and returns `carry_out = extended_x<shift-1>`, which is bit `amount - 1` of the source.
+    // This was `bits - 1`, the sign bit, which agrees with `amount - 1` only for a shift of
+    // one and was wrong for every other amount.
     let carry_bit = match shift {
         Shift::Lsl => bits - amount,
         Shift::Lsr => amount - 1,
-        Shift::Asr => bits - 1,
+        Shift::Asr => amount - 1,
         Shift::Ror => amount - 1,
     };
     let carry = (value >> carry_bit) & 1 != 0;
