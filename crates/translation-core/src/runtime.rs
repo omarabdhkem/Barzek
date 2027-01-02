@@ -605,6 +605,17 @@ impl TranslationRuntime {
     /// overlap, not equality - a cached block can begin before the new body and
     /// end after it, and that is the common case where two objects' bodies meet.
     pub fn insert_body(&mut self, address: u64, bytes: Vec<u8>) -> Result<(), CodeMapError> {
+        let mut bytes = bytes;
+        // A caller walking a region does not know where the next body starts, and
+        // a body that runs into it is refused as an overlap. Trim to the next
+        // start the map already holds: the translator stops at a terminator, so
+        // the trim bounds the work rather than the body.
+        if let Some(next) = self.map.next_start_after(address) {
+            let limit = (next - address) as usize;
+            if bytes.len() > limit {
+                bytes.truncate(limit);
+            }
+        }
         if bytes.is_empty() {
             return Err(CodeMapError::EmptyRegion { address });
         }
@@ -643,6 +654,14 @@ impl TranslationRuntime {
         Ok(())
     }
 
+    /// Put a unit this runtime did not translate into its cache.
+    ///
+    /// This is the other half of a disk cache: the bytes come from a previous
+    /// process, so nothing is translated here and
+    /// [`translations`](Self::translations) does not move. `entry` must be the
+    /// address the bytes were translated for: the code reads its own address at
+    /// run time, but the deltas inside it were measured from that entry, so
+    /// seeding the right bytes at the wrong entry runs a plausible wrong program.
     pub fn seed(&self, entry: u64, bytes: &[u8]) -> Result<(), TranslationError> {
         let code = ExecutableCode::from_code(bytes).map_err(|error| {
             TranslationError::BackendUnavailable {
