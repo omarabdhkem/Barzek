@@ -1220,8 +1220,8 @@ fn run_in_a_child(
             base,
         };
     }
-    let first = FIRST_FAULT_DIAGNOSTICS.swap(false, std::sync::atomic::Ordering::Relaxed);
     if let Some(reason) = faulted_reason(&text) {
+        let first = FIRST_FAULT_DIAGNOSTICS.swap(false, std::sync::atomic::Ordering::Relaxed);
         return ChildOutcome::Faulted(with_child_stderr(reason, &output.stderr, first));
     }
     if let Some(rest) = line.strip_prefix("refused ") {
@@ -1237,7 +1237,33 @@ fn run_in_a_child(
     // record. Carrying the stderr here is what makes that record reach the log:
     // run 241 failed with the bound message and no record, because the fix before
     // this one only covered a child that printed "faulted".
-    ChildOutcome::Crashed(with_child_stderr(signal, &output.stderr, first))
+    //
+    // The record has its own flag, and the fault flag is no longer spent by a
+    // child that was refused. One flag for both meant the first child to leave
+    // through either branch took it, and a corpus run whose first refusal came
+    // before the walk reached its bound carried no record at all - which is run
+    // 253 and 254: six discovery lines, 2126 stdout lines, 0 bytes of stderr.
+    let discovery_limited = text
+        .lines()
+        .any(|line| line.starts_with("discovery at the pass limit"));
+    let first_fault = FIRST_FAULT_DIAGNOSTICS.swap(false, std::sync::atomic::Ordering::Relaxed);
+    let record_available = FIRST_DISCOVERY_RECORD.load(std::sync::atomic::Ordering::Relaxed);
+    let carry = carries_stderr(first_fault, discovery_limited, record_available);
+    if discovery_limited && record_available {
+        FIRST_DISCOVERY_RECORD.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+    ChildOutcome::Crashed(with_child_stderr(signal, &output.stderr, carry))
+}
+
+/// Whether this child's stderr belongs under its reason.
+///
+/// Two ways in, and they used to share one flag. A faulting child carries its
+/// stderr because it is the first fault. A child that stopped at the discovery
+/// pass limit carries it because it is the one child holding the per-pass record.
+/// A refusal is neither: it leaves through the same branch, spent the shared flag,
+/// and every later child with a record found the flag gone.
+fn carries_stderr(first_fault: bool, discovery_limited: bool, record_available: bool) -> bool {
+    first_fault || (discovery_limited && record_available)
 }
 
 /// Whether the first faulting child has already contributed its stderr.
@@ -1248,6 +1274,15 @@ fn run_in_a_child(
 /// turn one class of 4,536 into 4,536 classes of one. The first fault is the one
 /// that carries the record; the rest keep the paragraph they had.
 static FIRST_FAULT_DIAGNOSTICS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(true);
+
+/// Whether the first child that stopped at the discovery pass limit has already
+/// contributed its stderr.
+///
+/// Its own flag rather than the fault one: a refusal is not a fault, and a run
+/// where any child is refused before the walk reaches its bound spent the fault
+/// flag on that refusal and then carried no record for the child that had one.
+static FIRST_DISCOVERY_RECORD: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(true);
 
 /// The fault reason with the faulting child's stderr under it, bounded.
@@ -1575,7 +1610,28 @@ mod faulted_reason_tests {
 
 #[cfg(test)]
 mod child_stderr_tests {
-    use super::with_child_stderr;
+    use super::{carries_stderr, with_child_stderr};
+
+    /// The bug of runs 253 and 254: the first child through either branch took the
+    /// one flag, so a run whose first refusal came before the walk reached its
+    /// bound carried no record at all - six discovery lines, no record line.
+    ///
+    /// Under the old rule (`first` alone) the middle assertion here is false.
+    #[test]
+    fn a_refusal_does_not_spend_the_discovery_record() {
+        assert!(
+            carries_stderr(false, true, true),
+            "a limited child still owes the record after a refusal spent the fault flag"
+        );
+        assert!(
+            !carries_stderr(false, true, false),
+            "once the record is taken, a second limited child must not repeat it"
+        );
+        assert!(
+            carries_stderr(true, false, false),
+            "a fault still carries its stderr, as before"
+        );
+    }
 
     /// The record that three runs lost: written to stderr by the child, captured
     /// by `Command::output()`, and never read.
