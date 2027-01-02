@@ -22,6 +22,12 @@ jobs:
     name: The branch contains the base branch's head
     runs-on: ubuntu-latest
     steps:
+      # The default checkout on a pull_request event is refs/pull/N/merge, which
+      # already contains main. An ancestry check against that ref can never fail,
+      # and this job would then be a gate that is always open. Asking for
+      # head.sha is what makes the test below a test. Do not "simplify" this back
+      # to the default: nothing goes red when it is removed, which is exactly why
+      # it is written here.
       - name: Check out the branch's own commit, not the merge ref
         uses: actions/checkout@v4
         with:
