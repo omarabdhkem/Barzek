@@ -274,6 +274,39 @@ pub struct EntryState {
     pub flags: u64,
 }
 
+/// What a replay of one entry found, and how far it looked.
+#[derive(Clone, Debug, Default)]
+pub struct EntryReplay {
+    /// How many instructions the two paths agreed on before the walk stopped.
+    pub compared: usize,
+    /// The address of the first instruction that writes memory, when the walk stopped there
+    /// instead of at a disagreement. The walk does not execute it, so nothing after it in
+    /// this body was compared.
+    pub store_at: Option<u64>,
+    /// The first instruction where the two paths disagreed, if they did.
+    pub divergence: Option<Divergence>,
+}
+
+/// Whether an instruction writes guest memory.
+///
+/// A replay that reads the live memory can run until the first store and no further: after a
+/// store the two paths may legitimately differ in memory and there is no second copy to give
+/// them. The list is the decoder's own variants - a new store form added there has to be
+/// added here too, or a walk will step over it and compare a memory it has already changed.
+fn writes_memory(word: u32) -> bool {
+    use crate::arm64::Arm64Instruction as I;
+    match crate::arm64::decode(word, 0) {
+        Ok(I::Store { .. }) | Ok(I::StoreSized { .. }) | Ok(I::StoreExclusive { .. }) => true,
+        Ok(I::LoadStoreRegisterOffset { load, .. })
+        | Ok(I::LoadStoreIndexed { load, .. })
+        | Ok(I::LoadStorePair { load, .. })
+        | Ok(I::VectorLoadStore { load, .. })
+        | Ok(I::VectorLoadStoreRegisterOffset { load, .. })
+        | Ok(I::VectorLoadStorePair { load, .. }) => !load,
+        _ => false,
+    }
+}
+
 /// Where the translated path and the reference interpreter first disagree.
 #[derive(Clone, Debug)]
 pub struct Divergence {
@@ -342,6 +375,178 @@ impl TranslationRuntime {
             snapshot: Mutex::new(None),
             snapshot_armed: std::sync::atomic::AtomicBool::new(false),
             entry_states: Mutex::new(None),
+        }
+    }
+
+    /// Replay one entry's body against the live memory, stopping at the first store.
+    ///
+    /// The same comparison as [`Self::first_divergence_against`] with two differences that
+    /// make it affordable once per entry instead of once per run: it starts from an
+    /// [`EntryState`] rather than a [`BodySnapshot`], so the caller keeps no copy of the
+    /// address space, and it reads the live memory - one clone, taken here - rather than
+    /// replaying against a snapshot's copy.
+    ///
+    /// **What it cannot see past:** the walk stops before the first instruction that writes
+    /// memory, and reports that address in [`EntryReplay::store_at`]. A body that stores and
+    /// then computes is compared only up to its store, because after a store the two paths
+    /// may legitimately differ in memory and this replay has no second copy to give them.
+    /// A caller that reports this as whole-body agreement would be claiming more than it
+    /// measured.
+    pub fn divergence_before_store(
+        &self,
+        entry: &EntryState,
+        against: &[u8],
+        memory: &GuestMemory,
+        max_instructions: usize,
+    ) -> EntryReplay {
+        let mut registers = entry.registers;
+        let mut sp = entry.sp;
+        let mut flags_byte = entry.flags;
+        let mut flags = Nzcv {
+            n: entry.flags & 0x8 != 0,
+            z: entry.flags & 0x4 != 0,
+            c: entry.flags & 0x2 != 0,
+            v: entry.flags & 0x1 != 0,
+        };
+        // One clone for the whole walk: nothing before the first store changes it, and the
+        // store is where the walk ends.
+        let mut memory = memory.clone();
+        let mut pc = entry.pc;
+        for index in 0..max_instructions {
+            let Some(offset) = pc.checked_sub(entry.pc).map(|value| value as usize) else {
+                return EntryReplay {
+                    compared: index,
+                    store_at: None,
+                    divergence: None,
+                };
+            };
+            let Some((body_start, body_offset)) = self.map.region_of(pc) else {
+                return EntryReplay {
+                    compared: index,
+                    store_at: None,
+                    divergence: None,
+                };
+            };
+            let Some(body) = self.map.body_at(body_start) else {
+                return EntryReplay {
+                    compared: index,
+                    store_at: None,
+                    divergence: None,
+                };
+            };
+            let Some(word) = body
+                .get(body_offset..body_offset + 4)
+                .map(|bytes| u32::from_le_bytes(bytes.try_into().expect("four bytes")))
+            else {
+                return EntryReplay {
+                    compared: index,
+                    store_at: None,
+                    divergence: None,
+                };
+            };
+            if writes_memory(word) {
+                return EntryReplay {
+                    compared: index,
+                    store_at: Some(pc),
+                    divergence: None,
+                };
+            }
+            let interpreted_word = against
+                .get(offset..offset + 4)
+                .map(|bytes| u32::from_le_bytes(bytes.try_into().expect("four bytes")))
+                .unwrap_or(word);
+
+            let mut map = CodeMap::new();
+            if map.insert(pc, word.to_le_bytes().to_vec()).is_err() {
+                return EntryReplay {
+                    compared: index,
+                    store_at: None,
+                    divergence: None,
+                };
+            }
+            let step = TranslationRuntime::new(map);
+            let mut context = GuestContext {
+                registers,
+                sp,
+                flags: flags_byte,
+                fault: 0,
+                memory: &mut memory,
+                steps: crate::MAX_EXECUTION_STEPS as u64,
+                thread_pointer: 0,
+                exception: 0,
+                exception_pc: 0,
+                fault_address: 0,
+                fault_pc: 0,
+                fault_address_valid: 0,
+                returned: 0,
+                pc,
+            };
+            let next = step.call(pc, &mut context);
+
+            let Ok(interpreter) =
+                ReferenceInterpreter::compile_at(&interpreted_word.to_le_bytes(), pc)
+            else {
+                return EntryReplay {
+                    compared: index,
+                    store_at: None,
+                    divergence: None,
+                };
+            };
+            let Ok(interpreted) = interpreter.execute_stepwise(
+                &GuestState {
+                    registers,
+                    sp,
+                    flags,
+                },
+                &mut memory,
+                1,
+            ) else {
+                return EntryReplay {
+                    compared: index,
+                    store_at: None,
+                    divergence: None,
+                };
+            };
+            let interpreted = match interpreted {
+                ExecutionStop::Returned(state) | ExecutionStop::BudgetExhausted(state) => state,
+            };
+
+            let translated_flags = context.flags & 0xff;
+            let interpreted_flags = u64::from(interpreted.flags.n) << 3
+                | u64::from(interpreted.flags.z) << 2
+                | u64::from(interpreted.flags.c) << 1
+                | u64::from(interpreted.flags.v);
+            if context.registers != interpreted.registers
+                || context.sp != interpreted.sp
+                || translated_flags != interpreted_flags
+            {
+                return EntryReplay {
+                    compared: index,
+                    store_at: None,
+                    divergence: Some(Divergence {
+                        instruction: index,
+                        pc,
+                        word,
+                        translated: context.registers,
+                        interpreted: interpreted.registers,
+                        translated_sp: context.sp,
+                        interpreted_sp: interpreted.sp,
+                        translated_flags,
+                        interpreted_flags: interpreted.flags,
+                    }),
+                };
+            }
+            registers = context.registers;
+            sp = context.sp;
+            flags_byte = context.flags;
+            flags = interpreted.flags;
+            let next = next.unwrap_or(0);
+            pc = if next != 0 { next } else { pc + 4 };
+        }
+        EntryReplay {
+            compared: max_instructions,
+            store_at: None,
+            divergence: None,
         }
     }
 
@@ -3070,6 +3275,80 @@ mod tests {
             (divergence.translated[1], divergence.interpreted[1]),
             (3, 5),
             "and both states side by side"
+        );
+    }
+
+    #[test]
+    fn the_entry_replay_compares_until_the_first_store_and_reports_what_it_saw() {
+        // Three properties in one case, because each is a way this instrument could report
+        // agreement it never established: it compares the instructions before a store, it
+        // stops *at* the store instead of stepping over it, and it reports a disagreement with
+        // both states rather than a count.
+        let words = [
+            0xd280_0020u32, // mov x0, #1
+            0xd280_0061,    // mov x1, #3
+            0x8b01_0000,    // add x0, x0, x1
+            0xd65f_03c0,    // ret
+        ];
+        let runtime = TranslationRuntime::new(map_of(0x8400, &words));
+        let mut memory = GuestMemory::new().expect("memory");
+        let mut guest = context(&mut memory);
+        runtime.arm_entry_states(4);
+        runtime.call(0x8400, &mut guest).expect("the chain runs");
+        let entry = runtime
+            .entry_states()
+            .first()
+            .copied()
+            .expect("the entry was recorded");
+        assert_eq!(entry.pc, 0x8400, "the entry state is the body's entry");
+
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let agree = runtime.divergence_before_store(&entry, &code, &memory, 8);
+        assert!(
+            agree.divergence.is_none(),
+            "the two paths agree on this body: {:?}",
+            agree.divergence
+        );
+        assert_eq!(agree.store_at, None, "and nothing in it stores");
+        assert!(
+            agree.compared >= 3,
+            "it compared the body's instructions, not zero of them: {}",
+            agree.compared
+        );
+
+        // A store as the first instruction: the walk stops before it and says where. Zero
+        // compared is the answer, and the caller has to read it as "nothing was compared",
+        // which is why it is a separate field from a disagreement.
+        let store_words = [0xf900_0020u32]; // str x0, [x1]
+        let store_runtime = TranslationRuntime::new(map_of(0x8500, &store_words));
+        let at_store = EntryState {
+            pc: 0x8500,
+            registers: entry.registers,
+            sp: entry.sp,
+            flags: entry.flags,
+        };
+        let store_code: Vec<u8> = store_words
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect();
+        let stopped = store_runtime.divergence_before_store(&at_store, &store_code, &memory, 8);
+        assert_eq!(stopped.store_at, Some(0x8500), "the store is named");
+        assert_eq!(stopped.compared, 0, "and nothing before it was compared");
+
+        // The same body with one immediate changed: the report names the instruction, the
+        // address and both states, which is the shape a caller needs to say what went wrong.
+        let mut altered: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        altered[4..8].copy_from_slice(&0xd280_00a1u32.to_le_bytes()); // mov x1, #5
+        let diverged = runtime.divergence_before_store(&entry, &altered, &memory, 8);
+        let divergence = diverged
+            .divergence
+            .expect("a body that differs must report where");
+        assert_eq!(divergence.instruction, 1, "the second instruction differs");
+        assert_eq!(divergence.pc, 0x8404, "at its own address");
+        assert_eq!(
+            (divergence.translated[1], divergence.interpreted[1]),
+            (3, 5),
+            "with both states side by side"
         );
     }
 
