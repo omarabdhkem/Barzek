@@ -209,7 +209,8 @@ jobs:
             --manifest /tmp/barzek-blocker-corpus/libstdc++6.manifest \
             --lock scripts/fault-parity.lock \
             --classes-out /tmp/share-classes.tsv \
-            --census docs/COVERAGE.md --floor 17.0 | tee /tmp/share.txt
+            --census docs/COVERAGE.md --floor 17.0 \
+            --harness-out /tmp/harness-output 2>&1 | tee /tmp/share.txt
           {
             echo "## Corpus share at $GITHUB_SHA"
             echo
@@ -230,4 +231,5 @@ jobs:
           path: |
             /tmp/share.txt
             /tmp/share-classes.tsv
+            /tmp/harness-output
           if-no-files-found: warn
