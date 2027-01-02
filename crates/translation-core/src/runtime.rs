@@ -900,7 +900,15 @@ impl TranslationRuntime {
                 | u64::from(interpreted.flags.z) << 2
                 | u64::from(interpreted.flags.c) << 1
                 | u64::from(interpreted.flags.v);
-            if context.registers != interpreted.registers
+            // X30 is not compared, for the same reason `divergence_before_store` and
+            // `compare_body` exclude it: the translated step enters a fresh runtime, which
+            // seeds the chain root's frame into X30, so X30 reads `HOST_FRAME` on that side
+            // and the entry's own value on the interpreter's. Comparing it reported a
+            // divergence in the exit path of every busybox run - the last body entered, at
+            // instruction 0 - which is the artefact and not a defect in the applet.
+            let registers_differ =
+                (0..30).any(|index| context.registers[index] != interpreted.registers[index]);
+            if registers_differ
                 || context.sp != interpreted.sp
                 || translated_flags != interpreted_flags
             {
