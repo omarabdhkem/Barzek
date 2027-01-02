@@ -25,7 +25,7 @@ use crate::memory::GuestMemory;
 /// code map hands a unit change shape, because the key names the entry and not
 /// the bytes: a body that now ends earlier, or a fragment that is now a body of
 /// its own, emits different code for the same entry offset and the same version.
-pub const TRANSLATOR_CACHE_VERSION: u32 = 114;
+pub const TRANSLATOR_CACHE_VERSION: u32 = 116;
 
 /// How a block is emitted, where the shape is a choice rather than a rule.
 ///
@@ -447,12 +447,24 @@ pub(crate) fn translate_unit_with_options(
 }
 
 /// Translate the body at `entry` alone, with its calls resolved by `runtime`.
+/// Translate the unit at `entry`, returning the code and the guest ranges it
+/// covers.
+///
+/// The ranges are the unit's own bodies, from the address each begins at to the
+/// address after its last instruction. The runtime records them beside the
+/// cached block so that a body discovered later can evict every translation whose
+/// bytes it invalidates - and the translator is the only thing that knows them:
+/// reading the map afterwards would be a second copy of the same fact, made later,
+/// and it drifts the moment a body is split.
+/// A translated unit: the code, and the guest ranges it covers.
+pub(crate) type TranslatedUnit = (Vec<u8>, Vec<(u64, u64)>);
+
 pub(crate) fn translate_from_map_on_demand(
     map: &CodeMap,
     entry: u64,
     runtime: u64,
     options: Options,
-) -> Result<Vec<u8>, TranslationError> {
+) -> Result<TranslatedUnit, TranslationError> {
     // The entry body alone is the contract: a caller is judged on its own body,
     // so a callee's refusal is never the caller's (`docs/CALLS.md`, contract item
     // 2 and the coverage section's property 3, which is the eager closure's
@@ -463,7 +475,7 @@ pub(crate) fn translate_from_map_on_demand(
     let closure = on_demand_unit_bodies(map, entry)?;
     let closure_error = if closure.len() > 1 {
         match translate_unit_on_demand(&closure, entry, runtime, map, options) {
-            Ok(code) => return Ok(code),
+            Ok(code) => return Ok((code, covered_ranges(&closure))),
             Err(error) => Some(error),
         }
     } else {
@@ -471,7 +483,7 @@ pub(crate) fn translate_from_map_on_demand(
     };
     let single = [unit_body_at(map, entry)?];
     match translate_unit_on_demand(&single, entry, runtime, map, options) {
-        Ok(code) => Ok(code),
+        Ok(code) => Ok((code, covered_ranges(&single))),
         // The fallback's error is the only one the caller sees, and it is a
         // consequence rather than a cause: a body that branches into another
         // body it did not carry has no label to reach, so it reports a missing
@@ -487,6 +499,14 @@ pub(crate) fn translate_from_map_on_demand(
         }
         Err(error) => Err(error),
     }
+}
+
+/// The guest ranges a unit's bodies occupy.
+fn covered_ranges(bodies: &[UnitBody<'_>]) -> Vec<(u64, u64)> {
+    bodies
+        .iter()
+        .map(|body| (body.address, body.address + body.code.len() as u64))
+        .collect()
 }
 
 /// The body that starts at `address`.
@@ -7724,9 +7744,9 @@ mod tests {
         map.insert(0x2000, [0xd6, 0x5f, 0x03, 0xc0].to_vec())
             .expect("the dispatch target");
 
-        let inline = translate_from_map_on_demand(&map, 0x1000, 0, Options::default())
+        let (inline, _covered) = translate_from_map_on_demand(&map, 0x1000, 0, Options::default())
             .expect("the body lowers");
-        let shared = translate_from_map_on_demand(
+        let (shared, _covered) = translate_from_map_on_demand(
             &map,
             0x1000,
             0,

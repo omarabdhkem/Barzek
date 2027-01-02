@@ -148,6 +148,30 @@ impl CodeMap {
         }
     }
 
+    /// The next region start strictly after `address`.
+    ///
+    /// A body inserted at an address has to stop before the next body the map
+    /// already holds, or the insert overlaps it and is refused - which is what a
+    /// discovery walking a stub towards the text that follows it runs into.
+    pub fn next_start_after(&self, address: u64) -> Option<u64> {
+        self.regions
+            .range((
+                std::ops::Bound::Excluded(address),
+                std::ops::Bound::Unbounded,
+            ))
+            .next()
+            .map(|(&start, _)| start)
+    }
+
+    /// Take the region that starts at `address` out of the map.
+    ///
+    /// Used by a split: a discovered body inside a region the map already holds
+    /// cuts that region into the part before the body and the part after it, and
+    /// the original cannot stay once either piece is inserted.
+    pub(crate) fn remove_region(&mut self, address: u64) -> Option<Vec<u8>> {
+        self.regions.remove(&address)
+    }
+
     /// Whether two regions would overlap.
     fn overlaps(&self, start: u64, end: u64) -> bool {
         let before = self

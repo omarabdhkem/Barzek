@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::code_map::CodeMap;
+use crate::code_map::{CodeMap, CodeMapError};
 use crate::error::TranslationError;
 use crate::exec_mem::ExecutableCode;
 use crate::interpreter::{ExecutionStop, GuestState, Nzcv, ReferenceInterpreter};
@@ -202,6 +202,13 @@ struct CachedBlock {
     /// executable pages the entry points into.
     _code: ExecutableCode,
     entry: BlockEntry,
+    /// The guest ranges this translation covers, as the translator reported them.
+    ///
+    /// A body discovered after the block was cached may sit inside one of these,
+    /// and then the block is running bytes that are no longer the map's answer.
+    /// The ranges come from the translator rather than from the map because the
+    /// translator is what decided where the block ends.
+    covered: Vec<(u64, u64)>,
 }
 
 /// One body the run entered, with the guest stack pointer it was entered at.
@@ -524,7 +531,7 @@ impl TranslationRuntime {
         if let Some(block) = self.cache.lock().expect("cache lock").get(&target) {
             return Ok(block.entry);
         }
-        let bytes = translate_from_map_on_demand(
+        let (bytes, covered) = translate_from_map_on_demand(
             &self.map,
             target,
             self as *const Self as u64,
@@ -541,10 +548,14 @@ impl TranslationRuntime {
             std::mem::transmute(code.as_ptr())
         };
         self.translations.fetch_add(1, Ordering::SeqCst);
-        self.cache
-            .lock()
-            .expect("cache lock")
-            .insert(target, CachedBlock { _code: code, entry });
+        self.cache.lock().expect("cache lock").insert(
+            target,
+            CachedBlock {
+                _code: code,
+                entry,
+                covered,
+            },
+        );
         Ok(entry)
     }
 
@@ -580,6 +591,77 @@ impl TranslationRuntime {
     /// address the bytes were translated for: the code reads its own address at
     /// run time, but the deltas inside it were measured from that entry, so
     /// seeding the right bytes at the wrong entry runs a plausible wrong program.
+    /// Insert a body the map did not have when this runtime was built.
+    ///
+    /// A discovery path finds bodies the loader's map did not name, and rebuilding
+    /// the whole map for each one costs a full translation pass: about 330 ms at
+    /// forty thousand bodies, which is a guest that looks hung.
+    ///
+    /// Two things make this more than an insert. The body may land inside a region
+    /// the map already holds, so that region is split at the address and the part
+    /// after the new body is kept. And every cached translation whose range the
+    /// insertion touches is dropped: a block translated over the old bytes would
+    /// keep running them, which trades a slow run for a wrong one. The rule is
+    /// overlap, not equality - a cached block can begin before the new body and
+    /// end after it, and that is the common case where two objects' bodies meet.
+    pub fn insert_body(&mut self, address: u64, bytes: Vec<u8>) -> Result<(), CodeMapError> {
+        let mut bytes = bytes;
+        // A caller walking a region does not know where the next body starts, and
+        // a body that runs into it is refused as an overlap. Trim to the next
+        // start the map already holds: the translator stops at a terminator, so
+        // the trim bounds the work rather than the body.
+        if let Some(next) = self.map.next_start_after(address) {
+            let limit = (next - address) as usize;
+            if bytes.len() > limit {
+                bytes.truncate(limit);
+            }
+        }
+        if bytes.is_empty() {
+            return Err(CodeMapError::EmptyRegion { address });
+        }
+        let end = address.saturating_add(bytes.len() as u64);
+        if let Some((start, offset)) = self.map.region_of(address)
+            && offset != 0
+        {
+            let code = self
+                .map
+                .body_at(start)
+                .expect("a region the lookup found")
+                .to_vec();
+            let head = code[..offset].to_vec();
+            let tail_start = end;
+            let tail = if tail_start < start + code.len() as u64 {
+                code[(tail_start - start) as usize..].to_vec()
+            } else {
+                Vec::new()
+            };
+            self.map.remove_region(start);
+            self.map.insert(start, head)?;
+            self.map.insert(address, bytes)?;
+            if !tail.is_empty() {
+                self.map.insert(tail_start, tail)?;
+            }
+        } else {
+            self.map.insert(address, bytes)?;
+        }
+        let mut cache = self.cache.lock().expect("cache lock");
+        cache.retain(|_, block| {
+            !block
+                .covered
+                .iter()
+                .any(|(start, covered_end)| *start < end && address < *covered_end)
+        });
+        Ok(())
+    }
+
+    /// Put a unit this runtime did not translate into its cache.
+    ///
+    /// This is the other half of a disk cache: the bytes come from a previous
+    /// process, so nothing is translated here and
+    /// [`translations`](Self::translations) does not move. `entry` must be the
+    /// address the bytes were translated for: the code reads its own address at
+    /// run time, but the deltas inside it were measured from that entry, so
+    /// seeding the right bytes at the wrong entry runs a plausible wrong program.
     pub fn seed(&self, entry: u64, bytes: &[u8]) -> Result<(), TranslationError> {
         let code = ExecutableCode::from_code(bytes).map_err(|error| {
             TranslationError::BackendUnavailable {
@@ -597,6 +679,11 @@ impl TranslationRuntime {
             CachedBlock {
                 _code: code,
                 entry: block_entry,
+                // A seeded block arrives as translated bytes, and bytes do not
+                // say where the translation ends. It therefore carries no range
+                // and `insert_body` cannot evict it; a disk cache that wants
+                // that has to store the range beside the bytes.
+                covered: Vec::new(),
             },
         );
         Ok(())
@@ -927,6 +1014,53 @@ mod tests {
 
     /// `svc #0; ret`.
     const SUPERVISOR_CALL: [u32; 2] = [0xd400_0001, 0xd65f_03c0];
+
+    /// Three moves and a return: sixteen bytes, and a block that covers all of
+    /// them because the return is the terminator.
+    const SPANNING: [u32; 4] = [0xd280_0020, 0xd280_0040, 0xd280_0060, 0xd65f_03c0];
+
+    #[test]
+    fn a_body_inserted_inside_a_cached_block_evicts_it() {
+        // The block begins before the new body and ends after it, which is the
+        // case an equality-keyed removal would pass and the real one fails: the
+        // cache is keyed by the address the block starts at, and the new body
+        // starts in the middle.
+        let mut runtime = TranslationRuntime::new(map_of(0x1000, &SPANNING));
+        runtime.entry(0x1000).expect("the body lowers");
+        assert_eq!(runtime.translations(), 1, "one block, translated once");
+
+        runtime
+            .insert_body(0x1008, 0xd65f_03c0u32.to_le_bytes().to_vec())
+            .expect("the body lands inside the region");
+
+        // Both pieces are bodies now, and the block that covered the old bytes is
+        // gone: translating the start again is a second translation, not a hit.
+        runtime.entry(0x1008).expect("the inserted body lowers");
+        assert_eq!(runtime.translations(), 2, "the inserted body translates");
+        runtime.entry(0x1000).expect("the split head still lowers");
+        assert_eq!(
+            runtime.translations(),
+            3,
+            "the stale block was evicted rather than reused"
+        );
+    }
+
+    #[test]
+    fn two_bodies_that_touch_end_to_start_are_both_kept() {
+        // Two objects' bodies meet at a boundary: the second starts exactly where
+        // the first ends. That is not an overlap, and a refusal here would make
+        // the multi-object map impossible to build.
+        let mut runtime = TranslationRuntime::new(map_of(0x1000, &CALLEE));
+        runtime.entry(0x1000).expect("the first body lowers");
+        runtime
+            .insert_body(
+                0x1008,
+                CALLEE.iter().flat_map(|w| w.to_le_bytes()).collect(),
+            )
+            .expect("a body that starts where the last one ends is not an overlap");
+        runtime.entry(0x1008).expect("the second body lowers");
+        assert_eq!(runtime.translations(), 2);
+    }
 
     #[test]
     fn a_branch_out_of_every_carried_body_is_the_dispatchers_question() {
